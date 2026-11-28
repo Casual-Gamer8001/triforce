@@ -111,6 +111,7 @@ struct Texture {
     uint64_t owned_frame = 0; // (the present its storage was last noted as render targets' (gpu_owned))
     uint32_t key_layout = 0, key_cls = 0;   // (the key's storage layout and format class)
     bool vw_listed = false;   // (in the list of GPU-written textures of virtual pools: texture_flush_to_guest)
+    bool wb_listed = false;   // ((Triforce, 11-26, C36) in bake_writeback_step's list of the textures it can take: bakescan.h)
     uint64_t wb_written = 0;  // (Triforce: the last_written its texels were put into the game's memory for, or are on their way for (bake_writeback_step); 0: not)
     uint64_t wb_done_frame = 0;   // (and the present they got there at; 0: not yet)
     uint64_t wb_burst = 0;        // (the frame the GPU began drawing into it after a frame or more of not doing so: texture_written)

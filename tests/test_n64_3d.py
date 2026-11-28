@@ -127,12 +127,16 @@ def check_draw():
 
 def check_asides():
     temporal = (VK / "vk_temporal.cpp").read_text(encoding="utf-8")
-    mode = function(temporal, "int temporal_mode() {")
-    in_order(mode, ["v = n64_rules::upscaler(n64_in_front(), v);", "if (!chain_engine(v)) return ur::GAME;"],
+    # ((Triforce, 11-26) in temporal_mode_of, with now: temporal_mode's, the frames'. Without it the choice's own, which the
+    # 3D's size follows (vk_menu.cpp resolution_full): N64 Classic's pass does not remake the game's targets)
+    if "return temporal_mode_of(v, true);" not in function(temporal, "int temporal_mode() {"):
+        fail("temporal_mode does not ask with now")
+    mode = function(temporal, "int temporal_mode_of(int choice, bool now) {")
+    in_order(mode, ["if (now) v = n64_rules::upscaler(n64_in_front(), v);", "if (!chain_engine(v)) return ur::GAME;"],
              "temporal_mode: DLSS and FSR 4 no longer step aside for N64 Classic's 3D pass, over the switches too")
-    fsr3 = function((VK / "vk_fsr3.cpp").read_text(encoding="utf-8"), "bool fsr3_wanted() {")
+    fsr3 = function((VK / "vk_fsr3.cpp").read_text(encoding="utf-8"), "bool fsr3_wanted_of(int choice, bool now) {")
     in_order(fsr3, ["if (env == 0) return false;",
-                    "if (n64_rules::upscaler(n64_in_front(), upscaler_rows::FSR3) != upscaler_rows::FSR3) return false;",
+                    "if (now && n64_rules::upscaler(n64_in_front(), upscaler_rows::FSR3) != upscaler_rows::FSR3) return false;",
                     "return (env > 0 ||"], "fsr3_wanted: FSR 3.1 no longer steps aside for N64 Classic's 3D pass")
     aa = (VK / "vk_aa.cpp").read_text(encoding="utf-8")
     choice = function(aa, "int choice_now() {")

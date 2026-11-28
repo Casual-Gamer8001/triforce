@@ -407,8 +407,10 @@ def main():
     presented = vi[vi.index("void hos_vi_native_presented(void) {"):]
     presented = presented[:re.search(r"^}", presented, re.M).end()]
     # (with the 1% low's sort, which the cut-out present calls)
-    code = "\n".join((region, block(vi, "void hos_vi_native_acquire(int active) {"), steady, block(vi, "static int cmp_i64_desc("), presented))
-    source = PREFIX.replace("@IDS@", ids.group(0) + "\n" + cap.group(0)) + code + SUFFIX
+    # ((Triforce, 11-26) and the Steady row as it is now each present (steady_mode): not answered here, the file's mode_asked
+    code = "\n".join((region, block(vi, "void hos_vi_native_acquire(int active) {"), block(vi, "static int steady_mode(void) {"), steady,
+                      block(vi, "static int cmp_i64_desc("), presented))
+    source = PREFIX.replace("@IDS@", ids.group(0) + "\n" + cap.group(0) + "\nenum { HOS_OPT_STEADY_ROW = 430 };") + code + SUFFIX
     env = {k: v for k, v in os.environ.items() if not k.startswith(("HOS_", "RX_"))}
     with tempfile.TemporaryDirectory(prefix="steady-period-") as tmp:
         c, exe = Path(tmp) / "fixture.c", Path(tmp) / "fixture"

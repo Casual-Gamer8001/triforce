@@ -14,6 +14,7 @@
 #include <mutex>
 #include <string>
 #include <vector>
+#include "cpuwordsseen.h"   // ((Triforce, 11-26) memory_cpu_owned's table of the words the sets hold: tests/test_cpuwordsseen.py
 
 #define VK_NULL_HANDLE nullptr
 #define CHECK(ok) do { if (!(ok)) { std::printf("FAIL:%d %s\n", __LINE__, #ok); fails++; } } while (0)
@@ -36,6 +37,8 @@ static Host* host = &the_host;
 
 std::mutex cpu_words_mu;
 std::vector<uint64_t> cpu_words, cpu_words_recent, cpu_words_new;
+cpu_words_seen::Table cpu_words_table;
+int cpu_words_seen_mode() { return cpu_words_seen::ON; }   // (on, as by default)
 std::mutex shadow_written_mu;
 std::vector<uint32_t> shadow_written_pages, shadow_written_collected_list, shadow_written_by_replay;
 bool shadow_written_all = false;

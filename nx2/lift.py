@@ -39,6 +39,7 @@ import dead_flags
 import walk
 import nativefp
 import discover
+import local_flags
 import chunks
 import standalone
 import adr_entries  # noqa: E402
@@ -60,6 +61,7 @@ vecfp.install()   # ((Triforce, 11-22, LIFT-03) SSE fast paths before float form
 cmpflags.install()   # ((Triforce) a subtraction's V flag in a form the compiler folds, with A64_SUB_V=1 or ovf: nx2/cmpflags.py)
 dead_flags.install()   # ((Triforce, 11-24) the kit's dead_flags answered at once for a function that writes no flag: nx2/dead_flags.py)
 walk.install()   # ((Triforce, 11-24) the kit's walk, one shared entry per plain op's word: nx2/walk.py)
+local_flags.install()   # ((Triforce, 11-23, LX-2) NZCV as each function's locals, unless A64_LOCAL_FLAGS=0: nx2/local_flags.py; before nativefp's, which stays last)
 nativefp.install()   # ((Triforce, 11-26) hot float on the host's instructions / easy cases, with A64_NATIVE_FP=1 / A64_FPX_EASY=1: nx2/nativefp.py; last, so the native names go on the hot text as it leaves every other pass)
 
 
@@ -233,6 +235,7 @@ def main():
         print("wrote %d code files to %s (%.0fs)" % (len(files), gen, time.time() - t0))
         if nativefp.report():
             print(nativefp.report())
+        print(local_flags.report())   # ((Triforce, 11-27) the flags' form the C has: nx2/local_flags.py)
     print("done (%.0fs)" % (time.time() - t0))
 
 

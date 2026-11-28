@@ -18,8 +18,13 @@ struct Texture;
 /// (opts.dlss), or RX_VK_DLSS=1 / 2 or RX_VK_FSR4=1 / 2 over it; GAME when the chosen engine cannot run here, and while
 /// AMD FSR 3.1 (vk_fsr3.cpp, its own inputs) upscales: RX_VK_FSR=1, or the row's FSR 3.1 with neither switch above set.
 /// (Triforce, FSR4-1) GAME too while the chosen engine is off after failing again and again: a creation or an evaluation
-/// that fails is tried again 2 s later, and the fourth failure in a row turns it off until the Upscaler row is set again
+/// that fails is tried again 2 s later, and the fourth failure in a row turns it off until the Upscaler row is set again.
+/// ((Triforce, 11-26) The row's choice as applied, vk_menu.h applied_dlss: a choice not applied yet runs nothing)
 int temporal_mode();
+/// ((Triforce, 11-26) What a choice of the Upscaler row (an opts.dlss value) comes to here, as temporal_mode for the applied
+/// one: the switches over it and the engines that run. now: and what stands in for a while (N64 Classic's 3D pass, an
+/// engine off after failures); without it the choice's own, which the 3D's size follows (vk_menu.cpp resolution_full)
+int temporal_mode_of(int choice, bool now);
 /// (Triforce, FSR4-1) The engine chosen (DLSS, DLAA, FSR4, FSR4_AA) when it is off after failures and the game's upscale
 /// stands in for it (the Upscaler row's help says so); GAME when nothing stands in
 int temporal_stood_in();
@@ -48,8 +53,8 @@ void temporal_note_cascade(uint64_t camera, uint64_t camera_size, uint32_t width
 /// DLAA or FSR's native anti-aliasing (FSR 4's on this chain, FSR 3.1's with its own passes: vk_fsr3.h fsr3_native): the 3D
 /// drawn at full scale, whatever the Render resolution row says
 bool temporal_full_scale();
-/// ((Triforce, FSR3-06, FSR4-5) The engine (or AMD FSR 3.1) draws before the game's bloom and tone mapping this run (the
-/// Upscale before bloom row at the start, RX_VK_DLSS_PRE over it): it takes the scene, which the game's SMAA has not been over
+/// ((Triforce, FSR3-06, FSR4-5) The engine (or AMD FSR 3.1) draws before the game's bloom and tone mapping now (the
+/// Upscale before bloom row as applied, RX_VK_DLSS_PRE over it): it takes the scene, which the game's SMAA has not been over
 bool temporal_before_bloom();
 
 /// ((Triforce, S1) The Sharpness row as the upscalers' own sharpening, 0 to 1 (sharpen_rules.h amount); 0 at 0, and with

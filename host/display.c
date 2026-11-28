@@ -362,6 +362,7 @@ int hos_mouse_game_pointer(int *x, int *y, int *w, int *h, uint32_t *pressed, in
     return shown ? 1 : 2;
 }
 int hos_oot_options_front(void);   /* (host/oot_menu.c) */
+int hos_oot_title_tabs(void);
 static void game_menu_press(LPARAM lp, LONG bit) {
     ptr_x = (short)LOWORD(lp), ptr_y = (short)HIWORD(lp), ptr_in = 1;
     gm_mouse_used();
@@ -369,6 +370,9 @@ static void game_menu_press(LPARAM lp, LONG bit) {
     /* ((Triforce) the game's Options screen: the options' tabs over its header (gpu/vk/vk_menu.cpp draw_game_tab) take their
        clicks through hos_mouse_pointer as the open menu does; host/oot_menu.c leaves the header to them, the rest is the game's) */
     if (bit == HOS_MOUSE_LEFT && hos_oot_options_front()) InterlockedOr(&ptr_pressed, bit);
+    /* ((Triforce) and on the title, whose Mods and Save Select tabs at the top left are the renderer's own (draw_title_tabs):
+       it looks at each click there, and takes the one on a tab; host/oot_menu.c has no button under those) */
+    else if (bit == HOS_MOUSE_LEFT && hos_oot_title_tabs()) InterlockedOr(&ptr_pressed, bit);
 }
 static void menu_press(HWND w, LPARAM lp, LONG bit) {   /* (a click while the menu is open: the menu's) */
     ptr_x = (short)LOWORD(lp), ptr_y = (short)HIWORD(lp), ptr_in = 1;

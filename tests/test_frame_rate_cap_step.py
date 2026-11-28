@@ -71,6 +71,11 @@ enum { HOS_OPT_FPS_CAP_ROW = 342 };   /* ((Triforce) gpu/vk/vk_api.h: the cap's 
 static volatile int fps_row_asked = -100;
 enum { HOS_OPT_EVIL_HD = 420 };   /* ((Triforce) Evil HD's render distance: host/evil_hd.c, tests/test_evil_hd_foliage.py) */
 void hos_evil_hd_tick(int row) { (void)row; }
+/* ((Triforce, 11-26) the Render resolution as the menu applies it, each present: none answered here (host/res_follow.h) */
+enum { HOS_OPT_RES_HELD = 431 };
+#include "res_follow.h"
+int hos_rt_pool_pinned(void) { return 0; }
+void rx_option_set(int id, int value) { (void)id; (void)value; }
 static volatile long long presents;
 volatile uint64_t hos_gfx_module = MOD;
 volatile int hos_fixed_resolution, hos_dynres_runs;

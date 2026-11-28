@@ -143,7 +143,9 @@ def main():
                  "(value == &opts.n64_classic && n64_env_set())",
                  "(n64_rem_row(value) >= 0 && n64_rules::row_fixed(n64_rules::rows_of(opts.n64_rem), n64_rem_row(value)))"):
         check(need in fixed, "row_fixed: %s is gone" % need)
-    for fn in ("const char* tx_upscaler(int) {", "const char* tx_aa(int v) {"):
+    # ((Triforce, 11-26) the Upscaler's name for an upscaler_of: the row's, tx_upscaler, and the performance panel's)
+    check("const char* tx_upscaler(int) { return upscaler_name(upscaler()); }" in menu, "tx_upscaler is not upscaler_name's")
+    for fn in ("const char* upscaler_name(int up) {", "const char* tx_aa(int v) {"):
         body = block(menu, fn)
         check(body.split("{", 1)[1].lstrip().startswith('if (n64_in_front() != n64_rules::OFF) return "N64 Classic";'),
               "%s does not say N64 Classic while its 3D pass draws" % fn)

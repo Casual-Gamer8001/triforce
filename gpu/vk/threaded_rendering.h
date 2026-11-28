@@ -8,9 +8,10 @@
 //
 //   the render thread       the replay thread (RX_VK_ASYNC=1, vk_replay.cpp async_on, with Triforce's rules: async_rules.h);
 //                           the host asks the renderer whether it runs (HOS_OPT_RENDER_THREAD: host/rx_backend.c rx_async_replay)
-//   the recorder thread     vk_recorder.h's (RX_VK_RECORDER=thread), handed a part at a time: its packets published at the part's
-//                           end and its end and submit made by the recorder (RX_VK_RECORDER_PARTS), the recorder waiting on its
-//                           ring between batches; the render thread goes on into the next part at once
+//   the recorder thread     vk_recorder.h's (RX_VK_RECORDER=thread). ((Triforce, 11-27) Not handed a part at a time any more
+//                           (RX_VK_RECORDER_PARTS=1 alone does that now): with the hand-off the 3D was drawn with wrong
+//                           textures, black characters and white leaves, in v0.8.3 too; without it the picture is right at Off's
+//                           frame rate (the lab's RX 7900 XT; vk_replay.cpp rec_parts_hooks)
 //   the presents            the present thread (present_thread.h, RX_VK_PRESENT_THREAD), and the next image asked for on it
 //                           right after each present (RX_VK_ACQUIRE_AHEAD) on every card, with a zero timeout where the driver
 //                           waits in the acquire; not under frame generation or FIFO. Each present is held on the present
@@ -112,7 +113,7 @@ constexpr Choice without_mirrors(const Choice& c, unsigned cores) {
 inline void describe(char* out, size_t size, const Choice& c, unsigned cores, const char* unsafe, bool by_env) {
     const char* src = by_env ? " (RX_VK_THREADED)" : "";
     switch (c.why) {
-    case Why::On: std::snprintf(out, size, "On%s: the render thread, the recorder thread by part, the present thread", src); return;
+    case Why::On: std::snprintf(out, size, "On%s: the render thread, the recorder thread, the present thread", src); return;
     case Why::Off: std::snprintf(out, size, "Off%s: as before", src); return;
     case Why::AutoUnsafe: std::snprintf(out, size, "Auto%s: off (not safe on this run: %s)", src, unsafe ? unsafe : "?"); return;
     case Why::AutoFewCores:

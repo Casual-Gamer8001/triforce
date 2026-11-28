@@ -208,3 +208,47 @@ body.kb .cp-sv.held.kf { outline: 4px double var(--gold-hi) !important; box-shad
 .ehpack .ehp-bar i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, rgb(var(--gold-low-rgb)), rgb(var(--gold-hi-rgb))); box-shadow: 0 0 10px rgba(var(--gold-glow-rgb), .6); transition: width .4s; }
 #s-home.nopic .ehpack { top: 192px; }
 @media (prefers-reduced-motion: reduce) { .evilhd, .evilhd * { transition: none !important; } }
+
+/* ((Triforce, 11-25) the Randomizer page (rando.js): the settings list on the left, the seed card on the right, the focused row's tip under the list */
+#s-rando .settabs { flex-wrap: wrap; width: 800px; row-gap: 8px; }
+#s-rando .rset { top: 246px !important; max-height: 520px !important; overflow-y: auto; padding-right: 12px; }
+/* the right column: the seed card, then the focused setting's whole description under it (scrolling when long) */
+.rside { position: absolute; right: 64px; top: 246px; bottom: 24px; width: 330px; display: flex; flex-direction: column; gap: 16px; }
+/* (relative, not static: the box's inner line (.fbox::before) is drawn inside the card, not around the whole column) */
+.rside .rcard { position: relative; top: auto; right: auto; flex: 0 0 auto; }
+.rcard h3 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rcard .rseedt { color: var(--gold-hi); }
+.rcard .rsmall { margin: 14px 0 0; font-size: 12.5px; color: var(--text3); }
+.rcard .rline { margin: 10px 0 14px; font-size: 13px; color: var(--text2); min-height: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rbar { height: 6px; background: rgba(255, 255, 255, .06); outline: 1px solid rgba(var(--gold-rgb), .25); overflow: hidden; }
+.rbar i { display: block; height: 100%; background: var(--gold); transition: width .3s; }
+.rbar.busy i { width: 30%; animation: rbarrun 1.2s ease-in-out infinite; }
+@keyframes rbarrun { 0% { transform: translateX(-100%); } 100% { transform: translateX(340%); } }
+/* (the box stays put; its text scrolls inside it, the box's inner line with the box) */
+.rtip { flex: 0 1 auto; min-height: 0; overflow: hidden; font-size: 13.5px; line-height: 1.5; color: var(--text2); display: none; }
+.rtip.on { display: flex; flex-direction: column; }
+.rtip .rtipin { overflow-y: auto; min-height: 0; padding: 16px 20px; }
+.rtip b { display: block; font-size: 15px; color: var(--text); margin-bottom: 6px; }
+.rtip p { margin: 0; white-space: pre-line; }
+.rtipin::-webkit-scrollbar { width: 6px; } .rtipin::-webkit-scrollbar-thumb { background: rgba(var(--gold-rgb), .35); }
+/* the randomizer's pickers: each option's description whole, wrapped; the list scrolls when long */
+.sheet:has(.ropts) { width: 720px; }
+.rintro { margin-top: 8px; font-size: 14px; line-height: 1.5; color: var(--text2); max-height: 140px; overflow-y: auto; padding-right: 8px; white-space: pre-line; }
+.ropts { margin-top: 16px; max-height: 400px; overflow-y: auto; padding-right: 8px; }
+.ropts .opt:first-of-type { margin-top: 0; }
+.ropt { align-items: start; }
+.ropt > div { white-space: normal !important; overflow: visible !important; text-overflow: clip !important; }
+.ropt .rdesc { display: block; margin-top: 4px; font-size: 13.5px; line-height: 1.45; color: var(--text2); white-space: pre-line; }
+.ropt em { font-style: normal; font-size: 12px; font-weight: 600; color: #ff8a92; margin-left: 10px; }
+.ropt.dim b { opacity: .7; }
+.ropts::-webkit-scrollbar, .rintro::-webkit-scrollbar { width: 6px; } .ropts::-webkit-scrollbar-thumb, .rintro::-webkit-scrollbar-thumb { background: rgba(var(--gold-rgb), .35); }
+.rnote { margin-top: 14px !important; }
+.rseeds .mod { grid-template-columns: 22px 1fr auto !important; }
+.rseeds .rmi { width: 12px; height: 12px; transform: rotate(45deg); outline: 1px solid rgba(var(--gold-rgb), .5); background: transparent; margin-left: 4px; }
+.rseeds .rmi.on { background: var(--emerald, #5fd38a); outline-color: transparent; }
+.rin { position: static !important; width: 100% !important; margin-top: 16px; }
+.rsacts { flex-wrap: wrap; row-gap: 12px; }
+.rcard .rproblem { margin: 0 0 14px; font-size: 13px; line-height: 1.45; color: #ff8a92; max-height: 112px; overflow: auto; }
+.rseeds .rsn { min-width: 0; } .rseeds .rsn b, .rseeds .rsn span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sheet h3 .mcount { font-family: inherit; font-size: 15px; font-weight: 600; color: var(--text3); }
+.rbad { color: #ff8a92 !important; }

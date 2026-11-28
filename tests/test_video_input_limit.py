@@ -174,7 +174,7 @@ def main():
              and "hos_system_event_signal_held(d->ready);" in room and "hos_system_event_signal(" not in room,
              "input_room does not set a cleared event once there is room, without a checkpoint")
     vf.check("d->npending++;" in vf.block(video, "static void pending_push(Dec *d, AVPacket *pkt) {")
-             and "d->npending--;" in vf.block(video, "static void decode_next(Dec *d) {")
+             and "d->npending--;" in vf.block(video, "static Pending *pending_pop(Dec *d) {")
              and "d->npending = 0;" in vf.block(video, "static void pending_free(Dec *d) {"),
              "the count of pending submissions is not kept where the list changes")
 
@@ -191,7 +191,8 @@ def main():
              "dec_submit does not look for room before its last unlock")
     flush = vf.block(video, "static void dec_flush(Ctx *c, const char *what) {")
     vf.check(re.search(r"input_room\(d\);[^\n]*\n\s+ReleaseSRWLockExclusive\(&d->lock\);", flush) is not None
-             and flush.index("pending_free(d);") < flush.index("input_room(d);"),
+             and flush.index("flush_locked(d);") < flush.index("input_room(d);")
+             and "pending_free(d);" in vf.block(video, "static void flush_locked(Dec *d) {"),
              "a Stop or a Flush does not set the event again before it lets the lock go")
     acquire = vf.block(video, "static void dec_acquire(Ctx *c) {")
     exits = re.findall(r"input_room\(d\);[^\n]*\n\s+ReleaseSRWLockExclusive\(&d->lock\);\n\s+if \(away\) hos_vcore_back\(\);", acquire)

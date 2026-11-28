@@ -1540,9 +1540,10 @@ public static class Astc
     {
         if (blockWidth < 4 || blockWidth > 12 || blockHeight < 4 || blockHeight > 12)
             throw new NotSupportedException("ASTC block " + blockWidth + "x" + blockHeight);
+        ImageLimits.Check(width, height);
         var rows = (height + blockHeight - 1) / blockHeight;
         var cols = (width + blockWidth - 1) / blockWidth;
-        if (data.Length < rows * cols * 16)
+        if (data.Length < (long)rows * cols * 16)
             throw new InvalidDataException("ASTC data is shorter than the image");
         var output = new byte[width * height * 4];
         Parallel.For(0, rows, () => new Scratch(), (yIndex, _, scratch) =>

@@ -80,6 +80,9 @@ void auto_row_set(const int*) {}
 namespace mr { constexpr int kMax = 8; }
 void restart_values(int*) {}
 struct { void note(const int*) {} } restart_state;
+/* ((Triforce, 11-26) the rows taken at Apply: their state told of a change, as the restart's */
+void apply_values(int*) {}
+struct { void note(const int*) {} } apply_state;
 %(is_slider)s
 %(stops)s
 %(snap)s

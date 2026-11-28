@@ -274,6 +274,20 @@ extern int hdr_at_start;
 /// (Triforce) opts.renodx and opts.upscale_pre as the file had them at the start: what this run does (RX_VK_RENODX and
 /// RX_VK_DLSS_PRE, 0 or 1, over them)
 extern int renodx_at_start, upscale_pre_at_start;
+/// ((Triforce, 11-26) the owner: "Every option that requires a restart should be changed in game ... implement an apply
+/// option in the menu") The Upscaler, Render resolution and Upscale before bloom rows as they run: their values as the player
+/// last applied them (the options' Apply, vk_menu.cpp menu_apply), the file's at the start. The rows themselves (opts.dlss,
+/// opts.resolution, opts.upscale_pre) are what is chosen and saved. The renderer and the host read these, any thread: a
+/// change remakes the game's 3D targets and the upscaler's own, so it is taken once, at Apply, not at each step of a row
+int applied_dlss();
+int applied_resolution();
+int applied_upscale_pre();
+/// (the 3D at the output's full size: the applied Upscaler is an engine's native anti-aliasing. Its choice on this PC, the
+/// switches over it, not what stands in for a while: an engine off after failures, N64 Classic's 3D pass)
+bool resolution_full();
+/// ((Triforce, 11-26) the Frame pacing row's Steady frame rate now, opts.steady_fps (host/pace_steady.h PACE_STEADY_*): the host
+/// reads it each frame, HOS_OPT_STEADY_ROW, so the row's Steady changes at once
+int menu_steady_row();
 /// Whether RenoDX's shaders run in this session: the RenoDX HDR row as it was at the start, or RX_VK_RENODX
 bool renodx_chosen();
 /// (Triforce) opts.replay_threads as the file had it at the start, and the threads a value of that row stands for: 0 none,
@@ -305,9 +319,12 @@ void menu_set_gpu_count(int count);
 const std::string& menu_gpu_name();
 void menu_tick();             // (each frame shown: the keys, while the game's window has the focus)
 bool menu_is_open();
+/// ((Triforce, 11-26) the picture behind the menu wanted out of focus, whole: Save Select over the title, as the game's own
+/// system menus there have the title blurred behind them (vk_framegen.cpp wide_sides). Any thread
+bool menu_backdrop_blurred();
 int menu_grass_distance();    // ((Triforce) the Grass distance row as now, for the recording threads: opts.grass_distance read atomically)
-bool resolution_auto();       // (the game's dynamic resolution: Resolution Auto)
-int resolution_scale();       // (the fixed path's scale in 1/10000: the Resolution row's, as a twelfth of the output)
+bool resolution_auto();       // (the game's dynamic resolution: Resolution Auto, as applied)
+int resolution_scale();       // (the fixed path's scale in 1/10000: the Resolution row's as applied, as a twelfth of the output)
 void menu_option_set(int id, int value);   // (from the game's side: 7 the mouse's sensitivity, the - and = keys)
 int menu_setting(int index, MkwVkSetting* out);   // ((Triforce) the control bridge, host/control.c: the rows with a value)
 int menu_setting_set(const char* key, int value, MkwVkSetting* out);

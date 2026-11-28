@@ -53,7 +53,16 @@ public sealed partial class Backend
         });
     }
 
+    // ((Triforce, 11-26) one change of the options file at a time: two sliders' values sent together each read, changed and
+    // wrote the file through one .new file, and one was lost or failed)
+    readonly object gameOptsGate = new();
+
     void SetGameOption(string key, int v)
+    {
+        lock (gameOptsGate) SetGameOptionOne(key, v);
+    }
+
+    void SetGameOptionOne(string key, int v)
     {
         if (!CanChangeGame(out var f) || GameOptionsSchema.ByKey(key) == null) { RefreshSettingsState(); return; }
         f!.Set(key, v);

@@ -219,6 +219,10 @@ def check_source():
                         ("discord_version_parts(", "the version in parts"),
                         ("in_map ? area : \"\"", "no location when Link is not in a map"),
                         ("hos_oot_stats(", "Link's hearts, rupees and tokens"),
+                        # ((Triforce, 11-27) the Discord copy: the control bridge's (hos_oot_current_map) is empty without
+                        # HOS_CONTROL, and no player's status showed the place)
+                        ("hos_oot_discord_map(", "the map from the copy kept for Discord"),
+                        ("hos_oot_discord_state(", "the age from the copy kept for Discord"),
                         ("sent_at + 15000", "a change sent within 15 s, not more often")):
         if token not in rpc:
             raise SystemExit(f"host/discord_rpc.c: {what} is gone ({token})")

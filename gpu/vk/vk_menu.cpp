@@ -8,7 +8,8 @@
 // (hookshot) The mouse is free while it is open (the window lets it go: WM_APP + 8, host/display.c and
 // host/posix/display_sdl.c): the row under the cursor is selected, a click on a tab shows it, on a value's left or right
 // half changes it down or up, on a toggle flips it, on a slider's track sets it (or drag it); the wheel scrolls the rows
-// (never a value, wherever the cursor is); a right click is Esc. On the Cheats page and its lists a click is Enter (on a
+// (never a value, wherever the cursor is), and so does the page slider at a list's side, held and drawn along or its track
+// clicked ((Triforce) bar_mouse); a right click is Esc. On the Cheats page and its lists a click is Enter (on a
 // choice's or an amount's left or right half, Left or Right) and a right click goes back. The drawing records each control's
 // place and the mouse is tested against that (vk_menu_hit.h).
 // (hookshot) The rows that take a restart (Row::restart) are tagged "After restart" while their value is not the one the game
@@ -102,6 +103,7 @@
 #include "achievement_rows.h"   // (Triforce: the achievements the host names, their notice and their page)
 #include "save_file_rows.h"     // (Triforce: the save files the host names, and the title's file select)
 #include "menu_sound_events.h"   // (Triforce: the options' own sounds: which one a tick asks for, and their queue to the host)
+#include "title_tabs.h"          // ((Triforce) the title's Mods and Save Select tabs at the picture's top left: where they are)
 #include "mods_entry_anim.h"     // ((Triforce, 11-19) the Mods entry under the title's list: the game's entries' animations)
 #include "focus_anim.h"          // ((Triforce, 11-19) Mods and Quit under the System list, Quit's dialog: the game's buttons' and dialogs')
 #include "mods_page_anim.h"      // ((Triforce, 11-20) the Mods screen as it opens: its In)
@@ -131,6 +133,13 @@ void texture_stats(int64_t* uploads, int64_t* astc_gpu, int64_t* bytes_uploaded)
 bool framegen_on();
 
 Options opts;
+// ((Triforce, 11-26) vk_menu.h applied_dlss: the Upscaler, Render resolution and Upscale before bloom rows as they run, the
+// defaults until the file is read; written on the menu's thread (applied_take: apply_init, menu_apply), read on any)
+int applied_rows[3] = {Options().dlss, Options().resolution, Options().upscale_pre};
+int applied_dlss() { return __atomic_load_n(&applied_rows[0], __ATOMIC_RELAXED); }
+int applied_resolution() { return __atomic_load_n(&applied_rows[1], __ATOMIC_RELAXED); }
+int applied_upscale_pre() { return __atomic_load_n(&applied_rows[2], __ATOMIC_RELAXED); }
+int menu_steady_row() { return __atomic_load_n(&opts.steady_fps, __ATOMIC_RELAXED); }
 
 namespace {
 
@@ -310,9 +319,9 @@ const char* tx_pacing(int v) {
 }
 MENU_HINTS(hn_pacing, 0, "Each frame as soon as it is ready.", "Frames at an even interval: less stutter, at up to a frame of delay.",
            "The game paced to a rate this PC holds here, under the Frame rate cap, each frame shown evenly: for a display with "
-           "G-SYNC or FreeSync, or VSync off. Applies after a restart.",
+           "G-SYNC or FreeSync, or VSync off.",
            "As Steady, any rate, kept to whole divisions of the refresh rate (at 240 Hz: 120, 80, 60): for VSync without G-SYNC or "
-           "FreeSync. Applies after a restart.")
+           "FreeSync.")   // ((Triforce, 11-26) both at once now: host/nn_vi.c steady_mode follows the row each present
 // (Triforce) The VSync row (opts.vsync; present_mode.h has what On and Off ask for): the line under its help says what the
 // choice came to on this driver, by the present mode of the swapchain there is, or which switch decides for the run.
 // Variants (every one): each mode the value can come to, then the two switches
@@ -400,23 +409,29 @@ unsigned upscalers_available() {
            ur::fsr4_bits(fsr4_why() == FSR_OK) | ur::xess_bits(xess_why() == XESS_OK);   // ((Triforce) Intel XeSS where it runs)
 }
 /// (FSR 3.1 has inputs of its own, at the Render resolution's mode or as its Native AA; DLSS and FSR 4 run on the frame
-/// chain they share, temporal_mode)
-int upscaler() {
-    if (fsr3_wanted()) return fsr3_native() ? ur::FSR3_AA : ur::FSR3;
-    const int t = temporal_mode();
-    return t == ur::GAME && opts.dlss == ur::OFF ? (int)ur::OFF : t;   // ((Triforce) 11-24: Off, no engine: upscale_off_wanted)
+/// chain they share, temporal_mode). ((Triforce, 11-26) What a choice of the row (an opts.dlss value) comes to here: now, and
+/// what stands in for a while as well (vk_temporal.h temporal_mode_of))
+int upscaler_of(int choice, bool now) {
+    if (fsr3_wanted_of(choice, now)) return fsr3_native_of(choice, now) ? ur::FSR3_AA : ur::FSR3;
+    const int t = temporal_mode_of(choice, now);
+    return t == ur::GAME && choice == ur::OFF ? (int)ur::OFF : t;   // ((Triforce) 11-24: Off, no engine: upscale_off_wanted)
 }
-/// ((Triforce, options_version 7) the engine alone: an engine's native AA is the Render resolution row's Native (100%))
-const char* tx_upscaler(int) {
+/// The Upscaler row's choice as it comes to here: what the rows show and step from. ((Triforce, 11-26) The row as chosen,
+/// which runs once applied (vk_menu.h applied_dlss): the rows after it show what goes with it)
+int upscaler() { return upscaler_of(opts.dlss, true); }
+/// ((Triforce, options_version 7) the engine alone: an engine's native AA is the Render resolution row's Native (100%).
+/// ((Triforce, 11-26) up: an upscaler_of; the row's own is upscaler(), the performance panel's the one applied)
+const char* upscaler_name(int up) {
     if (n64_in_front() != n64_rules::OFF) return "N64 Classic";   // ((Triforce, N64 Classic) its 3D pass draws in their place)
     static const char* t[ur::kUpscalers] = {"Game", "NVIDIA DLSS", "NVIDIA DLSS", "AMD FSR 3.1", "AMD FSR 4", "AMD FSR 4",
                                             "AMD FSR 3.1", "Off", "Intel XeSS", "Intel XeSS"};
     // ((Triforce, FSR4-7) FSR 4 by the version AMD's library runs here, "AMD FSR 4.1", once it has been asked. up is the
     // engine (ur::engine), so FSR 4's Native AA reads as its engine too, "AMD FSR 4.1": the Render resolution says Native)
-    const int up = ur::engine(std::clamp(upscaler(), 0, ur::kUpscalers - 1));
+    up = ur::engine(std::clamp(up, 0, ur::kUpscalers - 1));
     if (ur::is_fsr4(up)) return fsr4_name(up == ur::FSR4_AA);
     return t[up];
 }
+const char* tx_upscaler(int) { return upscaler_name(upscaler()); }
 /// The Upscaler: the one shown (what runs, upscaler()), and with the game's own, why DLSS and FSR are not offered. Variants
 /// (every one): each value, then the game's own with each of DLSS's reasons, then with each of FSR's
 const char* hn_upscaler(int v, int variant) {
@@ -943,9 +958,10 @@ void game_size(float scale, uint32_t& w, uint32_t& h) {
     const int k = twelfths(scale);
     w = (o.w * k + 11) / 12, h = o.h * k / 12;
 }
-const char* tx_resolution(int v) {
+/// The Render resolution's value v for the upscaler up (an upscaler_of: the row's own is upscaler(), the performance panel's
+/// the one applied)
+const char* resolution_name(int up, int v) {
     static char b[48];
-    const int up = upscaler();
     if (ur::full_scale(up)) return "Native (100%)";   // ((Triforce, options_version 7) DLAA, FSR 4's and FSR 3.1's native AA)
     v = ur::snap(up, v);   // ((Triforce) 11-24: the Upscaler's own step for the saved scale, which stays the player's: set_row)
     if (!ur::percent(v)) return "Auto (dynamic)";
@@ -959,14 +975,15 @@ const char* tx_resolution(int v) {
     snprintf(b, sizeof b, "%d%% (%ux%u)", ur::percent(v), w, h);
     return b;
 }
+const char* tx_resolution(int v) { return resolution_name(upscaler(), v); }
 /// The Render resolution: the value chosen, for the Upscaler shown (every one: each value with each Upscaler)
 const char* hn_resolution(int v, int variant) {
     const int up = variant < 0 ? std::clamp(upscaler(), 0, ur::kUpscalers - 1) : variant;
     if (up >= ur::kUpscalers) return nullptr;
     if (ur::full_scale(up))   // ((Triforce, options_version 7) Native (100%): the engine's native anti-aliasing)
-        // ((Triforce, FSR4-2) chosen in play, the engine scales the smaller 3D up to the output until the next start)
-        return "The 3D at the output's full size, its edges smoothed by the upscaler: the sharpest, and the slowest. The 3D "
-               "takes its full size at the next start.";
+        // ((Triforce, FSR4-2) chosen in play, the engine scaled the smaller 3D up to the output until a restart; ((11-26) the
+        // 3D takes its full size at Apply now: host/nn_vi.c realtime_step)
+        return "The 3D at the output's full size, its edges smoothed by the upscaler: the sharpest, and the slowest.";
     const int p = ur::percent(ur::snap(up, v));   // ((Triforce) 11-24: as tx_resolution shows it)
     if (up == ur::DLSS) {
         switch (p) {
@@ -1707,8 +1724,11 @@ MENU_HINTS(hn_menu_size, 0, "Large in fullscreen on a screen of 1080 lines or mo
            "Smaller, for a desk.", "The usual size.", "Larger, for a TV across the room.")
 MENU_HINTS(hn_speed, 0, "A step each frame: the game slows down whenever it runs below 60 fps.",
            "Normal speed down to 15 fps, by taking longer steps.")
-MENU_HINTS(hn_text_speed, 0, "The game's own pace, with its pauses.", "Twice as fast.", "Four times as fast.",
-           "Each page at once, as pressing A does.")
+// ((Triforce, 11-27) #bug-tracker "sages final words cut off": a cutscene that moves on when its text has been shown (the
+// sages' farewells) ends its voiced line early at the faster speeds: said on those rows)
+MENU_HINTS(hn_text_speed, 0, "The game's own pace, with its pauses.", "Twice as fast. Some voiced cutscene lines end early.",
+           "Four times as fast. Some voiced cutscene lines end early.",
+           "Each page at once, as pressing A does. Voiced cutscene lines (the sages') end early.")
 MENU_HINTS(hn_text_size, 0, "The game's own size.", "A little larger.", "Larger.", "Much larger.", "The largest.")
 MENU_HINTS(hn_audio_output, 0, "5.1 when the output device has 5.1 or more speakers, else stereo.",
            "Stereo, whatever the device has.", "5.1, whatever the device has. Mixed down on stereo speakers.",
@@ -1999,23 +2019,25 @@ Row rows[] = {
     {TAB_GRAPHICS, "Auto (this PC)", &opts.auto_pc, 0, 1, 1, tx_onoff,
      "On: the Upscaler, Render resolution, Texture detail, Shadow resolution and Grass distance are set for this PC's graphics "
      "card, memory and processor, and adjusted in the first minutes of play to hold the Frame rate cap. Changing one of those "
-     "rows yourself turns it Off. The Render resolution and Upscaler apply after a restart.", hn_auto_pc, false, true},
+     "rows yourself turns it Off. The Upscaler and Render resolution take effect after Apply.", hn_auto_pc, false, true},
     MENU_HEADING(TAB_GRAPHICS, "Upscaling"),
     // (the Upscaler only in a build with DLSS or FSR 4, or where AMD FSR 3.1 runs: row_shown. An engine's native anti-aliasing
-    // is the Render resolution's Native (100%), upscaler_rows.h)
-    {TAB_GRAPHICS, "Upscaler", &opts.dlss, 0, ur::kUpscalers - 1, 1, tx_upscaler, "What draws the 3D up to the Output resolution.",
-     hn_upscaler},
+    // is the Render resolution's Native (100%), upscaler_rows.h. ((Triforce, 11-26) It, the Render resolution and Upscale before
+    // bloom are taken at Apply: applies, menu_apply)
+    {TAB_GRAPHICS, "Upscaler", &opts.dlss, 0, ur::kUpscalers - 1, 1, tx_upscaler,
+     "What draws the 3D up to the Output resolution. Takes effect after Apply.", hn_upscaler},
     {TAB_GRAPHICS, "DLSS model", &opts.dlss_model, 0, ur::kModels - 1, 1, tx_dlss_model,
      "Which of NVIDIA's DLSS networks draws the picture.", hn_dlss_model, false, true},
     {TAB_GRAPHICS, "FSR 4 model", &opts.fsr4_model, 0, ur::kFsr4Models - 1, 1, tx_fsr4_model,   // ((Triforce))
      "The FSR 4 network: Auto lets AMD pick for this GPU, Lite is the faster INT8 network.", hn_fsr4_model, false, true},
-    // (Triforce: read once, at the start (host/nn_vi.c): Auto -> 100% in game left the 3D at the dynamic path's size)
+    // (Triforce: read once, at the start (host/nn_vi.c): Auto -> 100% in game left the 3D at the dynamic path's size.
+    // ((11-26) Read each present as applied now: the game's recompute undoes the dynamic path's size, nx2/oot_patches.py)
     {TAB_GRAPHICS, "Render resolution", &opts.resolution, 0, ur::kValues - 1, 1, tx_resolution,
-     "The size the 3D is drawn at; the upscaler fills in the rest. Applies after a restart.", hn_resolution, true},
+     "The size the 3D is drawn at; the upscaler fills in the rest. Takes effect after Apply.", hn_resolution},
     // (Triforce, 11-13: vk_temporal.cpp pre_wanted. Shown with DLSS or FSR: row_shown)
     {TAB_GRAPHICS, "Upscale before bloom", &opts.upscale_pre, 0, 1, 1, tx_onoff,
      "On: the upscaler works on the scene before the game's glow and tone mapping, which are then made at full size. "
-     "Evil HD's ambient occlusion and light shafts are not drawn with this on. Applies after a restart.", nullptr, true, true},
+     "Evil HD's ambient occlusion and light shafts are not drawn with this on. Takes effect after Apply.", nullptr, false, true},
     {TAB_GRAPHICS, "Sharpness", &opts.sharpness, 0, 100, 10, tx_percent,
      "With DLSS, DLAA or AMD FSR as the Upscaler, the 3D before the HUD (FSR's own sharpening; AMD's RCAS for DLSS); with "
      "the game's own upscaler, the picture at the window. 0 is off. Too much shows halos around edges.", hn_sharpness},
@@ -2103,10 +2125,11 @@ Row rows[] = {
     {TAB_GRAPHICS, "VSync", &opts.vsync, 0, 2, 1, tx_vsync,
      "Whether a finished frame waits for the screen's next refresh. Off: a little less delay, and the picture can tear. "
      "Every refresh: always the screen's own pacing (FIFO), for a display that tears or stutters otherwise. Changes at once.", hn_vsync, false, true},
-    // (Frame pacing and Steady frame rate in one row, merged_rows.h: host/pace_steady.h, host/nn_vi.c steady_period)
+    // (Frame pacing and Steady frame rate in one row, merged_rows.h: host/pace_steady.h, host/nn_vi.c steady_period. ((Triforce,
+    // 11-26) Steady at once too: the host follows the row each present, HOS_OPT_STEADY_ROW; it took a restart)
     {TAB_GRAPHICS, "Frame pacing", &merged.pacing, 0, 3, 1, tx_pacing,
      "When each frame is shown. Steady paces the game to a rate this PC holds where you are: steadier, at some frame rate.",
-     hn_pacing, true},
+     hn_pacing},
     // (NVIDIA Reflex and AMD Anti-Lag 2 in one row, by the card's maker, merged_rows.h; none where neither runs)
     {TAB_GRAPHICS, "Low latency", &merged.latency, 0, 2, 1, tx_latency,
      "Each frame starts as late as it can, for less input delay: NVIDIA Reflex on NVIDIA cards, AMD Anti-Lag 2 on AMD ones.",
@@ -2778,6 +2801,11 @@ focus_anim::Focus mods_focus[2];           // (Mods, Quit)
 // ((Triforce, 11-20) the owner: "Mod menu fade in". The Mods screen came whole on the frame after the press; it fades in as
 // the game's lists and windows do (mods_page_anim.h), stepped by menu_tick, and takes input once that has played)
 mods_page::Page mods_screen;
+// ((Triforce, 11-26) Save Select fades in as the Mods screen does (the game's lists' and windows' In, mods_page_anim.h) and
+// takes input once that has played; each card's cursor fades in and out as the game's own settings' buttons' do (focus_anim.h)
+mods_page::Page files_screen;
+focus_anim::Focus files_focus[save_file_rows::kSlots];
+std::atomic<bool> files_blur{false};       // (Save Select shows over the title: the picture behind it out of focus, menu_backdrop_blurred)
 focus_anim::Focus quit_focus[3];           // (the dialog's buttons)
 int64_t quit_open_ns = 0;                  // (prof_now when the dialog opened: its In; 0 shut)
 int64_t quit_shut_ns = 0;                  // (when B or Cancel closed it: its Out; 0 none playing)
@@ -2792,9 +2820,9 @@ void quit_gone() { quit_ask = false, quit_open_ns = 0, quit_shut_ns = 0; }
 /// (its Out still playing)
 bool quit_closing() { return !quit_ask && quit_shut_ns && prof_now() - quit_shut_ns < focus_anim::kOutNs; }
 bool quit_entry_shown() { return (mods_list_bits.load(std::memory_order_relaxed) & HOS_MODS_LIST_TITLE) == 0; }
-/// (Triforce) Save Select, the entry under Mods on the title's list while the host has named the save files (host/save_files.c):
-/// where Quit is under the System list's Mods, and mods_row_sel 1 as it is. Not on the pause menu: a file is changed at the title
-bool files_row_shown() {
+/// (Triforce) Save Select, a tab at the title's top left beside Mods while the host has named the save files
+/// (host/save_files.c). Not on the pause menu: a file is changed at the title
+bool files_tab_shown() {
     return save_files.shown() > 0 && (mods_list_bits.load(std::memory_order_relaxed) & HOS_MODS_LIST_TITLE) != 0;
 }
 std::atomic<int64_t> game_frames{0};   // (the game's frames shown: menu_note_frame)
@@ -2809,7 +2837,18 @@ int64_t mods_list_age() {
     const int64_t frames = game_frames.load(std::memory_order_relaxed) - mods_list_frame.load(std::memory_order_relaxed);
     return frames >= 0 && frames <= 2 ? 0 : prof_now() - t;
 }
-bool mods_list_fresh() { return mods_list_age() < 150000000LL; }
+bool mods_title_list();   // (below)
+bool mods_list_fresh() {
+    // ((Triforce, 11-26) the pause menu's System list is gone once the game has shown three frames without it: the owner's
+    // picture of Mods and Quit still on the game, the menu gone, "delayed by a few frames when closing the menu. Fix that to
+    // where it fades away the same way as the entire menu does". Its last word held them whole for 150 ms, at 240 frames a
+    // second 36 frames. The title's list keeps the 150 ms its entry's own fade needs (mods_title_fading); a slow frame of
+    // either is no list gone, as before (mods_list_age))
+    if (!mods_title_list() && mods_list_ns.load(std::memory_order_relaxed) &&
+        game_frames.load(std::memory_order_relaxed) - mods_list_frame.load(std::memory_order_relaxed) > 2)
+        return false;
+    return mods_list_age() < 150000000LL;
+}
 /// ((Triforce, 11-20) the owner: "the mods button ... should be synced with the timing of the other button ui so it
 /// seamlessly moves and disappears with them". How much of its own list's buttons the game shows this frame, 0 to 1, as
 /// the host reads it from the game (host/oot_menu.c, HOS_OPT_MODS_ALPHA); under 0 while it has not said (an older host)
@@ -2827,6 +2866,21 @@ bool mods_title_fading() { return mods_title_list() && mods_list_age() < mods_en
 int64_t mods_decide_ns = 0;   // (A on the title's entry: when, while its Decide plays; 0 none)
 float mods_entry_px[5] = {};   // (the Mods entry as last drawn, the menu's column's pixels: its hit x0 y0 x1 y1, and the pitch)
 bool mods_decided = false;     // (its Decide ended this tick: the Mods screen opened with no sound of its own, it had the press's)
+// ((Triforce) the owner: "I want you to move the mod tab and the save select tab to the top left of the screen. I want there to
+// be a button prompt below the tabs ... The player should select Y to open the mod menu. And X to open the save select.
+// Triangle for mods and Square for save select for PlayStation. PC should be able to select those tabs by mouse", and "Add a
+// quit game option below the Options tab". On the title the entry under the list's last button is Quit Game, and Mods and Save
+// Select are tabs at the picture's top left (title_tabs.h): the buttons the Switch's X and Y are bound to open them (the top
+// and the left face button: Y and X on an Xbox pad, Triangle and Square on a PlayStation one, and the icons under the tabs
+// are the game's own of those bindings), or a click; the mouse over one lights it. They never take the cursor)
+int title_decide = 0;                         // (what the Decide playing on the title ends in: 0 the Mods screen, its tab's; 1 Quit Game, the entry's)
+title_tabs::Layout title_tab_layout;          // (the tabs as last drawn, the pixels of the column they were drawn on)
+game_grid::Map title_tab_map;                 // (...and where that column is in the window)
+int64_t title_tab_ns = 0;                     // (prof_now when they were last drawn: 0 never)
+int title_tab_hover = -1;                     // (the tab the mouse is over: 0 Mods, 1 Save Select, -1 none)
+bool title_tab_read = false;                  // (the mouse read for them since they came: a click from before is not theirs)
+bool tick_sound_done = false;                 // (this tick's sound was asked for where it was made: none by what the tick changed)
+mods_entry::Anim title_tab_anim[title_tabs::kTabs];
 // ((Triforce) 11-17, his ask "We need a search bar for mods") The Mods screen's search: a bar above the cards (mods_choice -1 is
 // the bar), typed into from the keyboard anywhere on the screen (host/display.c: HOS_OPT_TEXT_CHAR), or from a keyboard of the
 // game's look on the screen for a controller (A on the bar). The text is searched 0.5 s after the typing stops, or at once
@@ -3123,14 +3177,19 @@ const char* restart_names[mr::kMax];
 /// What of a row takes the restart: its value; ((Triforce, options_version 7) of a merged row only what of it is read at the
 /// start: HDR's Native + RenoDX (the scene's RGBA16F target and RenoDX's shaders, host/nn_vi.c hos_scene_rgba16f and
 /// vk_temporal.cpp, from hdr_at_start and renodx_at_start; Off, Expanded and Native change at once: the swapchain is made
-/// again at the next present, and the game asks nn::vi for the display's HDR as it goes), Frame generation's NVIDIA DLSS
-/// (vk_dlssg.cpp), Frame pacing's Steady (host/nn_vi.c), and the Render resolution's Native (100%) with its share
+/// again at the next present, and the game asks nn::vi for the display's HDR as it goes) and Frame generation's NVIDIA DLSS
+/// (vk_dlssg.cpp). ((Triforce, 11-26) Frame pacing's Steady changes at once now (host/nn_vi.c steady_mode), and the Render
+/// resolution, the Upscaler and Upscale before bloom are taken at Apply (applies): none of them takes a restart. But where the
+/// render targets' pool is held to its size (a picture past 3840 x 2160's pixels), a larger 3D than this run has had waits for
+/// the next start (host/nn_vi.c, HOS_OPT_RES_HELD: res_held): the Render resolution then takes a restart as the others, its
+/// value 1 while the host keeps one back, 0 (the start's) when not (takes_restart))
+std::atomic<int> res_held{0};
+bool takes_restart(const Row& r) { return r.value && (r.restart || r.value == &opts.resolution); }
 int restart_value_of(const Row& r) {
     if (r.value == &merged.hdr) return opts.hdr == 2 && opts.renodx ? 1 : 0;
     if (r.value == &merged.framegen) return opts.dlssg;
-    if (r.value == &merged.pacing) return opts.steady_fps;
     if (r.value == &merged.view3d) return opts.vr;   // ((Triforce VR) VR on or off alone: the 3D styles apply at once)
-    if (r.value == &opts.resolution) return ur::snap(upscaler(), opts.resolution) + (ur::full_scale(opts.dlss) ? 100 : 0);
+    if (r.value == &opts.resolution) return res_held.load(std::memory_order_relaxed) != 0;
     // ((Triforce) Audio output: Mono is stereo's layout, the game asked for the same speakers; its average is taken at once)
     if (r.value == &opts.audio_output && *r.value == 3) return 1;
     return *r.value;
@@ -3140,7 +3199,7 @@ void restart_init() {
     if (done) return;
     done = true;
     for (int i = 0; i < kRows; i++) {
-        restart_slot[i] = rows[i].restart && rows[i].value ? restart_state.add(restart_value_of(rows[i])) : -1;
+        restart_slot[i] = takes_restart(rows[i]) ? restart_state.add(restart_value_of(rows[i])) : -1;
         if (restart_slot[i] >= 0) restart_names[restart_slot[i]] = rows[i].name;
     }
 }
@@ -3148,7 +3207,7 @@ int restart_slot_of(const Row& r) { return restart_slot[&r - rows]; }
 /// A row that takes a restart, changed from what the game started with (a row past menu_restart.h's kMax has no slot: never)
 bool restart_changed(const Row& r) {
     const int slot = restart_slot_of(r);
-    return r.value && r.restart && slot >= 0 && restart_value_of(r) != restart_state.start[slot];
+    return takes_restart(r) && slot >= 0 && restart_value_of(r) != restart_state.start[slot];
 }
 /// (Triforce) A row whose value the game does not read as the options are: the Custom size's two sides while the Output
 /// resolution is a fixed size (walking the row past a screen's size leaves that size in them). Such a row asks for no restart
@@ -3181,6 +3240,90 @@ std::string restart_list_shown(const char* last) {
     return mr::names(names, restart_state.n, restart_pending(), ", ", last);
 }
 int ask_sel = 0;   // (the restart question's choice: 0 Later, 1 Restart now)
+
+// ---- ((Triforce, 11-26) the rows taken at Apply. The owner: "Every option that requires a restart should be changed in game
+// without having to restart unless if the setting has to have the game be restarted. I want you to implement an apply option
+// in the menu ... If the player tries to back out without applying the settings, they should get a pop-up that asks them to
+// apply these settings. Same prompt as the Restart pop up." The Upscaler, the Render resolution and Upscale before bloom: a
+// change of one remakes the game's 3D targets (host/nn_vi.c realtime_step reads the scale each present, and the game's own
+// recompute makes them at the new size: nx2/oot_patches.py APPLY_NEW) and the upscaler's own (each engine makes its feature
+// again for another size or colour), a hitch of a moment, so it is taken once, at Apply (the guides' Apply: the key bound to
+// the Switch's X, Space unless rebound, the button bound to it, or a click on the guide), not at each step of a row. The rows
+// show the choice and are saved as chosen, so a start takes them; vk_menu.h applied_dlss and its kin are what runs. Until it
+// is applied, a row has the game's corner mark, its caption says "Takes effect after Apply" and the caption's foot "Apply
+// needed", and closing the options asks first: the restart question's page (5), with Apply Now in place of Restart Now (ask_kind).
+// Later keeps the choice for the next start and is not asked again until it changes, as the restart question's Later. The
+// rows that still take a restart are those the game or the device takes once: the Output resolution and the Aspect ratio
+// (the game's window textures, its picture's size and its render targets' pool are made at them before it starts:
+// host/hos_main.c, host/nn_applet.c), the GPU device and Mesh shaders (the device), HDR's Native + RenoDX (the scene's
+// format and its room in that pool), NVIDIA DLSS frame generation (Streamline, before the Vulkan instance), Texture detail
+// (each texture is made at it), the Game language, 5.1 sound and the Camera speed (the game reads them at its start), and the
+// Debug tab's developer rows ----
+mr::State apply_state;
+int apply_slot[kRows];               // (a row's slot in apply_state, -1 none)
+const char* apply_names[mr::kMax];
+/// A row taken at Apply
+bool applies(const Row& r) { return r.value == &opts.dlss || r.value == &opts.resolution || r.value == &opts.upscale_pre; }
+enum { kQuestionRestart = 0, kQuestionApply = 1 };
+int ask_kind = kQuestionRestart;     // (page 5's question: the restart question, or Apply's)
+constexpr int kApplyGuide = 40;      // (the options' Apply guide, a kButton of the mouse's: none of page 0's other parts is one)
+void apply_values(int* now) {
+    for (int i = 0; i < kRows; i++)
+        if (apply_slot[i] >= 0) now[apply_slot[i]] = *rows[i].value;
+}
+/// The rows whose choice is not what runs (a bit a slot)
+unsigned apply_pending() {
+    int now[mr::kMax];
+    apply_values(now);
+    return apply_state.pending(now);
+}
+/// A row taken at Apply whose choice is not what runs
+bool apply_changed(const Row& r) {
+    const int slot = apply_slot[&r - rows];
+    return slot >= 0 && *r.value != apply_state.start[slot];
+}
+/// Whether closing the options asks to apply first: something not applied, and not declined with Later for the same choice
+bool apply_ask() {
+    int now[mr::kMax];
+    apply_values(now);
+    return apply_state.ask(now);
+}
+std::string apply_list(const char* last) { return mr::names(apply_names, apply_state.n, apply_pending(), ", ", last); }
+/// (apply_list in the menu's language, for the question: the log keeps the English)
+std::string apply_list_shown(const char* last) {
+    const char* names[mr::kMax];
+    for (int i = 0; i < apply_state.n; i++) names[i] = i18n::tr(apply_names[i]);
+    return mr::names(names, apply_state.n, apply_pending(), ", ", last);
+}
+/// A row's mark of a change not in force yet: one that takes a restart, or Apply
+bool row_pending(const Row& r) { return restart_changed(r) || apply_changed(r); }
+/// What runs is the choice now, for the rows in mask (a bit a slot): applied_rows, and the slots' start values
+void applied_take(unsigned mask) {
+    for (int i = 0; i < kRows; i++) {
+        const int slot = apply_slot[i];
+        if (slot < 0 || !((mask >> slot) & 1)) continue;
+        apply_state.start[slot] = *rows[i].value;
+        int* to = rows[i].value == &opts.dlss ? &applied_rows[0] : rows[i].value == &opts.resolution ? &applied_rows[1] : &applied_rows[2];
+        __atomic_store_n(to, *rows[i].value, __ATOMIC_RELAXED);
+    }
+}
+/// The rows taken at Apply, and what runs: the file's choice (menu_init, after the switches over it). Once
+void apply_init() {
+    static bool done = false;
+    if (done) return;
+    done = true;
+    for (int i = 0; i < kRows; i++) {
+        apply_slot[i] = rows[i].value && applies(rows[i]) ? apply_state.add(*rows[i].value) : -1;
+        if (apply_slot[i] >= 0) apply_names[apply_slot[i]] = rows[i].name;
+    }
+    applied_take(~0u);
+}
+/// One row's choice in force at once, nothing else: a choice made for the player before the host's first read
+/// (menu_first_start, auto_start) or by Auto (this PC)'s tuning in play (auto_tick)
+void applied_take_row(const int* value) {
+    for (int i = 0; i < kRows; i++)
+        if (rows[i].value == value && apply_slot[i] >= 0) applied_take(1u << apply_slot[i]);
+}
 
 /// A row on its tab: the debug tools only with them on, the Upscaler only in a build with DLSS or FSR 4, or where AMD
 /// FSR 3.1 runs
@@ -3926,12 +4069,30 @@ void set_row(Row& r, int v, int dir, bool keep = true) {
     prompts_at_once(r);   // ((Triforce) the button prompts' live part)
     if (r.value == &opts.reshade) reshade_menu::preset_chosen();   // ((Triforce) 11-24: the ReShade preset, prepared anew)
     if (r.value == &reshade_menu::user_pick) reshade_menu::user_picked();
-    {   // (a row that takes a restart: asked again at the next close)
+    {   // (a row that takes a restart: asked again at the next close; ((Triforce, 11-26)) and one taken at Apply)
         int now[mr::kMax];
         restart_values(now);
         restart_state.note(now);
+        apply_values(now);
+        apply_state.note(now);
     }
     if (keep) save();
+}
+
+/// ((Triforce, 11-26) Apply: the rows taken at Apply run as chosen from the next frame (the host reads the Render resolution
+/// each present, the game makes its 3D's targets again at the new size, the upscaler its own), and the file has them. why:
+/// for the log (the guide, the question's Apply Now)
+void menu_apply(const char* why) {
+    const unsigned was = apply_pending();
+    if (!was) return;
+    const int dlss = applied_dlss(), res = applied_resolution(), pre = applied_upscale_pre();
+    const int up = upscaler_of(opts.dlss, false);
+    logf("menu: Apply (%s): %s. Upscaler %d (was %d), Render resolution %d (was %d), Upscale before bloom %d (was %d): %s, the "
+         "3D at %s from the next frame", why, apply_list(", ").c_str(), opts.dlss, dlss, opts.resolution, res, opts.upscale_pre,
+         pre, upscaler_name(up), resolution_name(up, opts.resolution));
+    applied_take(was);
+    apply_state.later = false;
+    save();
 }
 
 // Snapshot the drawable in pixels when confirmed. Both dimensions share one save and restart prompt.
@@ -4128,6 +4289,10 @@ struct ControlConfirmation {
 ControlConfirmation control_confirmation;
 int blocked_reset_row = -1;   // (a reset refused: another control has one of the row's defaults; its help says so)
 int pad_clear = HOS_PAD_NORTH;   // (the Controls page's Clear on a controller: a face button neither Bind's nor Back's)
+// ((Triforce, 11-26) the options' Apply (menu_apply): on a controller the input bound to the Switch's X, the top face button
+// unless rebound, where the menu has no other use for it; on the keys the key bound to it, Space unless rebound. 0: no key)
+int pad_apply = HOS_PAD_NORTH;
+int apply_key = VK_SPACE;
 /// The next row Up or Down (direction -1, 1) goes to: on the Reset column, the next control with a Reset of its own
 /// (wrapping, the column kept); elsewhere the next row of the page
 int next_control_selection(int selection, int col, int direction) {
@@ -4247,6 +4412,17 @@ int wheel_rows[TAB_SIM_TURF + 1];   // (the mouse wheel's notches since the last
 int scrolled_to[TAB_SIM_TURF + 1] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};   // (the selection scroll_rows last brought into view)
 static_assert(TAB_SIM_TURF + 1 == 13, "scrolled_to: a slot for each tab, each page a row opens, the Controls page, the Remembered page and the Simulated turf page");
 float scroll_want[TAB_SIM_TURF + 1];   // (where scroll_at is going: the wheel moves it, a new selection too)
+// ((Triforce) the page slider: the scroll bar beside a list (scroll_bar), taken by the mouse. The owner: "I want you to make
+// that accessible for mouse. So when a player clicks that, it should be able to move up or down. How a normal touch slider
+// should work." Its thumb held with the left button draws the list along with the cursor until the button is let go,
+// wherever the cursor goes meanwhile (as a row's slider is held, drag_row); a press on its track off the thumb brings the
+// thumb under the cursor first, the list with it, and is held the same way (vk_menu_hit.h Bar, bar_mouse below). Like the
+// wheel it moves the list alone: no selection, no value, and no sound. A list's bar has the list's number: a tab's rows',
+// the Motion, Remembered and Simulated turf pages' and the Controls page's their slot of scroll_at; the others' these)
+constexpr int kBarTeleport = 100, kBarMods = 101, kBarModsDesc = 102, kBarInventory = 103, kBarNames = 104;   // ((11-26) the last two the paged pages': a page a step)
+int bar_held = -1;     // (the one held with the left button: its number; -1 none)
+float bar_grab = 0;    // (how far under its thumb's top the cursor has hold of it)
+int bar_hover = -1;    // (the one the cursor is on, or holds: its thumb is drawn brighter)
 float ease_step = 0;     // (this drawing's share of the way: the time since the last one)
 bool ease_live = false;  // ((Triforce) menu_record steps the easing: a window's frames. Without them a still is drawn settled)
 
@@ -4259,6 +4435,13 @@ ui::Ctx ui_ctx(uint32_t w, uint32_t h) {
         for (int i = 0; i < 4 && host && host->binding; i++)
             if (host->binding(HOS_BIND_PAD, face[i], 0) == pad_clear) c.clear_icon = icons[i];
         c.clear_name = pad_name(pad_clear);
+        // ((Triforce, 11-26) and the options' Apply: its face button's icon (pad_apply, menu_tick), its key's name (apply_key))
+        for (int i = 0; i < 4 && host && host->binding; i++)
+            if (host->binding(HOS_BIND_PAD, face[i], 0) == pad_apply) c.apply_icon = icons[i];
+        c.apply_name = pad_name(pad_apply);
+        static char apply_label[24];   // (a fixed place: a Ctx made before keeps pointing at it)
+        snprintf(apply_label, sizeof apply_label, "%s", apply_key ? key_name(apply_key) : "-");   // (no key free: the mouse's alone)
+        c.key_apply = apply_label;
     }
     {   // ((Triforce) the keys the tab strip's ends and the guides name: those bound to the Switch's L, R and B where the menu
         // takes them (menu_bound_key), as the game's own guides name the bindings; else the menu's own Q, E and Esc)
@@ -4276,7 +4459,9 @@ ui::Ctx ui_ctx(uint32_t w, uint32_t h) {
     c.s = ui::unit((float)h, 0, false, false, &c.safe);
     // (the cursor's glow breathes, as the game's: a 2 s cycle; RX_VK_UI_STILL=1 holds it, for pictures that compare)
     static const bool still = getenv("RX_VK_UI_STILL") != nullptr;
-    c.pulse = still ? 0.6f : 0.5f + 0.5f * std::sin((float)((prof_now() % 2000000000LL) / 2e9 * 6.2831853));
+    // ((Triforce, 11-26) over the game's cursors' CursorLoop, 40 frames (the layouts' keys at 0, 20 and 40); it was 2 s)
+    c.pulse = still ? 0.6f : 0.5f + 0.5f * std::sin((float)((prof_now() % 666666667LL) / 666666667.0 * 6.2831853));
+    c.hdr10 = dev.hdr;   // ((Triforce, 11-26) the overlay then blended on HDR10's PQ codes: the glows' own look (ui::glow_layers))
     return c;
 }
 /// (Triforce) The menu's, the counter's and the notice's: the game's menu fonts where the pages draw their text (body its
@@ -4408,7 +4593,13 @@ float scroll_rows(int slot, int n, int sel, float top, float bottom, float pitch
     float& want = scroll_want[slot];
     const int wheel = std::exchange(wheel_rows[slot], 0);
     if (n <= fit) want = 0;   // (nothing to scroll: the wheel does nothing)
-    else {
+    else if (bar_held == slot) {
+        // ((Triforce) its page slider held (bar_mouse): the rows where the cursor has them, between two rows too, and at once,
+        // not eased: the thumb stays under the cursor. Whole rows again, eased, once it is let go (below). The selection
+        // stays where it was, as with the wheel; one the keys or the pad move meanwhile is brought into view after)
+        want = std::clamp(want, 0.0f, (float)(n - fit));
+        return at = want;
+    } else {
         want -= (float)wheel;   // (the wheel scrolls the rows and leaves the selection, and every value, as they are)
         static int fits[sizeof scroll_at / sizeof *scroll_at];   // (and after a resize: the rows that fit changed)
         if (sel != scrolled_to[slot] || fit != std::exchange(fits[slot], fit)) {   // (a new selection, by the keys or the pad: brought into view)
@@ -4424,21 +4615,63 @@ float scroll_rows(int slot, int n, int sel, float top, float bottom, float pitch
     return at;
 }
 /// The scroll bar at x, beside a list of n rows of which shown fit, the first at `first`: the game's (PaScrollBar_00: a short
-/// bar, 32 x 312 units, at the list's middle; its lit part the rows in view)
-void scroll_bar(ui::Ctx& c, float x, float top, float bottom, int n, int shown, float first) {
+/// bar, 32 x 312 units, at the list's middle; its lit part the rows in view). ((Triforce) id: the list's number (kBarTeleport
+/// and the others, a rows' list its slot of scroll_at), for the mouse: the bar is recorded as it is drawn (hits.add_bar: the
+/// same track and thumb the picture has), 36 units either side of its middle, as far as the nearest cards begin (the
+/// teleport list's), and 12 past its ends; its lit part brighter under the cursor, brighter still while it is held. Without
+/// a number it only shows)
+void scroll_bar(ui::Ctx& c, float x, float top, float bottom, int n, int shown, float first, int id = -1) {
     if (n <= shown && !c.over_game) return;   // (over the game's own list its bar is under ours: drawn, whole, even so)
     if (n <= shown) n = shown = 1, first = 0;
     const float mid = (top + bottom) * 0.5f, half = ui::lu(c, 156), w = ui::lu(c, 16);
     const float y0 = mid - half + 2 * half * first / n, y1 = mid - half + 2 * half * (first + shown) / n;
+    const menu_hit::Bar bar{id, mid - half, mid + half, (float)n, (float)shown, first, ui::lu(c, 24)};
+    hits.add_bar(x - ui::lu(c, 36), x + ui::lu(c, 36), bar, ui::lu(c, 12));
+    const bool live = id >= 0 && bar.scrolls();
+    const ImU32 lit = live && id == bar_held ? ui::rgba(255, 216, 132) : live && id == bar_hover ? ui::rgba(232, 182, 98) : ui::rgba(200, 146, 66);
     if (const ui::Art* t = ui::skin("ScrollBarBase_00")) {
         ui::image(c, t, ImVec2(x - w, mid - half), ImVec2(x + w, mid + half), ui::rgba(18, 14, 9, 235));
         c.d->PushClipRect(ImVec2(x - w, y0), ImVec2(x + w, y1), true);
-        ui::image(c, t, ImVec2(x - w, mid - half), ImVec2(x + w, mid + half), ui::rgba(200, 146, 66));
+        ui::image(c, t, ImVec2(x - w, mid - half), ImVec2(x + w, mid + half), lit);
         c.d->PopClipRect();
         return;
     }
     c.d->AddRectFilled(ImVec2(x - w * 0.4f, mid - half), ImVec2(x + w * 0.4f, mid + half), ui::rgba(18, 14, 9, 235), w * 0.4f);
-    c.d->AddRectFilled(ImVec2(x - w * 0.4f, y0), ImVec2(x + w * 0.4f, y1), ui::rgba(200, 146, 66), w * 0.4f);
+    c.d->AddRectFilled(ImVec2(x - w * 0.4f, y0), ImVec2(x + w * 0.4f, y1), lit, w * 0.4f);
+}
+/// ((Triforce) the page slider's list scrolled to `first` (its rows, or its pixels), by the mouse on its bar: where each
+/// list keeps its place. A rows' list: scroll_rows takes it as it is while the bar is held. The cards' lists: at once, and
+/// the cards no longer follow the choice, as after the wheel (the next move of the choice has them follow again). Each
+/// list's drawing holds it to the list's ends)
+void names_slider_to(int page);   // ((Triforce, 11-26) below, with the name pages)
+void bar_scroll(int id, float first) {
+    if (id >= 0 && id < (int)(sizeof scroll_want / sizeof *scroll_want)) scroll_want[id] = first;
+    else if (id == kBarTeleport) teleport_scroll_px = teleport_want_px = first, teleport_follow = false;
+    else if (id == kBarMods) mods_scroll_px = mods_want_px = first, mods_follow = false;
+    else if (id == kBarModsDesc) mods_desc_px = first;
+    else if (id == kBarInventory) inventory_page = std::max(0, (int)std::lround(first));   // (its drawing keeps it to its pages)
+    else if (id == kBarNames) names_slider_to(std::max(0, (int)std::lround(first)));
+}
+/// ((Triforce) the mouse on a page's sliders (the scroll bars it drew with a number), the cursor at y on `hit`: a press of
+/// the left button on one takes hold of it (on its thumb where it is; elsewhere on its track the thumb comes under the
+/// cursor, and the list with it), and until the button is let go the list follows the cursor, wherever it goes. True while
+/// one is held: the mouse is the bar's alone then, and the page gives its rows, cards and wheel nothing of it
+bool bar_mouse(const MkwVkPointer& ptr, int y, const menu_hit::Hit& hit, bool& changed) {
+    const int over = hit.part == menu_hit::kScroll ? hit.index : -1;
+    if (bar_held >= 0) {
+        const menu_hit::Bar* b = hits.bar_of(bar_held);
+        if (!b || !(ptr.held & HOS_MOUSE_LEFT)) bar_held = -1, changed = true;   // (let go, or its list no longer drawn)
+        else if (const float first = b->drag((float)y, bar_grab); first != b->first) bar_scroll(bar_held, first), changed = true;
+    } else if ((ptr.pressed & HOS_MOUSE_LEFT) && over >= 0) {
+        if (const menu_hit::Bar* b = hits.bar_of(over)) {
+            bar_held = over, bar_grab = b->grab((float)y);
+            bar_scroll(over, b->drag((float)y, bar_grab));
+            changed = true;
+        }
+    }
+    const int lit = bar_held >= 0 ? bar_held : over;
+    if (lit != bar_hover) bar_hover = lit, changed = true;
+    return bar_held >= 0;
 }
 /// The header with a page's title in the middle (the Controls, Motion and list pages: as the game's "Load"), its height
 float title_banner(ui::Ctx& c, const char* title, const char* right) {
@@ -4452,13 +4685,22 @@ float title_banner(ui::Ctx& c, const char* title, const char* right) {
 /// set off by a bar, a line at its foot; the text in the plate's middle, as the game sets its caption. min_h: its text's
 /// room at least; kept between y_min and y_max. bleed: how far the plate goes on to the right of x1, off the screen (the
 /// game's caption plate does)
+/// ((Triforce, 11-26) gold_line: one line, or two parted by '\n' (the rows that take a restart and those Apply takes, both
+/// waiting). after_restart: the row's change waits, 1 for a restart, 2 for Apply (kNoteApply)
+constexpr int kNoteRestart = 1, kNoteApply = 2;
+int gold_lines(const char* gold_line) {
+    if (!gold_line) return 0;
+    int n = 1;
+    for (const char* p = gold_line; *p; p++) n += *p == '\n';
+    return n;
+}
 void help_box(ui::Ctx& c, float x0, float x1, float y0, const char* title, const char* help, const char* hint, const char* gold_line,
-              float min_h = 0, bool after_restart = false, float y_min = 0, float y_max = FLT_MAX, float bleed = 0) {
+              float min_h = 0, int after_restart = 0, float y_min = 0, float y_max = FLT_MAX, float bleed = 0) {
     const float s = c.s, pad_x = ui::lu(c, 72), pad_y = ui::lu(c, 56), w = x1 - x0 - 2 * pad_x;
     const float th = help ? ui::para(c, c.f.body, kHelpPt * s, ImVec2(), 0, help, w, false) : 0,
                 hh = hint ? ui::para(c, c.f.body, kHintPt * s, ImVec2(), 0, hint, w - 18 * s, false) : 0;
     const float text_h = th + (hint ? 14 * s + hh : 0), note = after_restart ? 30 * s : 0;
-    const float content = (title ? 34 * s : 0) + note + text_h + (gold_line ? 46 * s : 0);
+    const float content = (title ? 34 * s : 0) + note + text_h + (gold_line ? 14 * s + 32 * s * gold_lines(gold_line) : 0);
     float tall = std::max(min_h, content + 2 * pad_y);
     if (y0 + tall > y_max) y0 = std::max(y_min, y_max - tall);
     const float y1 = std::min(y0 + tall, y_max);
@@ -4473,7 +4715,8 @@ void help_box(ui::Ctx& c, float x0, float x1, float y0, const char* title, const
     if (title) ui::text(c, c.f.strong, 21.6f * s, ImVec2(x0 + pad_x, y), ui::kInk, title), y += 34 * s;
     if (after_restart) {   // (this row's change applies at the next start: said here, not in the row, where it would cut the name)
         ui::diamond(c, ImVec2(x0 + pad_x + 5 * s, y + 10 * s), 4 * s, ui::kGoldHi);
-        ui::text_mid(c, c.f.strong, kHintPt * s, x0 + pad_x + 16 * s, y + 10 * s, ui::kGoldHi, "Takes effect after a restart");
+        ui::text_mid(c, c.f.strong, kHintPt * s, x0 + pad_x + 16 * s, y + 10 * s, ui::kGoldHi,
+                     after_restart == kNoteApply ? "Takes effect after Apply" : "Takes effect after a restart");   // ((Triforce, 11-26))
         y += note;
     }
     if (help) ui::para(c, c.f.body, kHelpPt * s, ImVec2(x0 + pad_x, y), ui::kInk, help, w);
@@ -4487,15 +4730,21 @@ void help_box(ui::Ctx& c, float x0, float x1, float y0, const char* title, const
     if (gold_line) {
         y += 14 * s;
         c.d->AddLine(ImVec2(x0 + pad_x, y), ImVec2(x1 - pad_x, y), ui::alpha(ui::kEdge, 0.8f), std::max(1.0f, s));
-        ui::diamond(c, ImVec2(x0 + pad_x + 5 * s, y + 18 * s), 4 * s, ui::kGoldHi);
-        ui::text_mid(c, c.f.strong, kHintPt * s, x0 + pad_x + 16 * s, y + 18 * s, ui::kGoldHi, gold_line);
+        for (const char* line = gold_line; line;) {   // ((Triforce, 11-26) a line each, parted by '\n')
+            const char* end = strchr(line, '\n');
+            const std::string one = end ? std::string(line, end) : std::string(line);
+            ui::diamond(c, ImVec2(x0 + pad_x + 5 * s, y + 18 * s), 4 * s, ui::kGoldHi);
+            ui::text_mid(c, c.f.strong, kHintPt * s, x0 + pad_x + 16 * s, y + 18 * s, ui::kGoldHi, one.c_str());
+            y += 32 * s;
+            line = end ? end + 1 : nullptr;
+        }
     }
     c.d->PopClipRect();
 }
 /// The caption of a page at the options' place (SystemOption_00's N_Caption: its plate 90 units under the screen's middle, off the
 /// screen's right edge), as tall as its text asks, between the header and the guides
 void caption(ui::Ctx& c, float hx0, float hx1, const char* title, const char* help, const char* hint, const char* gold_line, float min_h = 0,
-             bool after_restart = false);
+             int after_restart = 0);
 /// The game's Options layout (SystemOption_00): the list's column 2240 units wide, its middle 730 left of the screen's (drawn by
 /// draw_menu, under the header); the caption plate to its right, what shows of it from 440 to the screen's edge
 constexpr float kListX = -730;   // (N_List_00)
@@ -4506,12 +4755,13 @@ void columns(const ui::Ctx& c, float* x0, float* x1, float* hx0, float* hx1, boo
 }
 void column(ui::Ctx&, float, float, float) {}   // (the column is under the header: draw_menu draws it first)
 void caption(ui::Ctx& c, float hx0, float hx1, const char* title, const char* help, const char* hint, const char* gold_line, float min_h,
-             bool after_restart) {
+             int after_restart) {
     // (the game's: 476 units of plate about a line 90 under the screen's middle; taller, about the same line, for a long text)
     const float s = c.s, hh = banner_h(c), bar_top = ui::prompt_bar_top(c), w = hx1 - hx0 - 2 * ui::lu(c, 72);
     const float th = help ? ui::para(c, c.f.body, kHelpPt * s, ImVec2(), 0, help, w, false) : 0,
                 nh = hint ? 14 * s + ui::para(c, c.f.body, kHintPt * s, ImVec2(), 0, hint, w - 18 * s, false) : 0;
-    const float content = std::max(min_h, th + nh) + (title ? 34 * s : 0) + (after_restart ? 30 * s : 0) + (gold_line ? 46 * s : 0);
+    const float content = std::max(min_h, th + nh) + (title ? 34 * s : 0) + (after_restart ? 30 * s : 0) +
+                          (gold_line ? 14 * s + 32 * s * gold_lines(gold_line) : 0);
     const float tall = std::max(ui::lu(c, 476), content + 2 * ui::lu(c, 56)), mid = ui::at(c, 0, -90).y;
     const float y0 = std::max(hh + 14 * s, mid - tall * 0.5f);
     // ((Triforce, 11-17) the plate's right end where the game's own ends on a window wider than 16:9 (measured at 3440 x 1440:
@@ -4573,19 +4823,20 @@ void slider_cell(ui::Ctx& c, ImVec2 a, ImVec2 b, const char* value, int permille
     c.d->AddRectFilled(ImVec2(x0, y - h), ImVec2(x0 + (x1 - x0) * permille / 1000.0f, y + h), ui::kInk, h);
     *t0 = x0, *t1 = x1;
 }
-/// "Restart needed: " and the pending rows, on one line of width: the last ones as "and N more" when they do not fit
-std::string restart_line(ui::Ctx& c, float px, float width) {
-    const unsigned all = restart_pending();
+/// "Restart needed: " and the pending rows, on one line of width: the last ones as "and N more" when they do not fit.
+/// ((Triforce, 11-26) The same for the rows Apply waits for, with "Apply needed: ": pending_line)
+std::string pending_line(ui::Ctx& c, float px, float width, const mr::State& st, const char* const* row_names, unsigned all,
+                         const char* head) {
     std::string line;
-    for (int keep = restart_state.n; keep >= 0; keep--) {   // (the first `keep` pending rows by name)
+    for (int keep = st.n; keep >= 0; keep--) {   // (the first `keep` pending rows by name)
         unsigned shown = 0;
         int named = 0, more = 0;
-        for (int i = 0; i < restart_state.n; i++)
+        for (int i = 0; i < st.n; i++)
             if ((all >> i) & 1) (named < keep ? (shown |= 1u << i, named++) : more++);
         // ((Triforce) in the menu's language: the rows' names and the pieces between them)
         const char* names[mr::kMax];
-        for (int i = 0; i < restart_state.n; i++) names[i] = i18n::tr(restart_names[i]);
-        line = i18n::tr("Restart needed: ") + mr::names(names, restart_state.n, shown);
+        for (int i = 0; i < st.n; i++) names[i] = i18n::tr(row_names[i]);
+        line = i18n::tr(head) + mr::names(names, st.n, shown);
         if (more) {   // (" settings (many)": the form Russian and Polish take for 5 and up, i18n::plural; never asked in English)
             const int form = i18n::plural(more);
             line += std::string(named ? i18n::tr(" and ") : "") + std::to_string(more) +
@@ -4594,6 +4845,12 @@ std::string restart_line(ui::Ctx& c, float px, float width) {
         if (ui::size_of(c.f.strong, px, line.c_str()).x <= width) break;
     }
     return line;
+}
+std::string restart_line(ui::Ctx& c, float px, float width) {
+    return pending_line(c, px, width, restart_state, restart_names, restart_pending(), "Restart needed: ");
+}
+std::string apply_line(ui::Ctx& c, float px, float width) {
+    return pending_line(c, px, width, apply_state, apply_names, apply_pending(), "Apply needed: ");
 }
 
 /// (hookshot) The Debug tab's order: the tools' rows by their group (Row::cheat), Up and Down walking them so; Inventory item
@@ -4796,21 +5053,30 @@ void draw_tune_bar(ui::Ctx& c) {
     ui::box(c, a, b, 0.92f);
     const float px = ui::lu(c, 40 * ui::kType), ty = a.y + ui::lu(c, 46);
     ui::text_mid(c, c.f.heading, px, a.x + ui::lu(c, 40), ty, ui::kGoldHi, tab);
-    if (restart_changed(r))
+    if (restart_changed(r) || apply_changed(r))   // ((Triforce, 11-26) or Apply's)
         ui::text_mid(c, c.f.body, ui::lu(c, 36 * ui::kType), a.x + ui::lu(c, 80) + ui::size_of(c.f.heading, px, tab).x, ty, ui::kGoldHi,
-                     "Applies after a restart");
+                     restart_changed(r) ? "Applies after a restart" : "Takes effect after Apply");
     // (the row: as in the list, its plate 2200 units wide here, its value's panel 804 x 108 at its right)
     const float rh = ui::lu(c, 124), y = a.y + ui::lu(c, 96), my = y + rh * 0.5f;
     const float rx0 = a.x + ui::lu(c, 40), rx1 = b.x - ui::lu(c, 40), vx = rx1 - ui::lu(c, 452);
-    name_cell(c, ImVec2(rx0, y), ImVec2(rx1, y + rh), r.name, true, restart_changed(r));
+    name_cell(c, ImVec2(rx0, y), ImVec2(rx1, y + rh), r.name, true, row_pending(r));
     const ImVec2 va(vx - ui::lu(c, 402), my - ui::lu(c, 54)), vb(vx + ui::lu(c, 402), my + ui::lu(c, 54));
     float t0 = 0, t1 = 0;
     const float vm = r.heading ? 0 : row_value_cell(c, r, va, vb, true, &t0, &t1);
     hits.add(rx0, y, rx1, y + rh, menu_hit::kRow, sel, va.x, vb.x, t0, t1, 0, vm);
-    // (the guides, inside the bar's foot)
-    const ui::Prompt list[4] = {{ui::kUpDown, "Choose"}, {ui::kLeftRight, "Change"}, {ui::kKey, "Full menu", "RCtrl"}, {ui::kBack, "Close"}};
-    const float pw = ui::prompts(c, 0, 0, list, 4, false);
-    ui::prompts(c, (a.x + b.x - pw) * 0.5f, b.y - ui::lu(c, 50), list, 4, true);
+    // (the guides, inside the bar's foot; ((Triforce, 11-26)) Apply first while a row waits for it: the bar is where a change
+    // is judged in play, so the change is taken there too)
+    ui::Prompt list[5] = {{ui::kUpDown, "Choose"}, {ui::kLeftRight, "Change"}, {ui::kKey, "Full menu", "RCtrl"}, {ui::kBack, "Close"}};
+    int n = 4;
+    const bool to_apply = apply_pending() != 0;
+    if (to_apply) {
+        for (int i = n; i > 0; i--) list[i] = list[i - 1];
+        list[0] = {ui::kApply, "Apply"}, n++;
+    }
+    const float pw = ui::prompts(c, 0, 0, list, n, false), gy = b.y - ui::lu(c, 50);
+    float spans[10];
+    ui::prompts(c, (a.x + b.x - pw) * 0.5f, gy, list, n, true, spans);
+    if (to_apply) hits.add(spans[0] - ui::lu(c, 16), gy - ui::lu(c, 40), spans[1] + ui::lu(c, 16), gy + ui::lu(c, 40), menu_hit::kButton, kApplyGuide);
 }
 
 /// The Options screen: the header with the tabs across it (as the pause menu's categories: MenuOverlay_00, 460 units apart,
@@ -4838,14 +5104,17 @@ void draw_options(ui::Ctx& c) {
     const int sel_cheat = mod_cheat_slot(selr.name);   // (Triforce: a mod's cheat: the mod it is from, or why it cannot be switched)
     if (sel_cheat >= 0 && mod_cheats.line(sel_cheat)[0]) hint = mod_cheats.line(sel_cheat);
     const float cap_w = hx1 - hx0 - 2 * ui::lu(c, 76);
-    const std::string pending_line = restart_pending() ? restart_line(c, kHintPt * s, cap_w - 20 * s) : "";
+    // ((Triforce, 11-26) the caption's foot: what waits for Apply, then what waits for a restart, a line each)
+    const bool to_apply = apply_pending() != 0;
+    std::string pending_line = to_apply ? apply_line(c, kHintPt * s, cap_w - 20 * s) : "";
+    if (restart_pending()) pending_line += (to_apply ? "\n" : "") + restart_line(c, kHintPt * s, cap_w - 20 * s);
     static float help_tall = 0, help_tall_w = 0;
     static int help_tall_lang = -1;   // ((Triforce) the menu's language it was measured in: another one's texts are longer or shorter)
     if (help_tall_w != cap_w || help_tall_lang != i18n::lang_now())
         help_tall_w = cap_w, help_tall_lang = i18n::lang_now(), help_tall = measure_help(c, cap_w);
     // (the guides: what the buttons do on this row, as the game's own say only that)
     const bool confirms = false;   // ((Triforce) 11-19: no Restart and Quit rows any more: the pause menu's Quit)
-    ui::Prompt prompt_list[5] = {{ui::kLeftRight, "Change"}, {ui::kTabs, "Category"}, {ui::kBack, "Back"}};
+    ui::Prompt prompt_list[6] = {{ui::kLeftRight, "Change"}, {ui::kTabs, "Category"}, {ui::kBack, "Back"}};
     int prompts_n = 3;
     if (!selr.value) prompt_list[0] = {ui::kConfirm, confirms ? (pending == &selr ? "Confirm" : selr.name) : "Open"};
     if (share_row(selr)) prompt_list[0] = {ui::kConfirm, share_label(share_row(selr))};
@@ -4862,8 +5131,14 @@ void draw_options(ui::Ctx& c) {
     }
     // ((Triforce) over play, with the keys: Right Ctrl's tuning bar, draw_tune_bar)
     if (!embed_open && !c.pad && prompts_n < 5) prompt_list[prompts_n++] = {ui::kKey, "Tuning bar", "RCtrl"};
+    // ((Triforce, 11-26) Apply, first of the guides while a row waits for it, on every tab (closing from any asks): as the
+    // game's own Options screen has its Default Settings on X among them)
+    if (to_apply) {
+        for (int i = prompts_n; i > 0; i--) prompt_list[i] = prompt_list[i - 1];
+        prompt_list[0] = {ui::kApply, "Apply"}, prompts_n++;
+    }
     const float bar_top = ui::prompt_bar_top(c);   // (the strip itself drawn last, over all: below)
-    const bool after = restart_changed(selr);
+    const int after = restart_changed(selr) ? kNoteRestart : apply_changed(selr) ? kNoteApply : 0;
     caption(c, hx0, hx1, nullptr, selr.help, hint, pending_line.empty() ? nullptr : pending_line.c_str(), help_tall, after);
     // (measured on the game's screen: a row's plate 1824 x 124, 170 apart, the first one's top 344 under the screen's top; the
     // value's near-black panel 804 x 108, its middle 500 right of the list's)
@@ -4885,7 +5160,7 @@ void draw_options(ui::Ctx& c) {
         if (list[j] == sel) sel_at = j;
     int shown = 0;
     const float first = scroll_rows(cur_tab, listed, sel_at, top, bottom, pitch, &shown);
-    scroll_bar(c, ui::at(c, kListX - 1102, 0).x, ui::at(c, 0, 100).y, ui::at(c, 0, -212).y, listed, shown, first);   // (PaScrollBar: 56 under the middle)
+    scroll_bar(c, ui::at(c, kListX - 1102, 0).x, ui::at(c, 0, 100).y, ui::at(c, 0, -212).y, listed, shown, first, cur_tab);   // (PaScrollBar: 56 under the middle)
     marquee_max = 0;   // (set again below while the selected row's value is too long)
     c.d->PushClipRect(ImVec2(cx0, clip0), ImVec2(cx1, clip1), true);
     for (int j = 0; j < listed; j++) {
@@ -4900,7 +5175,7 @@ void draw_options(ui::Ctx& c) {
             continue;
         }
         const bool selected = i == sel;
-        name_cell(c, ImVec2(rx0, y), ImVec2(rx1, y + rh), r.name, selected, restart_changed(r));
+        name_cell(c, ImVec2(rx0, y), ImVec2(rx1, y + rh), r.name, selected, row_pending(r));
         const ImVec2 va(vx - vhw, my - vhh), vb(vx + vhw, my + vhh);
         float t0 = 0, t1 = 0;
         const float vm = row_value_cell(c, r, va, vb, selected, &t0, &t1);
@@ -4911,7 +5186,12 @@ void draw_options(ui::Ctx& c) {
         const std::string ver = std::string("Triforce ") + HOOKSHOT_VERSION;
         ui::text_mid(c, c.f.body, ui::lu(c, 36), ui::at(c, -1840, 0).x, ui::at(c, 0, -1030).y, ui::rgba(255, 251, 238, 120), ver.c_str());
     }
-    ui::prompt_bar(c, prompt_list, prompts_n);   // (the guides, on top of the caption and the rows)
+    float spans[12];
+    ui::prompt_bar(c, prompt_list, prompts_n, spans);   // (the guides, on top of the caption and the rows)
+    if (to_apply) {   // ((Triforce, 11-26) Apply's guide, a click on it as its key: menu_tick's page 0)
+        const float my = ui::at(c, 0, -1018).y, half = ui::lu(c, 56);
+        hits.add(spans[0] - ui::lu(c, 16), my - half, spans[1] + ui::lu(c, 16), my + half, menu_hit::kButton, kApplyGuide);
+    }
 }
 
 /// ((Triforce) per-control reset and confirmed rebinds) The Controls page's question (control_confirmation) over it, as the
@@ -5011,7 +5291,7 @@ void draw_controls(ui::Ctx& c) {
     top += 24 * s;
     int shown = 0;
     const float first = scroll_rows(kControlsSlot, n, csel, top, bottom, pitch, &shown);
-    scroll_bar(c, cx0 + 20 * s, top, top + shown * pitch - (pitch - rh), n, shown, first);
+    scroll_bar(c, cx0 + 20 * s, top, top + shown * pitch - (pitch - rh), n, shown, first, kControlsSlot);
     c.d->PushClipRect(ImVec2(cx0, top - 8 * s), ImVec2(cx1, bottom + 8 * s));
     for (int j = 0; j < n; j++) {
         const float y = top + (j - first) * pitch;
@@ -5210,18 +5490,28 @@ void names_confirm(bool& changed) {
 /// (Triforce) the mouse on a name page: a card is chosen by a click, the action button acts, the group's and the page's
 /// arrows turn them, a flag's halves set and clear it; the wheel turns the page shown and leaves the choice; a right click
 /// goes back
-void names_mouse(const MkwVkPointer& ptr, int mx, int my, bool* press, bool& changed) {
+/// ((Triforce, 11-26) the name page shown turned to a page by its slider (its drawing keeps it to its pages)
+void names_slider_to(int page) { names_page[names_kind].shown = page; }
+void names_mouse(const MkwVkPointer& ptr, int mx, int my, bool moved, bool* press, bool& changed) {
     dn::Page& p = names_page[names_kind];
-    const menu_hit::Hit hit = hits.at((float)mx, (float)my);
+    menu_hit::Hit hit = hits.at((float)mx, (float)my);
+    // ((Triforce, 11-26) its slider held: the pages follow the cursor, nothing else is the mouse's (bar_mouse). The card the
+    // mouse moves onto chosen, with the move's sound; a click on the chosen card is its action, as A (the owner: "improve the
+    // menu overall", as Save Select's cards)
+    const bool bar = bar_mouse(ptr, my, hit, changed);
+    if (bar) hit = menu_hit::Hit{};
+    const bool on_card = hit.part == menu_hit::kListLine && hit.index >= 0;
+    if (on_card && moved && !(ptr.pressed & HOS_MOUSE_LEFT) && !names_edit && hit.index != p.choice && p.choose(hit.index)) changed = true;
     if (ptr.pressed & HOS_MOUSE_LEFT) {
-        if (hit.part == menu_hit::kListLine && p.choose(hit.index)) names_edit = false, changed = true;
+        if (on_card && hit.index == p.choice) press[7] = true;
+        else if (on_card && p.choose(hit.index)) names_edit = false, changed = true;
         else if (hit.part == menu_hit::kButton && hit.index == 0) press[7] = true;
         else if (hit.part == menu_hit::kButton && hit.index == 1 && hit.side) press[hit.side < 0 ? 3 : 4] = true;
         else if (hit.part == menu_hit::kButton && (hit.index == 2 || hit.index == 3)) press[hit.index == 2 ? 13 : 14] = true, names_edit = false;
         else if (hit.part == menu_hit::kButton && hit.index == 4 && hit.side) p.turn_group(hit.side), names_edit = false, changed = true;
     }
     if (ptr.pressed & HOS_MOUSE_RIGHT) press[5] = true;
-    if (ptr.wheel) p.turn_shown(-ptr.wheel), changed = true;
+    if (ptr.wheel && !bar) p.turn_shown(-ptr.wheel), changed = true;
 }
 /// (Triforce) the keys on a name page: back leaves a flag's On and Off first, then the page (to the Debug tab, its row still
 /// selected); L and R another group; the arrows, Page Up and Down, Home and End move the choice; confirm acts
@@ -5273,6 +5563,46 @@ void names_tick() {
 }
 
 /// A small square page arrow at a (its size side): dir 0 back, 1 on; dim when it cannot go that way
+/// ((Triforce, 11-26) The Debug tab's pages within the edges of the options' own rows (draw_options: 912 units either side of
+/// the list's middle), their slider where the options' is. The owner, of the Inventory's sections and the pages' cards:
+/// "fix the tabs positions so where they don't overlap the black behind": they ran from 72 units inside the column's edge,
+/// over SystemBg_05's soft dark border, to past its other side
+void page_edges(const ui::Ctx& c, float* left, float* right) { *left = ui::at(c, kListX - 912, 0).x, *right = ui::at(c, kListX + 912, 0).x; }
+float page_slider_x(const ui::Ctx& c) { return ui::at(c, kListX - 1102, 0).x; }
+/// ((Triforce, 11-26) a page's cursor from card to card as the game's settings move theirs (focus_anim.h: the card let go
+/// fades its cursor out over UnSelect's 14 frames while the new one fades its in over Select's 8; none slides). The owner:
+/// "improve the menu overall", as Save Select's cards (files_focus)
+struct CardFocus {
+    int ids[2] = {-1, -1};   // (the chosen card, the one let go)
+    focus_anim::Focus f[2];
+    void step(int chosen, int64_t now, bool settle) {
+        if (chosen != ids[0]) {
+            ids[1] = ids[0], f[1] = f[0];
+            ids[0] = chosen, f[0] = focus_anim::Focus{};
+            f[0].step(now, false, true);   // (from nothing: it fades in)
+        }
+        f[0].step(now, true, settle), f[1].step(now, false, settle);
+    }
+    float of(int id) const { return id < 0 ? 0.0f : id == ids[0] ? f[0].shown : id == ids[1] ? f[1].shown : 0.0f; }
+};
+CardFocus inventory_focus, teleport_focus, names_focus;
+/// (the cursors of a page's cards, after them all: the chosen one's and the one fading out, each as much as it shows)
+struct CardCursors {
+    ImVec2 a[2], b[2];
+    bool have[2] = {false, false};
+    void note(const CardFocus& f, int id, ImVec2 ca, ImVec2 cb) {
+        for (int k = 0; k < 2; k++)
+            if (id == f.ids[k]) a[k] = ca, b[k] = cb, have[k] = true;
+    }
+    void draw(ui::Ctx& c, const CardFocus& f) {
+        for (int k = 1; k >= 0; k--)
+            if (have[k]) ui::cursor(c, a[k], b[k], f.of(f.ids[k]));
+    }
+};
+bool cards_settle() {
+    static const bool still = getenv("RX_VK_UI_STILL") != nullptr;   // (pictures that compare: as it stands)
+    return !ease_live || still;
+}
 void page_arrow(ui::Ctx& c, ImVec2 a, float side, int dir, bool can) {
     const float s = c.s;
     const ImVec2 b = a + ImVec2(side, side);
@@ -5321,7 +5651,8 @@ void draw_inventory(ui::Ctx& c) {
     columns(c, &cx0, &cx1, &hx0, &hx1, &narrow);
     column(c, cx0, cx1, hh);
     const float bar = ui::prompt_bar_top(c);   // (the strip itself drawn last, over all: below)
-    const float left = cx0 + 24 * s, right = cx1 - 24 * s;
+    float left, right;
+    page_edges(c, &left, &right);
     const float gap = 10 * s;
     // the sections, as tabs over the grid (Q and E, or a click)
     // (on one line: their padding, then their text, made smaller as far as needed for the column's width)
@@ -5373,9 +5704,13 @@ void draw_inventory(ui::Ctx& c) {
     inventory_page = std::clamp(inventory_page, 0, pages_n - 1);
     const int first = begin + inventory_page * inventory_capacity;
     const float width = (right - left + gap) / inventory_columns;
+    // ((Triforce, 11-26) its slider, a page a step: held, or a click on its track, the pages follow the cursor (bar_mouse).
+    // The owner: "fix the page slider because it is just a still image, it doesn't work": the page drew none, and inside the
+    // game's own Options screen the game's slider of its own list showed through, still. Drawn over it with one page too)
+    scroll_bar(c, page_slider_x(c), top, grid_bottom, pages_n, 1, (float)inventory_page, kBarInventory);
+    inventory_focus.step(item_choice, prof_now(), cards_settle());
     c.d->PushClipRect(ImVec2(left - 12 * s, top - 12 * s), ImVec2(right + 12 * s, grid_bottom + 12 * s));
-    ImVec2 glow_a{}, glow_b{};   // ((Triforce, 11-18) the chosen one's cursor, drawn after every item: the next one's
-    bool glow_have = false;     // plate covered part of it, which read as the highlight clipped)
+    CardCursors cursors;   // ((Triforce, 11-18) the cursors drawn after every item: the next one's plate covered part of it)
     for (int i = first; i < std::min(end, first + inventory_capacity); ++i) {
         const int cell = i - first;
         const ImVec2 a(left + (cell % inventory_columns) * width, top + (cell / inventory_columns) * pitch);
@@ -5384,7 +5719,8 @@ void draw_inventory(ui::Ctx& c) {
         const bool selected = i == item_choice, owned = count > 0, editing = selected && inventory_amount;
         ui::plate(c, a, b, owned);
         c.d->PushClipRect(a + ImVec2(8 * s, 0), b - ImVec2(8 * s, 0), true);
-        ui::text_mid(c, c.f.strong, 15.5f * s, a.x + 13 * s, loaded ? a.y + 17 * s : (a.y + b.y) * 0.5f, count < 0 ? ui::kDim : ui::kInkBright, item_names[i]);
+        // ((Triforce, 11-26) an item not read yet (no save loaded) in kSoft: kDim on the plate could hardly be read)
+        ui::text_mid(c, c.f.strong, 15.5f * s, a.x + 13 * s, loaded ? a.y + 17 * s : (a.y + b.y) * 0.5f, count < 0 ? ui::kSoft : ui::kInkBright, item_names[i]);
         char amount[40];
         if (count < 0) snprintf(amount, sizeof amount, "%s", loaded ? "Unavailable" : "");
         else if (item_kinds[i]) snprintf(amount, sizeof amount, "Quantity %d", count);
@@ -5398,10 +5734,10 @@ void draw_inventory(ui::Ctx& c) {
             ui::text_mid(c, c.f.body, 15 * s, a.x + 13 * s, ly, owned ? ui::kAccent : kCardOff, amount);
         }
         c.d->PopClipRect();
-        if (selected) glow_a = a, glow_b = b, glow_have = true;
+        cursors.note(inventory_focus, i, a, b);
         if (a.y < grid_bottom) hits.add(a.x, a.y, b.x, std::min(b.y, grid_bottom), menu_hit::kListLine, i);
     }
-    if (glow_have) ui::glow(c, glow_a, glow_b);
+    cursors.draw(c, inventory_focus);
     c.d->PopClipRect();
     if (detail >= top) {   // (the page: its arrows, Page n of m and the range; the selected item's action at the right)
         c.d->AddLine(ImVec2(left, detail), ImVec2(right, detail), ui::alpha(ui::kEdge, 0.8f));
@@ -5452,7 +5788,9 @@ void draw_teleport(ui::Ctx& c) {
     const ui::Prompt prompts[] = {{ui::kUpDown, "Move"}, {ui::kLeftRight, "Move"}, {ui::kTabs, "Section"},
         {ui::kConfirm, "Travel"}, {ui::kBack, "Back"}};
     const float bar = ui::prompt_bar_top(c);   // (the strip itself drawn last, over all: below)
-    const float left = cx0 + 24 * s, right = cx1 - 24 * s, top = hh + 16 * s;
+    float left, right;
+    page_edges(c, &left, &right);
+    const float top = hh + 16 * s;
     const float strip = 58 * s, detail = bar - 14 * s - strip;
     const float bottom = std::max(top, detail - 6 * s), gap = 10 * s, pitch = 48 * s, head = 40 * s;
     const char* const note = teleport_notes[teleport_choice];
@@ -5500,7 +5838,9 @@ void draw_teleport(ui::Ctx& c) {
     }
     at += (want - at) * ease_step;
     if (std::fabs(want - at) < 0.5f) at = want;
-    if (total > view) scroll_bar(c, cx0 + 12 * s, top, bottom, (int)total, (int)view, at);
+    // ((Triforce, 11-26) at the options' slider's place, and drawn over the game's own however few the cards)
+    scroll_bar(c, page_slider_x(c), top, bottom, (int)std::max(total, view), (int)view, at, kBarTeleport);
+    teleport_focus.step(teleport_choice, prof_now(), cards_settle());
     c.d->PushClipRect(ImVec2(left - 12 * s, top), ImVec2(right + 12 * s, bottom), true);
     for (int k = 0; k < kTeleportSections; ++k) {
         const float hy = top + section_y[k] - at + head * 0.5f;
@@ -5514,8 +5854,7 @@ void draw_teleport(ui::Ctx& c) {
         c.d->AddLine(ImVec2(left + tw + 14 * s, hy + s), ImVec2(right - nw - 12 * s, hy + s), ui::alpha(ui::kAccent, 0.45f),
                      std::max(1.0f, s));
     }
-    ImVec2 glow_a{}, glow_b{};   // ((Triforce, 11-18) the chosen one's cursor, drawn after every item: the next one's
-    bool glow_have = false;     // plate covered part of it, which read as the highlight clipped)
+    CardCursors cursors;   // ((Triforce, 11-18) the cursors drawn after every item: the next one's plate covered part of it)
     for (int i = 0; i < kTeleports; ++i) {
         const int k = teleport_section_of(i), cell = i - teleport_sections[k].first;
         const ImVec2 a(left + cell % cols * width, top + card_y(i) - at);
@@ -5528,10 +5867,10 @@ void draw_teleport(ui::Ctx& c) {
         c.d->PushClipRect(a, ImVec2(name_end, b.y), true);
         ui::text_mid(c, c.f.body, 17 * s, a.x + 16 * s, (a.y + b.y) * 0.5f, ui::kInk, teleport_names[i]);
         c.d->PopClipRect();
-        if (selected) glow_a = a, glow_b = b, glow_have = true;
+        cursors.note(teleport_focus, i, a, b);
         hits.add(a.x, std::max(a.y, top), b.x, std::min(b.y, bottom), menu_hit::kListLine, i);
     }
-    if (glow_have) ui::glow(c, glow_a, glow_b);
+    cursors.draw(c, teleport_focus);
     c.d->PopClipRect();
     if (detail >= top) {   // (the selection, its section and note, and Travel: what Enter does)
         c.d->AddLine(ImVec2(left, detail), ImVec2(right, detail), ui::alpha(ui::kEdge, 0.8f));
@@ -5566,11 +5905,15 @@ void draw_names(ui::Ctx& c) {
     columns(c, &cx0, &cx1, &hx0, &hx1, &narrow);
     column(c, cx0, cx1, hh);
     const float bar = ui::prompt_bar_top(c);   // (the strip itself drawn last, over all: below)
-    const float left = cx0 + 24 * s, right = cx1 - 24 * s, gap = 10 * s;
+    float left, right;
+    page_edges(c, &left, &right);
+    const float gap = 10 * s;
     const float y = hh + 18 * s, top = y + 50 * s, pitch = (flags ? 62 : 46) * s;   // (a flag's card: its state under its name)
     const float strip = 58 * s, detail = bar - 14 * s - strip, grid_bottom = std::max(top, detail - 8 * s);
-    // (as many columns as fit, at most 3: the names are long; whole pages of cards, never more than a W line's flags)
-    p.columns = std::clamp((int)((right - left + gap) / (340 * s + gap)), 1, 3);
+    // (as many columns as fit, at most 3: the names are long; whole pages of cards, never more than a W line's flags.
+    // ((Triforce, 11-26) 290 points a card, not 340: within the options' rows' edges (page_edges) two still fit at 16:9, as
+    // they did across the column; a long name is cut in its middle, as before)
+    p.columns = std::clamp((int)((right - left + gap) / (290 * s + gap)), 1, 3);
     p.capacity = std::min(p.columns * std::max(1, (int)((grid_bottom - top + gap) / pitch)), (int)OOT_WATCH_MAX);
     p.shown = std::clamp(p.shown, 0, p.pages() - 1);
     // (what the game's side last said, while the chosen name is the one it said it of: under another name it would read as
@@ -5596,6 +5939,7 @@ void draw_names(ui::Ctx& c) {
         ui::diamond(c, ImVec2(left + 5 * s, hh + 34 * s), 4 * s, ui::kGoldHi);
         ui::para(c, c.f.body, 16 * s, ImVec2(left + 18 * s, hh + 24 * s), ui::kSoft, note, right - left - 18 * s);
         caption(c, hx0, hx1, titles[names_kind], names_help(names_kind), nullptr, nullptr);
+        scroll_bar(c, page_slider_x(c), top, grid_bottom, 1, 1, 0.0f, kBarNames);   // ((Triforce, 11-26) over the game's own slider, still)
         const ui::Prompt back[] = {{ui::kBack, "Back"}};
         ui::prompt_bar(c, back, 1);
         return;
@@ -5639,9 +5983,11 @@ void draw_names(ui::Ctx& c) {
     }
     const int first = p.first(), last = p.last();
     const float width = (right - left + gap) / p.columns;
+    // ((Triforce, 11-26) its slider, a page a step, as the Inventory's)
+    scroll_bar(c, page_slider_x(c), top, grid_bottom, p.pages(), 1, (float)std::clamp(p.shown, 0, p.pages() - 1), kBarNames);
+    names_focus.step(names_kind * 1000000 + p.choice, prof_now(), cards_settle());
     c.d->PushClipRect(ImVec2(left - 12 * s, top - 12 * s), ImVec2(right + 12 * s, grid_bottom + 12 * s));
-    ImVec2 glow_a{}, glow_b{};   // ((Triforce, 11-18) the chosen one's cursor, drawn after every item: the next one's
-    bool glow_have = false;     // plate covered part of it, which read as the highlight clipped)
+    CardCursors cursors;   // ((Triforce, 11-18) the cursors drawn after every item: the next one's plate covered part of it)
     for (int i = first; i < last; ++i) {
         const int cell = i - first;
         const ImVec2 a(left + (cell % p.columns) * width, top + (cell / p.columns) * pitch);
@@ -5667,10 +6013,10 @@ void draw_names(ui::Ctx& c) {
             ui::text_mid(c, c.f.body, 15 * s, a.x + 13 * s, a.y + 37 * s, st == '1' ? ui::kAccent : st == '0' ? ui::kSoft : kCardOff,
                          st == '1' ? "Set" : st == '0' ? "Not set" : st == '-' ? "Not in this save" : "Not known");
         c.d->PopClipRect();
-        if (selected) glow_a = a, glow_b = b, glow_have = true;
+        cursors.note(names_focus, names_kind * 1000000 + i, a, b);
         if (a.y < grid_bottom) hits.add(a.x, a.y, b.x, std::min(b.y, grid_bottom), menu_hit::kListLine, i);
     }
-    if (glow_have) ui::glow(c, glow_a, glow_b);
+    cursors.draw(c, names_focus);
     c.d->PopClipRect();
     if (detail >= top) {   // (the page: its arrows, Page n of m and the range; the chosen name's action at the right)
         c.d->AddLine(ImVec2(left, detail), ImVec2(right, detail), ui::alpha(ui::kEdge, 0.8f));
@@ -6077,7 +6423,7 @@ void draw_mods(ui::Ctx& c) {
     }
     at += (want - at) * ease_step;
     if (std::fabs(want - at) < 0.5f) at = want;
-    if (total_h > view) scroll_bar(c, cx0 + 12 * s, list_top, bottom, (int)total_h, (int)view, at);
+    if (total_h > view) scroll_bar(c, cx0 + 12 * s, list_top, bottom, (int)total_h, (int)view, at, kBarMods);
     c.d->PushClipRect(ImVec2(left - 14 * s, list_top), ImVec2(right + 14 * s, bottom), true);
     std::vector<int> ask_thumbs;   // (asked for once the list is let go: the engine's calls lock it themselves)
     int ask_details = -1;
@@ -6244,7 +6590,7 @@ void draw_mods(ui::Ctx& c) {
             c.d->PushClipRect(ImVec2(x0, dtop), ImVec2(x1, dbot), true);
             ui::para(c, c.f.body, kModsDescPt * s, ImVec2(x0 + pad, dtop - mods_desc_px), ui::kInk, text, w);
             c.d->PopClipRect();
-            if (most > 0) scroll_bar(c, x1 - pad * 0.45f, dtop, dbot, (int)th, (int)room, mods_desc_px);
+            if (most > 0) scroll_bar(c, x1 - pad * 0.45f, dtop, dbot, (int)th, (int)room, mods_desc_px, kBarModsDesc);
             mods_desc_x0 = x0;
         }
         c.d->PopClipRect();
@@ -6442,9 +6788,10 @@ constexpr ImU32 kTitleInkSel = ui::rgba(255, 255, 255);   // (T_Btn_02's: white)
 constexpr ImU32 kTitleDecoInk = ui::rgba(131, 115, 22);   // (P_Deco_*_00's: colour 4, linear 0.227 0.173 0.008)
 constexpr ImU32 kTitleGlow = ui::rgba(120, 140, 255);
 mods_entry::Anim title_anim;
-// ((Triforce) Save Select under it is the same part with its own label and animation: draw_title_files sets these for its call)
-const char* title_label = "Mods";
-int title_entry = 0;   // (0 Mods, 1 Save Select: its hit, and Mods' Decide and place are Mods' alone)
+// ((Triforce) a tab at the top left is the same part with its own label and animation: draw_title_tabs sets these for its call)
+const char* title_label = "Quit Game";   // ((Triforce) the list's entry; a tab's own while draw_title_tabs draws it)
+int title_entry = 0;   // (0 the list's entry, 1 a tab: its hit, its Decide and its place are the entry's alone)
+bool title_corner = false;   // (a tab at the top left: the words alone, lit while chosen; no band and no filigree)
 void draw_title_mods(ui::Ctx& c, bool sel, float cx, float cy, float k, float pitch) {
     const int64_t now = prof_now(), age = mods_list_age();
     title_anim.step(now, sel, std::min<int64_t>(age, mods_entry::kListShownNs), mods_list_shown());
@@ -6453,8 +6800,8 @@ void draw_title_mods(ui::Ctx& c, bool sel, float cx, float cy, float k, float pi
     const char* const label = title_label;
     const float px = ui::lu(c, kTitleText * ui::kType * k), tw = ui::size_of(c.f.body, px, label).x;
     const float deco_x = tw * 0.5f + ui::lu(c, kTitleDecoGap * k);
-    const mods_entry::Decide d = mods_entry::decide_at(mods_decide_ns && !title_entry ? now - mods_decide_ns : -1);
-    if (f > 0 && show > 0) {
+    const mods_entry::Decide d = mods_entry::decide_at(mods_decide_ns && !title_entry && title_decide == 1 ? now - mods_decide_ns : -1);
+    if (f > 0 && show > 0 && !title_corner) {
         const float hw = deco_x + ui::lu(c, kTitleBandPast * k), hh = ui::lu(c, kTitleBandH * 0.5f * k);
         const ImVec2 a(m.x - hw, m.y - hh), b(m.x + hw, m.y + hh);
         if (const ui::Art* band = ui::art("title_band")) {
@@ -6523,6 +6870,7 @@ void draw_title_mods(ui::Ctx& c, bool sel, float cx, float cy, float k, float pi
         const ImU32 ink_sel = ui::alpha(kTitleInkSel, text_spread::weight_alpha(f * show));
         for (int i = 0; i < text_spread::kTextWeight; i++) c.d->AddText(c.f.body, px, at, ink_sel, label);
     }
+    if (title_corner) return;   // (a tab: its hit is the tabs' own, title_tabs.h)
     // (the entry's hit: across the line as the host takes the game's (host/oot_menu.c list_boxes: 1100 wide), a pitch high)
     const float hw = ui::lu(c, 550 * k), hh = ui::lu(c, pitch * 0.5f);
     hits.add(m.x - hw, m.y - hh, m.x + hw, m.y + hh, menu_hit::kButton, title_entry);
@@ -6530,14 +6878,55 @@ void draw_title_mods(ui::Ctx& c, bool sel, float cx, float cy, float k, float pi
     mods_entry_px[0] = m.x - hw, mods_entry_px[1] = m.y - hh, mods_entry_px[2] = m.x + hw, mods_entry_px[3] = m.y + hh;
     mods_entry_px[4] = ui::lu(c, pitch);
 }
-/// (Triforce) Save Select on the title's list: the same entry a pitch under Mods, with its own animation
-mods_entry::Anim files_title_anim;
-void draw_title_files(ui::Ctx& c, bool sel, float cx, float cy, float k, float pitch) {
-    std::swap(title_anim, files_title_anim);
-    title_label = "Save Select", title_entry = 1;
-    draw_title_mods(c, sel, cx, cy, k, pitch);
-    title_label = "Mods", title_entry = 0;
-    std::swap(title_anim, files_title_anim);
+/// ((Triforce) The title's tabs, Mods and Save Select at the picture's top left (title_tabs.h): each the title's own entry's
+/// words (draw_title_mods, the same font and size, cream with the dark edge; lit as a chosen entry's words are while the mouse
+/// is over it or its Decide plays), and under it, with a controller, the icon of the button that opens it: the game's own of
+/// what the Switch's X (Mods) and Y (Save Select) are bound to, as its guides show a binding. c: the grid's column, as the
+/// entry's; decide: Mods' Decide plays (its tab lit until its screen comes))
+bool game_prompts_pad();   // (below: the prompts are a controller's)
+game_grid::Place title_grid;   // (the grid the title's entry is drawn on now: draw_mods_row's callers say)
+void draw_title_tabs(ui::Ctx& c, bool decide) {
+    static const char* const labels[title_tabs::kTabs] = {"Mods", "Save Select"};
+    static const char* const icons[title_tabs::kTabs] = {ui::kIconX, ui::kIconY};
+    static const char* const names[title_tabs::kTabs] = {"X", "Y"};   // (no icon font: the Switch's names, as the guides' A and B)
+    const game_grid::Map m = game_grid::map_of(title_grid);
+    const int n = files_tab_shown() ? 2 : 1;
+    const bool pad = game_prompts_pad();
+    const float unit = ui::lu(c, 1), px = ui::lu(c, kTitleText * ui::kType), ipx = ui::lu(c, title_tabs::kIcon);
+    float lw[title_tabs::kTabs] = {}, iw[title_tabs::kTabs] = {};
+    for (int i = 0; i < n; i++) {
+        lw[i] = ui::size_of(c.f.body, px, labels[i]).x;
+        iw[i] = !pad ? 0.0f : c.f.glyph ? ui::size_of(c.f.glyph, ipx, icons[i]).x : ui::lu(c, 62);
+    }
+    const title_tabs::Layout l = title_tabs::place(title_tabs::picture_left(title_grid, m), title_tabs::picture_top(title_grid, m), unit, lw, iw, n, pad);
+    // (drawn inside the whole picture: its corner may be left of the column, where the window's clip rectangle left out
+    // every glyph (title_tabs.h picture_clip); put on the window with the drawing (put_on_grid moves this rectangle too))
+    float clip[4];
+    title_tabs::picture_clip(title_grid, m, &clip[0], &clip[1], &clip[2], &clip[3]);
+    c.d->PushClipRect(ImVec2(clip[0], clip[1]), ImVec2(clip[2], clip[3]), false);
+    for (int i = 0; i < n; i++) {
+        const title_tabs::Tab& t = l.tab[i];
+        const bool sel = decide ? i == 0 : !mods_decide_ns && title_tab_hover == i;
+        std::swap(title_anim, title_tab_anim[i]);
+        title_label = labels[i], title_entry = 1, title_corner = true;
+        draw_title_mods(c, sel, (t.label_x - c.w * 0.5f) / unit, (c.h * 0.5f - t.label_y) / unit, 1.0f, 0.0f);
+        const float show = title_anim.shown;
+        title_label = "Quit Game", title_entry = 0, title_corner = false;
+        std::swap(title_anim, title_tab_anim[i]);
+        if (!pad || show <= 0) continue;
+        if (c.f.glyph) {   // (the icon, a dark copy a little under it: the title's sky is bright behind it)
+            const ImVec2 sz = ui::size_of(c.f.glyph, ipx, icons[i]);
+            const ImVec2 at(std::floor(t.icon_x - sz.x * 0.5f), std::floor(t.icon_y - sz.y * 0.5f));
+            c.d->AddText(c.f.glyph, ipx, ImVec2(at.x, at.y + ui::lu(c, 3)), ui::rgba(0, 0, 0, (int)(140 * show)), icons[i]);
+            c.d->AddText(c.f.glyph, ipx, at, ui::alpha(ui::kInk, show), icons[i]);
+        } else {
+            const ui::Prompt p{ui::kKey, "", names[i]};
+            const float w = ui::glyph(c, t.icon_y, 0, p, false);
+            ui::glyph(c, t.icon_y, t.icon_x - w * 0.5f, p, true);
+        }
+    }
+    c.d->PopClipRect();
+    title_tab_layout = l, title_tab_map = m, title_tab_ns = prof_now();
 }
 
 /// (Triforce) The Mods entry, under the game list's last button by the list's own pitch (host/oot_menu.c): on the pause menu's
@@ -6572,9 +6961,11 @@ void draw_mods_row(ui::Ctx& c, bool sel) {
     }
     // (the list's scale: the part's 60-unit hit box as the host finds it; one not told, the part's own size)
     const float k = x1 - x0 > 6 && x1 - x0 < 600 ? (x1 - x0) / 60.0f : 1.0f;
-    // ((Triforce) Save Select under it while the save files are on: the cursor is on one of the two)
-    if (files_row_shown()) draw_title_files(c, sel && mods_row_sel == 1, cx, cy - pitch, k, pitch), sel = sel && mods_row_sel == 0;
-    draw_title_mods(c, sel, cx, cy, k, pitch);
+    // ((Triforce) Quit Game there; Mods and Save Select are the tabs at the top left. While Mods' Decide plays the page is
+    // this one with its tab lit, not the entry)
+    const bool tab_decides = sel && mods_decide_ns && title_decide == 0;
+    draw_title_mods(c, sel && !tab_decides, cx, cy, k, pitch);
+    draw_title_tabs(c, tab_decides);
 }
 
 /// (the entry while the menu is shut: on the game's grid, where its list is (game_grid.h). (Triforce, 11-19) It was on a 16:9
@@ -6583,6 +6974,7 @@ void draw_mods_row(ui::Ctx& c, bool sel) {
 void draw_mods_row_shut(ui::Ctx& c) {
     const game_grid::Place g = menu_grid(c.w, c.h);
     ui::Ctx k = grid_ctx(c, g);
+    title_grid = g;
     const int vtx0 = c.d->VtxBuffer.Size, cmd0 = c.d->CmdBuffer.Size;
     const ImVec4 window_clip = clip_now(c.d);
     const menu_hit::Map saved = hits;   // (its hit is not the menu's: the host takes clicks on it while the menu is shut)
@@ -6888,43 +7280,109 @@ void files_open(bool at_title) {
     files_choice = std::max(0, save_files.current());
     files_pictures_load();
 }
-/// (Triforce) The file select (kFilesPage): a card for each file the host named, its number, its name and when it was last
-/// saved; the one this run plays is marked. The caption says what choosing the chosen one does
+/// (Triforce) The file select (kFilesPage): a card for each file the host named, its save's picture, when it was saved,
+/// where, the hearts and the stones and medallions held, its name on the tag; the one this run plays is marked
+/// ((Triforce, 11-25) The owner, of it at 21:9: "It is very broken and it's only optimized for 16:9. I want you to optimize
+/// it for ultra-wide as well. I want you to improve the design, fix up the UI, use the in-game assets, fix the out-of-place
+/// buttons and overlapping prompts." It was the options' layout: the list at the left of the 16:9 grid, a caption box at its
+/// right over the title (and over the performance overlay on a wide screen), a Play button of its own under the list. Now
+/// it is the game's own Load list, as the lab's capture of it (3440 x 1440) measures: one column in the middle of the grid,
+/// the cards in it, the game's textures (vk_game_tex.h make_file_skin), its cursor; what choosing a file does one line under
+/// the cards; the prompts alone at the bottom right. A click chooses a card, a click on the chosen one plays it)
+// (the game's Load list in layout units: the column's opaque middle 2472 wide about the screen's (SystemBg_05's soft edges
+// outside it: 2652 in all), the cards 2163 x 369 at 435 apart, the first one's top 124 under the header. A texel of the
+// cards' textures is 1.5 units: what follows in texels is the card picture's, make_file_card's, whose visible card begins
+// 12 texels in and 18 down)
+constexpr float kFilesColumnHalf = 1326, kFilesCardTop = 756, kFilesPitch = 435, kFilesCardLeft = -1081.5f;
+constexpr float kFileCardW = 1442, kFileCardH = 246, kFileCardInX = 12, kFileCardInY = 18;   // (texels)
+/// The file select's column, x0 to x1 (draw_menu draws it under the header)
+void files_columns(const ui::Ctx& c, float* x0, float* x1) { *x0 = ui::at(c, -kFilesColumnHalf, 0).x, *x1 = ui::at(c, kFilesColumnHalf, 0).x; }
+/// A convex polygon of the texture `t`: its corners p (pixels) and uv
+void textured_poly(ui::Ctx& c, ImTextureRef t, const ImVec2* p, const ImVec2* uv, int n, ImU32 col = IM_COL32_WHITE) {
+    c.d->PushTexture(t);
+    c.d->PrimReserve((n - 2) * 3, n);
+    const ImDrawIdx base = (ImDrawIdx)c.d->_VtxCurrentIdx;
+    for (int i = 0; i < n; i++) c.d->PrimWriteVtx(p[i], uv[i], col);
+    for (int i = 1; i + 1 < n; i++) c.d->PrimWriteIdx(base), c.d->PrimWriteIdx((ImDrawIdx)(base + i)), c.d->PrimWriteIdx((ImDrawIdx)(base + i + 1));
+    c.d->PopTexture();
+}
+/// The stones and medallions held, on the game's plate (DataFileImportantStateBase: _01 the six medallions round the three
+/// stones, _00 the stones alone), its middle m, tx pixels a texel; none held: no plate, as the game's early saves have none
+void files_plate(ui::Ctx& c, int items, ImVec2 m, float tx) {
+    namespace ar = achievement_rows;
+    const int stones = items & 7, medals = items >> save_file_rows::kStones & 63;
+    if (!stones && !medals) return;
+    // (the sockets in the plates' 216 texels, found in their pictures: the medallions round from the top, light, forest,
+    // fire, water, spirit, shadow; then the stones, forest, fire, water)
+    static const float k01[9][2] = {{64.9f, 107.5f}, {107.5f, 107.5f}, {150.2f, 107.5f}, {107.5f, 33.4f}, {185.6f, 73.0f},
+                                    {185.6f, 142.6f}, {107.5f, 182.3f}, {29.4f, 142.6f}, {29.4f, 73.0f}};
+    static const float k00[3][2] = {{54.4f, 107.9f}, {107.1f, 107.9f}, {159.9f, 107.9f}};
+    static const int medal_tones[save_file_rows::kMedals] = {ar::kYellow, ar::kGreen, ar::kRed, ar::kBlue, ar::kOrange, ar::kPurple};
+    static const int stone_tones[save_file_rows::kStones] = {ar::kGreen, ar::kRed, ar::kBlue};
+    const ui::Art* plate = ui::art(medals ? "DataFileImportantStateBase_DataDileImportantStateBase_01" : "DataFileImportantStateBase_DataDileImportantStateBase_00");
+    const float k = tx * 0.92f, half = 108 * k;
+    if (plate) ui::image(c, plate, m - ImVec2(half, half), m + ImVec2(half, half), ui::rgba(214, 180, 108));
+    else c.d->AddNgonFilled(m, half * 0.9f, ui::rgba(74, 56, 30, 240), 6), c.d->AddNgon(m, half * 0.9f, ui::alpha(ui::kEdge, 0.9f), 6, std::max(1.0f, k * 2));
+    for (int bit = 0; bit < save_file_rows::kStones + save_file_rows::kMedals; bit++) {
+        if (!(items >> bit & 1) || (!medals && bit >= save_file_rows::kStones)) continue;
+        const float* at = medals ? k01[bit] : k00[bit];
+        const float r = (medals ? (bit < save_file_rows::kStones ? 17.0f : 18.9f) : 19.7f) * k;
+        const ImVec2 p = m + ImVec2((at[0] - 108) * k, (at[1] - 108) * k);
+        char name[32];
+        snprintf(name, sizeof name, "DataFileImportantIcon_%02d", bit);   // (the stones, then light to shadow: 11-18's order)
+        if (const ui::Art* t = ui::art(name); t && !t->mask) {
+            const float hw = r * 1.45f, hh = hw * t->h / t->w;
+            ui::image(c, t, ImVec2(p.x - hw, p.y - hh), ImVec2(p.x + hw, p.y + hh));
+        } else if (bit < save_file_rows::kStones) ach_icon(c, p, r, ar::kGem | stone_tones[bit] << 4, true);
+        else ach_icon(c, p, r, ar::kMedal | medal_tones[bit - save_file_rows::kStones] << 4, true);
+    }
+}
+/// A heart of a card's, its middle at (mx, hy), slot_w a heart's room: the game's heart frame over its red-orange fill
+void files_heart(ui::Ctx& c, float mx, float hy, float slot_w) {
+    // ((Triforce) 11-18, the owner's pictures: the hearts were small and grey, then dark inside the game's frame. HeartBase_00 is the
+    // heart's dark ground, not its red: the fill is drawn here, the load list's red-orange with a lighter upper half, inside
+    // the game's own frame, drawn twice the slot's width as its layout does)
+    const float fw = slot_w * 0.80f, fy = hy - fw * 0.02f;
+    const ImU32 fill = ui::rgba(238, 92, 48), lit = ui::rgba(250, 128, 70);
+    c.d->AddCircleFilled(ImVec2(mx - fw * 0.24f, fy - fw * 0.13f), fw * 0.27f, fill, 20);
+    c.d->AddCircleFilled(ImVec2(mx + fw * 0.24f, fy - fw * 0.13f), fw * 0.27f, fill, 20);
+    c.d->AddTriangleFilled(ImVec2(mx - fw * 0.49f, fy - fw * 0.02f), ImVec2(mx + fw * 0.49f, fy - fw * 0.02f), ImVec2(mx, fy + fw * 0.50f), fill);
+    c.d->AddCircleFilled(ImVec2(mx - fw * 0.24f, fy - fw * 0.17f), fw * 0.15f, lit, 16);
+    c.d->AddCircleFilled(ImVec2(mx + fw * 0.24f, fy - fw * 0.17f), fw * 0.15f, lit, 16);
+    if (const ui::Art* frame = ui::art("HeartFrame_00")) {
+        const float hw = slot_w * 2.1f, hh = hw * frame->h / frame->w;
+        ui::image(c, frame, ImVec2(mx - hw * 0.5f, hy - hh * 0.5f), ImVec2(mx + hw * 0.5f, hy + hh * 0.5f), ui::rgba(255, 150, 96));
+    } else {
+        c.d->AddCircle(ImVec2(mx - fw * 0.24f, fy - fw * 0.13f), fw * 0.29f, ui::rgba(140, 34, 22), 20, std::max(1.0f, fw * 0.06f));
+        c.d->AddCircle(ImVec2(mx + fw * 0.24f, fy - fw * 0.13f), fw * 0.29f, ui::rgba(140, 34, 22), 20, std::max(1.0f, fw * 0.06f));
+    }
+}
 void draw_files(ui::Ctx& c) {
-    const float s = c.s;
     const int n = save_files.shown(), cur = save_files.current();
     files_choice = std::clamp(files_choice, 0, std::max(0, n - 1));
     const bool here = files_choice == cur, waiting = files_wait >= 0;
-    const float hh = title_banner(c, "Select a file", nullptr);
+    title_banner(c, "Save Select", nullptr);
     const char* act = here ? "Play" : "Switch file";
     const ui::Prompt prompts[] = {{ui::kUpDown, "Move"}, {ui::kConfirm, act}, {ui::kBack, "Back"}};
-    float cx0, cx1, hx0, hx1;
-    bool narrow;
-    columns(c, &cx0, &cx1, &hx0, &hx1, &narrow);
-    column(c, cx0, cx1, hh);
-    const float bar = ui::prompt_bar_top(c);
-    const float left = cx0 + 24 * s, right = cx1 - 24 * s, top = hh + 22 * s, pitch = 124 * s;
-    if (n > 0) {
-        const bool saved = save_files.saved(files_choice);
-        char when[64] = "No save in it yet.";
-        const char* const made = file_pictures[files_choice].when[0] ? file_pictures[files_choice].when : save_files.whens[files_choice];
-        if (saved && made[0]) snprintf(when, sizeof when, "Last saved %s", made);
-        else if (saved) snprintf(when, sizeof when, "Has a save.");
-        const char* help = here ? "The file the game is playing now. Its saves and autosaves are its own." :
-                           saved ? "Another file, with its own saves and autosaves. The game starts again to play it: what is not saved in "
-                                   "the file you are playing now is lost." :
-                                   "An empty file: a new game of its own. The game starts again to play it.";
-        caption(c, hx0, hx1, save_files.names[files_choice], help, when,
-                waiting ? "Starting the game on this file..." : files_failed ? "The choice could not be kept: nothing changed." : nullptr);
-    }
+    const float tx = ui::lu(c, 1.5f);   // (a texel of the cards' textures, in pixels)
+    const ui::Art* card = ui::art("file_card");
+    const ui::Art* tag = ui::art("file_tag");
+    const ui::Art *cursor_line = ui::art("file_cursor_line"), *cursor_glow = ui::art("file_cursor_glow");
+    static const bool still = getenv("RX_VK_UI_STILL") != nullptr;   // (pictures that compare: as it stands)
+    const int64_t now = prof_now();
+    const bool settle = !ease_live || still || now - files_screen.since_ns < mods_page::kInNs;
+    float bottom = ui::at(c, 0, kFilesCardTop).y;
     for (int i = 0; i < n; ++i) {
-        const ImVec2 a(left, top + i * pitch), b(right, a.y + pitch - 12 * s);
+        // (the card's visible edges, a..b; its picture's from o, kFileCardInX and kFileCardInY texels up and left of a)
+        const ImVec2 a = ui::at(c, kFilesCardLeft, kFilesCardTop - i * kFilesPitch), b = a + ImVec2(kFileCardW * tx, kFileCardH * tx);
+        const ImVec2 o = a - ImVec2(kFileCardInX * tx, kFileCardInY * tx);
+        const auto P = [&](float x, float y) { return o + ImVec2(x * tx, y * tx); };   // (a place on the card, in its texels)
+        bottom = b.y;
         const bool saved = save_files.saved(i);
-        ui::plate(c, a, b, i == cur);
-        const float my = (a.y + b.y) * 0.5f;
-        // (its save's picture at the left, 16:9; a file without one: a dark plate that says so)
-        const float ph = b.y - a.y - 20 * s, pw = ph * 16.0f / 9.0f;
-        const ImVec2 pa(a.x + 12 * s, a.y + 10 * s), pb(pa.x + pw, pa.y + ph);
+        if (card) ui::image(c, card, o, o + ImVec2(card->w * tx, card->h * tx));
+        else ui::plate(c, a, b, i == cur);
+        // (its save's picture at the left, in the frame, the frame's corner cut from it as the game's thumbnail mask cuts it;
+        // a file without one: the same place dark, and what it is)
         FilePicture& pic = file_pictures[i];
         if (pic.state == 1) {   // (its texture, at the first drawing)
             pic.texture = IM_NEW(ImTextureData)();
@@ -6935,116 +7393,83 @@ void draw_files(ui::Ctx& c) {
             pic.rgba.clear(), pic.rgba.shrink_to_fit();
             pic.state = 2;
         }
-        c.d->AddRectFilled(pa, pb, ui::rgba(18, 13, 8, 255));
+        const ImVec2 pa = P(16, 24), pb = P(440, 261);
+        const float cut = 28 * tx;
+        const ImVec2 poly[6] = {ImVec2(pa.x + cut, pa.y), ImVec2(pb.x, pa.y), pb, ImVec2(pa.x + cut, pb.y), ImVec2(pa.x, pb.y - cut), ImVec2(pa.x, pa.y + cut)};
         if (pic.state == 2 && pic.texture) {
-            const float iw = (float)pic.w, ih = (float)pic.h;
+            const float pw = pb.x - pa.x, ph = pb.y - pa.y, iw = (float)pic.w, ih = (float)pic.h;
             ImVec2 uv0(0, 0), uv1(1, 1);
             if (iw / ih > pw / ph) { const float k = (ph / pw) * iw / ih; uv0.x = (1 - 1 / k) * 0.5f, uv1.x = 1 - uv0.x; }   // (wider: its sides cut)
             else { const float k = (pw / ph) * ih / iw; uv0.y = (1 - 1 / k) * 0.5f, uv1.y = 1 - uv0.y; }
-            c.d->AddImage(pic.texture->GetTexRef(), pa, pb, uv0, uv1);
+            ImVec2 uv[6];
+            for (int k = 0; k < 6; k++) uv[k] = ImVec2(uv0.x + (uv1.x - uv0.x) * (poly[k].x - pa.x) / pw, uv0.y + (uv1.y - uv0.y) * (poly[k].y - pa.y) / ph);
+            textured_poly(c, pic.texture->GetTexRef(), poly, uv, 6);
         } else {
-            ui::text_mid_centre(c, c.f.body, 13 * s, (pa.x + pb.x) * 0.5f, my, ui::kDim, saved ? "No picture" : "New game");
+            c.d->AddConvexPolyFilled(poly, 6, ui::rgba(18, 13, 8, 255));
+            ui::text_mid_centre(c, c.f.body, ui::lu(c, 42), (pa.x + pb.x) * 0.5f, (pa.y + pb.y) * 0.5f, ui::kDim, saved ? "No picture" : "New game");
         }
-        c.d->AddRect(pa, pb, ui::alpha(ui::kEdge, 0.9f), 0, std::max(1.0f, s));
-        // (Triforce, 11-18, his picture of the game's own load list: "can we show progress of the latest autosave like this?")
-        // The card as the game's: the save's time over the place it was played last, a line, the hearts under it, and at the
-        // right the plate with the six medallions round the three Spiritual Stones, each in its place when held. The file's
-        // name on the tag where the game says Autosave. What the host kept as the file was played (host/save_files.h
-        // SaveCard): a file not played with this yet has its name and its time alone
-        namespace ar = achievement_rows;
+        if (!card) c.d->AddRect(pa, pb, ui::alpha(ui::kEdge, 0.9f), 0, std::max(1.0f, tx));
+        // (the card as the game's: the save's time, the place it was played last under it, the rule, the hearts; at the right
+        // the tag, here the file's name, and the plate of the stones and medallions. What the host kept as the file was
+        // played (host/save_files.h SaveCard): a file not played with this yet has its name and its time alone)
         const bool carded = saved && (save_files.places[i][0] || save_files.items[i] || save_files.hearts[i]);
-        const float R = 44 * s, tx = pb.x + 18 * s;
-        const ImVec2 wc(b.x - 18 * s - R, my);
-        const float text_right = carded ? wc.x - R - 16 * s : b.x - 16 * s;
-        {   // (the tag: the file's name; the one this run plays in gold, "Playing" before it)
-            const float tw = ui::size_of(c.f.strong, 13.5f * s, save_files.names[i]).x + 22 * s;
-            const ImVec2 g(text_right - tw, a.y + 10 * s);
-            c.d->AddRectFilled(g, g + ImVec2(tw, 23 * s), i == cur ? ui::kAccent : ui::alpha(ui::kAccent, 0.45f), 4 * s);
-            ui::text_mid_centre(c, c.f.strong, 13.5f * s, g.x + tw * 0.5f, g.y + 11.5f * s, ui::kGoldInk, save_files.names[i]);
-            if (i == cur) ui::text_mid_right(c, c.f.strong, 13.5f * s, g.x - 10 * s, g.y + 11.5f * s, ui::kGoldHi, "Playing");
-        }
-        c.d->PushClipRect(ImVec2(tx, a.y), ImVec2(text_right, b.y), true);
-        ui::text_mid(c, c.f.body, 15 * s, tx, a.y + 21 * s, saved ? ui::kSoft : kCardOff,
+        const int items = carded ? save_files.items[i] : 0;
+        const float plate_x = 1337, text_x = 482;
+        const float text_right = (items ? plate_x - 108 : 1440) * tx + o.x;
+        const ImVec2 ta = P(1016, 32), tb = P(1212, 88);   // (the tag, where the game's "Autosave" is)
+        if (tag) ui::image(c, tag, ta, tb);
+        else c.d->AddRectFilled(ta, tb, i == cur ? ui::kAccent : ui::alpha(ui::kAccent, 0.45f), ui::lu(c, 6));
+        ui::text_mid_centre(c, c.f.body, ui::lu(c, 46), (ta.x + tb.x) * 0.5f, (ta.y + tb.y) * 0.5f, ui::kInkBright, save_files.names[i]);
+        if (i == cur) ui::text_mid_right(c, c.f.strong, ui::lu(c, 44), ta.x - ui::lu(c, 24), (ta.y + tb.y) * 0.5f, ui::kGoldHi, "Playing");
+        const float when_right = ta.x - ui::lu(c, i == cur ? 190 : 24);
+        c.d->PushClipRect(P(text_x, 30), ImVec2(when_right, P(0, 92).y), true);
+        ui::text_mid(c, c.f.body, ui::lu(c, 51), P(text_x, 63).x, P(0, 63).y, saved ? ui::kInkBright : kCardOff,
                      saved ? (pic.when[0] ? pic.when : save_files.whens[i][0] ? save_files.whens[i] : "Saved") : "No save yet");
-        const char* const place = !saved ? "New game" : save_files.places[i][0] ? save_files.places[i] : "Saved game";
-        ui::text_mid(c, c.f.strong, 23 * s, tx, a.y + 50 * s, saved ? ui::kInkBright : ui::kSoft, place);
         c.d->PopClipRect();
-        c.d->AddLine(ImVec2(tx, a.y + 71 * s), ImVec2(text_right, a.y + 71 * s), ui::alpha(ui::kEdge, 0.7f), std::max(1.0f, s));
-        for (int k = 0, hearts = carded ? save_files.hearts[i] : 0; k < hearts; k++) {   // (a heart: two lobes over a point)
-            const float w = 15 * s, hx = tx + w * 0.5f + k * (w + 4 * s), hy = a.y + 90 * s;
-            if (hx + w * 0.5f > text_right) break;
-            if (const ui::Art* heart = ui::art("HeartBase_00")) {   // (the game's own heart: its base in its red, its frame over it)
-                // ((Triforce) 11-18, his picture: the hearts were small and grey. The game's heart is a pale picture in the middle
-                // of a square of margin, which its layout colours and draws larger than its slot: twice the slot's width here,
-                // a slot apart, the base in the load list's red-orange and the frame's line over it a shade lighter)
-                const float slot_w = 21 * s, hw = slot_w * 2.1f, hh2 = hw * heart->h / heart->w, mx = tx + slot_w * 0.5f + k * slot_w;
-                if (mx + slot_w * 0.5f > text_right) break;
-                const ImVec2 ha(mx - hw * 0.5f, hy - hh2 * 0.5f), hb(mx + hw * 0.5f, hy + hh2 * 0.5f);
-                // ((Triforce) 11-18, his next picture: the frame came out right, an orange outline, but the heart inside it dark
-                // brown. HeartBase_00 is the heart's dark ground, not its red: the game lays the fill over it from other layers.
-                // The fill is drawn here, in the load list's red-orange with a lighter upper half, inside the game's own frame)
-                (void)heart;
-                const float fw = slot_w * 0.80f, fy = hy - fw * 0.02f;
-                const ImU32 fill = ui::rgba(238, 92, 48), lit = ui::rgba(250, 128, 70);
-                c.d->AddCircleFilled(ImVec2(mx - fw * 0.24f, fy - fw * 0.13f), fw * 0.27f, fill, 20);
-                c.d->AddCircleFilled(ImVec2(mx + fw * 0.24f, fy - fw * 0.13f), fw * 0.27f, fill, 20);
-                c.d->AddTriangleFilled(ImVec2(mx - fw * 0.49f, fy - fw * 0.02f), ImVec2(mx + fw * 0.49f, fy - fw * 0.02f), ImVec2(mx, fy + fw * 0.50f), fill);
-                c.d->AddCircleFilled(ImVec2(mx - fw * 0.24f, fy - fw * 0.17f), fw * 0.15f, lit, 16);
-                c.d->AddCircleFilled(ImVec2(mx + fw * 0.24f, fy - fw * 0.17f), fw * 0.15f, lit, 16);
-                if (const ui::Art* frame = ui::art("HeartFrame_00")) ui::image(c, frame, ha, hb, ui::rgba(255, 150, 96));
-                continue;
-            }
-            const ImU32 red = ui::rgba(236, 86, 52), rim = ui::rgba(140, 34, 22);
-            c.d->AddCircleFilled(ImVec2(hx - w * 0.25f, hy - w * 0.14f), w * 0.31f, rim, 16), c.d->AddCircleFilled(ImVec2(hx + w * 0.25f, hy - w * 0.14f), w * 0.31f, rim, 16);
-            c.d->AddTriangleFilled(ImVec2(hx - w * 0.55f, hy + w * 0.02f), ImVec2(hx + w * 0.55f, hy + w * 0.02f), ImVec2(hx, hy + w * 0.60f), rim);
-            c.d->AddCircleFilled(ImVec2(hx - w * 0.25f, hy - w * 0.14f), w * 0.25f, red, 16), c.d->AddCircleFilled(ImVec2(hx + w * 0.25f, hy - w * 0.14f), w * 0.25f, red, 16);
-            c.d->AddTriangleFilled(ImVec2(hx - w * 0.46f, hy + w * 0.01f), ImVec2(hx + w * 0.46f, hy + w * 0.01f), ImVec2(hx, hy + w * 0.50f), red);
-            c.d->AddCircleFilled(ImVec2(hx - w * 0.28f, hy - w * 0.20f), w * 0.08f, ui::rgba(255, 190, 160, 200), 8);
+        c.d->PushClipRect(P(text_x, 92), ImVec2(text_right, P(0, 150).y), true);
+        const char* const place = !saved ? "New game" : save_files.places[i][0] ? save_files.places[i] : "Saved game";
+        ui::text_mid(c, c.f.strong, ui::lu(c, 75), P(text_x, 121).x, P(0, 121).y, saved ? ui::kInkBright : ui::kSoft, place);
+        c.d->PopClipRect();
+        if (!card) c.d->AddLine(P(text_x, 156), ImVec2(text_right, P(0, 156).y), ui::alpha(ui::kEdge, 0.7f), std::max(1.0f, tx));
+        const int hearts = carded ? save_files.hearts[i] : 0;   // (ten to a row, as the game's own life gauge)
+        for (int k = 0; k < hearts; k++) {
+            const float y = hearts > 10 ? (k < 10 ? 182 : 222) : 196, x = 484 + 20.5f + (k % 10) * 41;
+            files_heart(c, P(x, 0).x, P(0, y).y, 41 * tx);
         }
-        if (carded) {   // (the plate: the medallions of light, forest, fire, water, spirit and shadow round it from the top, the stones in its middle)
-            static const int medal_tones[save_file_rows::kMedals] = {ar::kYellow, ar::kGreen, ar::kRed, ar::kBlue, ar::kOrange, ar::kPurple};
-            static const int stone_tones[save_file_rows::kStones] = {ar::kGreen, ar::kRed, ar::kBlue};
-            // (the game's own pictures of them, DataFileImportantIcon_00 to _08, when its archive gave them. kFileIcon: the
-            // picture's number for each of the items' bits. The stones first (forest, fire, water), then the medallions as the
-            // plate has them round it from the top: light, forest, fire, water, spirit, shadow. (11-18: taken first to be in
-            // gpu/vk/oot_cheat_items.h's order, light last: his card had Shadow's picture where Light is held and Light's where
-            // Forest is. _03 is Light, then, and the six go round the plate; _08, Shadow's, was drawn for Light))
-            static const int kFileIcon[save_file_rows::kStones + save_file_rows::kMedals] = {0, 1, 2, 3, 4, 5, 6, 7, 8};
-            const auto game_icon = [&](int bit, ImVec2 m, float r) {
-                char name[32];
-                snprintf(name, sizeof name, "DataFileImportantIcon_%02d", kFileIcon[bit]);
-                const ui::Art* t = ui::art(name);
-                if (!t || t->mask) return false;   // (a mask is a shape without its colours: the drawn icon then)
-                const float hw = r * 1.45f, hh2 = hw * t->h / t->w;
-                ui::image(c, t, ImVec2(m.x - hw, m.y - hh2), ImVec2(m.x + hw, m.y + hh2));
-                return true;
-            };
-            const ImU32 socket = ui::rgba(30, 22, 12, 230);
-            c.d->AddNgonFilled(wc, R, ui::rgba(74, 56, 30, 240), 6);
-            c.d->AddNgon(wc, R, ui::alpha(ui::kEdge, 0.9f), 6, std::max(1.0f, 1.3f * s));
-            for (int k = 0; k < save_file_rows::kMedals; k++) {
-                const float ang = -1.5707963f + k * 1.0471976f, r = R * 0.19f;
-                const ImVec2 m(wc.x + std::cos(ang) * R * 0.66f, wc.y + std::sin(ang) * R * 0.66f);
-                if (!(save_files.items[i] >> (save_file_rows::kStones + k) & 1)) c.d->AddCircleFilled(m, r, socket, 24);
-                else if (game_icon(save_file_rows::kStones + k, m, r)) {}
-                else ach_icon(c, m, r, ar::kMedal | medal_tones[k] << 4, true);
-            }
-            for (int k = 0; k < save_file_rows::kStones; k++) {
-                const float r = R * 0.17f;
-                const ImVec2 m(wc.x + (k - 1) * R * 0.36f, wc.y);
-                if (!(save_files.items[i] >> k & 1)) c.d->AddCircleFilled(m, r, socket, 24);
-                else if (game_icon(k, m, r)) {}
-                else ach_icon(c, m, r, ar::kGem | stone_tones[k] << 4, true);
-            }
+        files_plate(c, items, P(plate_x, 141), tx);
+        // (the game's cursor round the card: its white line on the card's edge, its glow outside. ((Triforce, 11-26) As the
+        // game's settings move theirs: the card let go fades its cursor out while the new one fades its in (focus_anim.h,
+        // PaCommonBtnThin_00's UnSelect and Select); none slides. Settled at once as the page opens, which fades in whole)
+        files_focus[i].step(now, i == files_choice, settle);
+        if (const float k = files_focus[i].shown; k > 0) {
+            if (cursor_line && cursor_glow) {
+                const ImVec2 m(59.5f * tx, 63.5f * tx);
+                ui::glow_layers(c, cursor_glow, a - m, b + m, 150, 120, ui::kCursorGlow, ui::kCursorGlowBase, ui::kCursorGlowHdr, k);
+                ui::nine(c, cursor_line, a - m, b + m, 150, 120, ui::alpha(ui::kCursor, k));
+            } else ui::cursor(c, a, b, k);
         }
-        if (i == files_choice) ui::glow(c, a, b);
         hits.add(a.x, a.y, b.x, b.y, menu_hit::kListLine, i);
     }
-    if (n > 0 && !waiting) {   // (the chosen file's action, for the mouse)
-        const float my = bar - 14 * s - 29 * s, bw = ui::size_of(c.f.strong, 18 * s, "Switch file").x + 36 * s;
-        const ImVec2 a(right - bw, my - 17 * s), b(right, my + 17 * s);
-        ui::button(c, a, b, act, false);
-        hits.add(a.x, a.y, b.x, b.y, menu_hit::kButton, 0);
+    // (what choosing the chosen card does, under the cards, in the middle; the host's word on a choice in its place)
+    if (n > 0) {
+        const bool saved = save_files.saved(files_choice);
+        const char* line = waiting ? "Starting the game on this file..." :
+                           files_failed ? "The choice could not be kept: nothing changed." :
+                           here ? "The file the game is playing now. Its saves and autosaves are its own." :
+                           saved ? "Another file, with its own saves and autosaves. The game starts again to play it: what is not saved in the "
+                                   "file you are playing now is lost." :
+                                   "An empty file: a new game of its own. The game starts again to play it.";
+        const ImU32 col = waiting || files_failed ? ui::kGoldHi : ui::kSoft;
+        const float px = ui::lu(c, 48), wrap = kFileCardW * tx, mid = ui::at(c, 0, 0).x;
+        float y = bottom + ui::lu(c, 110);
+        for (const char *t = line, *end = line + strlen(line); t < end;) {   // (each line in the middle, as the game sets a caption's)
+            const char* cut = c.f.body->CalcWordWrapPosition(px, t, end, wrap);
+            if (cut == t) cut = t + 1;
+            ui::text_mid_centre(c, c.f.body, px, mid, y, col, std::string(t, cut).c_str());
+            y += px * 1.35f;
+            t = cut;
+            while (t < end && *t == ' ') t++;
+        }
     }
     ui::prompt_bar(c, prompts, (int)(sizeof prompts / sizeof prompts[0]));
 }
@@ -7076,9 +7501,16 @@ void draw_ach_notice(ui::Ctx& c) {
 
 void draw_ask(ui::Ctx& c) {
     const float s = c.s;
-    dim_page(c, ui::rgba(8, 5, 2, 110));   // (the dialog over the page: darker still; the whole window, the Full panel with it)
-    ui::banner(c, 0, "Restart Needed");
-    const std::string ask = i18n::tr("Restart to apply ") + restart_list_shown(i18n::tr(" and ")) + "?";   // ((Triforce) translated)
+    // ((Triforce, 11-26) Apply's question (ask_kind) is this one's, as the owner asked ("Same prompt as the Restart pop up"):
+    // its title, what it would take, the same two buttons with Apply Now in Restart Now's place, the same guides)
+    const bool apply = ask_kind == kQuestionApply;
+    // (the dialog over the page: darker still; the whole window, the Full panel with it. ((Triforce, 11-26) Inside the game's own
+    // Options screen (over_game) nothing of ours dims it first, and the game's list showed through under the question's text (the
+    // lab's first run of Apply's question): as dark as the game's own Quit dialog makes the pause menu behind it)
+    dim_page(c, ui::rgba(8, 5, 2, c.over_game ? 215 : 110));
+    ui::banner(c, 0, apply ? "Apply Settings" : "Restart Needed");
+    const std::string ask = apply ? i18n::tr("Apply ") + apply_list_shown(i18n::tr(" and ")) + "?"
+                                  : i18n::tr("Restart to apply ") + restart_list_shown(i18n::tr(" and ")) + "?";   // ((Triforce) translated)
     const float wrap = ui::lu(c, 1440), px = ui::lu(c, 54 * ui::kType);
     const float th = ui::para(c, c.f.body, px, ImVec2(), 0, ask.c_str(), wrap, false);
     float y = ui::at(c, 0, 250).y - th * 0.5f;
@@ -7095,10 +7527,12 @@ void draw_ask(ui::Ctx& c) {
             while (t < end && (*t == ' ' || *t == '\n')) t++;
         }
     }
-    ui::text_mid_centre(c, c.f.body, ui::lu(c, 52), c.w * 0.5f, y + 16 * s, ui::kSoft, "Progress since your last save is lost.");
+    ui::text_mid_centre(c, c.f.body, ui::lu(c, 52), c.w * 0.5f, y + 16 * s, ui::kSoft,
+                        apply ? "The game goes on where it is. The picture may pause for a moment."
+                              : "Progress since your last save is lost.");
     // (SystemWindow_00's buttons: PaCommonBtnThin's plate, 684 x 156 units, 188 apart; the upper one acts, the lower one backs out)
     const float bw = ui::lu(c, 336), bh = ui::lu(c, 72);
-    const char* labels[2] = {"Later", "Restart Now"};
+    const char* labels[2] = {"Later", apply ? "Apply Now" : "Restart Now"};
     for (int i = 0; i < 2; i++) {
         const float my = ui::at(c, 0, i ? -330.0f : -518.0f).y;
         const ImVec2 a(c.w * 0.5f - bw, my - bh), b(c.w * 0.5f + bw, my + bh);
@@ -7228,7 +7662,11 @@ void draw_menu(ui::Ctx& c, bool perf_under) {
     // (the game behind: inside its own Options screen its own background, untouched; over play the System screens' own
     // (ui::system_bg), or dimmed flat without its textures)
     const bool tuning = tune_mode && page == 0 && !embed_open && !row;   // ((Triforce) the tuning bar: the game seen whole
-    if (!embed_open && !row && !tuning && !ui::system_bg(c)) c.d->AddRectFilled(ImVec2(0, 0), ImVec2(c.w, c.h), ui::rgba(8, 5, 2, ui::kDimAlpha));
+    // ((Triforce, 11-26) Save Select over the title: none of it. The owner: "remove the black. Shadow behind the save select
+    // and replace it with blur": the title behind it is out of focus, as behind the game's own Options there (vk_framegen.cpp
+    // wide_sides, asked by files_blur), and the System screens' shade on it was the black)
+    const bool blurred = files_blur.load(std::memory_order_relaxed) && page == kFilesPage;
+    if (!embed_open && !row && !tuning && !blurred && !ui::system_bg(c)) c.d->AddRectFilled(ImVec2(0, 0), ImVec2(c.w, c.h), ui::rgba(8, 5, 2, ui::kDimAlpha));
     // ((Triforce, 11-19) inside the game's own Options screen the Full panel between our page and our header, as on the game's
     // own tab it is over the game's panes and under our header (menu_record: draw_perf, then draw_game_tab): the lab's "our
     // help box draws over part of the stats panel" (fullscreen 3440 x 1440). ((11-20) Over play under the pages, as before.
@@ -7252,6 +7690,7 @@ void draw_menu(ui::Ctx& c, bool perf_under) {
         const game_grid::Place g = menu_grid(c.w, c.h);
         k = grid_ctx(c, g), k.over_game = false;
         menu_map = game_grid::map_of(g);
+        title_grid = g;
     }
     const int vtx0 = c.d->VtxBuffer.Size, cmd0 = c.d->CmdBuffer.Size;
     const ImVec4 window_clip = clip_now(c.d);
@@ -7268,6 +7707,7 @@ void draw_menu(ui::Ctx& c, bool perf_under) {
         float cx0, cx1, hx0, hx1;
         bool narrow;
         columns(k, &cx0, &cx1, &hx0, &hx1, &narrow);
+        if (page == kFilesPage) files_columns(k, &cx0, &cx1);   // ((Triforce, 11-25) the game's Load list: one column, in the middle)
         // (over the game's own Options screen its column is under ours: only our opaque middle, over its list, so its soft
         // edges stay as the game draws them, once)
         ui::column_bg(k, cx0, cx1, k.over_game);
@@ -7294,8 +7734,12 @@ void draw_menu(ui::Ctx& c, bool perf_under) {
     }
     // ((Triforce, 11-20) the Mods screen fades in whole: the background, the column, the cards, the details, the Salesman's
     // picture and the prompts; not the Full panel, which was there before it)
-    for (int i = vtx_page; mods_in < 1 && i < c.d->VtxBuffer.Size; i++)
-        if (i < perf0 || i >= perf1) c.d->VtxBuffer[i].col = ui::alpha(c.d->VtxBuffer[i].col, mods_in);
+    // ((Triforce, 11-26) and Save Select the same way: the owner's "add animation when you open the save select ... instead of
+    // it popping up instantly")
+    static const bool still_in = getenv("RX_VK_UI_STILL") != nullptr;
+    const float page_in = page == kFilesPage ? files_screen.alpha(prof_now(), !ease_live || still_in) : mods_in;
+    for (int i = vtx_page; page_in < 1 && i < c.d->VtxBuffer.Size; i++)
+        if (i < perf0 || i >= perf1) c.d->VtxBuffer[i].col = ui::alpha(c.d->VtxBuffer[i].col, page_in);
     if (menu_map.ox <= 0 && menu_map.oy <= 0 && menu_map.kx == 1) return;
     // (a clip rectangle of the column's: moved with it; the whole window's (the dim's, and the draw list's own) stays, as it
     // holds the column wherever it is)
@@ -8001,6 +8445,7 @@ void menu_init() {
     lang_load();   // (Triforce: the Game language row, from language.txt)
     merged_sync();   // ((Triforce, options_version 7) the merged rows from what was read)
     restart_init();   // (what this run started with: the rows that take a restart differ from it once changed)
+    apply_init();     // ((Triforce, 11-26) and what runs of the rows taken at Apply: the file's choice, the switches over it)
 }
 
 namespace {
@@ -8082,8 +8527,8 @@ void auto_start() {
         return;
     }
     auto_apply("new hardware", true);
-    for (const Row& r : rows)
-        if (r.value == &opts.resolution || r.value == &opts.dlss) restart_state.restart_value(restart_slot_of(r), restart_value_of(r));
+    // ((Triforce, 11-26) what this run starts with, before the host's first read: rows taken at Apply, in force at once)
+    applied_take_row(&opts.dlss), applied_take_row(&opts.resolution);
 }
 /// (the tuning's Render resolution steps, dir -1 lighter, +1 heavier: the upscaler's own steps by size, up to best_step;
 /// none from Auto (dynamic) or an engine's native AA)
@@ -8122,8 +8567,12 @@ void auto_tick() {
     snprintf(was, sizeof was, "%s", tx_resolution(opts.resolution));
     if (action == AUTO_GRASS) __atomic_store_n(&opts.grass_distance, std::max(0, opts.grass_distance - 1), __ATOMIC_RELAXED);
     if (action == AUTO_SHADOW) __atomic_store_n(&opts.shadow_res, std::max(0, opts.shadow_res - 1), __ATOMIC_RELAXED);
-    if (action == AUTO_RES_LIGHTER || action == AUTO_RES_HEAVIER)
+    if (action == AUTO_RES_LIGHTER || action == AUTO_RES_HEAVIER) {
         opts.resolution = auto_res_step(up, opts.resolution, action == AUTO_RES_LIGHTER ? -1 : 1);
+        // ((Triforce, 11-26) at once, as the menu's Apply takes it, the row alone. No choice of the player's waits there: a
+        // change of the Upscaler or this row by hand turns Auto Off, and the tuning with it (auto_row_set))
+        applied_take_row(&opts.resolution);
+    }
     opts.auto_tune = req >> 8;
     save();
     if (action == AUTO_GRASS || action == AUTO_SHADOW)
@@ -8131,14 +8580,14 @@ void auto_tick() {
              action == AUTO_GRASS ? "Grass distance" : "Shadow resolution",
              action == AUTO_GRASS ? tx_grass_distance(opts.grass_distance) : tx_shadow_res(opts.shadow_res));
     else if (action != AUTO_SETTLED)
-        logf("menu: Auto (this PC): %s: Render resolution %s to %s, from the next start", action == AUTO_RES_LIGHTER
+        logf("menu: Auto (this PC): %s: Render resolution %s to %s, at once", action == AUTO_RES_LIGHTER
              ? "frames missed with the GPU busy" : "the cap held with the GPU under half busy", was, tx_resolution(opts.resolution));
     else logf("menu: Auto (this PC): the settings hold this PC's cap: tuning done");
 }
 /// ((Triforce) the replay's thread, every 120 presents: Auto (this PC)'s tuning while the row is On (not with frame
 /// generation, whose made frames are not the game's). Lighter: the Grass distance, then the Shadow resolution, a step at
-/// once; then the Render resolution, for the next start (it takes a restart: the tuning is done for this run). Heavier: the
-/// Render resolution, for the next start
+/// once; then the Render resolution, one step and the tuning done for this run (at once since 11-26: applied_take_row; it was
+/// the next start's). Heavier: the Render resolution, the same
 void auto_tune_window(double gpu_ms, double draws, double fps) {
     static const bool off = getenv("RX_VK_AUTO_TUNE") && atoi(getenv("RX_VK_AUTO_TUNE")) == 0;
     if (off || !__atomic_load_n(&opts.auto_pc, __ATOMIC_RELAXED) || framegen_on()) return;
@@ -8244,23 +8693,26 @@ void menu_first_start() {
         return;
     }
     opts.resolution = ur::snap(upscaler(), choice.row);
-    // (the row takes a restart: what this run starts with is this, not menu_init's)
-    for (const Row& r : rows)
-        if (r.value == &opts.resolution) restart_state.restart_value(restart_slot_of(r), restart_value_of(r));
+    // (what this run starts with is this, not menu_init's: ((Triforce, 11-26)) the row is taken at Apply, in force at once here)
+    applied_take_row(&opts.resolution);
     logf("menu: first start: tier 1 (%s, %llu MB of video memory%s, %u threads): Render resolution %s "
          "(RX_VK_FIRST_START_AUTO; nothing is saved)", first_start::why_text(choice.why), (unsigned long long)card.vram_mb,
          asked > 0 ? " asked" : "", card.threads, tx_resolution(opts.resolution));
 }
 
-// ((Triforce VR) the VR tab's Render resolution over the Graphics tab's while VR is on: read once, at the start, as both are)
+// ((Triforce VR) the VR tab's Render resolution over the applied one while VR is on: read once, at the start)
 static int resolution_in_effect() {
     static const int v = opts.vr && opts.vr_resolution > 0 && opts.vr_resolution < ur::kValues ? opts.vr_resolution : -1;
-    return v >= 0 ? v : opts.resolution;
+    return v >= 0 ? v : applied_resolution();
 }
+// ((Triforce, 11-26) the Render resolution and the Upscaler as applied (applied_resolution, applied_dlss): what the host takes
+// each present (vk_replay.cpp options 2 and 3). The engine by the applied choice on this PC alone (upscaler_of's now false):
+// N64 Classic's 3D pass and an engine standing off after failures leave the 3D's size as it is, not remade back and forth
 bool resolution_auto() { return resolution_in_effect() == 0; }
+bool resolution_full() { return ur::full_scale(upscaler_of(applied_dlss(), false)); }
 int resolution_scale() {
     // ((Triforce) 11-24: the Upscaler's own step for the saved scale, set_row)
-    const float s = upscaler_rows::percent(ur::snap(upscaler(), resolution_in_effect())) / 100.0f;
+    const float s = upscaler_rows::percent(ur::snap(upscaler_of(applied_dlss(), false), resolution_in_effect())) / 100.0f;
     return s > 0 ? (int)(twelfths(s) * 10000.0f / 12.0f + 0.5f) : 0;   // (the twelfth game_size labels)
 }
 
@@ -8281,6 +8733,7 @@ void menu_set_gpu_count(int count) {
 bool menu_is_open() { return open_now.load(std::memory_order_relaxed); }
 bool menu_embedded() { return open_now.load(std::memory_order_relaxed) && embed_open; }
 bool menu_game_options() { return game_options_shown(); }   // ((Triforce VR) the game's Options screen runs, our tabs over it)
+bool menu_backdrop_blurred() { return files_blur.load(std::memory_order_relaxed); }
 int menu_grass_distance() { return __atomic_load_n(&opts.grass_distance, __ATOMIC_RELAXED); }   // (the menu's thread writes it)
 // (the tools off on the Debug tab: flight, the free camera and heart protection put away; -1, heart protection never set, is the
 // host's own HOS_OOT_PROTECT_HEARTS)
@@ -8317,6 +8770,12 @@ static_assert(menu_sound::kOpen == HOS_MENU_SOUND_OPEN && menu_sound::kClose == 
               menu_sound::kCancel == HOS_MENU_SOUND_CANCEL && menu_sound::kTabLeft == HOS_MENU_SOUND_TAB_LEFT &&
               menu_sound::kTabRight == HOS_MENU_SOUND_TAB_RIGHT && menu_sound::kFanfare == HOS_MENU_SOUND_FANFARE &&
               menu_sound::kSysCursor == HOS_MENU_SOUND_SYS_CURSOR && menu_sound::kSysDecide == HOS_MENU_SOUND_SYS_DECIDE &&
+              // ((Triforce, 11-25) whose cursor, decide and cancel: the settings' tabs', the Mods screen's, the pause menu's)
+              menu_sound::kSettingsNavigate == HOS_MENU_SOUND_SETTINGS_NAVIGATE &&
+              menu_sound::kSettingsSelect == HOS_MENU_SOUND_SETTINGS_SELECT && menu_sound::kSettingsBack == HOS_MENU_SOUND_SETTINGS_BACK &&
+              menu_sound::kModsNavigate == HOS_MENU_SOUND_MODS_NAVIGATE && menu_sound::kModsSelect == HOS_MENU_SOUND_MODS_SELECT &&
+              menu_sound::kModsBack == HOS_MENU_SOUND_MODS_BACK && menu_sound::kPauseBack == HOS_MENU_SOUND_PAUSE_BACK &&
+              menu_sound::kSettingsOn == HOS_MENU_SOUND_SETTINGS_ON && menu_sound::kSettingsOff == HOS_MENU_SOUND_SETTINGS_OFF &&
               menu_sound::kLast + 1 == HOS_MENU_SOUND_N,
               // ((Triforce) the fanfare and the system menu's two: the Mods screen's and entry's own, not the options')
               "menu_sound_events.h's sounds are vk_api.h's HOS_MENU_SOUND_*");
@@ -8353,6 +8812,7 @@ static menu_sound::State sound_state() {
         const Row& r = rows[tab_row_to_global(cur_tab, tab_selected[cur_tab])];
         s.cursor = tab_selected[cur_tab];
         s.mode = pending ? menu_sound::kModeConfirm : menu_sound::kModeNone;
+        s.toggle = r.value && r.text == tx_onoff;   // ((Triforce) drawn as On and Off: its own sounds, toggle_sound)
         if (r.value) s.value = *r.value;
         else if (mod_cheat_slot(r.name) >= 0) s.value = mod_cheats.is_on(mod_cheat_slot(r.name));
         else if (r.cheat >= 0) s.value = hashed(cheat_value(r.cheat));
@@ -8363,6 +8823,7 @@ static menu_sound::State sound_state() {
         if (i < 0) {
             const Row& r = rows[tab_row_to_global(TAB_PAGE, csel)];
             if (r.value) s.value = *r.value;
+            s.toggle = r.value && r.text == tx_onoff;
         } else if (i < kControls && can_bind()) {
             const int b = controls[i].button;
             s.value = keys_only(i) ? 0 : host->binding(HOS_BIND_PAD, b, 0);
@@ -8391,6 +8852,11 @@ static menu_sound::State sound_state() {
 }
 int menu_take_sound() { return sound_queue.take(prof_now()); }   // (the options' next sound, for the host's sound thread)
 void mods_sound(int id) { if (opts.menu_sounds > 0) sound_queue.put(id, prof_now()); }   // ((Triforce) the Mods entry's and screen's own sounds
+/// ((Triforce, 11-25) the owner's "They should be using the title screen's SFX instead of the in-game Menu SFX", each a sound
+/// that can be set by itself) The sound of a step back out of the Mods screen: back to the pause menu's System list it is that
+/// list's (as Cancel and B on Quit's dialog under it), else the Mods screen's own (opened from the title's list, where
+/// mods_back gives the title its list again, or from the tab strip)
+int mods_back_sound() { return mods_list_fresh() && !mods_title_list() ? HOS_MENU_SOUND_PAUSE_BACK : HOS_MENU_SOUND_MODS_BACK; }
 int menu_mods_selected() {   // ((Triforce) and the file select opened from Save Select, the entry under Mods on the title)
     return open_now.load(std::memory_order_relaxed) && (page == kModsRowPage || page == kModsPage || (page == kFilesPage && files_at_title));
 }
@@ -8450,6 +8916,7 @@ std::string changed_rows_text() {
         out += " (default: ";
         out += r.value == &opts.mic && was >= 2 ? "a microphone by its name" : r.text(was);
         if (restart_changed(r)) out += "; takes effect after a restart";
+        else if (apply_changed(r)) out += "; not applied yet";   // ((Triforce, 11-26) chosen, Apply not pressed: what runs is the other)
         out += ")\n";
     }
     if (!changed) out = "Every option is at its default.\n";
@@ -8571,16 +9038,17 @@ const char* perf_rate_text(const char* cap, char* out, size_t n) {
 /// (Triforce) The Upscaling setting's value on the panel: the upscaler in effect with its mode ("NVIDIA DLAA (native)", "NVIDIA
 /// DLSS, Quality (67%)"); with the game's own the words of its own way ("Game's own (dynamic)", "Game's own, 75% (1440x810)":
 /// NX2navi names no scaler of the game's own, its Ocarina leaving the row out). The Upscaler and Render resolution rows
-/// keep their own texts
+/// keep their own texts. ((Triforce, 11-26) What runs: the two rows as applied, not a choice that waits for Apply)
 const char* perf_upscaling_text(char* out, size_t n) {
-    const char* res = tx_resolution(opts.resolution);
-    if (upscaler() == ur::GAME) {
+    const int up = upscaler_of(applied_dlss(), true);
+    const char* res = resolution_name(up, applied_resolution());
+    if (up == ur::GAME) {
         if (resolution_auto()) snprintf(out, n, "Game's own (dynamic)");
         else snprintf(out, n, "Game's own, %s", res);
     } else if (!strncmp(res, "Native (", 8)) {
-        snprintf(out, n, "%s (native)", tx_upscaler(0));
+        snprintf(out, n, "%s (native)", upscaler_name(up));
     } else {
-        snprintf(out, n, "%s, %s", tx_upscaler(0), res);
+        snprintf(out, n, "%s, %s", upscaler_name(up), res);
     }
     return out;
 }
@@ -8736,6 +9204,10 @@ void perf_machine_start() {
 int menu_vibration_status_option() { return vibration_status_cache.load(std::memory_order_relaxed); }
 
 void menu_option_set(int id, int value) {
+    if (id == HOS_OPT_RES_HELD) {   // ((Triforce, 11-26) a larger 3D the host keeps for the next start: res_held)
+        res_held.store(value, std::memory_order_relaxed);
+        return;
+    }
     if (id == HOS_OPT_VIBRATION_STATUS) {   // ((Triforce) 11-24: what plays the controller used last, host/pad_sdl.c)
         vibration_status_cache.store(value, std::memory_order_relaxed);
         return;
@@ -8975,19 +9447,24 @@ int menu_setting_set(const char* key, int value, MkwVkSetting* out) {
 /// (hookshot) the mouse on the inventory: a section tab chooses it, a card the item (a click selects it, it does not edit),
 /// the page arrows turn the page with the choice, the action button and the amount's halves act; the wheel turns the page
 /// shown and leaves the choice where it is; a right click goes back
-void inventory_mouse(const MkwVkPointer& ptr, int mx, int my, bool* press, bool& changed) {
-    const menu_hit::Hit hit = hits.at((float)mx, (float)my);
+void inventory_mouse(const MkwVkPointer& ptr, int mx, int my, bool moved, bool* press, bool& changed) {
+    menu_hit::Hit hit = hits.at((float)mx, (float)my);
+    // ((Triforce, 11-26) as the name pages: the slider, the card under the mouse chosen, a click on the chosen card its action)
+    const bool bar = bar_mouse(ptr, my, hit, changed);
+    if (bar) hit = menu_hit::Hit{};
+    const bool on_card = hit.part == menu_hit::kListLine && hit.index >= inventory_begin() && hit.index < inventory_end();
+    if (on_card && moved && !(ptr.pressed & HOS_MOUSE_LEFT) && !inventory_amount && hit.index != item_choice) item_choice = hit.index, changed = true;
     if (ptr.pressed & HOS_MOUSE_LEFT) {
         if (hit.part == menu_hit::kRow && hit.index >= 0 && hit.index <= kItemSections) choose_inventory_filter(hit.index), changed = true;
-        else if (hit.part == menu_hit::kListLine && hit.index >= inventory_begin() && hit.index < inventory_end())
-            item_choice = hit.index, inventory_amount = false, changed = true;
+        else if (on_card && hit.index == item_choice && !inventory_amount) press[7] = true;
+        else if (on_card) item_choice = hit.index, inventory_amount = false, changed = true;
         else if (hit.part == menu_hit::kButton && hit.index == 0) press[7] = true;
         else if (hit.part == menu_hit::kButton && hit.index == 1 && hit.side) press[hit.side < 0 ? 3 : 4] = true;
         else if (hit.part == menu_hit::kButton && (hit.index == 2 || hit.index == 3))   // (the page arrows)
             press[hit.index == 2 ? 13 : 14] = true, inventory_amount = false;
     }
     if (ptr.pressed & HOS_MOUSE_RIGHT) press[5] = true;
-    if (ptr.wheel) {
+    if (ptr.wheel && !bar) {
         const int was = inventory_page;
         inventory_page = std::max(0, inventory_page - ptr.wheel);   // (drawing keeps it to the pages there are)
         changed |= inventory_page != was;
@@ -8995,15 +9472,23 @@ void inventory_mouse(const MkwVkPointer& ptr, int mx, int my, bool* press, bool&
 }
 /// (hookshot) the mouse on the teleport list: a click on a card selects it (Travel, or confirm, goes), the Travel button
 /// goes; the wheel scrolls the cards and leaves the choice where it is; a right click goes back
-void teleport_mouse(const MkwVkPointer& ptr, int mx, int my, bool* press, bool& changed) {
-    const menu_hit::Hit hit = hits.at((float)mx, (float)my);
+void teleport_mouse(const MkwVkPointer& ptr, int mx, int my, bool moved, bool* press, bool& changed) {
+    menu_hit::Hit hit = hits.at((float)mx, (float)my);
+    // ((Triforce) the cards' page slider held: the cards follow the cursor, no card is chosen and the wheel rests (bar_mouse))
+    const bool bar = bar_mouse(ptr, my, hit, changed);
+    if (bar) hit = menu_hit::Hit{};
+    // ((Triforce, 11-26) the card the mouse moves onto chosen (the cards stay where they are under it), a click on the chosen
+    // card goes, as Travel: as the name pages and the Inventory)
+    const bool on_card = hit.part == menu_hit::kListLine && hit.index >= 0 && hit.index < kTeleports;
+    if (on_card && moved && !(ptr.pressed & HOS_MOUSE_LEFT) && hit.index != teleport_choice)
+        teleport_choice = hit.index, teleport_follow = false, changed = true;
     if (ptr.pressed & HOS_MOUSE_LEFT) {
-        if (hit.part == menu_hit::kListLine && hit.index >= 0 && hit.index < kTeleports)
-            teleport_choice = hit.index, teleport_follow = true, changed = true;
+        if (on_card && hit.index == teleport_choice) press[7] = true;
+        else if (on_card) teleport_choice = hit.index, teleport_follow = true, changed = true;
         else if (hit.part == menu_hit::kButton) press[7] = true;
     }
     if (ptr.pressed & HOS_MOUSE_RIGHT) press[5] = true;
-    if (ptr.wheel) teleport_wheel += ptr.wheel, teleport_follow = false, changed = true;
+    if (ptr.wheel && !bar) teleport_wheel += ptr.wheel, teleport_follow = false, changed = true;
 }
 /// A debug tool's row on the Debug tab (Row::cheat i): Left and Right, and confirm (press[7]: A, Enter, a click). Teleport and
 /// Inventory open their pages; back from them comes to the Debug tab, the row still selected
@@ -9086,10 +9571,38 @@ void tab_move(int dir) {
 /// (Left and Right), Install (Confirm); an install's Cancel; its end's Restart Now or Later
 /// (Triforce) Back from the Mods screen: to the game's list it was opened from, the cursor on the Mods entry (as the game's own
 /// screens give the cursor back to the entry that opened them); the list gone meanwhile, the menu shuts
+/// ((Triforce) on the title Mods is a tab now, which never has the cursor: Back gives the game its list again, the menu shut,
+/// with the Mods screen's own step back (asked for here: the tick's own would be the menu's closing). Onto the pause menu's
+/// System list the tick's own is that list's step back (sound_for); Not now on the warning asks for it too, the same sound
+/// restarting, not stacked (host/menu_sound.c)
+int mods_back_sound();   // (below, with the sounds)
 void mods_back(bool& changed) {
-    if (mods_list_fresh()) page = kModsRowPage;
-    else open_now = false, page = 0;
+    if (mods_list_fresh() && !mods_title_list()) page = kModsRowPage;
+    else open_now = false, page = 0, mods_sound(mods_back_sound()), tick_sound_done = true;
     changed = true;
+}
+/// ((Triforce) the title's tabs can be chosen now: the title's list is there with its buttons shown, the tabs were drawn for
+/// it, and nothing of ours is open but the entry under that list (the cursor on Quit Game))
+bool title_tabs_live() {
+    if (!mods_title_list() || !mods_list_fresh() || !title_tab_ns || prof_now() - title_tab_ns > 250000000LL) return false;
+    if (const float shown = mods_list_shown(); shown >= 0 && shown < 0.5f) return false;
+    return !open_now.load() || (page == kModsRowPage && !mods_decide_ns && !quit_ask);
+}
+/// ((Triforce) a tab of the title chosen: by its button, a click, or the host's word (a test's scripted press). 0 Mods: the
+/// game's Decide on its tab first, then its screen (menu_tick, as A on the entry did); 1 Save Select: the file select at
+/// once. With the system menu's "decide", as the title's own entries. false: not there to choose)
+bool title_tab_go(int tab) {
+    if (!title_tabs_live() || tab < 0 || tab > 1 || (tab == 1 && !files_tab_shown())) return false;
+    open_now = true, embed_open = false, listening = 0, mods_btn = 0, mods_follow = true;
+    page = kModsRowPage, mods_row_sel = 0, quit_gone(), quit_sel = 0, title_tab_hover = -1;
+    if (tab == 0) title_decide = 0, mods_decide_ns = prof_now();
+    else files_open(true);
+    auto_pad = pad_last;
+    ui::want_glyphs();
+    mods_sound(HOS_MENU_SOUND_SYS_DECIDE), tick_sound_done = true;
+    logf("menu: the title's %s tab chosen", tab ? "Save Select" : "Mods");
+    menu_refresh = true;
+    return true;
 }
 /// ((Triforce) 11-17) The pictures' textures of a list the engine emptied (a search's results, a list after a failure): let go
 void mods_retire(const std::vector<void*>& textures) {
@@ -9150,7 +9663,11 @@ void mods_tick(bool* press, bool tab_left, bool tab_right, bool mouse, bool move
     if (dialog) mods_kbd = false;
     bool kbd_click = false;   // (a key clicked: typed, not the keyboard's Enter)
     if (mouse) {
-        const menu_hit::Hit hit = hits.at((float)mx, (float)my);
+        menu_hit::Hit hit = hits.at((float)mx, (float)my);
+        // ((Triforce) the page sliders, the cards' and the description's: one held has its list follow the cursor, and
+        // nothing else is the mouse's meanwhile (bar_mouse). Not under a dialog, nor under the on-screen keyboard)
+        const bool bar = !dialog && !mods_kbd && bar_mouse(ptr, my, hit, changed);
+        if (bar) hit = menu_hit::Hit{};
         if (hit.part == menu_hit::kButton && (moved || ptr.pressed) && hit.index != mods_btn) mods_btn = hit.index, changed = true;
         if ((ptr.pressed & HOS_MOUSE_LEFT) && hit.part == menu_hit::kButton) press[7] = true;
         if (!dialog && mods_kbd) {   // ((Triforce) the on-screen keyboard: a key pointed at is chosen, a click types it; a click off it shuts it)
@@ -9158,7 +9675,7 @@ void mods_tick(bool* press, bool tab_left, bool tab_right, bool mouse, bool move
                 const int r = hit.index / 10, col = hit.index % 10;
                 if (r != mods_kbd_row || col != mods_kbd_col) {
                     mods_kbd_row = r, mods_kbd_col = col, changed = true;
-                    if (ptr.pressed & HOS_MOUSE_LEFT) mods_sound(HOS_MENU_SOUND_CURSOR);   // (a click; hover alone is quiet)
+                    if (ptr.pressed & HOS_MOUSE_LEFT) mods_sound(HOS_MENU_SOUND_MODS_NAVIGATE);   // (a click; hover alone is quiet)
                 }
             }
             const bool inside = mx >= mods_kbd_box[0] && mx <= mods_kbd_box[2] && my >= mods_kbd_box[1] && my <= mods_kbd_box[3];
@@ -9166,10 +9683,10 @@ void mods_tick(bool* press, bool tab_left, bool tab_right, bool mouse, bool move
             else if ((ptr.pressed & HOS_MOUSE_LEFT) && hit.part != menu_hit::kSearch && !inside) mods_kbd = false, changed = true;
         } else if (!dialog) {
             if (hit.part == menu_hit::kListLine && (moved || ptr.pressed) && hit.index != mods_choice)
-                mods_choice = hit.index, mods_follow = true, changed = true, mods_sound(HOS_MENU_SOUND_CURSOR);
+                mods_choice = hit.index, mods_follow = true, changed = true, mods_sound(HOS_MENU_SOUND_MODS_NAVIGATE);
             if (hit.part == menu_hit::kSearch && (moved || ptr.pressed) && mods_choice != -1) mods_choice = -1, mods_follow = true, changed = true;
             if ((ptr.pressed & HOS_MOUSE_LEFT) && hit.part == menu_hit::kSearch)
-                mods_kbd = true, mods_kbd_row = 1, mods_kbd_col = 0, changed = true, mods_sound(HOS_MENU_SOUND_DECIDE);
+                mods_kbd = true, mods_kbd_row = 1, mods_kbd_col = 0, changed = true, mods_sound(HOS_MENU_SOUND_MODS_SELECT);
             if (ptr.pressed & HOS_MOUSE_LEFT) {
                 if (hit.part == menu_hit::kTabPrev) tab_left = true;
                 else if (hit.part == menu_hit::kTabNext) tab_right = true;
@@ -9177,7 +9694,7 @@ void mods_tick(bool* press, bool tab_left, bool tab_right, bool mouse, bool move
                 else if (hit.part == menu_hit::kTab && hit.index >= 100 && hit.index < 100 + kModsCats) mods_cat_pick = hit.index - 100;
                 else if (hit.part == menu_hit::kTab && hit.index != kModsTab && hit.index >= 0 && hit.index < TAB_COUNT) page = 0, cur_tab = hit.index, changed = true;
             }
-            if (ptr.wheel) (mx >= mods_desc_x0 ? mods_desc_wheel : mods_wheel) += ptr.wheel, changed = true;   // (over the details: theirs)
+            if (ptr.wheel && !bar) (mx >= mods_desc_x0 ? mods_desc_wheel : mods_wheel) += ptr.wheel, changed = true;   // (over the details: theirs)
         }
         if (ptr.pressed & HOS_MOUSE_RIGHT) press[5] = true;
     }
@@ -9186,41 +9703,41 @@ void mods_tick(bool* press, bool tab_left, bool tab_right, bool mouse, bool move
         return;
     }
     if (!mods::accepted()) {   // (the warning: I understand, or Not now)
-        if (press[1] || press[2] || press[3] || press[4]) mods_btn ^= 1, changed = true, mods_sound(HOS_MENU_SOUND_CURSOR);
+        if (press[1] || press[2] || press[3] || press[4]) mods_btn ^= 1, changed = true, mods_sound(HOS_MENU_SOUND_MODS_NAVIGATE);
         if (press[7] && mods_btn == 0) {
             mods::accept();
             logf("mods: the warning accepted");
             mods_open_page();
-            changed = true, mods_sound(HOS_MENU_SOUND_DECIDE);
+            changed = true, mods_sound(HOS_MENU_SOUND_MODS_SELECT);
         } else if (press[5] || press[7]) {   // (Not now: back to the game's list)
-            mods_sound(HOS_MENU_SOUND_CANCEL);
+            mods_sound(mods_back_sound());
             mods_back(changed);
         }
         return;
     }
     if (busy) {   // (only Cancel)
-        if (press[5] || press[7]) mods::cancel(), changed = true, mods_sound(HOS_MENU_SOUND_CANCEL);
+        if (press[5] || press[7]) mods::cancel(), changed = true, mods_sound(HOS_MENU_SOUND_MODS_BACK);
         return;
     }
     if (ended) {
         if (inst.job == mods::Job::Done && inst.kit) {   // ((Triforce) 11-18) a kit started: OK alone
-            if (press[5] || press[7]) mods::clear_done(), mods_btn = 0, changed = true, mods_sound(HOS_MENU_SOUND_DECIDE);
+            if (press[5] || press[7]) mods::clear_done(), mods_btn = 0, changed = true, mods_sound(HOS_MENU_SOUND_MODS_SELECT);
         } else if (inst.job == mods::Job::Done) {
-            if (press[1] || press[2] || press[3] || press[4]) mods_btn ^= 1, changed = true, mods_sound(HOS_MENU_SOUND_CURSOR);
+            if (press[1] || press[2] || press[3] || press[4]) mods_btn ^= 1, changed = true, mods_sound(HOS_MENU_SOUND_MODS_NAVIGATE);
             if (press[7] && mods_btn == 0) {   // (Restart Now: as the restart question's, everything saved first)
                 logf("mods: restart now, to load %s", inst.mod_name.c_str());
                 mods::clear_done();
-                mods_sound(HOS_MENU_SOUND_DECIDE);
+                mods_sound(HOS_MENU_SOUND_MODS_SELECT);
                 save();
                 pipeline_cache_save(true);
                 memory_trial_orderly_end();
                 open_now = false, page = 0, changed = true;
                 PostMessageA(app_window(), WM_APP + 9, 0, 0);
             } else if (press[5] || press[7]) {
-                mods::clear_done(), mods_btn = 0, changed = true, mods_sound(HOS_MENU_SOUND_CANCEL);
+                mods::clear_done(), mods_btn = 0, changed = true, mods_sound(HOS_MENU_SOUND_MODS_BACK);
             }
         } else if (press[5] || press[7]) {
-            mods::clear_done(), mods_btn = 0, changed = true, mods_sound(HOS_MENU_SOUND_CANCEL);
+            mods::clear_done(), mods_btn = 0, changed = true, mods_sound(HOS_MENU_SOUND_MODS_BACK);
         }
         return;
     }
@@ -9233,7 +9750,7 @@ void mods_tick(bool* press, bool tab_left, bool tab_right, bool mouse, bool move
         else if (cp == 127) edited |= !mods_query.empty(), mods_query.clear();
         else if (cp >= 0x20 && mods_query.size() < 100) utf8_add(mods_query, cp), edited = true;
     }
-    if (edited && !mods_kbd) mods_sound(HOS_MENU_SOUND_CURSOR);   // ((Triforce, 11-18) a character typed; the host's
+    if (edited && !mods_kbd) mods_sound(HOS_MENU_SOUND_MODS_NAVIGATE);   // ((Triforce, 11-18) a character typed; the host's
                                                                   // cursor gap keeps fast typing from stacking)
     if (edited && !mods_kbd && mods_choice != -1) mods_choice = -1, mods_follow = true;   // (typing: the cursor on the bar)
     if (mods_kbd && !pad_last && !kbd_click && (press[7] || press[5])) {
@@ -9251,7 +9768,7 @@ void mods_tick(bool* press, bool tab_left, bool tab_right, bool mouse, bool move
             if (mods_kbd_row == 4) mods_kbd_col = kKbdWideAt[(kbd_wide(mods_kbd_col) + (press[4] ? 1 : 3)) % 4];
             else mods_kbd_col = (mods_kbd_col + (press[4] ? 1 : 9)) % 10;
         }
-        if (mods_kbd_row != was_row || mods_kbd_col != was_col) changed = true, mods_sound(HOS_MENU_SOUND_CURSOR);
+        if (mods_kbd_row != was_row || mods_kbd_col != was_col) changed = true, mods_sound(HOS_MENU_SOUND_MODS_NAVIGATE);
         if (press[7]) {
             if (mods_kbd_row < 4) {
                 if (mods_query.size() < 100) utf8_add(mods_query, kKbdRows[mods_kbd_row][mods_kbd_col]), edited = true;
@@ -9262,12 +9779,12 @@ void mods_tick(bool* press, bool tab_left, bool tab_right, bool mouse, bool move
                 else if (k == 2) edited |= !mods_query.empty(), mods_query.clear();
                 else if (k == 3) search_now = true, mods_kbd = false;
             }
-            changed = true, mods_sound(search_now ? HOS_MENU_SOUND_DECIDE : HOS_MENU_SOUND_CURSOR);   // (a key pressed)
+            changed = true, mods_sound(search_now ? HOS_MENU_SOUND_MODS_SELECT : HOS_MENU_SOUND_MODS_NAVIGATE);   // (a key pressed)
         }
         if (press[5]) {   // (Back: a character off; with none left the keyboard shut)
             if (!mods_query.empty()) edited |= utf8_pop(mods_query);
             else mods_kbd = false;
-            changed = true, mods_sound(mods_kbd ? HOS_MENU_SOUND_CURSOR : HOS_MENU_SOUND_CANCEL);
+            changed = true, mods_sound(mods_kbd ? HOS_MENU_SOUND_MODS_NAVIGATE : HOS_MENU_SOUND_MODS_BACK);
         }
         press[7] = press[5] = false;
         for (int i = 1; i <= 4; i++) press[i] = false;
@@ -9320,12 +9837,12 @@ void mods_tick(bool* press, bool tab_left, bool tab_right, bool mouse, bool move
         else if (press[16]) at = n - 1;
         else at = std::clamp(at + (press[2] - press[1]) + (press[14] - press[13]) * mods_page_rows, -1, std::max(n - 1, -1));
         mods_choice = at >= 0 ? vis[at] : -1;
-        if (mods_choice != was) mods_follow = true, changed = true, mods_sound(HOS_MENU_SOUND_CURSOR);
+        if (mods_choice != was) mods_follow = true, changed = true, mods_sound(HOS_MENU_SOUND_MODS_NAVIGATE);
         if (mods_choice >= 0) {
             mods::Mod& m = mods::list()[mods_choice];
             const int files = (int)m.files.size();
             if ((press[3] || press[4]) && files > 1)
-                m.file_choice = (m.file_choice + files + (press[4] ? 1 : -1)) % files, changed = true, mods_sound(HOS_MENU_SOUND_CURSOR);
+                m.file_choice = (m.file_choice + files + (press[4] ? 1 : -1)) % files, changed = true, mods_sound(HOS_MENU_SOUND_MODS_NAVIGATE);
             if (press[7] && m.details_state == 2 && files) install = mods_choice;
         } else if (press[7]) {   // (Confirm on the bar: tried again after a failure; else the on-screen keyboard (a pad), or the results)
             if (feed == mods::Feed::Failed) retry = true;   // ((Triforce) 11-18: also a list that stopped with cards in it)
@@ -9336,14 +9853,14 @@ void mods_tick(bool* press, bool tab_left, bool tab_right, bool mouse, bool move
     mods::unlock();
     if (install >= 0) {
         mods::install(install);
-        mods_btn = 0, changed = true, mods_sound(HOS_MENU_SOUND_DECIDE);
+        mods_btn = 0, changed = true, mods_sound(HOS_MENU_SOUND_MODS_SELECT);
     } else if (retry) {   // (try again: the search, or the list; (Triforce) 11-18: a list that stopped on a page goes on from it)
         if (searching) mods_retire(mods::search(mods::search_text()));
         else if (n_all) mods::load_more();
         else mods_retire(mods::open());
-        changed = true, mods_sound(HOS_MENU_SOUND_CURSOR);
+        changed = true, mods_sound(HOS_MENU_SOUND_MODS_NAVIGATE);
     } else if (keyboard) {
-        mods_kbd = true, mods_kbd_row = 1, mods_kbd_col = 0, changed = true, mods_sound(HOS_MENU_SOUND_DECIDE);
+        mods_kbd = true, mods_kbd_row = 1, mods_kbd_col = 0, changed = true, mods_sound(HOS_MENU_SOUND_MODS_SELECT);
     }
     // ((Triforce) 11-18) the next pages: asked for by the engine one after another (vk_mods.cpp fetch_page), not by the cursor
     if (feed == mods::Feed::Loading) changed = true;   // (drawn again as it comes)
@@ -9363,6 +9880,8 @@ void mic_test_tick(bool focused) {
     mic_test_state = host && host->mic_test ? host->mic_test(mic_testing, mic_levels) : 0;
     if (!(mic_test_state & HOS_MIC_TEST_ON)) mic_testing = false, mic_test_state = 0;
 }
+// ((Triforce, 11-26) a held Up or Down: its first repeat and each after, the game's own Options screen's (the owner's clip))
+constexpr int64_t kNavFirstNs = 330000000LL, kNavStepNs = 135000000LL;
 void menu_tick() {
     std::lock_guard<std::recursive_mutex> bridge_lk(menu_mu);   // ((Triforce) the control bridge's settings: menu_setting_set)
     vr_settings_sync();   // ((Triforce VR) VR turned on or off since
@@ -9382,27 +9901,29 @@ void menu_tick() {
     bool entered_by_down = false;
     static int64_t mods_down_repeat_ns = 0;   // (the held Down's repeat onto Mods, word 5: when; 0 none)
     if (const int enter = mods_enter.exchange(0, std::memory_order_relaxed)) {
-        if (!open_now.load() && mods_list_fresh()) {
-            // ((Triforce, 11-19) a click on the title's entry: the game's Decide on it first, then the Mods screen (as A, below))
+        if (enter == 6 || enter == 7) {   // ((Triforce) a test's scripted X or Y on the title: its Mods or Save Select tab)
+            if (!title_tab_go(enter - 6)) logf("menu: the host's word %d for a tab of the title not taken", enter);
+        } else if (!open_now.load() && mods_list_fresh() && !(mods_title_list() && (enter == 3 || enter == 4))) {
+            // ((Triforce, 11-19) a click on the title's entry: the game's Decide on it first, then what it is for (as A, below):
+            // Quit Game now)
             const bool decide = enter == 2 && mods_title_list();
             open_now = true, embed_open = false, listening = 0, mods_btn = 0, mods_follow = true;
             page = enter == 2 && !decide ? kModsPage : kModsRowPage;
             // ((Triforce) 11-19: 3, Quit clicked: its dialog opens; 4, the mouse moved onto Quit: it has the cursor)
             mods_row_sel = enter == 3 || enter == 4 ? 1 : 0, quit_gone(), quit_sel = 0;
             if (enter == 3 && !mods_title_list()) quit_open();
-            if (enter == 3 && files_row_shown()) files_open(true);   // ((Triforce) on the title it is Save Select: the file select at once)
             entered_by_down = enter == 1 || enter == 5;
             // ((Triforce, 11-19) 5: a Down held from higher up the game's list, its repeat onto Mods: held on, it repeats
             // on at the step (the repeat below takes it as held past the first delay), as the game's list went on)
             mods_down_repeat_ns = enter == 5 ? prof_now() : 0;
             if (enter == 2 && !decide) mods_open_page();
-            if (decide) mods_decide_ns = prof_now();
+            if (decide) mods_decide_ns = prof_now(), title_decide = 1;
             auto_pad = pad_last;
             ui::want_glyphs();
             // (its own: before the options' state is taken. (Triforce, 11-17) the system menu's, as the game's list it is under)
             const bool clicked = enter == 2 || enter == 3;
             mods_sound(clicked ? HOS_MENU_SOUND_SYS_DECIDE : HOS_MENU_SOUND_SYS_CURSOR);
-            logf("menu: the %s entry %s%s", enter == 3 || enter == 4 ? "Quit" : "Mods", clicked ? "clicked" : "has the cursor",
+            logf("menu: the %s entry %s%s", enter == 3 || enter == 4 ? "Quit" : mods_title_list() ? "Quit Game" : "Mods", clicked ? "clicked" : "has the cursor",
                  enter == 5 ? " (a held Down's repeat)" : "");
             menu_refresh = true;
         } else {   // ((Triforce, 11-19) a word not taken says so: the lab's lost Down left no line)
@@ -9508,6 +10029,45 @@ void menu_tick() {
         pad_clear = HOS_PAD_NORTH;
         for (int k = 3; k >= 0; k--)
             if (order[k] != pad_confirm && order[k] != pad_back) pad_clear = order[k];
+        // ((Triforce, 11-26) the options' Apply: the input bound to the Switch's X where the menu has no other use for it (not
+        // confirm or back, the tuning bar's left face button, the D-pad, the shoulders and triggers that are the tabs, Home,
+        // Select and Start), else the first face button of those order has that is free)
+        const auto taken = [&](int p) {
+            return p == pad_confirm || p == pad_back || p == HOS_PAD_WEST || p == HOS_PAD_UP || p == HOS_PAD_DOWN || p == HOS_PAD_LEFT ||
+                   p == HOS_PAD_RIGHT || p == HOS_PAD_GUIDE || p == HOS_PAD_BACK || p == HOS_PAD_START || p == HOS_PAD_LSHOULDER ||
+                   p == HOS_PAD_RSHOULDER || p == HOS_PAD_LTRIGGER || p == HOS_PAD_RTRIGGER;
+        };
+        const int x = host && host->binding ? host->binding(HOS_BIND_PAD, HOS_SW_X, 0) : HOS_PAD_NORTH;
+        pad_apply = hos_pad_bindable(x) && !taken(x) ? x : -1;
+        for (int k = 0; k < 4 && pad_apply < 0; k++)
+            if (!taken(order[k])) pad_apply = order[k];
+    }
+    {   // ((Triforce, 11-26) and on the keys: the key bound to the Switch's X (Space unless rebound) the menu takes, else Space,
+        // else F: the first not a key the menu takes for the tabs or Back (the Switch's L, R and B as bound: menu_bound_key)
+        const auto taken = [](int k) {
+            for (const int b : {HOS_SW_L, HOS_SW_R, HOS_SW_B})
+                for (int slot = 0; slot < 2; slot++)
+                    if (menu_bound_key(b, slot) == k) return true;
+            return false;
+        };
+        apply_key = 0;
+        for (const int k : {menu_bound_key(HOS_SW_X, 0), menu_bound_key(HOS_SW_X, 1), (int)VK_SPACE, (int)'F'})
+            if (k && !taken(k)) {
+                apply_key = k;
+                break;
+            }
+    }
+    bool apply_press = false;   // ((Triforce, 11-26) the options' Apply asked for at this tick: page 0's, below. Read there alone:
+                                // the Controls page's binding takes any key, Space too, and the Mods search takes text
+    {
+        static bool held = false;
+        const bool open = open_now.load() && page == 0 && listening == 0 && !menu_mods_typing();
+        const bool down = open && mine && apply_key && (GetAsyncKeyState(apply_key) & 0x8000) != 0;
+        const bool queued = open && apply_key && host && host->take_key_press && host->take_key_press(apply_key) && mine;
+        apply_press = !held && (down || queued);
+        held = down;
+        if (apply_press) pad_last = false;
+        if (open && pad_apply >= 0 && pad(pad_apply)) apply_press = true;
     }
     if (pad(HOS_PAD_GUIDE) || chord_now) press[0] = true;
     // ((Triforce VR) the headset's Menu, or the PSVR2's both sticks clicked: the options opened or shut, wherever the keys may not)
@@ -9570,7 +10130,13 @@ void menu_tick() {
         if (game_keys_new) pad_last = false;
     }
     {   // holding an arrow or the D-pad repeats it: after 0.35 s, 12 a second, then 30 a second after 1.5 s held
+        // ((Triforce, 11-26) Up and Down at the game's own pace: the owner's clip of the game's Options, a direction held, moves
+        // 330 ms after the first, then each 135 ms, and no faster held longer ("match the game's vanilla's navigation
+        // effects": its cursor sound rings on under the next, which at 12 or 30 a second ran together). Left and Right, which
+        // change a value, as before)
         static int64_t held_since[5], next_repeat[5];
+        const auto first_ns = [](int dir) { return dir <= 2 ? kNavFirstNs : 350000000LL; };
+        const auto step_ns = [](int dir, int64_t held) { return dir <= 2 ? kNavStepNs : held > 1500000000LL ? 33000000LL : 83000000LL; };
         const int pads[5] = {0, HOS_PAD_UP, HOS_PAD_DOWN, HOS_PAD_LEFT, HOS_PAD_RIGHT};
         // ((Triforce) 11-17, his "you cannot go up from mods ... with the analog stick": the left stick as the D-pad)
         const int sticks[5] = {0, HOS_PAD_LS_UP, HOS_PAD_LS_DOWN, HOS_PAD_LS_LEFT, HOS_PAD_LS_RIGHT};
@@ -9587,13 +10153,13 @@ void menu_tick() {
             if (!down) { held_since[i] = 0; continue; }
             if (!held_since[i] && i == 2 && mods_down_repeat_ns && t - mods_down_repeat_ns < 250000000LL) {
                 // ((Triforce, 11-19) the held Down that came onto Mods by repeat: past the first delay already, on at the step)
-                held_since[i] = t - 350000000LL, next_repeat[i] = t + 83000000LL, mods_down_repeat_ns = 0;
+                held_since[i] = t - first_ns(i), next_repeat[i] = t + step_ns(i, first_ns(i)), mods_down_repeat_ns = 0;
                 continue;   // (a script's held Down is told at the host's next read: a quarter second for it)
             }
-            if (!held_since[i]) { held_since[i] = t, next_repeat[i] = t + 350000000LL; continue; }
+            if (!held_since[i]) { held_since[i] = t, next_repeat[i] = t + first_ns(i); continue; }
             if (t >= next_repeat[i] && open_now.load() && listening == 0) {
                 press[i] = true;
-                next_repeat[i] = t + (t - held_since[i] > 1500000000LL ? 33000000LL : 83000000LL);
+                next_repeat[i] = t + step_ns(i, t - held_since[i]);
             }
         }
     }
@@ -9613,6 +10179,7 @@ void menu_tick() {
         if (next && sscanf(next, "%lf:%7[A-Z]%n", &at, key, &n) == 2 && (prof_now() - start) / 1e9 >= at) {
             static const char* names[] = {"INS", "UP", "DOWN", "LEFT", "RIGHT", "ESC", "", "ENTER", "", "", "TABL", "TABR"};
             for (int i = 0; i < 12; i++) press[i] |= *names[i] && !strcmp(key, names[i]);
+            if (!strcmp(key, "APPLY")) apply_press = true;   // ((Triforce, 11-26) the options' Apply, as its key)
             script_tab = !strcmp(key, "TABL") ? -1 : !strcmp(key, "TABR") ? 1 : 0;
             static const char* pads[] = {"PADS", "PADE", "PADW", "PADN"};
             for (int p = 0; p < 4; p++)
@@ -9848,15 +10415,85 @@ void menu_tick() {
         last_x = mx, last_y = my, mouse_read = true;                     // menu as it opens leaves the selection alone)
         if (moved) pad_last = false;
         if (!mouse) ptr.pressed = 0, ptr.wheel = 0;
+        // ((Triforce) a page slider held (bar_mouse) is let go with the button, on whatever page and wherever the cursor is
+        // by then; and none is lit while the cursor is off the window)
+        if (bar_held >= 0 && !(ptr.held & HOS_MOUSE_LEFT)) bar_held = -1, changed = true;
+        if (!mouse && bar_held < 0 && bar_hover >= 0) bar_hover = -1, changed = true;
         if (ptr.pressed || ptr.wheel)   // (a click or the wheel with a modifier bound to L, R or B held: it is no press of its own)
             for (auto& armed : bound_armed) armed[0] = armed[1] = false;
     }
+    // ((Triforce) the title's tabs (title_tabs.h, draw_title_tabs), with the menu shut over the title's list or the cursor on
+    // Quit Game under it. A controller: the buttons the Switch's X and Y are bound to, read from the pad itself (a key or a
+    // mouse button bound to them is not it: the left mouse button is Y by default). The mouse: the tab under it lit once it
+    // moves there, until it leaves or a controller is used; a click on one chooses it. The window keeps the title's left
+    // clicks for this (host/display.c game_menu_press), as it does the game's Options screen's for our tabs there)
+    if (title_tabs_live()) {
+        ui::want_glyphs();   // (the game's button icons, for the prompts under them)
+        int go = -1;
+        for (int i = 0; i < title_tabs::kTabs && go < 0 && host && host->binding; i++) {
+            const int p = host->binding(HOS_BIND_PAD, i ? HOS_SW_Y : HOS_SW_X, 0);
+            if (hos_pad_bindable(p) && (pad_press >> p & 1)) go = i, pad_last = true;
+        }
+        MkwVkPointer tp = ptr;
+        bool on = mouse, tab_moved = moved;
+        if (!open_now.load() && host && host->pointer) {   // (shut: the mouse was not read above)
+            on = host->pointer(&tp) != 0;
+            if (!title_tab_read) tp.pressed = 0;
+            static int last_x = -1, last_y = -1;
+            tab_moved = on && title_tab_read && (tp.x != last_x || tp.y != last_y);
+            last_x = tp.x, last_y = tp.y;
+        }
+        title_tab_read = true;
+        int ix = 0, iy = 0;
+        menu_hit::to_image(tp.x, tp.y, tp.width, tp.height, (int)dev.swap_extent.width, (int)dev.swap_extent.height, &ix, &iy);
+        if (options_under_tv) n64_screen_point(&ix, &iy, (int)dev.swap_extent.width, (int)dev.swap_extent.height);
+        const int under = on ? title_tabs::at(title_tab_layout, title_tab_map.back_x((float)ix), title_tab_map.back_y((float)iy)) : -1;
+        int hover = title_tab_hover;
+        if (pad_press || under < 0) hover = -1;   // (a controller in use, or the mouse off them)
+        else if (tab_moved || (tp.pressed & HOS_MOUSE_LEFT)) hover = under;
+        // ((Triforce, 11-26) the owner: "When the cursor hovers over the mod and save select, it doesn't play a sound. It should
+        // play SE_Sys_SysMenu_Cursor00": the mouse onto a tab is a move onto it, with the system menu's cursor sound, as the
+        // title's own entries under the mouse have. Not when it goes off them, nor with the click that comes with it (the
+        // tab's decide is the sound then: title_tab_go)
+        if (hover >= 0 && hover != title_tab_hover && !(tp.pressed & HOS_MOUSE_LEFT)) mods_sound(HOS_MENU_SOUND_SYS_CURSOR);
+        if (hover != title_tab_hover) title_tab_hover = hover, changed = true;
+        if (go < 0 && on && (tp.pressed & HOS_MOUSE_LEFT) && under >= 0) go = under, pad_last = false;
+        if (go >= 0 && title_tab_go(go)) {   // (the press is the tab's alone: nothing of it for the page it opens)
+            for (int i = 0; i < K_N; i++) press[i] = false;
+            tab_left = tab_right = false, changed = true;
+            ptr.pressed = 0, ptr.wheel = 0;
+        }
+    } else {
+        title_tab_hover = -1;
+        if (!mods_title_list() || !mods_list_fresh()) title_tab_read = false;   // (read anew when the title's list comes again)
+    }
     // (closing with a setting that takes a restart changed: the restart question first, Later already chosen on it)
     auto later = [&] {
+        // ((Triforce, 11-26) and with one Apply waits for: Apply's question before it, on the same page (ask_first). Its Later
+        // keeps the choice for the next start as the restart question's does; then the restart question when one waits too,
+        // unless the options' keys (Insert, F1, Home) closed them: then that waits for the next close)
         int now[mr::kMax];
+        if (ask_kind == kQuestionApply) {
+            apply_values(now);
+            apply_state.choose_later(now);
+            if (!press[0] && !press[6] && restart_ask()) {
+                ask_kind = kQuestionRestart, ask_sel = 0, changed = true;
+                return;
+            }
+            open_now = false, page = 0, ask_kind = kQuestionRestart, changed = true;
+            return;
+        }
         restart_values(now);
         restart_state.choose_later(now);
         open_now = false, page = 0, changed = true;
+    };
+    // ((Triforce, 11-26) the question to ask on a close: Apply's first, then the restart question; false: none)
+    auto ask_first = [&] {
+        if (apply_ask()) ask_kind = kQuestionApply;
+        else if (restart_ask()) ask_kind = kQuestionRestart;
+        else return false;
+        page = 5, ask_sel = 0, listening = 0, changed = true;
+        return true;
     };
     // (Triforce) Setup chooses the settings before the game starts, and the menu was hidden for that. 11-10: on by default again,
     // for upstream's new rows that Setup has no place for yet. TRIFORCE_INGAME_MENU=0 (triforce_env.txt) hides it: Insert, F1,
@@ -9887,8 +10524,8 @@ void menu_tick() {
     if (esc_opens) press[5] = false;
     if ((press[0] || press[6]) && open_now.load() && page == 5) {
         later();
-    } else if ((press[0] || press[6]) && open_now.load() && restart_ask()) {
-        page = 5, ask_sel = 0, listening = 0, changed = true;
+    } else if ((press[0] || press[6]) && open_now.load() && ask_first()) {
+        // (the question, above)
     } else if (((press[0] || press[6]) && (menu_allowed || open_now.load() || xr_toggle)) || esc_opens) {
         open_now = !open_now.load(), changed = true;
         page = 0, listening = 0;
@@ -9924,6 +10561,11 @@ void menu_tick() {
         if (press[1] || press[2] || press[3] || press[4] || tab_left || tab_right) ask_sel ^= 1, changed = true;
         if (press[5] || (press[7] && ask_sel == 0)) {
             later();
+        } else if (press[7] && ask_kind == kQuestionApply) {   // ((Triforce, 11-26) Apply Now: then the restart question, if one waits)
+            menu_apply("the question's Apply Now");
+            if (restart_ask()) ask_kind = kQuestionRestart, ask_sel = 0;
+            else open_now = false, page = 0, ask_kind = kQuestionRestart;
+            changed = true;
         } else if (press[7]) {   // (Restart now: everything saved, then the window closes as the player would close it)
             logf("menu: restart now, to apply %s", restart_list(", ").c_str());
             save();
@@ -9994,7 +10636,9 @@ void menu_tick() {
         } else {
             if (mouse) {   // (the mouse: the row under it selected, a click on a binding listens for its new input, on
                            // Reset resets; the wheel scrolls the page, a right click goes back)
-                const menu_hit::Hit hit = hits.at((float)mx, (float)my);
+                menu_hit::Hit hit = hits.at((float)mx, (float)my);
+                // ((Triforce) its page slider held: the rows follow the cursor, and nothing else is the mouse's (bar_mouse))
+                if (bar_mouse(ptr, my, hit, changed)) hit = menu_hit::Hit{}, ptr.wheel = 0;
                 const bool option = hit.part == menu_hit::kCtlOption;
                 const bool on = option || hit.part == menu_hit::kCtlRow || hit.part == menu_hit::kCtlCell;
                 const int at = option ? hit.index : kTop + hit.index;   // (the page's row: its own rows first)
@@ -10045,7 +10689,7 @@ void menu_tick() {
         }
     } else if (open_now.load() && page == 4) {   // the inventory
         const int chosen = item_choice;   // (the page follows the choice when it moves; the wheel's page stays otherwise)
-        if (mouse) inventory_mouse(ptr, mx, my, press, changed);
+        if (mouse) inventory_mouse(ptr, mx, my, moved, press, changed);
         if (press[5] && inventory_amount) inventory_amount = false, changed = true;   // (back: out of the amount first)
         else if (press[5]) page = 0, changed = true;   // (to the Debug tab, Inventory still selected)
         else if (tab_left || tab_right) {   // (another section, from editing an amount too: that ends)
@@ -10080,10 +10724,10 @@ void menu_tick() {
             if (item_choice != chosen) inventory_reveal();   // (a click on a card: its page)
         }
     } else if (open_now.load() && page == 6) {   // (Triforce) a name page: Game flags, Cutscenes, Scan amiibo
-        if (mouse) names_mouse(ptr, mx, my, press, changed);
+        if (mouse) names_mouse(ptr, mx, my, moved, press, changed);
         names_press(press, tab_left, tab_right, changed);
     } else if (open_now.load() && page == 3) {   // the teleport list
-        if (mouse) teleport_mouse(ptr, mx, my, press, changed);
+        if (mouse) teleport_mouse(ptr, mx, my, moved, press, changed);
         if (press[5]) page = 0, changed = true;   // (to the Debug tab, Teleport still selected)
         else if (press[7]) {
             cheat_action.store(1000 + teleport_choice);
@@ -10105,17 +10749,28 @@ void menu_tick() {
         }
     } else if (open_now.load() && page == kFilesPage) {   // (Triforce) the file select: the choice moves, confirm plays the file
         const int n = save_files.shown();
-        if (mouse) {   // (a card chosen by a click, the button plays it; a right click goes back)
+        // ((Triforce, 11-26) nothing taken while its In plays, as the game's own screens (and the Mods screen) take none)
+        static const bool still_files = getenv("RX_VK_UI_STILL") != nullptr;
+        if (!files_screen.ready(prof_now()) && ease_live && !still_files) {
+            for (int i = 0; i < K_N; i++) press[i] = false;
+            ptr.pressed = 0;
+        }
+        if (mouse) {   // (the card under the mouse chosen, a click on it plays it; a right click goes back)
+            // ((Triforce, 11-25) the page's own Play button is gone (the owner's "fix the out-of-place buttons"): the chosen
+            // card is the button, as the game's Load list takes a click. ((11-26) The owner: "add hovering effects, so when you
+            // move your cursor on one of the saves, it will navigate to that automatically": the mouse moved onto a card
+            // chooses it, with the move's sound, as the game's lists take the mouse)
             const menu_hit::Hit hit = hits.at((float)mx, (float)my);
-            if ((ptr.pressed & HOS_MOUSE_LEFT) && hit.part == menu_hit::kListLine && hit.index >= 0 && hit.index < n && files_wait < 0)
-                changed |= files_choice != hit.index, files_choice = hit.index;
-            else if ((ptr.pressed & HOS_MOUSE_LEFT) && hit.part == menu_hit::kButton && hit.index == 0) press[7] = true;
+            const bool on_card = hit.part == menu_hit::kListLine && hit.index >= 0 && hit.index < n && files_wait < 0;
+            if (on_card && (moved || ptr.pressed) && files_choice != hit.index) files_choice = hit.index, changed = true;
+            else if (on_card && (ptr.pressed & HOS_MOUSE_LEFT)) press[7] = true;
             if (ptr.pressed & HOS_MOUSE_RIGHT) press[5] = true;
         }
-        // (Back from the title's: the cursor on Save Select again; Play there, or the list gone: the game's list. From its row:
-        // the System tab, the row still selected)
+        // (Back from the title's, or Play there: the game's list again, the menu shut ((Triforce) Save Select is a tab, which
+        // never has the cursor; Back sounds as a step back, not as the menu closing). From its row: the System tab, the row
+        // still selected)
         const auto leave = [&](bool play) {
-            if (files_at_title && !play && mods_list_fresh() && files_row_shown()) page = kModsRowPage, mods_row_sel = 1;
+            if (files_at_title && !play) open_now = false, page = 0, mods_sound(HOS_MENU_SOUND_SETTINGS_BACK), tick_sound_done = true;
             else if (files_at_title) open_now = false, page = 0;
             else page = 0;
             changed = true;
@@ -10145,13 +10800,16 @@ void menu_tick() {
         if (!mods_list_fresh()) mods_decide_ns = 0, open_now = false, page = 0, changed = true;
         else if (prof_now() - mods_decide_ns >= mods_entry::kDecideNs) {
             mods_decide_ns = 0, mods_decided = true;
-            page = kModsPage, mods_btn = 0, mods_follow = true, changed = true;
-            mods_open_page();
+            if (title_decide == 1) {   // ((Triforce) Quit Game's: the game ends, as Quit Game of the pause menu's dialog)
+                end_game(false), quit_ended = true, open_now = false, page = 0, changed = true;
+            } else {
+                page = kModsPage, mods_btn = 0, mods_follow = true, changed = true;
+                mods_open_page();
+            }
         }
     } else if (open_now.load() && page == kModsRowPage) {   // (Triforce) the cursor on the entries under the game's list
         const bool quit_here = quit_entry_shown();
-        const bool files_here = files_row_shown();   // ((Triforce) on the title Save Select is under Mods, as Quit is here)
-        if (!quit_here && !files_here) mods_row_sel = 0;
+        if (!quit_here) mods_row_sel = 0;   // ((Triforce) the title's list has the one entry, Quit Game)
         if (!quit_here) quit_gone();
         // ((Triforce, 11-19) the dialog takes input once its In has played, as the game's: what comes before is not kept)
         const bool quit_ready = quit_ask && focus_anim::window_ready(prof_now() - quit_open_ns);
@@ -10181,19 +10839,15 @@ void menu_tick() {
             if (press[1] && quit_sel > 0) quit_sel--, mods_sound(HOS_MENU_SOUND_SYS_CURSOR), changed = true;
             else if (press[2] && quit_sel < 2) quit_sel++, mods_sound(HOS_MENU_SOUND_SYS_CURSOR), changed = true;
             else if (press[7]) {
-                mods_sound(quit_sel == 2 ? HOS_MENU_SOUND_CANCEL : HOS_MENU_SOUND_SYS_DECIDE);
+                mods_sound(quit_sel == 2 ? HOS_MENU_SOUND_PAUSE_BACK : HOS_MENU_SOUND_SYS_DECIDE);
                 if (quit_sel == 2) quit_cancel();
                 else end_game(quit_sel == 1), quit_gone(), quit_ended = true, open_now = false, page = 0;
                 changed = true;
-            } else if (press[5] || press[0] || press[6]) quit_cancel(), mods_sound(HOS_MENU_SOUND_CANCEL), changed = true;
+            } else if (press[5] || press[0] || press[6]) quit_cancel(), mods_sound(HOS_MENU_SOUND_PAUSE_BACK), changed = true;
             press[1] = press[2] = press[5] = press[0] = press[6] = false, tab_left = tab_right = false;
-        } else if (press[7] && files_here && mods_row_sel == 1) {   // ((Triforce) A on Save Select: the file select)
-            files_open(true), mods_sound(HOS_MENU_SOUND_SYS_DECIDE), changed = true;
-        } else if (press[2] && files_here && mods_row_sel == 0) {   // ((Triforce) Down from the title's Mods: Save Select)
-            mods_row_sel = 1, mods_sound(HOS_MENU_SOUND_SYS_CURSOR), changed = true;
-        } else if (press[7]) {   // (A: Mods opens; on Quit its dialog)
+        } else if (press[7]) {   // (A: Mods opens; on Quit its dialog; (Triforce) on the title it is Quit Game: its Decide, then the game ends)
             if (mods_row_sel == 1) quit_open(), mods_sound(HOS_MENU_SOUND_SYS_DECIDE), changed = true;
-            else if (mods_title_list()) mods_decide_ns = prof_now(), mods_sound(HOS_MENU_SOUND_SYS_DECIDE), changed = true;   // (its Decide first)
+            else if (mods_title_list()) mods_decide_ns = prof_now(), title_decide = 1, mods_sound(HOS_MENU_SOUND_SYS_DECIDE), changed = true;   // (its Decide first)
             else {
                 page = kModsPage, mods_btn = 0, mods_follow = true, changed = true;
                 mods_open_page();
@@ -10211,7 +10865,11 @@ void menu_tick() {
         if (mods_screen.ready(prof_now())) mods_tick(press, tab_left, tab_right, mouse, moved, ptr, mx, my, changed);
     } else if (open_now.load()) {
         if (mouse) {   // (the mouse: see the top of this file)
-            const menu_hit::Hit hit = hits.at((float)mx, (float)my);
+            menu_hit::Hit hit = hits.at((float)mx, (float)my);
+            // ((Triforce) the rows' page slider, the scroll bar at their left: a press on it holds it and the rows follow the
+            // cursor (bar_mouse). While it is held the mouse is its alone: no tab lit, no row chosen under the cursor, no
+            // click and no wheel. Not while a row's slider is held: that one has the mouse then)
+            if (drag_row < 0 && bar_mouse(ptr, my, hit, changed)) hit = menu_hit::Hit{}, ptr.wheel = 0;
             const int ht = hit.part == menu_hit::kTab ? (hit.index == kGameTab ? -1 : hit.index) : hit.part == menu_hit::kTabPrev ? TAB_COUNT
                          : hit.part == menu_hit::kTabNext ? TAB_COUNT + 1 : -1;
             if (ht != hover_tab) hover_tab = ht, changed = true;
@@ -10245,6 +10903,8 @@ void menu_tick() {
                     const int v = menu_hit::slider_value(hit.permille, d.lo, d.hi, d.step);
                     if (v != *d.value) set_row(d, v, v > *d.value ? 1 : -1, false);
                     changed = true;
+                } else if (hit.part == menu_hit::kButton && hit.index == kApplyGuide) {
+                    apply_press = true;   // ((Triforce, 11-26) the Apply guide clicked: as its key, below)
                 } else if (hit.part == menu_hit::kRow) {
                     Row& d = rows[tab_row_to_global(cur_tab, hit.index)];
                     if (!d.value && d.cheat >= 0 && (cheat_chooses(d.cheat) || age_shown(d.cheat) || d.cheat <= 1 || d.cheat == 7) &&
@@ -10306,10 +10966,18 @@ void menu_tick() {
             }
             size_text_wanted.store(size_row, std::memory_order_relaxed);
         }
+        // ((Triforce, 11-26) the options' Apply, its guide's key, button or click, while a row waits for it (draw_options): the
+        // game's 3D and the upscaler made again at the next frame. Its sound the settings' Select, which a tick that changed
+        // nothing on the page would not name)
+        if (apply_press && !size_edit && listening == 0 && apply_pending()) {
+            menu_apply("the guide");
+            mods_sound(HOS_MENU_SOUND_SETTINGS_SELECT);   // (the queue's put, Menu sounds above 0 alone)
+            tick_sound_done = true, changed = true;
+        }
         if (press[5] && sub_page(cur_tab)) cur_tab = page_parent(cur_tab), press[5] = false, changed = true;   // (back)
         if (press[5] && pending) pending = nullptr, changed = true;   // (a Restart or Quit waiting for its second press: cancelled)
         else if (press[5] && sub_page(cur_tab)) cur_tab = page_parent(cur_tab), press[5] = false, changed = true;   // (back)
-        else if (press[5] && restart_ask()) page = 5, ask_sel = 0, changed = true;   // (the restart question first)
+        else if (press[5] && ask_first()) {}   // (Apply's question first, then the restart question: ((Triforce, 11-26)) ask_first)
         else if (press[5]) open_now = false;
         // (the tabs: LB and RB, Q and E, or Tab; from the Motion page, as from Controls)
         if ((tab_left || tab_right) && sub_page(cur_tab)) cur_tab = page_parent(cur_tab);
@@ -10404,9 +11072,16 @@ void menu_tick() {
         if (row_before) {
             if (after.open && after.page == kModsPage) { if (!mods_decided) mods_sound(HOS_MENU_SOUND_SYS_DECIDE); }   // (the title's: at the press)
             else if (!after.open && !quit_ended) mods_sound(HOS_MENU_SOUND_SYS_CURSOR);   // (not after Quit Game or Restart Game's decide)
-        } else if (sound_before.open || !after.open || after.page != kModsRowPage) {
-            if (opts.menu_sounds > 0) sound_queue.put(menu_sound::sound_of(sound_before, sound_state(), in), prof_now());
+        } else if (!tick_sound_done && (sound_before.open || !after.open || after.page != kModsRowPage)) {
+            // ((Triforce, 11-25) whose cursor, decide and cancel it is: the settings' tabs', or the Mods screen's when the tick
+            // found it shown; its Back onto the pause menu's System list is that list's step back (menu_sound_events.h))
+            const bool on_mods = sound_before.page == kModsPage;
+            const bool to_pause = after.open && after.page == kModsRowPage && mods_back_sound() == HOS_MENU_SOUND_PAUSE_BACK;
+            // ((Triforce, 11-25) and a toggle switched: its On or its Off (the owner, in the lab: "In the display, the on and off SFX are incorrect ... let me pick the correct SFX for the on and off selection for the settings")
+            const int sound = menu_sound::sound_for(menu_sound::sound_of(sound_before, after, in), on_mods, to_pause);
+            if (opts.menu_sounds > 0) sound_queue.put(menu_sound::toggle_sound(sound, sound_before, after), prof_now());
         }
+        tick_sound_done = false;   // ((Triforce) a title's tab chosen, or Back to the title's list: sounded where it was made)
         mods_decided = false;
         quit_ended = false;
         if (!open_now.load() || page != kModsRowPage) mods_decide_ns = 0;   // (a Decide cut short: the menu shut by its keys)
@@ -10416,6 +11091,8 @@ void menu_tick() {
     salesman::show(open_now.load() && page == kModsPage && mods::available() && mods::accepted(), salesman_w, salesman_h);
     if (open_now.load() && page == kModsPage) changed = true;   // (he moves: drawn again)
     mods_screen.step(prof_now(), open_now.load() && page == kModsPage);   // ((Triforce, 11-20) its In from the tick it came at)
+    files_screen.step(prof_now(), open_now.load() && page == kFilesPage);  // ((Triforce, 11-26) and Save Select's
+    files_blur.store(open_now.load() && page == kFilesPage && files_at_title, std::memory_order_relaxed);
     {   // (hookshot) the window lets the mouse go while the menu is open, and takes it back after (host/display.c)
         static bool told = false;
         const bool now_open = open_now.load();
@@ -10424,6 +11101,7 @@ void menu_tick() {
             sim_turf_flush();   // ((Triforce, 11-24) the Simulated turf page's file: written now, if it waits)
             if (!in_game_options) hover_tab = -1;   // ((Triforce) on the game's own tab, the tabs' own: above)
             drag_row = -1, mouse_read = false;
+            bar_held = bar_hover = -1;   // ((Triforce) a page slider held as the menu shut: let go)
             pending = nullptr;
         }
         if (now_open != told && app_window()) {

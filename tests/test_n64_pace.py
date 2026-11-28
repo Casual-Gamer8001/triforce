@@ -101,6 +101,7 @@ enum { HOS_OPT_N64_FPS = 61 };
 static int n64_asked;   /* (the renderer's answer: vk_replay.cpp, n64_rules.h fps) */
 int rx_option(int id, int otherwise) { return id == HOS_OPT_N64_FPS ? n64_asked : otherwise; }
 int hos_ini_option(const char *key, int otherwise) { (void)key; return otherwise; }
+enum { HOS_OPT_STEADY_ROW = 430 };   /* ((Triforce, 11-26) the Steady row as it is now: not answered here, the file's */
 static volatile long long presents;
 @HOST@
 /* a present: the clock on by a frame, the decision as hos_vi_native_presented takes it */
@@ -171,7 +172,8 @@ def main():
 
     movie = vi[vi.index("static volatile LONG64 movie_seen_ns;"):vi.index("static int pace_handed(void) {")]
     host = "\n".join([block(vi, "static int fps_cap_of("), block(vi, "static int fps_max(void) {"), movie, "static int movie_raise;",
-                      "static int n64_rate;", block(vi, "static int pace_fps(void) {"), n64, decide])
+                      "static int n64_rate;", block(vi, "static int pace_fps(void) {"), n64, block(vi, "static int steady_mode(void) {"),
+                      decide])
     with tempfile.TemporaryDirectory(prefix="n64-pace-") as tmp:
         src, exe = Path(tmp) / "rules.c", Path(tmp) / "rules.exe"
         src.write_text(RULES, encoding="utf-8")

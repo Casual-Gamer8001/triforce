@@ -94,7 +94,10 @@ class MarkGroupsTests(unittest.TestCase):
                       "    { uint64_t _p0,_p1; recomp_ldp64(c,(c->x[20]+16ULL),&_p0,&_p1); c->x[0]=_p0; c->x[1]=_p1; }",
                       "    { uint64_t _v=0; memcpy(&_v,&c->vreg[3][0],8); a64_vset64(c->vreg[1],_v); }",
                       "    { extern volatile uint64_t hos_wide_out; const uint64_t _s = hos_wide_out; if (_s) c->x[8] = _s; }",
-                      "    c->x[9] = UINT64_C(1) << 3;", "    /* ic ivau: no self-modifying code */"):
+                      "    c->x[9] = UINT64_C(1) << 3;", "    /* ic ivau: no self-modifying code */",
+                      # ((Triforce, 11-27) a scalar FCMP with the flags as locals: nx2/local_flags.py's form and the kit's)
+                      "    { const uint32_t _fk = a64_fcmp32k(c,c->vreg[3],c->vreg[1]); fn_=(uint8_t)(_fk&1); if (!_fk) { fn_=0; } }",
+                      "    { const uint32_t _fk = a64_fcmp64k(c,c->vreg[3],a64_vzero); if (_fk) { fz_=1; } else { fz_=0; } }"):
             out = run("    recomp_store32(c,c->x[21] + 0,c->x[1]);", plain, "    recomp_store32(c,c->x[21] + 4,c->x[2]);",
                       "    return;")
             self.assertEqual(out[3], mark(21, 0, 8), plain)

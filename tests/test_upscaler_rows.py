@@ -127,16 +127,16 @@ def main():
     if "| `RX_VK_DLSS_CNN_VRAM=1` |" not in (ROOT / "docs" / "development.md").read_text(encoding="utf-8"):
         raise SystemExit("docs/development.md has no row for RX_VK_DLSS_CNN_VRAM")
     temporal = (ROOT / "gpu" / "vk" / "vk_temporal.cpp").read_text(encoding="utf-8")
-    mode = function(temporal, "int temporal_mode() {")
+    mode = function(temporal, "int temporal_mode_of(int choice, bool now) {")   # ((Triforce, 11-26) temporal_mode's, for a choice)
     if "dlss_why() != DLSS_OK" not in mode or "fsr4_why() != FSR_OK" not in mode:
         raise SystemExit("temporal_mode asks for an engine where it cannot run (DLAA or FSR 4's native AA would hold the 3D at "
                          "full scale for nothing)")
     if "std::clamp(" in mode:
         raise SystemExit("temporal_mode clamps the row's value: FSR 3.1 (3) would run on the chain")
-    if "fsr3_wanted()" not in mode:
+    if "fsr3_wanted_of(choice, now)" not in mode:
         raise SystemExit("temporal_mode runs DLSS or FSR 4 while FSR 3.1 upscales (two upscalers, two jitters)")
     fsr3 = (ROOT / "gpu" / "vk" / "vk_fsr3.cpp").read_text(encoding="utf-8")
-    if "!temporal_env_chosen()" not in function(fsr3, "bool fsr3_wanted() {"):
+    if "!temporal_env_chosen()" not in function(fsr3, "bool fsr3_wanted_of(int choice, bool now) {"):
         raise SystemExit("fsr3_wanted: a saved FSR 3.1 drops RX_VK_DLSS / RX_VK_FSR4, which go over the row")
     chosen = function(temporal, "bool temporal_env_chosen() {")
     if "dlss_why() == DLSS_OK" not in chosen or "fsr4_why() == FSR_OK" not in chosen:
