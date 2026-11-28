@@ -39,6 +39,7 @@ def definition(text, name):
 
 FIXTURE = r"""
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
@@ -71,6 +72,10 @@ bool full_scale(int) { return false; }
 namespace mr { constexpr int kMax = 8; }
 void restart_values(int*) {}
 struct { void note(const int*) {} } restart_state;
+/* ((Triforce, 11-26) the rows taken at Apply: their state told of a change, as the restart's */
+void apply_values(int*) {}
+struct { void note(const int*) {} } apply_state;
+std::atomic<int> res_held{0};   /* ((Triforce, 11-26) restart_value_of's Render resolution kept back: none here */
 bool can_mic() { return false; }
 void mic_chosen() {}
 int output_pick;   // (the Output device row: its device is told to the host, not run here)

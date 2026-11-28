@@ -94,8 +94,9 @@ public sealed class Uninstaller
     /// <summary>The launcher's own files in its folder (del patterns): its exe, the copies an update or a handover leaves
     /// (TriforceSetup.old.exe, TriforceSetup.exe.partial), and its log.</summary>
     public static readonly string[] OwnFiles = { "TriforceSetup*.exe", "TriforceSetup*.exe.*", "setup.log", "setup.log.*" };
-    /// <summary>The folders it makes there (TriforceContext ToolsFolder, DownloadsFolder, NgxSdkFolder); save-backups stays (saves).</summary>
-    public static readonly string[] OwnFolders = { "tools", "downloads", "ngx-sdk" };
+    /// <summary>The folders it makes there (TriforceContext ToolsFolder, DownloadsFolder, NgxSdkFolder, Randomizer.WorkFolder: the
+    /// randomizer's kept choices and work); save-backups stays (saves). The seeds themselves are in the game's mods folder.</summary>
+    public static readonly string[] OwnFolders = { "tools", "downloads", "ngx-sdk", Randomizer.WorkFolder };
 
     /// <summary>Is dir a folder of the launcher's alone, where its folders' names (downloads, tools) can only be its own? The
     /// default install folder, or one named Triforce that is not a drive's root, the account's folder or one above it, nor one

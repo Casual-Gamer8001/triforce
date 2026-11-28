@@ -7,7 +7,9 @@ namespace Triforce.Logic;
 /// moved aside as &lt;name&gt;.old and removed after (a folder), and moved back when the new one cannot go in.</summary>
 public sealed class Partial
 {
-    public const string Suffix = ".partial", Aside = ".old";
+    // ((Triforce, 11-26) names only the launcher makes: with ".partial" and ".old", a copy into a save folder removed a folder the
+    // player had named "<save>.old" beside it, their own backup)
+    public const string Suffix = ".triforce-partial", Aside = ".triforce-old";
     readonly IPlatform platform;
     public Partial(IPlatform platform) { this.platform = platform; }
 

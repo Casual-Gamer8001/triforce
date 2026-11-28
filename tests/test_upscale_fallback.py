@@ -58,7 +58,7 @@ using VkSampleCountFlagBits = uint32_t;
 using VkImageLayout = uint32_t;
 using VkFilter = uint32_t;
 constexpr uint32_t VK_FORMAT_UNDEFINED = 0, VK_FORMAT_B10G11R11_UFLOAT_PACK32 = 122,
-                   VK_FORMAT_E5B9G9R9_UFLOAT_PACK32 = 123, VK_FORMAT_R8G8B8A8_UNORM = 37;
+                   VK_FORMAT_E5B9G9R9_UFLOAT_PACK32 = 123, VK_FORMAT_R8G8B8A8_UNORM = 37, VK_FORMAT_R16G16B16A16_SFLOAT = 97;
 constexpr uint32_t VK_IMAGE_TYPE_2D = 1, VK_IMAGE_ASPECT_COLOR_BIT = 1, VK_SAMPLE_COUNT_1_BIT = 1,
                    VK_IMAGE_LAYOUT_GENERAL = 1, VK_FILTER_LINEAR = 1;
 constexpr uint32_t VK_FORMAT_FEATURE_BLIT_SRC_BIT = 1, VK_FORMAT_FEATURE_BLIT_DST_BIT = 2,
@@ -203,6 +203,8 @@ bool fsr3_upscale(VkCommandBuffer, uint64_t, bool known, Texture *in, VkImageVie
     fsr3_calls++;
     return true;
 }
+/* ((Triforce, 11-26) the RGBA16F scene's squared upscale (vk_draw.cpp wide_upscale): no picture here is RGBA16F */
+static bool wide_upscale(VkCommandBuffer, VkImageView, Texture *, uint32_t, uint64_t, const char *, bool) { return false; }
 static bool typed_upscale(VkCommandBuffer, VkImageView input, VkImageView output, Texture *t,
                           uint32_t level, uint64_t, const char *, bool temporal) {
     assert(input == (VkImageView)101 && output == (VkImageView)102 && t == &dst && level == 0 &&

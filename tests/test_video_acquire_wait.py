@@ -53,7 +53,7 @@ def cut(source):
         typedef(source, "AVCodecContext *ctx;", "} Dec;"),
     ])
     calls = "\n".join(block(source, marker) for marker in (
-        "static void dec_submit(Ctx *c) {", "static void dec_flush(Ctx *c, const char *what) {",
+        "static void dec_submit(Ctx *c) {", "static void flush_locked(Dec *d) {", "static void dec_flush(Ctx *c, const char *what) {",
         "static void dec_acquire(Ctx *c) {"))
     return types, calls
 

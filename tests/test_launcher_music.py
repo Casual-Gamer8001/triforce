@@ -48,8 +48,9 @@ def need(text, needle, why):
 
 def check_source(app, bwav, media):
     # (the screens' music and fades as before: the page plays the same tracks at the same places)
+    # ((Triforce, 11-25) the Randomizer page plays the launcher's fairy theme, as Mods and Saves do)
     need(app, "const MUSIC = { welcome: null, reveal: 'saria', work: 'temple', done: 'itemget', home: 'fairy', saves: 'fairy', "
-              "mods: 'fairy', settings: 'fairy', bench: 'fairy', brun: null, playing: null };",
+              "mods: 'fairy', rando: 'fairy', settings: 'fairy', bench: 'fairy', brun: null, playing: null };",
          "launcher/ui/app.js: the music a screen plays changed")
     need(app, "if (name === 'done') music('itemget', false, .3);", "launcher/ui/app.js: the fanfare on the done screen changed")
     need(app, "music(m, true, name === 'playing' || name === 'brun' ? 2.2 : 1.4);", "launcher/ui/app.js: the fades between screens changed")

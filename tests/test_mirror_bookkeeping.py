@@ -101,7 +101,7 @@ def main():
         for name, code in (("now", cut), ("before", before)):
             src, exe = Path(tmp) / (name + ".cpp"), Path(tmp) / (name + ".exe")
             src.write_text(fixture.replace("/* ACTUAL */", code), encoding="utf-8")
-            subprocess.run([args.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Wno-unused-function", str(src), "-o", str(exe)], check=True)
+            subprocess.run([args.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Wno-unused-function", "-I", str(VK), str(src), "-o", str(exe)], check=True)
             exes[name] = str(exe)
 
         def run(name, case):

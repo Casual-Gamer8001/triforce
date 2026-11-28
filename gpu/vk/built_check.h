@@ -80,10 +80,13 @@ inline Tally tally(const std::vector<Probe>& probes) {
 }
 
 enum class Verdict { Unknown, Warm, Cold };
-/// Under kAnswers answers nothing; half of them or more cold: cold
+/// Under kAnswers answers nothing; a fifth of them or more cold: cold. ((Triforce, 11-27) It was half: a player's RTX 5090
+/// (Linux) had 13 of 30 asked missing, the precompile went by its record, and those pipelines were compiled in play (65 ms
+/// at the first Deku Nut). Caches that keep what they were given answer 0 missing: 183 lab starts and every player log of
+/// 11-26 said "0 of 30" or "0 of 25", and a loss was 12 to 30 of 30)
 inline Verdict verdict(const Tally& t) {
     if (t.got < kAnswers) return Verdict::Unknown;
-    return t.cold * 2 >= t.got ? Verdict::Cold : Verdict::Warm;
+    return t.cold * 5 >= t.got ? Verdict::Cold : Verdict::Warm;
 }
 
 /// k places spread over n, the first at seed's place in the first step: each start asks other pipelines

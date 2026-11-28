@@ -80,7 +80,17 @@ public sealed partial class Backend
             "texpack.go", new[] { ("no", "Not now", false), ("go", have == TexturePackHave.Partial ? "Continue" : "Download", true) });
     }
 
+    // ((Triforce, 11-26) 1 while the pack downloads: two clicks started two installs into one folder)
+    int packBusy;
+
     async Task RunPack()
+    {
+        if (Interlocked.CompareExchange(ref packBusy, 1, 0) != 0) return;
+        try { await RunPackOne(); }
+        finally { Interlocked.Exchange(ref packBusy, 0); }
+    }
+
+    async Task RunPackOne()
     {
         var g = GameDir;
         if (g == null || packCts != null || packManifest == null) return;

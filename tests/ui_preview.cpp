@@ -29,6 +29,7 @@
 #include "vk_menu.h"
 #include "vk_dlss.h"
 #include "vk_fsr4.h"
+#include "upscaler_rows.h"   // ((Triforce, 11-26) fsr3_wanted_of's values)
 
 // ---- what vk_menu.cpp takes from the rest of the back end: stand-ins ----
 namespace mkwvk {
@@ -76,6 +77,11 @@ framegen_rows::Held held() { return framegen_rows::HELD_NONE; }   // ((Triforce)
 }
 bool fsr3_wanted() { return false; }
 int temporal_mode() { return 0; }
+// ((Triforce, 11-26) a choice of the Upscaler row as it would run (the rows', before Apply): FSR 3.1 where the row says it,
+// the chain's engines none here (no DLSS or FSR 4 in this build), the row's Off as Off)
+bool fsr3_wanted_of(int choice, bool) { return choice == upscaler_rows::FSR3 || choice == upscaler_rows::FSR3_AA; }
+bool fsr3_native_of(int choice, bool) { return choice == upscaler_rows::FSR3_AA; }
+int temporal_mode_of(int, bool) { return 0; }
 int temporal_stood_in() { return 0; }   // ((Triforce, FSR4-1) no engine stood in for
 bool temporal_sharpens_3d() { return false; }   // ((Triforce, S1) the game's own upscaler: Sharpness at the window
 void pipeline_cache_save(bool) {}

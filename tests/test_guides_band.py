@@ -137,7 +137,7 @@ def main():
     menu = (VK / "vk_menu.cpp").read_text(encoding="utf-8")
 
     # 2. the source
-    pb = block(ui, "inline float prompt_bar(Ctx& c, const Prompt* list, int n) {")
+    pb = block(ui, "inline float prompt_bar(Ctx& c, const Prompt* list, int n, float* spans = nullptr) {")   # ((Triforce, 11-26) spans: the mouse's
     check("const float x1 = c.over_game ? std::max(c.w, c.guides_x1) : c.w, past = c.w + lu(c, 4);" in pb,
           "prompt_bar: the plate still ends at the column's right edge over the game's Options screen")
     check("ImVec2(x1, c.h), rgba(24, 22, 12));" in pb, "prompt_bar: the plate's dark does not reach the game's band's end")

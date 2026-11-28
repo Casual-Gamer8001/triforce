@@ -167,6 +167,13 @@ public sealed class BuildRunner
         // (stdout and stderr come on two threads: the state is changed under the lock, the App's handlers run outside it)
         void Take(string l)
         {
+            // ((Triforce, 11-26) a line that cannot be read, or a handler that throws, is logged: thrown in stderr's reader it
+            // ended the launcher, and in stdout's it was taken for a build that could not start while the build ran on unseen)
+            try { TakeOne(l); }
+            catch (Exception x) { try { ctx.Log.Write("build: a line of its output was not taken (" + x.GetType().Name + ": " + x.Message + "): " + (l.Length > 200 ? l.Substring(0, 200) : l)); } catch (Exception) { } }
+        }
+        void TakeOne(string l)
+        {
             BuildEvent e;
             string? was;
             lock (gate)

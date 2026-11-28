@@ -86,7 +86,7 @@ class LauncherColorTests(unittest.TestCase):
         self.assertIn('<EmbeddedResource Include="..\\ui\\**\\*" LogicalName="ui/%(RecursiveDir)%(Filename)%(Extension)" />', csproj)
 
     def test_us_spelling(self):
-        for name in ("app.js", "demo.js", "index.html"):
+        for name in ("app.js", "demo.js", "index.html", "rando.js"):
             text = read(UI / name)
             if name.endswith(".js"):
                 text = without_comments(text)

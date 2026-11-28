@@ -3,6 +3,8 @@
 using System.Diagnostics;
 using Triforce.LogicTests;
 
+// ((Triforce, 11-25) copied in as ootrr.exe: the stand-in for OOTRR's program (Tests.Randomizer.cs)
+if (Path.GetFileNameWithoutExtension(Environment.ProcessPath ?? "") == "ootrr") return FakeOotrr.Run(args);
 if (args.Length >= 2 && args[0] == "-I" && args[1].EndsWith("make_game.py", StringComparison.Ordinal)) return Fakes.MakeGame(args.Skip(2).ToArray());
 if (args.Contains("--romfs") && args.Contains("--user")) return Fakes.FakeGame(args);
 if (Environment.GetEnvironmentVariable("LOGICTESTS_CHILD") is { Length: > 0 } mode && args.Contains("--relaunched")) return Fakes.NewSetup(mode, args);

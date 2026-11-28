@@ -124,7 +124,7 @@ def check_source():
                  "card.vram_mb = asked > 0 ? (uint64_t)asked : device_vram_bytes() >> 20;",
                  "card.threads = cpu_count();",   # ((Triforce, 11-22, OS-49) cpu_count.h
                  "opts.resolution = ur::snap(upscaler(), choice.row);",
-                 "restart_state.restart_value(restart_slot_of(r), restart_value_of(r));",
+                 "applied_take_row(&opts.resolution);",   # ((Triforce, 11-26) in force at once: the row is taken at Apply
                  'logf("menu: first start: tier 1 ('):
         check(part in first, "menu_first_start: missing " + part)
     check(first.index("first_start::applies(") < first.index("first_start::choose(card)") < first.index("opts.resolution ="),

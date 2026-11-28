@@ -44,7 +44,8 @@ static const char* fixture_getenv(const char* name) {
 namespace Shader { namespace Backend { namespace SPIRV { static bool mma_software = true; } } }
 using VkCommandBuffer = int;
 using VkImageView = int;
-constexpr int VK_IMAGE_VIEW_TYPE_2D=2, VK_FORMAT_B10G11R11_UFLOAT_PACK32=7, VK_FORMAT_UNDEFINED=0, VK_FORMAT_E5B9G9R9_UFLOAT_PACK32=9;
+constexpr int VK_IMAGE_VIEW_TYPE_2D=2, VK_FORMAT_B10G11R11_UFLOAT_PACK32=7, VK_FORMAT_UNDEFINED=0, VK_FORMAT_E5B9G9R9_UFLOAT_PACK32=9,
+              VK_FORMAT_R16G16B16A16_SFLOAT=97;
 enum class ViewUse { Storage, Sample };
 struct Desc { unsigned count=1; int format=23; };
 struct Info { std::vector<Desc> texture_descriptors, image_descriptors; bool uses_cooperative_matrix=false; };
@@ -100,6 +101,8 @@ static bool typed_upscale(VkCommandBuffer cmd,VkImageView input,VkImageView outp
     ++upscale_calls;forwarded_cmd=cmd;forwarded_input=input;forwarded_output=output;forwarded_texture=out;
     forwarded_level=level;forwarded_key=key;forwarded_text=text;forwarded_temporal=temporal;return upscale_result;
 }
+/* ((Triforce, 11-26) the RGBA16F scene's 3/4 network (vk_draw.cpp wide_upscale): never reached here, every picture B10G11R11 */
+static bool wide_upscale(VkCommandBuffer,VkImageView,Texture*,uint32_t,uint64_t,const char*,bool){return false;}
 /* ((Triforce, 11-22, N64 Classic) its 3D pass on (vk_n64.cpp n64_3d_now), and the pass itself (vk_draw.cpp n64_upscale),
    spied as typed_upscale is: it too is refused outside the recording lock */
 static bool n64_now;

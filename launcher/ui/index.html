@@ -76,7 +76,7 @@
 </section>
 
 <!-- ============ SAVES ============ -->
-<section class="screen" id="s-saves" data-first="sc0" data-back="home" data-tab="2">
+<section class="screen" id="s-saves" data-first="sc0" data-back="home" data-tab="3">
 <div class="scene"><div class="img" id="savesImg" style="filter:blur(26px) saturate(1.1) brightness(.5)"></div><div class="grade"></div><div class="grain"></div></div>
 <div style="position:absolute;left:64px;top:96px"><div class="cont" style="position:static;width:auto"><div class="eb" id="savesEb"></div><h1 style="font-size:54px">Your files</h1></div></div>
 <div class="sgrid" id="sgrid"></div>
@@ -96,8 +96,17 @@
 <div class="modnote" id="modNote"></div>
 </section>
 
+<!-- ============ RANDOMIZER (rando.js; launcher/App/Backend.Randomizer.cs) ============ -->
+<section class="screen" id="s-rando" data-first="rt-0" data-back="home" data-tab="2">
+<div class="scene"><div class="img" id="randoImg" style="filter:blur(26px) saturate(1.1) brightness(.45)"></div><div class="grade"></div><div class="grain"></div></div>
+<div style="position:absolute;left:64px;top:96px"><div class="cont" style="position:static;width:auto"><div class="eb" id="randoEb">Shuffle the items &#183; every seed can be finished</div><h1 style="font-size:54px">Randomizer</h1></div></div>
+<div class="settabs" id="randoTabs"></div>
+<div class="set rset" id="rando"></div>
+<div class="rside"><div class="benchcard fbox rcard" id="randoCard"></div><div class="rtip fbox" id="randoTip"></div></div>
+</section>
+
 <!-- ============ SETTINGS ============ -->
-<section class="screen" id="s-settings" data-first="row0" data-back="home" data-tab="3">
+<section class="screen" id="s-settings" data-first="row0" data-back="home" data-tab="4">
 <div class="scene"><div class="img" id="setImg" style="filter:blur(26px) saturate(1.1) brightness(.45)"></div><div class="grade"></div><div class="grain"></div></div>
 <div style="position:absolute;left:64px;top:96px"><div class="cont" style="position:static;width:auto"><div class="eb" id="setEb">The launcher and your game</div><h1 style="font-size:54px">Settings</h1></div></div>
 <div class="settabs" id="setTabs"></div>
@@ -116,7 +125,7 @@
 </section>
 
 <!-- ============ BENCHMARK RESULTS ============ -->
-<section class="screen" id="s-bench" data-first="applyBtn" data-back="settings" data-tab="3">
+<section class="screen" id="s-bench" data-first="applyBtn" data-back="settings" data-tab="4">
 <div class="scene"><div class="img" id="benchImg" style="filter:blur(26px) saturate(1.1) brightness(.5)"></div><div class="grade"></div><div class="grain"></div></div>
 <div style="position:absolute;left:64px;top:96px"><div class="cont" style="position:static;width:auto"><div class="eb" id="benchEb"></div><h1 style="font-size:54px">Your best settings</h1></div></div>
 <div class="bench"><div><div class="places" id="places"></div>
@@ -129,7 +138,7 @@
 
 <!-- ============ shared: the bar, the sound panel, the sheet ============ -->
 <div class="bar" id="bar"><div class="brand flair"><div class="mark"></div><span>Triforce</span></div>
-<div class="nav" id="nav"><a data-f data-go="home">Play</a><a data-f data-go="mods">Mods</a><a data-f data-go="saves">Saves</a><a data-f data-go="settings">Settings</a></div>
+<div class="nav" id="nav"><a data-f data-go="home">Play</a><a data-f data-go="mods">Mods</a><a data-f data-go="rando">Randomizer</a><a data-f data-go="saves">Saves</a><a data-f data-go="settings">Settings</a></div>
 <div class="grow"></div><div class="state" id="pill"></div>
 <div class="spk on" id="spk" data-f data-act="vol"><svg viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4.5 4.5 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11"/></svg></div>
 <div class="wc"><span data-act="win:min"><svg viewBox="0 0 12 12"><path d="M1 6.5h10"/></svg></span><span data-act="win:max"><svg viewBox="0 0 12 12"><rect x="1.5" y="1.5" width="9" height="9"/></svg></span><span data-act="win:close"><svg viewBox="0 0 12 12"><path d="M1.5 1.5l9 9M10.5 1.5l-9 9"/></svg></span></div></div>
@@ -148,4 +157,5 @@
 <div id="jump"></div>
 <script src="demo.js"></script>
 <script src="app.js"></script>
+<script src="rando.js"></script>
 </body></html>

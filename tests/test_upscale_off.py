@@ -94,10 +94,10 @@ def check_source():
     order = [stand.find(n) for n in (
         "const bool off = upscale_off_on();",
         "upscale_off::choose(taau_key(p.key), off, gameplay_network(p.key), shaped, n64);",
-        "if (!ch.stand_in) return false;",
+        "if (!ch.stand_in && !wide) return false;",   # ((Triforce, 11-26) the RGBA16F scene's 3/4 network too: wide_upscale
         "if (ch.by_shape) {",
         "if (!in || in->format != VK_FORMAT_E5B9G9R9_UFLOAT_PACK32) return false;",
-        "if (!out || out->format != VK_FORMAT_B10G11R11_UFLOAT_PACK32) return false;",
+        "if (!ch.stand_in || !out || out->format != VK_FORMAT_B10G11R11_UFLOAT_PACK32) return false;",
         "done = typed_upscale(cmd, dw().imgs[0].imageView, dw().imgs[ntex].imageView, out, level, p.key, keys, ch.temporal);",
         "if (done) hudless_after_dispatch(cmd, p.key);")]
     if min(order) < 0 or order != sorted(order):

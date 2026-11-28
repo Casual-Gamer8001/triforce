@@ -98,7 +98,7 @@ public sealed class WindowsPlatform : PlatformBase
         try
         {
             if (process.HasExited) return;
-            using var k = Process.Start(new ProcessStartInfo("taskkill", "/PID " + process.Id + " /T /F") { CreateNoWindow = true, UseShellExecute = false });
+            using var k = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "taskkill.exe"), "/PID " + process.Id + " /T /F") { CreateNoWindow = true, UseShellExecute = false });
             k?.WaitForExit(5000);
         }
         catch (Exception)

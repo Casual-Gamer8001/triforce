@@ -33,6 +33,16 @@ static partial class Tests
         yield return ("tools: update from the fake server with progress", ToolsUpdate);
         yield return ("texture pack: download, stop and go on, hashes, names, replace, remove", TexturePackInstall);
         yield return ("texture pack: the real pack end to end (TEXPACK_E2E)", TexturePackRealPack);
+        yield return Sync("randomizer: OOTRR's settings: dependencies, held values, kinds, presets, what goes to OOTRR", RandoSchemaRules);
+        yield return Sync("randomizer: folder names, the release's kept files, OOTRR's errors", RandoNames);
+        yield return ("randomizer: OOTRR downloaded, its hash checked, zip and tar.gz unpacked, nothing else", RandoInstall);
+        yield return ("randomizer: seeds made into the mods folder, one on, use, off, remove, shared files, kept choices", RandoSeeds);
+        yield return ("randomizer: a failed or stopped seed leaves nothing; settings strings; the game running; no romfs", RandoFailures);
+        yield return ("randomizer: the real OOTRR end to end (OOTRR_E2E)", RandoRealOotrr);
+        yield return Sync("hardening: folder names, step times, verdict HTML, release notes, the launcher's own names", HardeningNames);
+        yield return ("hardening: https only, the most a download may be, JSON answers capped", HardeningDownloads);
+        yield return Sync("hardening: the benchmark's settings writes, the texture pack's Remove keeps the player's files", HardeningFiles);
+        yield return Sync("hardening: crafted texture archives, zstd frames and texture sizes refused at once", HardeningParsers);
         yield return Sync("build: @@ protocol from a recorded transcript", Protocol);
         yield return Sync("build: estimates from history and without", Estimates);
         yield return Sync("build: time left, slow first part of the shaders then fast", EtaSlowStart);
@@ -451,6 +461,7 @@ static partial class Tests
         Check(c.EndsWith(@"rmdir ""C:\Users\Ann\Downloads"" 2>nul"), "the folder itself only when empty (no /s)");
         var c2 = Uninstaller.RemoveCommand(def, true);
         Check(c2.Contains(@"rmdir /s /q """ + def + @"\tools""") && c2.Contains(@"rmdir /s /q """ + def + @"\downloads"""), "its own folders go in its own folder");
+        Check(c2.Contains(@"rmdir /s /q """ + def + @"\randomizer""") && !c.Contains("randomizer"), "the randomizer's choices and work with them, only from a folder of its own");
         Check(!c2.Contains(@"rmdir /s /q """ + def + @""""), "but never the folder whole");
 
         // (a Setup that is not installed, run from Downloads beside the player's files: nothing of that folder goes)

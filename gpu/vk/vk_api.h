@@ -200,6 +200,16 @@ enum { HOS_MENU_SOUND_OPEN = 1, HOS_MENU_SOUND_CLOSE, HOS_MENU_SOUND_CURSOR, HOS
        /* ((Triforce) 11-17) the Mods entry under the game's lists sounds as those lists do: the system menu's cursor and its
           "decide" (the title's Continue, the Load list's choice: the lab's file opens, HOS_FS_TRACE) */
        HOS_MENU_SOUND_SYS_CURSOR, HOS_MENU_SOUND_SYS_DECIDE,
+       /* ((Triforce, 11-25) the owner: "The SFX are incorrect. They should be using the title screen's SFX instead of the
+          in-game Menu SFX." Whose sound it is, a sound each so that each can be set by itself: moving, choosing and going
+          back on the settings' tabs and on the Mods screen, and going back to the pause menu's System list (out of the
+          Mods screen opened from it, and Cancel or B on Quit's dialog). The system menu's files unless the environment
+          names another, a variable of each one's name here: host/menu_sound.c roles) */
+       HOS_MENU_SOUND_SETTINGS_NAVIGATE, HOS_MENU_SOUND_SETTINGS_SELECT, HOS_MENU_SOUND_SETTINGS_BACK,
+       HOS_MENU_SOUND_MODS_NAVIGATE, HOS_MENU_SOUND_MODS_SELECT, HOS_MENU_SOUND_MODS_BACK, HOS_MENU_SOUND_PAUSE_BACK,
+       /* ((Triforce, 11-25) a toggle of the settings' tabs switched On, and switched Off (the owner, in the lab: "the on
+          and off SFX are incorrect"): a sound each, set by itself as the seven above are */
+       HOS_MENU_SOUND_SETTINGS_ON, HOS_MENU_SOUND_SETTINGS_OFF,
        HOS_MENU_SOUND_N };
 /* (Triforce) The Mods entry under a game list's last button (host/oot_menu.c tells, gpu/vk/vk_menu.cpp draws it): the pause
    menu's System page and the title's list. Each frame such a list runs, option_set: HOS_OPT_MODS_X0 .. HOS_OPT_MODS_Y1 its
@@ -310,6 +320,14 @@ enum { HOS_OPT_SIM_TURF_AREA_TEXT = 410, HOS_OPT_SIM_TURF_AREA };
 /* ((Triforce, 11-25) Evil HD's render distance: HOS_OPT_EVIL_HD, option: 1 while Evil HD is on (evil_hd_now: the row, F2,
    RX_VK_EVIL_FLIP), read each frame by host/evil_hd.c; HOS_EVIL_HD over it. 420: 410 and 411 are the Simulated turf's */
 enum { HOS_OPT_EVIL_HD = 420 };
+/* ((Triforce, 11-26) The Frame pacing row's Steady frame rate as it is now: HOS_OPT_STEADY_ROW, option, host/pace_steady.h's
+   PACE_STEADY_OFF, _ANY or _REFRESH (steady_frame_rate='s values), read each frame by host/nn_vi.c, which took the options
+   file's at the start before: a change took a restart. HOS_FPS_STEADY over it. No new function: MKWVK_API_VERSION stays */
+enum { HOS_OPT_STEADY_ROW = 430 };
+/* ((Triforce, 11-26) HOS_OPT_RES_HELD, option_set: the Render resolution's scale (1/10000) the host keeps for the next start, 0
+   none. Where the render targets' pool is held to its size (host/nn_applet.c hos_rt_pool_pinned), host/nn_vi.c takes no 3D
+   larger than this run has had at the menu's Apply; the menu says so (gpu/vk/vk_menu.cpp menu_option_set) */
+enum { HOS_OPT_RES_HELD = 431 };
 /* (Triforce) More rows of how the game plays (gpu/vk/vk_menu.cpp; 200 to 239 are theirs), each an option: what the row is
    set to, the game's own at its default. HOS_OPT_FOV: the System tab's Field of view row, percent of the game's own vertical
    angle in play, 50 to 150, 100 the game's own (host/oot_fov.c). HOS_OPT_TEXT_SIZE: its Text size row, 0 the game's own

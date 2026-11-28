@@ -168,6 +168,16 @@ enum class ProgramKind { Graphics, Compute, Mesh };
 /// color_types: the attachments' Shader::AttributeType (Float / SignedInt / UnsignedInt), for the fragment outputs.
 /// Graphics programs may come back not ready yet (translation queued): the draw leaves itself out or program_wait()s.
 const Program* program_for(const NvnState& s, ProgramKind kind, const uint8_t color_types[8]);
+/// ((Triforce, 11-26, the GPU audit's C02; pickwide.h) A graphics draw's program: program_for's last one for these inputs on this
+/// thread, from a wider memo of this thread's in front of it, while it is of the bound textures' types, else program_for's own
+/// pick (pickwide.h has the one known way to another variant than program_for's; RX_VK_PICK_WIDE=0: program_for alone; =check:
+/// both, compared; the lab's knob "nopickwide"). Mesh and compute programs are asked of program_for
+const Program* program_for_wide(const NvnState& s, const uint8_t color_types[8]);
+inline constexpr int kProgramWideStats = 10;
+/// (the frame line's: picks by the memo, of them past a uniform update, by one pass, full, types compared in passes, noted programs
+/// not kept (not of the bound textures' types at their next draw), check mode's picks compared, differences, wrong variants, and
+/// the passes that were a noted program's first; from the start)
+void program_wide_stats(int64_t out[kProgramWideStats]);
 uint64_t compute_code_key(const NvnState& s);   // (hookshot) the bound compute program's code key, 0: none
 std::string program_textures(const NvnState& s, const Program& p);   // (hookshot, for logs)
 std::string program_code_keys(const NvnState& s);   // (hookshot) " stage:key" for each of the bound program's codes

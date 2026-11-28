@@ -246,7 +246,7 @@ MG_ADEF = re.compile(r"uint64_t _a=c->x\[(\d+)\];")
 MG_PLAIN = re.compile(r"(?:if|for|while|sizeof|memcpy|memset|UINT64_C|INT64_C|fabsf|fabs|__builtin_add_overflow|"
                       r"recomp_(?:load|ldp|store|stp)(?:8|16|32|64)(?:_sp)?|"
                       r"recomp_(?:fixed_to_fp|fp_to_fixed|fp_to_int|fp_estimate|umulh|smulh|aes_sbox)|"
-                      r"a64_(?:vset64|vset128|vset_lo|vst16|fcmp32|fcmp64|vfcmp)|a64_v?fpx_\w+)\Z")
+                      r"a64_(?:vset64|vset128|vset_lo|vst16|fcmp32k?|fcmp64k?|vfcmp)|a64_v?fpx_\w+)\Z")
 MG_CALL = re.compile(r"\b([A-Za-z_]\w*)\s*\(")
 _mg_plain = {}
 # (the other run ends: a label, goto, return, STLR and LDAR, the register file as a whole)

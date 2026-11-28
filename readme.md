@@ -27,6 +27,7 @@
   <a href="#controls">Controls</a> &nbsp;◆&nbsp;
   <a href="#convert-saves">Saves</a> &nbsp;◆&nbsp;
   <a href="#mods">Mods</a> &nbsp;◆&nbsp;
+  <a href="#randomizer">Randomizer</a> &nbsp;◆&nbsp;
   <a href="#under-the-surface">How it works</a> &nbsp;◆&nbsp;
   <a href="#the-sages">Credits</a>
 </p>
@@ -434,6 +435,35 @@ screen, lists what is in the `mods` folder, what each mod carries, and which mod
 
 <p align="center"><img src="assets/readme/divider.svg" alt="" width="100%"></p>
 
+## <img src="assets/readme/ruby.svg" alt="" width="26"> Randomizer
+
+The **Randomizer** page in Triforce Setup shuffles where the items are, and every seed it makes can be finished. It runs
+[OOTRR](https://github.com/ootrando/ootrr), the Ocarina of Time Remake Randomizer, made by its own team (free software,
+GPL-3.0, as Triforce is). Its logic comes from the OoT Randomizer for the N64 game.
+
+- **Get the randomizer** downloads OOTRR's release once (about 5 MB, from its GitHub page), checks it against the
+  SHA-256 written into Triforce, and keeps it in the launcher's `randomizer\ootrr` folder (with your chosen settings, in
+  `randomizer\choices.json`). It reads your game files on your PC only.
+- **New seed:** pick one of OOTRR's presets or set anything on the tabs, which are OOTRR's own (World, Shuffles, Keys,
+  Goals, Starting items, Difficulty). The line under the list explains the setting under the cursor. Type a seed or
+  draw one, choose the cosmetics (music, sound effects, colors, the title screen's Randomizer line), or paste someone's
+  settings string. Then **Make the seed**. It takes about 15 seconds.
+- Before a seed is made, OOTRR checks the settings. What this release cannot do yet is said on the seed card, and
+  **Make the seed** waits until the settings change. Options that OOTRR marks as not ready are listed but cannot be
+  chosen; a preset or a settings string that asks for one gets the default there, and the page says so.
+- The seed goes into the game's `mods` folder as `Randomizer <seed>`, on, and your other seeds go off. Next to its game
+  files are `ootrr\seed.ootrr`, `ootrr\spoiler.txt` and the settings it was made with. The game reads only its
+  `romfs`.
+- **Your seeds:** turn a seed on or off, open its spoiler log (you are asked first), copy its settings string to
+  share a race, or remove it (to `mods\.removed`, as the Mods page does). **Turn every seed off** plays the game as it
+  comes.
+- **Start a new game in an empty file for each seed.** A save remembers what it has opened and picked up, so a save
+  from the plain game or from another seed does not match the seed that is on.
+- A mod that changes the same files as the seed, and whose folder sorts after it, wins those files. The page names
+  such mods when the seed is made; the Mods page can order them.
+
+<p align="center"><img src="assets/readme/divider.svg" alt="" width="100%"></p>
+
 ## <img src="assets/readme/sapphire.svg" alt="" width="26"> Under the surface
 
 *Zora wisdom: what happens beneath the water.*
@@ -498,6 +528,8 @@ style and what a good pull request looks like.
   Skybound (Tears of the Kingdom) and the a64-kit tools.
 - **Eden** and **Eglantine:** the shader recompiler and the console shader work.
 - **suyu:** the graphics decoders and the AArch64 translator.
+- **The OOTRR team:** the Ocarina of Time Remake Randomizer that the Randomizer page runs
+  ([github.com/ootrando/ootrr](https://github.com/ootrando/ootrr), GPL-3.0).
 - **seedds (nxnative):** how task and mesh shaders really behave.
 - **zortos293 (Lichii):** Ampere shader lowering, and the compare-exchange retry fix.
 - **mstorsjo (llvm-mingw):** the Windows compiler that comes with the build, so no Visual Studio is needed.

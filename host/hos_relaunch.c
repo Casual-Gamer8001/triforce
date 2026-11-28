@@ -124,5 +124,21 @@ void hos_window_closed_exit(void) {
     { void rx_option_set(int id, int value); rx_option_set(HOS_OPT_EXITING, 1); }
     { void hos_crash_clean_end(void); hos_crash_clean_end(); }   /* ((Triforce) a clean end: host/hos_crash_record.c */
     if (again) relaunch();
+    /* ((Triforce, 11-27) a file the renderer was still writing when its wait ended (vk_replay.cpp's HOS_OPT_EXITING: the
+       pipeline cache's save, 2 GB, inside the driver's vkGetPipelineCacheData) is cut here: ExitProcess stops that thread
+       wherever it is, holding the driver's own lock, and then runs every library's unloading, where the driver waits for that
+       lock forever. A player's RX 6800 XT hung at every close after "1 still under way: cut" and had to be ended in Task
+       Manager. The game's own ends are all done above and the log written: the process ends as Task Manager ends it, without
+       the unloading (as hos_fatal's end, host/hos_thread.c). Nothing cut: ExitProcess as before */
+    {
+        int rx_option(int id, int otherwise);
+        if (rx_option(HOS_OPT_EXITING, 0) > 0) {
+            hos_log("display: a file was still being written at the exit (the pipeline cache's save): the game ends without "
+                    "the libraries' unloading, which waited for it forever");
+            hos_log_flush();
+            fflush(NULL);
+            TerminateProcess(GetCurrentProcess(), 0);
+        }
+    }
     ExitProcess(0);
 }

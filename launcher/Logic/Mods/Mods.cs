@@ -82,8 +82,10 @@ public static class Mods
     {
         var off = folder.Length > 0 && (folder[0] == '-' || folder[0] == '_');
         var rest = folder.TrimStart('-', '_');
-        var m = Regex.Match(rest, @"^(\d{2,3})-(.+)$", RegexOptions.Singleline);
-        return m.Success ? (off, int.Parse(m.Groups[1].Value), m.Groups[2].Value) : (off, null, rest);
+        // ((Triforce, 11-26) the digits 0 to 9 only: \d takes any script's digits ("０１-" in full width), which int.Parse refuses,
+        // and one such folder emptied the Mods page and the seed list)
+        var m = Regex.Match(rest, @"^([0-9]{2,3})-(.+)$", RegexOptions.Singleline);
+        return m.Success ? (off, int.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture), m.Groups[2].Value) : (off, null, rest);
     }
 
     /// <summary>As the game compares names (host/mods.c mod_cmp, _stricmp): byte by byte, the letters A to Z without case.</summary>

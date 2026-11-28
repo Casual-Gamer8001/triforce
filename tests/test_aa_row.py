@@ -430,10 +430,12 @@ def main():
     check(re.sub(r"\s+", " ", definition(aa, "int upscaler_now")).endswith(
         "{ if (fsr3_wanted()) return fsr3_native() ? upscaler_rows::FSR3_AA : upscaler_rows::FSR3; return temporal_mode(); }"),
         "vk_aa.cpp's upscaler_now is not what the menu's Upscaler row shows")
-    # ((Triforce) 11-24: and the Upscaler's Off, which is the game's own here: its SMAA runs, upscaler_now's GAME)
-    check("if (fsr3_wanted()) return fsr3_native() ? ur::FSR3_AA : ur::FSR3;\n    const int t = temporal_mode();\n"
-          "    return t == ur::GAME && opts.dlss == ur::OFF ? (int)ur::OFF : t;" in menu,
-          "vk_menu.cpp's upscaler() changed: vk_aa.cpp's upscaler_now follows it")
+    # ((Triforce) 11-24: and the Upscaler's Off, which is the game's own here: its SMAA runs, upscaler_now's GAME. ((11-26) The
+    # menu's upscaler_of a choice is the same steps: for the applied one (fsr3_wanted, temporal_mode) it is upscaler_now's)
+    check("if (fsr3_wanted_of(choice, now)) return fsr3_native_of(choice, now) ? ur::FSR3_AA : ur::FSR3;\n"
+          "    const int t = temporal_mode_of(choice, now);\n"
+          "    return t == ur::GAME && choice == ur::OFF ? (int)ur::OFF : t;" in menu,
+          "vk_menu.cpp's upscaler_of changed: vk_aa.cpp's upscaler_now follows it")
     check('getenv("RX_VK_AA")' in aa and 'getenv("RX_VK_AA_KEEP")' in aa, "vk_aa.cpp no longer reads its two switches")
     # the game's own chosen and nothing left to free: a dispatch asks a comparison and nothing else
     check(re.sub(r"\s+", " ", definition(aa, "bool aa_asked")) ==

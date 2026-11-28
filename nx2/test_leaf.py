@@ -65,6 +65,8 @@ RUN_ALL_SKIP = {
 insn.install()
 lift_fixes.install()
 poll.install()
+import local_flags  # noqa: E402
+local_flags.install()   # ((Triforce, 11-23, LX-2) the flags as each function's locals, as nx2/lift.py lifts them unless A64_LOCAL_FLAGS=0)
 
 SCRATCH_SIZE = 0x100000
 SENTINEL = 0x7F000000      # LR of the outermost call: a mapped page with no code, below the image
@@ -317,6 +319,8 @@ def build(tmp, P, roots, funcs, meta, img_size, addr64):
     a64_rtgen.write(tmp)
     with open(os.path.join(tmp, "a64_fpx.h"), "w", newline="\n") as f:
         f.write(a64_lift.fpx_header(P.fpx))
+        if a64_lift.local_flags():   # ((Triforce, 11-23, LX-2) the FCMP helpers the flags' locals take, as the kit's write() adds them)
+            f.write(a64_lift.FCMPK_HEADER)
     rt = os.path.join(kit.KIT, "rt")
     if addr64:
         rt = rtgen.write(os.path.join(tmp, "rt64"))   # (its a64.h shadows the vendored one)

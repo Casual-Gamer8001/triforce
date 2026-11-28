@@ -104,11 +104,15 @@ bool fsr3_idle();
 
 /// FSR 3.1 upscales: the Insert menu's Upscaler row says FSR 3.1 or its Native AA (upscaler_rows.h FSR3, FSR3_AA) and
 /// neither RX_VK_DLSS nor RX_VK_FSR4 is set over it (vk_temporal.h temporal_env_chosen), or RX_VK_FSR=1 or 2; and it
-/// runs here
+/// runs here. ((Triforce, 11-26) The row as applied, vk_menu.h applied_dlss)
 bool fsr3_wanted();
 /// ...as its Native AA, the 3D at full size: the row's AMD FSR 3.1 Native AA, or RX_VK_FSR=2 (1: the Render resolution
 /// row's mode, whatever the row says)
 bool fsr3_native();
+/// ((Triforce, 11-26) The same for a choice of the Upscaler row (an opts.dlss value: the menu's row as it is being stepped).
+/// now: and not while N64 Classic's 3D pass draws in its place (vk_temporal.h temporal_mode_of)
+bool fsr3_wanted_of(int choice, bool now);
+bool fsr3_native_of(int choice, bool now);
 
 /// A gameplay upscale's dispatch, as vk_temporal.h's temporal_upscale takes it (vk_draw.cpp's fsr3_stand_in finds them the same
 /// way). With FSR 3.1's frame interpolation on, the dispatch's input and this frame's camera become its inputs here

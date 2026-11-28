@@ -87,7 +87,8 @@ public sealed class GameBanana
     {
         using var r = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
         if (!r.IsSuccessStatusCode) throw new HttpRequestException("GameBanana answered " + (int)r.StatusCode, null, r.StatusCode);
-        return await r.Content.ReadAsStringAsync(token).ConfigureAwait(false);
+        // ((Triforce, 11-26) at most 8 MB unpacked: the answers come compressed, and one of a few KB could unpack to gigabytes)
+        return await Downloader.TextAsync(r.Content, 8 << 20, token).ConfigureAwait(false);
     }
 
     async Task<string> GetWithRetriesAsync(string url, bool retry, CancellationToken token)

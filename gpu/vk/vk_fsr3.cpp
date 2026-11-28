@@ -974,22 +974,26 @@ std::string own_said(Out& o) {
 
 } // namespace
 
-bool fsr3_wanted() {
+bool fsr3_wanted_of(int choice, bool now) {
     static const int env = env_switch("RX_VK_FSR");
     if (env == 0) return false;
     // ((Triforce, 11-22, N64 Classic) not while its 3D pass draws the gameplay upscale: n64_rules.h upscaler, the switch too)
-    if (n64_rules::upscaler(n64_in_front(), upscaler_rows::FSR3) != upscaler_rows::FSR3) return false;
+    if (now && n64_rules::upscaler(n64_in_front(), upscaler_rows::FSR3) != upscaler_rows::FSR3) return false;
     // (the Upscaler row's FSR 3.1 or its Native AA, upscaler_rows.h, read each time: the row changes it while the game runs.
     // RX_VK_DLSS=1 / 2 or RX_VK_FSR4=1 / 2 goes over the row, its FSR 3.1 too: vk_temporal.cpp's chain draws then)
-    return (env > 0 || (upscaler_rows::is_fsr3(opts.dlss) && !temporal_env_chosen())) && fsr3::supported();
+    return (env > 0 || (upscaler_rows::is_fsr3(choice) && !temporal_env_chosen())) && fsr3::supported();
 }
 
-bool fsr3_native() {
+bool fsr3_native_of(int choice, bool now) {
     static const int env = env_switch("RX_VK_FSR");
     // (the switch decides the size too when it turns FSR 3.1 on: 1 scaled, 2 and up its Native AA, as RX_VK_DLSS and
     // RX_VK_FSR4 count)
-    return fsr3_wanted() && (env > 0 ? env >= 2 : opts.dlss == upscaler_rows::FSR3_AA);
+    return fsr3_wanted_of(choice, now) && (env > 0 ? env >= 2 : choice == upscaler_rows::FSR3_AA);
 }
+
+// ((Triforce, 11-26) the row as applied (vk_menu.h applied_dlss): a choice not applied yet runs nothing)
+bool fsr3_wanted() { return fsr3_wanted_of(applied_dlss(), true); }
+bool fsr3_native() { return fsr3_native_of(applied_dlss(), true); }
 
 bool fsr3_pre_wanted() { return fsr3_wanted() && fsr3fi::frames_wanted() == 0; }
 
