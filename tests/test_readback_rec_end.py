@@ -114,7 +114,7 @@ def check_source():
           "the 3000-readback line does not count the reads that waited past a part")
 
     dev = (ROOT / "docs/development.md").read_text(encoding="utf-8")
-    rows = [line for line in dev.splitlines() if line.startswith("| `RX_VK_RB_REC_END=0` |")]
+    rows = [line for line in dev.splitlines() if line.startswith("| `RX_VK_RB_REC_END=1` |")]
     check(len(rows) == 1, "docs/development.md: RX_VK_RB_REC_END is not in the switches table once")
     check("tests/test_readback_rec_end.py" in rows[0] and "wb_rec_wait.h" in rows[0], "docs/development.md: the row names neither the rule nor its test")
 

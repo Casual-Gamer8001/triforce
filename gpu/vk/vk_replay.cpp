@@ -6199,7 +6199,7 @@ bool rb_rec_end_on() {
         const bool on = ::mkwvk::wb_rec_wait::rec_end_on(getenv("RX_VK_RB_REC_END"));
         logf("vk: a readback waits for %s (RX_VK_RB_REC_END%s)",
              on ? "the last part of the recording that writes it back" : "the first part of the recording that writes it back, as before",
-             on ? "=0: the first part, as before" : "=0");
+             on ? "=0 or unset: the first part, as before" : "=1: the last part; 0.8.5.1: off by default, its ~5 ms reads");
         return on;
     }();
     return v;

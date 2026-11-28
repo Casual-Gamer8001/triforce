@@ -76,8 +76,8 @@ struct Gpu {
 
 int main() {
     // the switch: on unset or empty; set, it is its number (atoi, as the renderer's other switches: a word reads as 0, off)
-    CHECK("unset: on", wr::rec_end_on(nullptr));
-    CHECK("empty: on", wr::rec_end_on(""));
+    CHECK("unset: off (0.8.5.1)", !wr::rec_end_on(nullptr));
+    CHECK("empty: off (0.8.5.1)", !wr::rec_end_on(""));
     CHECK("0: off", !wr::rec_end_on("0"));
     CHECK("00: off", !wr::rec_end_on("00"));
     CHECK("1: on", wr::rec_end_on("1"));
