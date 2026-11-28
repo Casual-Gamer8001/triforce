@@ -172,6 +172,10 @@ void memory_end_submission(VkCommandBuffer cmd) {
     noted.clear();
 }
 void memory_begin_submission() { noted.clear(); }
+// ((11-28) the replay's calls the cut functions make that the model has no part in: the readbacks' tail notes (vk_replay.cpp
+// rb_tail_note) and the last piece of a recording's uploads (vk_texture.cpp texture_upload_last: one piece here)
+void rb_tail_note(uint64_t, bool) {}
+VkCommandBuffer texture_upload_last(VkCommandBuffer base) { return base; }
 Recording& begin_recording(uint64_t value) {
     recordings.push_back(std::make_unique<Recording>());
     Recording& r = *recordings.back();

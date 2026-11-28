@@ -207,8 +207,9 @@ the game asks. They're saved in `triforce_options.ini` beside the game.
 In game, **F10** or **Alt+Enter** switches between a window and fullscreen. **F1** opens the same options from anywhere.
 **F8** takes a bug capture.
 
-**Discord status.** With Discord open on your PC (and the menu's Discord status row on), your status says "Triforce" and
-the version. You can write your own in `triforce_options.ini`, beside the game:
+**Discord status.** With Discord open on your PC (and the menu's Discord status row on), your status says "Triforce", where
+Link is, his age, hearts, Gold Skulltula tokens and pieces of heart ("Kakariko Village - Adult"), and the version on the
+title screen. You can write your own in `triforce_options.ini`, beside the game:
 
 | Line | What it is |
 | --- | --- |
@@ -216,7 +217,8 @@ the version. You can write your own in `triforce_options.ini`, beside the game:
 | `discord_image=` | The picture: an image key of the Discord application, or an `https://` link |
 | `discord_image_text=` | The picture's text when you point at it |
 
-For example, the place and Link's stats over the version on the title screen:
+The default is this one, the place and Link's stats over the version on the title screen (`discord_text=Triforce {release}`
+is the old status, the version alone):
 `discord_text={location|{location} - {age}{break}{hearts|❤️ {hearts}/{max_hearts} · }{skulltulas|🕷️ {skulltulas} · }{heart_pieces|💗 {heart_pieces}}}{!location|{version} {build}}`
 
 Only that text goes to the Discord app on your PC; the game reads where Link is and his stats only while your text asks
