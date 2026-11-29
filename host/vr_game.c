@@ -367,6 +367,7 @@ static int link_aims(void) {
 static volatile int g_hand_out;
 int vr_game_hand_held(void) { return g_hand_out; }
 static volatile int g_ocarina;   /* (vr_tick: Link plays the ocarina) */
+int vr_game_ocarina(void) { return g_ocarina; }
 static volatile int g_held_boomerang;    /* (vr_tick: the boomerang in his hand) */
 static volatile int g_held_hookshot;     /* (vr_tick: the hookshot or the longshot in his hand) */
 static volatile int32_t stick_aim[2];       /* ((Triforce VR) steer_aim: the right stick that turns the aim onto the pointer */

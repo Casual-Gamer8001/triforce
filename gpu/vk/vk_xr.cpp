@@ -291,6 +291,7 @@ struct Xr {
     uint64_t hand_buttons = 0;
     bool hand_menu = false;      // the buttons are a menu's (labelled, not play's): vk_xr_menu_buttons gives them to this menu
     float hand_sticks[2][2]{};   // left, right; x right, y up
+    float hand_curl[2][3]{};     // (hands_mu) each hand's fingers: thumb, index, the other three; 0 open, 1 closed
     Pose grip[2];
     Pose aim_pose[2];   // the controllers' aim poses (their pointing rays, -z), as their own pointers use
     bool aim_ok[2]{};
@@ -1551,7 +1552,9 @@ struct Controls {
     XrActionSet set = XR_NULL_HANDLE;
     XrAction stick = XR_NULL_HANDLE, click = XR_NULL_HANDLE, trigger = XR_NULL_HANDLE, squeeze = XR_NULL_HANDLE,
              grip = XR_NULL_HANDLE, a = XR_NULL_HANDLE, b = XR_NULL_HANDLE, xb = XR_NULL_HANDLE, yb = XR_NULL_HANDLE,
-             menu = XR_NULL_HANDLE, aim = XR_NULL_HANDLE, haptic = XR_NULL_HANDLE;   // (haptic: the controllers' vibration, the game's rumble)
+             menu = XR_NULL_HANDLE, aim = XR_NULL_HANDLE, haptic = XR_NULL_HANDLE,   // (haptic: the controllers' vibration, the game's rumble)
+             trig_touch = XR_NULL_HANDLE, thumb_touch = XR_NULL_HANDLE;   // (the fingers resting on the trigger, the thumb on a button or the stick)
+    float curl[2][3]{};   // each hand's thumb, index finger and the other three, 0 open to 1 closed (fingers)
     bool buzzing[2] = {false, false};
     XrPath hand[2]{};
     XrSpace grip_space[2]{}, aim_space[2]{};
@@ -1729,17 +1732,19 @@ struct Controls {
         yb = action("y", XR_ACTION_TYPE_BOOLEAN_INPUT, false);
         menu = action("menu", XR_ACTION_TYPE_BOOLEAN_INPUT, false);
         haptic = action("haptic", XR_ACTION_TYPE_VIBRATION_OUTPUT, true);
+        trig_touch = action("trigger_touch", XR_ACTION_TYPE_BOOLEAN_INPUT, true);
+        thumb_touch = action("thumb_touch", XR_ACTION_TYPE_BOOLEAN_INPUT, true);
         // each controller's own buttons for the actions (a b x y: the right's A and B, the left's X and Y; menu: the left's
         // Menu), so a runtime binds the one in hand as made, not remapped from another's. Index: no Menu (its system button
         // is the runtime's), both sticks clicked are its Menu (stick_menu). Vive and Windows Mixed Reality controllers have
         // too few buttons for the game: not bound
-        enum { SQ_VALUE = 1, SQ_CLICK = 2, MENU = 4, ABXY_INDEX = 8 };
+        enum { SQ_VALUE = 1, SQ_CLICK = 2, MENU = 4, ABXY_INDEX = 8, TOUCHES = 16, THUMBREST = 32 };
         const struct {
             const char *profile, *ext;
             unsigned flags;
         } pads[] = {
-            {"/interaction_profiles/oculus/touch_controller", nullptr, SQ_VALUE | MENU},
-            {"/interaction_profiles/valve/index_controller", nullptr, SQ_VALUE | ABXY_INDEX},
+            {"/interaction_profiles/oculus/touch_controller", nullptr, SQ_VALUE | MENU | TOUCHES | THUMBREST},
+            {"/interaction_profiles/valve/index_controller", nullptr, SQ_VALUE | ABXY_INDEX | TOUCHES},
             {"/interaction_profiles/hp/mixed_reality_controller", "XR_EXT_hp_mixed_reality_controller", SQ_VALUE | MENU},
             {"/interaction_profiles/htc/vive_cosmos_controller", "XR_HTC_vive_cosmos_controller_interaction", SQ_CLICK | MENU},
             {"/interaction_profiles/htc/vive_focus3_controller", "XR_HTC_vive_focus3_controller_interaction", SQ_CLICK | MENU},
@@ -1763,6 +1768,14 @@ struct Controls {
                 binds.push_back({grip, u + "/input/grip/pose"});
                 binds.push_back({aim, u + "/input/aim/pose"});
                 binds.push_back({haptic, u + "/output/haptic"});
+                if (pad.flags & TOUCHES) {
+                    binds.push_back({trig_touch, u + "/input/trigger/touch"});
+                    binds.push_back({thumb_touch, u + "/input/thumbstick/touch"});
+                    const char *face = index || h ? "ab" : "xy";
+                    for (int f = 0; f < 2; f++) binds.push_back({thumb_touch, u + "/input/" + face[f] + "/touch"});
+                    if (pad.flags & THUMBREST) binds.push_back({thumb_touch, u + "/input/thumbrest/touch"});
+                    if (index) binds.push_back({thumb_touch, u + "/input/trackpad/touch"});
+                }
             }
             binds.push_back({a, "/user/hand/right/input/a/click"});
             binds.push_back({b, "/user/hand/right/input/b/click"});
@@ -1809,6 +1822,14 @@ struct Controls {
         gi.action = act, gi.subactionPath = sub;
         XrActionStateBoolean st{XR_TYPE_ACTION_STATE_BOOLEAN};
         return XR_SUCCEEDED(xr().xrGetActionStateBoolean(session, &gi, &st)) && st.isActive && st.currentState;
+    }
+    bool sensed(XrSession session, XrAction act, XrPath sub, bool *down) {   // (the input is bound on this controller: *down as it is)
+        XrActionStateGetInfo gi{XR_TYPE_ACTION_STATE_GET_INFO};
+        gi.action = act, gi.subactionPath = sub;
+        XrActionStateBoolean st{XR_TYPE_ACTION_STATE_BOOLEAN};
+        if (!act || XR_FAILED(xr().xrGetActionStateBoolean(session, &gi, &st)) || !st.isActive) return false;
+        *down = st.currentState;
+        return true;
     }
     float value(XrSession session, XrAction act, XrPath sub) {
         XrActionStateGetInfo gi{XR_TYPE_ACTION_STATE_GET_INFO};
@@ -1869,6 +1890,15 @@ struct Controls {
             const float t = value(session, trigger, hand[h]), s = value(session, squeeze, hand[h]);
             trigger_on[h] = trigger_on[h] ? t > 0.4f : t > 0.6f;
             squeeze_on[h] = squeeze_on[h] ? s > 0.4f : s > 0.6f;
+        }
+        for (int h = 0; h < 2; h++) {   // ((Triforce VR) the fingers as the controller is held: Link's hands that hold nothing (vr_body.c)
+            const float t = value(session, trigger, hand[h]), s = value(session, squeeze, hand[h]);
+            bool touch_t = false, touch_b = false;
+            const bool sense_t = sensed(session, trig_touch, hand[h], &touch_t), sense_b = sensed(session, thumb_touch, hand[h], &touch_b);
+            const float want[3] = {sense_b ? (touch_b ? 0.85f : 0.1f) : 0.5f,
+                                   sense_t ? (touch_t || t > 0.02f ? 0.35f + 0.65f * t : 0.0f) : 0.2f + 0.8f * t,
+                                   0.15f + 0.85f * s};
+            for (int k = 0; k < 3; k++) curl[h][k] += (want[k] - curl[h][k]) * 0.35f;
         }
         const bool in_play = x.in_play.load() && !menu_is_open();   // (this menu over play: its buttons, no play roles)
         // ((Triforce VR) the grab: a grip near a body the game's side can take, or holding one, is that hand's alone: no item,
@@ -2022,6 +2052,7 @@ struct Controls {
         const auto publish = [&]() {
             std::lock_guard<std::mutex> lk(x.hands_mu);
             x.hand_buttons = bits, x.hand_menu = !in_play;
+            std::memcpy(x.hand_curl, curl, sizeof curl);
             std::memcpy(x.hand_sticks, sticks, sizeof sticks);
             for (int h = 0; h < 2; h++) {
                 x.grip[h] = poses[h], x.grip_ok[h] = pose_ok[h];
@@ -4269,6 +4300,15 @@ extern "C" void vk_xr_hand_bones(const float bones[24], int ok) {
     std::memcpy(x.drawn.bones, bones, sizeof x.drawn.bones);
 }
 
+extern "C" int vk_xr_fingers(float curl[6]) {
+    Xr &x = xr();
+    if (!x.ok || !x.timeline) return 0;
+    std::lock_guard<std::mutex> lk(x.hands_mu);
+    if (!x.hands_at || plat_now_ns() - x.hands_at > 200000000ull) return 0;
+    std::memcpy(curl, x.hand_curl, sizeof x.hand_curl);
+    return (x.grip_ok[0] ? 1 : 0) | (x.grip_ok[1] ? 2 : 0);
+}
+
 extern "C" void vk_xr_phys_shapes(const float *caps, int n) {
     Xr &x = xr();
     n = n < 0 ? 0 : n > 16 ? 16 : n;
@@ -4285,7 +4325,7 @@ extern "C" const MkwVkXr *vk_xr_table(void) {
         vk_xr_active, vk_xr_head_worn, vk_xr_hud_hidden, vk_xr_carrying, vk_xr_head_request, vk_xr_item_menu,
         vk_xr_item_pick, vk_xr_grips, vk_xr_grab_hands, vk_xr_two_handed_sword, vk_xr_arms_own, vk_xr_game_paused,
         vk_xr_rumble, vk_xr_turning, vk_xr_combo_want, vk_xr_airborne, vk_xr_item_shape, vk_xr_hand_bones,
-        vk_xr_phys_shapes};
+        vk_xr_phys_shapes, vk_xr_fingers};
     return &t;
 }
 

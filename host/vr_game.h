@@ -58,6 +58,8 @@ int vr_body_hand_bones(float m[24]);   /* (Triforce VR) Weapon_L's, Weapon_R's w
 /* vr_game.c: what Link holds out now */
 enum { VR_HELD_NONE, VR_HELD_SWORD, VR_HELD_DEKU_STICK, VR_HELD_HAMMER, VR_HELD_OTHER };
 int vr_game_hand_held(void);
+/* vr_game.c: Link plays the ocarina */
+int vr_game_ocarina(void);
 /* vr_game.c: a VR session playing Simplified: the sprint is Left stick click, Toggle (oot_sprint.c), whatever its rows say */
 int vr_simplified_sprint(void);
 

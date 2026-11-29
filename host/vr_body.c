@@ -1574,6 +1574,168 @@ int vr_body_neck_height(double *height) {
     return isfinite(*height);
 }
 
+/* ---- ((Triforce VR) the fingers: on a hand that holds nothing, Finger_A (the thumb) to Finger_E (the little finger), three
+   joints each, curled as that controller is held (vk_xr_fingers: the thumb on a button or the stick, the index finger on the
+   trigger, the others by the grip). Each joint turns from its rest pose about its own axis across the finger, found from the
+   rest pose: the palm's side is where Weapon_ (in the fist) is, else the thumb. Written as the arms are, before the mirror
+   (each side its mirrored controller); blended in and out over FG_FADE_NS. VR_FINGER_FLIP=1 curls the other way ---- */
+#define FG_FADE_NS 150000000LL
+static const double FG_DEG[2][3] = {{20, 40, 50}, {75, 95, 70}};   /* (the thumb's joints, a finger's, at a full curl) */
+static struct {
+    uint64_t model;
+    int ok;
+    int64_t tried;
+    uint32_t id[2][5][3];
+    uint64_t slot[2][5][3];
+    Xf rest[2][5][3];
+    double axis[2][5][3][3];   /* (each joint's curl axis in its own frame, unit) */
+    double w[2];               /* (each side's blend now, 0 the animation's) */
+    int64_t at;
+} fg;
+static int fg_res(Ctx *c, uint64_t model, uint32_t id, uint64_t *arr, int *n) {   /* (the bone's part's ResBone array) */
+    const int part = (int16_t)(id & 0xffff);
+    if (part < 0 || part >= (int)recomp_load32(c, model + 0x20)) return 0;
+    uint64_t p = recomp_load64(c, model + 0x28);
+    if (!plausible(p + part * 8, 8)) return 0;
+    p = recomp_load64(c, p + part * 8);
+    if (!plausible(p, 8)) return 0;
+    const uint64_t inst = recomp_load64(c, p);
+    if (!plausible(inst + 0xf8, 8)) return 0;
+    const uint64_t bones = recomp_load64(c, inst + 0xf8);
+    if (!plausible(bones, 8)) return 0;
+    const uint64_t res = recomp_load64(c, bones);
+    if (!plausible(res, 0x40)) return 0;
+    *n = recomp_load16(c, res + 0x38), *arr = recomp_load64(c, res + 0x10);
+    return *n > 0 && *n <= MA_BONES && plausible(*arr, (uint64_t)*n * 0x58);
+}
+static int fg_bind(Ctx *c, uint64_t arr, int n, int i, Xf *out) {   /* (bone i's rest frame in its skeleton's: its parents' rests) */
+    Xf L;
+    int chain[64], k = 0;
+    for (int b = i; b >= 0 && k < 64; b = (int16_t)recomp_load16(c, arr + (uint64_t)b * 0x58 + 0x22)) {
+        if (b >= n) return 0;
+        chain[k++] = b;
+    }
+    xf_id(out);
+    for (int j = k - 1; j >= 0; j--) ma_rest_local(c, arr + (uint64_t)chain[j] * 0x58, &L), xf_mul(out, &L, out);
+    return 1;
+}
+static int fg_side(Ctx *c, uint64_t model, int s) {
+    const char side = s ? 'R' : 'L';
+    uint64_t arr = 0;
+    int n = 0;
+    Xf B[5][3];
+    for (int f = 0; f < 5; f++)
+        for (int j = 0; j < 3; j++) {
+            char name[24];
+            snprintf(name, sizeof name, "Finger_%c_%d_%c", 'A' + f, j + 1, side);
+            if (!bone_id(c, model, name, &fg.id[s][f][j]) || !(fg.slot[s][f][j] = bone_slot(c, model, fg.id[s][f][j]))) return 0;
+            if (!fg_res(c, model, fg.id[s][f][j], &arr, &n)) return 0;
+            const int b = (int16_t)(fg.id[s][f][j] >> 16);
+            if (b >= n || !fg_bind(c, arr, n, b, &B[f][j])) return 0;
+            ma_rest_local(c, arr + (uint64_t)b * 0x58, &fg.rest[s][f][j]);
+        }
+    double dir[5][3], across[3], palm[3];
+    for (int f = 0; f < 5; f++) {
+        for (int k = 0; k < 3; k++) dir[f][k] = B[f][1].m[k][3] - B[f][0].m[k][3];
+        if (!v3_norm(dir[f])) return 0;
+    }
+    for (int k = 0; k < 3; k++) across[k] = B[1][0].m[k][3] - B[4][0].m[k][3];
+    v3_cross(dir[2], across, palm);
+    if (!v3_norm(palm)) return 0;
+    {   /* (which side of the knuckles the palm is: Weapon_ in the fist, else the thumb's tip) */
+        double to[3] = {0, 0, 0}, sd = 0;
+        char wn[16];
+        uint32_t wid;
+        snprintf(wn, sizeof wn, "Weapon_%c", side);
+        Xf W;
+        if (bone_id(c, model, wn, &wid) && fg_res(c, model, wid, &arr, &n) && fg_bind(c, arr, n, (int16_t)(wid >> 16), &W)) {
+            for (int k = 0; k < 3; k++) to[k] = W.m[k][3] - B[2][0].m[k][3];
+            sd = v3_dot(to, palm);
+        }
+        if (fabs(sd) < 0.002) {
+            for (int k = 0; k < 3; k++) to[k] = B[0][2].m[k][3] - B[2][0].m[k][3];
+            sd = v3_dot(to, palm);
+        }
+        if (sd < 0) palm[0] = -palm[0], palm[1] = -palm[1], palm[2] = -palm[2];
+        if (body_cfg("VR_FINGER_FLIP")[0] == '1') palm[0] = -palm[0], palm[1] = -palm[1], palm[2] = -palm[2];
+    }
+    for (int f = 0; f < 5; f++) {
+        double u[3];
+        v3_cross(dir[f], palm, u);   /* (a turn about dir x palm takes the finger toward the palm) */
+        if (!v3_norm(u)) return 0;
+        for (int j = 0; j < 3; j++) {
+            Xf inv;
+            if (!xf_inv(&B[f][j], &inv)) return 0;
+            xf_dir(&inv, u, fg.axis[s][f][j]);
+            if (!v3_norm(fg.axis[s][f][j])) return 0;
+        }
+    }
+    return 1;
+}
+static void fg_load(Ctx *c) {
+    const int64_t now = hos_now_ns();
+    if (fg.model == ob.model && (fg.ok || now - fg.tried < 2000000000LL)) return;
+    fg.model = ob.model, fg.tried = now, fg.w[0] = fg.w[1] = 0;
+    fg.ok = fg_side(c, ob.model, 0) && fg_side(c, ob.model, 1);
+    hos_log("vr: body: the fingers %s", fg.ok ? "found (Finger_A..E, three joints each, both hands)" : "not found: the animation's");
+}
+static void fg_orthonormal(M3 R) {   /* (Gram-Schmidt on the columns, each keeping its length) */
+    double c[3][3], len[3];
+    for (int k = 0; k < 3; k++) {
+        for (int r = 0; r < 3; r++) c[k][r] = R[r][k];
+        len[k] = v3_len(c[k]);
+    }
+    v3_norm(c[0]);
+    const double d = v3_dot(c[0], c[1]);
+    for (int r = 0; r < 3; r++) c[1][r] -= d * c[0][r];
+    v3_norm(c[1]);
+    double z[3];
+    v3_cross(c[0], c[1], z);
+    if (v3_dot(z, c[2]) < 0) z[0] = -z[0], z[1] = -z[1], z[2] = -z[2];
+    for (int r = 0; r < 3; r++) R[r][0] = c[0][r] * len[0], R[r][1] = c[1][r] * len[1], R[r][2] = z[r] * len[2];
+}
+/* side s's hand holds nothing (as posed before the mirror, Link left-handed: the left the sword's and the item's, the right
+   the shield's) */
+static int fg_free(int s) {
+    const int held = vr_game_hand_held();
+    if (vr_game_ocarina() || vr_game_showing_item() || vr_game_two_handed()) return 0;
+    if (held == VR_HELD_HAMMER || held == VR_HELD_DEKU_STICK) return 0;   /* (both hands on it) */
+    return s == 0 ? held == VR_HELD_NONE : held != VR_HELD_SWORD;
+}
+static void fingers_pose(Ctx *c, const MkwVkXr *x, int mirrored) {
+    if (!x->fingers) return;
+    fg_load(c);
+    if (!fg.ok) return;
+    float curl[6];
+    const int tracked = x->fingers(curl);
+    const int64_t now = hos_now_ns();
+    const double step = fg.at ? (double)(now - fg.at) / FG_FADE_NS : 0;
+    fg.at = now;
+    for (int s = 0; s < 2; s++) {
+        const int h = mirrored ? 1 - s : s;   /* (the controller this side ends on once mirrored) */
+        const int on = (tracked >> h & 1) && fg_free(s);
+        fg.w[s] = on ? fmin(1.0, fg.w[s] + step) : fmax(0.0, fg.w[s] - step);
+        if (fg.w[s] <= 0) continue;
+        const double w = fg.w[s] * fg.w[s] * (3 - 2 * fg.w[s]);
+        for (int f = 0; f < 5; f++) {
+            const double amt = curl[h * 3 + (f == 0 ? 0 : f == 1 ? 1 : 2)];
+            for (int j = 0; j < 3; j++) {
+                Xf anim, mine = fg.rest[s][f][j];
+                xf_load(c, fg.slot[s][f][j] + 0x20, &anim);
+                M3 R0, T, R;
+                m3_of(&mine, R0);
+                m3_axis(fg.axis[s][f][j], amt * FG_DEG[f == 0 ? 0 : 1][j] * 3.14159265358979 / 180.0, T);
+                m3_mul(R0, T, R);
+                for (int r = 0; r < 3; r++)
+                    for (int k = 0; k < 4; k++)
+                        mine.m[r][k] = k < 3 ? anim.m[r][k] + (R[r][k] - anim.m[r][k]) * w : anim.m[r][k];
+                m3_of(&mine, R), fg_orthonormal(R), m3_set(&mine, R);
+                bone_write(c, ob.model, fg.id[s][f][j], mine.m);
+            }
+        }
+    }
+}
+
 void hos_oot_after_anim(Ctx *c) {
     /* (it follows every model's late bone pass, hundreds a frame: the cheapest checks first) */
     if (!ob.valid || !vr_first_person_now()) return;
@@ -1798,6 +1960,7 @@ void hos_oot_after_anim(Ctx *c) {
                     arm_publish(mirrored ? 1 - s : s, j);
                 }
             }
+        fingers_pose(c, x, ma.parts && ma_wanted());
         static int arms_logged;
         if (!arms_logged++) hos_log("vr: body: Link's arms follow the controllers");
     }

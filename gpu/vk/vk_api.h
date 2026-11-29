@@ -25,8 +25,8 @@ extern "C" {
    panel's calls (item_menu, item_pick) in MkwVkXr, and aim's and weapon_out's 2 (aiming, its aim not on the pointer yet;
    the sword seen in his hand). 27: (Triforce VR) the grab's and push's calls (grips, grab_hands, item_shape, hand_bones,
    phys_shapes) in MkwVkXr. 28: room_shot in MkwVkXr (the VR room, on the vr-debug branch). 29: (Triforce VR) MkwVkXr as
-   27 again, the room out */
-#define MKWVK_API_VERSION 29
+   27 again, the room out. 30: (Triforce VR) fingers in MkwVkXr */
+#define MKWVK_API_VERSION 30
 enum { HOS_OPT_CHEAT_HEARTS = 32, HOS_OPT_CHEAT_FLIGHT, HOS_OPT_CHEAT_ACTION, HOS_OPT_CHEAT_CAMERA };
 /* (hookshot) the Motion page's rows (host/pad_sdl.c reads them, vk_replay.cpp's option answers them): Motion controls on
    or off, the horizontal's and the vertical's sensitivity in percent, each turned around, and the deadzone (0 to 2) */
@@ -657,6 +657,7 @@ typedef struct MkwVkXr {
     int (*item_shape)(const char *actor, float out[3]);   /* (Triforce VR, 27) vk_xr_item_shape */
     void (*hand_bones)(const float bones[24], int ok);   /* (Triforce VR, 27) vk_xr_hand_bones */
     void (*phys_shapes)(const float *caps, int n);   /* (Triforce VR, 27) vk_xr_phys_shapes */
+    int (*fingers)(float curl[6]);   /* (Triforce VR, 30) vk_xr_fingers */
 } MkwVkXr;
 
 /* the DLL's one export: null when Vulkan is not usable (the executable then falls back to WebGPU) */

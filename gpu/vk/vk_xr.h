@@ -87,6 +87,9 @@ int vk_xr_item_shape(const char *actor, float out[3]);
 void vk_xr_hand_bones(const float bones[24], int ok);
 /* (Triforce VR) the physics' shapes for Show physics shapes: n capsules of 8 floats (end a x y z, radius, end b x y z, kind), world, metres */
 void vk_xr_phys_shapes(const float *caps, int n);
+// vr_body.c: each controller's fingers as it is held, left then right: thumb, index finger, the other three (0 open, 1
+// closed); bit 0 left, bit 1 right tracked, 0 none
+int vk_xr_fingers(float curl[6]);
 // vr_game.c, the game's thread: in play now (not a menu, a pause, an event), the Touch controllers' play roles on
 void vk_xr_in_play(int on);
 void vk_xr_item_bar(int open);
