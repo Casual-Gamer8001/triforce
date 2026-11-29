@@ -10070,9 +10070,6 @@ void menu_tick() {
         if (open && pad_apply >= 0 && pad(pad_apply)) apply_press = true;
     }
     if (pad(HOS_PAD_GUIDE) || chord_now) press[0] = true;
-    // ((Triforce VR) the headset's Menu, or the PSVR2's both sticks clicked: the options opened or shut, wherever the keys may not)
-    const bool xr_toggle = vk_xr_options_toggle_take() != 0;
-    if (xr_toggle) press[0] = true, pad_last = auto_pad = true;
     // (Menu shortcut's touchpad choices: a DualShock 4's or DualSense's touchpad click is F1, it opens and closes the menu as
     // the key does, where the keys open it at all: menu_allowed below)
     if (opts.menu_shortcut >= 3 && pad(HOS_PAD_TOUCHPAD)) press[6] = true;
@@ -10526,7 +10523,7 @@ void menu_tick() {
         later();
     } else if ((press[0] || press[6]) && open_now.load() && ask_first()) {
         // (the question, above)
-    } else if (((press[0] || press[6]) && (menu_allowed || open_now.load() || xr_toggle)) || esc_opens) {
+    } else if (((press[0] || press[6]) && (menu_allowed || open_now.load())) || esc_opens) {
         open_now = !open_now.load(), changed = true;
         page = 0, listening = 0;
         // (the layout row shows the controls as they are: host/nn_hid.c keeps them, the ini's pad_ lines, and a saved

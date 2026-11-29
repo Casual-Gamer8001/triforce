@@ -15,13 +15,13 @@ ICONS = ["lt", "rt", "lg", "rg", "swing", "menu", "a", "b", "x", "y", "ls_push",
 SW_BASE = 0xF680
 SCHEMES = ["gesture", "simplified"]
 # per Switch button (HOS_SW_*: A B X Y LS RS L R ZL ZR Plus Minus Left Up Right Down), the VR control's icon. Full Gesture: Y the
-# sword's swing, X (jump) a stick's press, the triggers the item bars (L, R), the grip the item button (ZR), the X button the
+# sword's swing, X (jump) a stick's press, the triggers the item bars (L, R), the grip the item button (ZR), the Menu the
 # menus (Plus: a tap, Minus: a hold), the Z lock and the d-pad gestures (no button: none). Simplified: the left trigger the Z
 # lock, the right trigger the item panel (its d-pad with the left stick), the right grip the item button
 MAP = {
-    "gesture": ["a", "b", "rs_push", "swing", "ls_push", "rs_push", "lt", "rt", "blank", "rg", "x", "x",
+    "gesture": ["a", "b", "rs_push", "swing", "ls_push", "rs_push", "lt", "rt", "blank", "rg", "menu", "menu",
                 "blank", "blank", "blank", "blank"],
-    "simplified": ["a", "b", "rs_push", "swing", "ls_push", "rs_push", "blank", "rt", "lt", "rg", "x", "x",
+    "simplified": ["a", "b", "rs_push", "swing", "ls_push", "rs_push", "blank", "rt", "lt", "rg", "menu", "menu",
                    "rt", "rt", "rt", "rt"],
 }
 # the game's own glyph for the face buttons, the stick presses and the blank (a full-width empty icon)

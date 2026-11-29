@@ -206,9 +206,9 @@ def build(a, scheme, originals):
 # session, shows as that control (nx2/prompt_vr.py MAP). "-" a key with no icon there
 HINT_KEY = {
     "gesture": {"Swing": "Y", "R_Grip": "ZR", "L_Grip": "ZR", "R_Trigger": "R", "L_Trigger": "L", "A": "A", "B": "B",
-                "X": "Plus", "RS_Click": "X_OptionB", "LS_Click": "X_OptionB", "-": "ZL"},
+                "Menu": "Plus", "RS_Click": "X_OptionB", "LS_Click": "X_OptionB", "-": "ZL"},
     "simplified": {"Swing": "Y", "R_Grip": "ZR", "L_Grip": "ZR", "R_Trigger": "R", "L_Trigger": "ZL", "A": "A", "B": "B",
-                   "X": "Plus", "RS_Click": "X_OptionB", "LS_Click": "X_OptionB", "-": "L"},
+                   "Menu": "Plus", "RS_Click": "X_OptionB", "LS_Click": "X_OptionB", "-": "L"},
 }
 HINT_TABLE = "UI/CtrlGuideSetTable/CtrlGuideSetTable.game__ui__CtrlGuideSetTable.bgyml"
 

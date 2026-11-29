@@ -4,7 +4,7 @@
 # [VR2] / [VR2 icon]: the Simplified controls' (empty: [VR] / [VR icon] there too).
 
 === Guide_ItemMenu_00 ===
-[VR icon] X
+[VR icon] Menu
 [VR]
 Tap
 

@@ -53,7 +53,7 @@ Sprint (Toggle)
 
 === Pa_System_00-Pa_SystemController_00-Pa_BtnMinus_00-T_IconL_00 ===
 [VR]
-[U+F6C8]
+[U+F6C5]
 
 [VR2]
 
@@ -133,7 +133,7 @@ Item Panel (Hold)
 
 === Pa_System_00-Pa_SystemController_00-Pa_BtnPlus_00-T_IconR_00 ===
 [VR]
-[U+F6C8]
+[U+F6C5]
 
 [VR2]
 

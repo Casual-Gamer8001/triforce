@@ -116,6 +116,7 @@ struct Drawn {
 struct Xr {
     bool tried = false, ok = false;
     bool psvr2 = false;   // the headset is a PSVR2 (its system name): its Options cannot reach OpenXR, so L3+R3 are its Menu
+    std::vector<const char *> pad_exts;   // the controllers' interaction profile extensions the runtime has (enabled)
     PFN_xrGetInstanceProcAddr gipa = nullptr;
 #define XR_DECLARE(f) PFN_##f f = nullptr;
     XR_FUNCS(XR_DECLARE)
@@ -326,7 +327,6 @@ struct Xr {
 // ((Triforce VR) the sword's hand as the last draw by both grips chose it (the higher hand): -1 none yet, 0 left, 1 right;
 // the host's mirror reads it as VR_SWORD_HAND (vk_menu.cpp vk_xr_cfg))
 static std::atomic<int> g_live_sword{-1};
-static std::atomic<int> g_options_toggle{0};   // (the headset's ask to open or shut the options overlay: vk_xr_options_toggle_take)
 extern "C" int vk_xr_live_sword(void) { return g_live_sword.load(); }
 // ((Triforce VR) Link's animation mirrored for what the hands did last: -1 not yet, 0 as made, 1 mirrored (VR_MIRROR))
 static std::atomic<int> g_live_mirror{-1};
@@ -538,22 +538,30 @@ bool init() {
     std::vector<XrExtensionProperties> exts(n, {XR_TYPE_EXTENSION_PROPERTIES});
     enumerate(nullptr, n, &n, exts.data());
     bool vulkan = false;
+    static const char *const pad_ext_names[] = {"XR_EXT_hp_mixed_reality_controller", "XR_HTC_vive_cosmos_controller_interaction",
+                                                "XR_HTC_vive_focus3_controller_interaction", "XR_BD_controller_interaction",
+                                                "XR_FB_touch_controller_pro", "XR_META_touch_controller_plus"};
+    x.pad_exts.clear();
     for (const auto &e : exts) {
         vulkan |= !std::strcmp(e.extensionName, XR_KHR_VULKAN_ENABLE_EXTENSION_NAME);
         x.cylinder |= !std::strcmp(e.extensionName, XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME);
+        for (const char *pe : pad_ext_names)
+            if (!std::strcmp(e.extensionName, pe)) x.pad_exts.push_back(pe);
     }
     if (!x.cylinder) rt_log("vr: the runtime has no %s: the screen stays flat", XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME);
     if (!vulkan) {
         rt_log("vr: the OpenXR runtime has no %s (is its server running?): VR off", XR_KHR_VULKAN_ENABLE_EXTENSION_NAME);
         return false;
     }
-    const char *want[] = {XR_KHR_VULKAN_ENABLE_EXTENSION_NAME, XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME};
+    std::vector<const char *> want = {XR_KHR_VULKAN_ENABLE_EXTENSION_NAME};
+    if (x.cylinder) want.push_back(XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME);
+    want.insert(want.end(), x.pad_exts.begin(), x.pad_exts.end());
     XrInstanceCreateInfo ci{XR_TYPE_INSTANCE_CREATE_INFO};
     std::strcpy(ci.applicationInfo.applicationName, "Triforce");
     std::strcpy(ci.applicationInfo.engineName, "Triforce");
     ci.applicationInfo.apiVersion = XR_MAKE_VERSION(1, 0, 0);
-    ci.enabledExtensionCount = x.cylinder ? 2 : 1;
-    ci.enabledExtensionNames = want;
+    ci.enabledExtensionCount = (uint32_t)want.size();
+    ci.enabledExtensionNames = want.data();
     XrResult r = create(&ci, &x.instance);
     if (XR_FAILED(r)) {
         rt_log("vr: xrCreateInstance failed (%d; is the runtime's server running and the headset connected?): VR off", (int)r);
@@ -1524,11 +1532,10 @@ void item_remember() {
     x.items.item_n = 0;
 }
 
-// The hand controllers through OpenXR's actions, bound for the Touch controllers (Quest), read each headset frame onto
-// the pad's buttons (input_map.h bits): A and B their own; Full Gesture: Y B again; X the Menu on every controller (tapped Plus, the
-// inventory; held a second Minus); either stick's click alone X (jump; Simplified: the right's, the left's the left stick click,
-// the sprint's toggle); the left grip ZL (the Z lock), the right grip ZR; the headset's Menu (the PSVR2's both sticks clicked)
-// opens and shuts the options overlay; the sword hand (VR_HANDEDNESS, the left by default) swung fast Y tapped, or held while the swing went
+// The hand controllers through OpenXR's actions, bound for each controller with the face buttons (make), read each headset
+// frame onto the pad's buttons (input_map.h bits): A, B and X their own; Full Gesture: Y B again; the Menu (Index and PSVR2: both
+// sticks clicked) tapped Plus, the inventory, held a second Minus; either stick's click alone X (jump; Simplified: the right's,
+// the left's the left stick click, the sprint's toggle); the left grip ZL (the Z lock), the right grip ZR; the sword hand (VR_HANDEDNESS, the left by default) swung fast Y tapped, or held while the swing went
 // outward and left the hand out to the side (the charge), until the hand comes back in. The shield hand's shield turned to face ahead before its own side's eye holds ZL (the Z lock), as Link
 // holds his shield. Both arms shaken upward press the D-pad's down (the boots), both hands together before the face
 // its left (the ocarina), both hands beside the head its right (Navi), a hand shaken sideways above the head its up
@@ -1551,10 +1558,11 @@ struct Controls {
     bool ok = false;
     bool trigger_on[2]{}, squeeze_on[2]{};
     uint64_t menu_down = 0, plus_until = 0, minus_until = 0;   // plat_now_ns
-    bool minus_sent = false, menu_was = false;
+    bool minus_sent = false;
     static constexpr uint64_t click_wait_ns = 80000000ull;
-    bool combo_latch = false;   // (PSVR2) both sticks clicked together, until both are let go
-    uint64_t click_since = 0;   // (PSVR2) one stick clicked alone since (plat_now_ns)
+    bool combo_latch = false;   // (stick_menu) both sticks clicked together, until both are let go
+    uint64_t click_since = 0;   // (stick_menu) one stick clicked alone since (plat_now_ns)
+    bool index_pad = false;     // the runtime's controllers are Index ones (log_profile)
     // the swing: the sword hand's grip positions over the last frames (plat_now_ns). A swing starts once the speed is past
     // swing_on (VR_SWING_SPEED), at least refractory_ns after the last one started (a swing's follow-through is
     // not another), and ends under swing_off. Each is a tap of Y (tap_ns down, at least gap_ns up
@@ -1721,34 +1729,63 @@ struct Controls {
         yb = action("y", XR_ACTION_TYPE_BOOLEAN_INPUT, false);
         menu = action("menu", XR_ACTION_TYPE_BOOLEAN_INPUT, false);
         haptic = action("haptic", XR_ACTION_TYPE_VIBRATION_OUTPUT, true);
+        // each controller's own buttons for the actions (a b x y: the right's A and B, the left's X and Y; menu: the left's
+        // Menu), so a runtime binds the one in hand as made, not remapped from another's. Index: no Menu (its system button
+        // is the runtime's), both sticks clicked are its Menu (stick_menu). Vive and Windows Mixed Reality controllers have
+        // too few buttons for the game: not bound
+        enum { SQ_VALUE = 1, SQ_CLICK = 2, MENU = 4, ABXY_INDEX = 8 };
         const struct {
-            XrAction act;
-            const char *at;
-        } binds[] = {
-            {stick, "/user/hand/left/input/thumbstick"},         {stick, "/user/hand/right/input/thumbstick"},
-            {click, "/user/hand/left/input/thumbstick/click"},   {click, "/user/hand/right/input/thumbstick/click"},
-            {trigger, "/user/hand/left/input/trigger/value"},    {trigger, "/user/hand/right/input/trigger/value"},
-            {squeeze, "/user/hand/left/input/squeeze/value"},    {squeeze, "/user/hand/right/input/squeeze/value"},
-            {grip, "/user/hand/left/input/grip/pose"},           {grip, "/user/hand/right/input/grip/pose"},
-            {aim, "/user/hand/left/input/aim/pose"},             {aim, "/user/hand/right/input/aim/pose"},
-            {a, "/user/hand/right/input/a/click"},               {b, "/user/hand/right/input/b/click"},
-            {xb, "/user/hand/left/input/x/click"},               {yb, "/user/hand/left/input/y/click"},
-            {menu, "/user/hand/left/input/menu/click"},
-            {haptic, "/user/hand/left/output/haptic"},           {haptic, "/user/hand/right/output/haptic"},
+            const char *profile, *ext;
+            unsigned flags;
+        } pads[] = {
+            {"/interaction_profiles/oculus/touch_controller", nullptr, SQ_VALUE | MENU},
+            {"/interaction_profiles/valve/index_controller", nullptr, SQ_VALUE | ABXY_INDEX},
+            {"/interaction_profiles/hp/mixed_reality_controller", "XR_EXT_hp_mixed_reality_controller", SQ_VALUE | MENU},
+            {"/interaction_profiles/htc/vive_cosmos_controller", "XR_HTC_vive_cosmos_controller_interaction", SQ_CLICK | MENU},
+            {"/interaction_profiles/htc/vive_focus3_controller", "XR_HTC_vive_focus3_controller_interaction", SQ_CLICK | MENU},
+            {"/interaction_profiles/bytedance/pico4_controller", "XR_BD_controller_interaction", SQ_VALUE | MENU},
+            {"/interaction_profiles/facebook/touch_controller_pro", "XR_FB_touch_controller_pro", SQ_VALUE | MENU},
+            {"/interaction_profiles/meta/touch_controller_plus", "XR_META_touch_controller_plus", SQ_VALUE | MENU},
         };
-        XrActionSuggestedBinding sb[sizeof binds / sizeof binds[0]];
-        for (size_t i = 0; i < sizeof binds / sizeof binds[0]; i++) sb[i] = {binds[i].act, path(binds[i].at)};
-        XrInteractionProfileSuggestedBinding pb{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
-        pb.interactionProfile = path("/interaction_profiles/oculus/touch_controller");
-        pb.countSuggestedBindings = sizeof sb / sizeof sb[0];
-        pb.suggestedBindings = sb;
-        r = x.xrSuggestInteractionProfileBindings(x.instance, &pb);
-        if (XR_FAILED(r)) {
-            rt_log("vr: the Touch controllers' bindings were refused (%d): no hand controllers", (int)r);
+        int bound = 0;
+        for (const auto &pad : pads) {
+            if (pad.ext && std::find_if(x.pad_exts.begin(), x.pad_exts.end(), [&](const char *e) { return !std::strcmp(e, pad.ext); }) == x.pad_exts.end())
+                continue;
+            const bool index = pad.flags & ABXY_INDEX;
+            const char *sq = pad.flags & SQ_CLICK ? "click" : "value";
+            std::vector<std::pair<XrAction, std::string>> binds;
+            for (int h = 0; h < 2; h++) {
+                const std::string u = h ? "/user/hand/right" : "/user/hand/left";
+                binds.push_back({stick, u + "/input/thumbstick"});
+                binds.push_back({click, u + "/input/thumbstick/click"});
+                binds.push_back({trigger, u + "/input/trigger/value"});
+                binds.push_back({squeeze, u + "/input/squeeze/" + sq});
+                binds.push_back({grip, u + "/input/grip/pose"});
+                binds.push_back({aim, u + "/input/aim/pose"});
+                binds.push_back({haptic, u + "/output/haptic"});
+            }
+            binds.push_back({a, "/user/hand/right/input/a/click"});
+            binds.push_back({b, "/user/hand/right/input/b/click"});
+            binds.push_back({xb, index ? "/user/hand/left/input/a/click" : "/user/hand/left/input/x/click"});
+            binds.push_back({yb, index ? "/user/hand/left/input/b/click" : "/user/hand/left/input/y/click"});
+            if (pad.flags & MENU) binds.push_back({menu, "/user/hand/left/input/menu/click"});
+            std::vector<XrActionSuggestedBinding> sb;
+            for (const auto &bd : binds) sb.push_back({bd.first, path(bd.second.c_str())});
+            XrInteractionProfileSuggestedBinding pb{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
+            pb.interactionProfile = path(pad.profile);
+            pb.countSuggestedBindings = (uint32_t)sb.size();
+            pb.suggestedBindings = sb.data();
+            r = x.xrSuggestInteractionProfileBindings(x.instance, &pb);
+            if (XR_FAILED(r)) rt_log("vr: %s: bindings refused (%d)", pad.profile, (int)r);
+            else bound++, rt_log("vr: bound %s", pad.profile);
+        }
+        if (!bound) {
+            rt_log("vr: every controller's bindings were refused: no hand controllers");
             return;
         }
         // (SteamVR presents the PSVR2 Sense controllers as Touch ones, but its remapping of the Touch left Menu to the
-        // Sense's right Options does not reach OpenXR, whose input is "menu", not "application_menu": hence L3+R3)
+        // Sense's right Options does not reach OpenXR, whose input is "menu", not "application_menu": both sticks clicked are
+        // its Menu)
         XrSessionActionSetsAttachInfo at{XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO};
         at.countActionSets = 1, at.actionSets = &set;
         r = x.xrAttachSessionActionSets(session, &at);
@@ -1765,7 +1802,7 @@ struct Controls {
             x.xrCreateActionSpace(session, &sci, &aim_space[h]);
         }
         ok = true;
-        rt_log("vr: hand controllers bound (Touch)");
+        rt_log("vr: hand controllers bound (%d controller types)", bound);
     }
     bool on(XrSession session, XrAction act, XrPath sub) {
         XrActionStateGetInfo gi{XR_TYPE_ACTION_STATE_GET_INFO};
@@ -1817,7 +1854,8 @@ struct Controls {
         const bool simple = strcmp(cfg_value("VR_CONTROLS"), "simplified") == 0;
         const bool click_l = on(session, click, hand[0]), click_r = on(session, click, hand[1]);
         bool click_x = click_l || click_r;
-        if (x.psvr2) {   // both clicked together are its Menu (below): one alone is X once held click_wait_ns; held both, none until both are up
+        const bool stick_menu = x.psvr2 || index_pad;   // (no Menu button the game can read: both sticks clicked are the Menu)
+        if (stick_menu) {   // both clicked together are its Menu (below): one alone is X once held click_wait_ns; held both, none until both are up
             const bool combo = click_l && click_r;
             if (combo) combo_latch = true;
             else if (!click_l && !click_r) combo_latch = false;
@@ -1878,7 +1916,7 @@ struct Controls {
             // menus, pauses and events (and this menu over play): a pad's buttons as labelled, the triggers L and R, the grips
             // ZL and ZR, each stick's click its own
             set_bit(A, on(session, a, XR_NULL_PATH)), set_bit(B, on(session, b, XR_NULL_PATH));
-            set_bit(Y, on(session, yb, XR_NULL_PATH));   // (X: the Menu, below)
+            set_bit(X, on(session, xb, XR_NULL_PATH)), set_bit(Y, on(session, yb, XR_NULL_PATH));
             set_bit(STICK_L, click_l && !combo_latch), set_bit(STICK_R, click_r && !combo_latch);
             set_bit(L, trigger_on[0]), set_bit(R, trigger_on[1] && !wheel);
             set_bit(ZL, squeeze_on[0]), set_bit(ZR, squeeze_on[1]);
@@ -1889,27 +1927,22 @@ struct Controls {
             set_bit(Y, on(session, yb, XR_NULL_PATH) && simple);   // (Simplified: the left Y is the sword's button)
             // ((Triforce VR) Simplified: the right click alone jumps; the left is the pad's left stick click, the sprint's toggle
             // (host/oot_sprint.c takes it as Sprint button Left stick click, Toggle, while VR plays Simplified)
-            set_bit(X, click_x && (!simple || click_r));
+            set_bit(X, (click_x && (!simple || click_r)) || on(session, xb, XR_NULL_PATH));
             set_bit(STICK_L, simple && click_x && click_l);
             // the triggers L and R: the game's item bars; ((Triforce VR) the Biggoron's Sword out: not the other hand's, which the
             // sword hand's controller presses by accident on the close two-handed grip)
             const int no_trig = x.weapon_out.load() && x.two_handed_sword.load() ? 1 - sword_hand_now() : -1;
             set_bit(L, trigger_on[0] && !simple && no_trig != 0), set_bit(R, trigger_on[1] && !simple && no_trig != 1);   // (simple: ZL and ZR)
         }
-        // the Menu, the X button on every controller: a tap is Plus for a moment at its release, a second's hold Minus for a moment then
-        if (on(session, xb, XR_NULL_PATH)) {
+        // the Menu (Index and PSVR2: both sticks clicked): a tap is Plus for a moment at its release, a second's hold Minus for a moment then
+        if (on(session, menu, XR_NULL_PATH) || (stick_menu && combo_latch)) {
             if (!menu_down) menu_down = now, minus_sent = false;
-            if (!minus_sent && now - menu_down >= hold_ns) minus_until = now + press_ns, minus_sent = true, rt_trace("vr: X held: Minus");
+            if (!minus_sent && now - menu_down >= hold_ns) minus_until = now + press_ns, minus_sent = true, rt_trace("vr: Menu held: Minus");
         } else if (menu_down) {
-            if (!minus_sent) plus_until = now + press_ns, rt_trace("vr: X tapped: Plus");
+            if (!minus_sent) plus_until = now + press_ns, rt_trace("vr: Menu tapped: Plus");
             menu_down = 0;
         }
         set_bit(PLUS, now < plus_until), set_bit(MINUS, now < minus_until);
-        {   // the headset's Menu (the PSVR2's both sticks clicked): the options overlay opened or shut, at the press
-            const bool m = x.psvr2 ? combo_latch : on(session, menu, XR_NULL_PATH);
-            if (m && !menu_was) g_options_toggle.store(1), rt_log("vr: Menu: the options overlay");
-            menu_was = m;
-        }
         float sticks[2][2]{};
         for (int h = 0; h < 2; h++) {
             XrActionStateGetInfo gi{XR_TYPE_ACTION_STATE_GET_INFO};
@@ -2773,6 +2806,7 @@ struct Controls {
     void log_profile(XrSession session) {
         if (!ok) return;
         Xr &x = xr();
+        bool index = false;
         for (int h = 0; h < 2; h++) {
             XrInteractionProfileState ps{XR_TYPE_INTERACTION_PROFILE_STATE};
             char name[XR_MAX_PATH_LENGTH] = "none";
@@ -2780,7 +2814,9 @@ struct Controls {
             if (XR_SUCCEEDED(x.xrGetCurrentInteractionProfile(session, hand[h], &ps)) && ps.interactionProfile != XR_NULL_PATH)
                 x.xrPathToString(x.instance, ps.interactionProfile, sizeof name, &n, name);
             rt_log("vr: the %s hand's controller: %s", h ? "right" : "left", name);
+            if (!std::strcmp(name, "/interaction_profiles/valve/index_controller")) index = true;
         }
+        index_pad = index;
     }
 };
 
@@ -3941,8 +3977,6 @@ extern "C" int vk_xr_menu_buttons(uint64_t *buttons, float sticks[2][2]) {
     std::memcpy(sticks, x.hand_sticks, sizeof x.hand_sticks);
     return 1;
 }
-
-extern "C" int vk_xr_options_toggle_take(void) { return g_options_toggle.exchange(0); }
 
 extern "C" void vk_xr_note_upscale(int taken) { xr().upscales++; if (taken) xr().upscales_vr++; }
 
