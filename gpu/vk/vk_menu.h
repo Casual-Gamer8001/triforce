@@ -159,6 +159,7 @@ struct Options {
     int autosave = 1;     // (Triforce) Autosave: 1 the game's own; 0 its autosaves of going from one area to another are skipped
                           // (host/oot_autosave.c, nx2/oot_patches.py)
     int mute_background = 0;   // (Triforce) Mute in background: 1 no sound while another window has the focus (host/nn_audio.c master_volume)
+    int ocarina_stick = 0;   // (Triforce) Ocarina style: 1 N64, the right stick and A play the notes (host/vr_game.c ocarina_notes)
     int mic_gain = 100;   // (Triforce) Microphone gain: the ocarina's microphone, percent of what it gives, 25 to 400 (host/nn_audio_in.c, host/mic_gain.h)
     int invert_cam_x = 0; // right-stick camera horizontal inversion: 0 normal, 1 inverted
     int camera_speed = 100;   // (Triforce) the right stick's camera speed, percent of the game's own (host/prompts.c build_camera)

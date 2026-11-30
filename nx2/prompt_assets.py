@@ -321,6 +321,11 @@ SW = {n: i for i, n in enumerate(["a", "b", "x", "y", "ls", "rs", "l", "r", "zl"
 NOTES = {"OcarinaButtonA_00": "a", "OcarinaButtonB_00": "b", "OcarinaButtonX_00": "x", "OcarinaButtonY_00": "y",
          "OcarinaButtonL_00": "l", "OcarinaButtonR_00": "r"}
 LETTERS = {"KeyTexFontA_00": "a", "KeyTexFontB_00": "b", "KeyTexFontX_00": "x", "KeyTexFontY_00": "y"}
+# ((Triforce) the ocarina's N64 controls, host/vr_game.c ocarina_notes: the right stick's four ways play the notes Normal has on R,
+# Y, X and A, and A the one on L) while N64 plays them, the songbook's notes are those: arrows on the four (textures.bin's
+# Switch button 0xfe), A's icon on L's (0x80 + A, on the pad input A is on); host/prompts.c texture_runs
+N64_NOTES = {"OcarinaButtonR_00": "down", "OcarinaButtonY_00": "left", "OcarinaButtonX_00": "up", "OcarinaButtonA_00": "right"}
+N64_A_NOTE = "OcarinaButtonL_00"
 # the Pro Controller in the pause menu's controls page (System): the picture, the page's copy of it (tinted: PICTURE_TINT) and its
 # shadow (PICTURE_SHADOW); a face's own picture (nx2/prompt_faces.py) takes their place, else the face buttons' discs (centre,
 # radius in pixels) by the pad input there get the face's labels (a picture of the controller: its own labels, whatever the controls)
@@ -532,6 +537,26 @@ def face_layers(b, tex, face, otf):
         for pad, at, label in inputs:
             if keep(sw, pad):
                 layers.append(Layer(f"{name}.{label}.png", name, SW[sw], at, letter_of(pad, t[2], t[3])))
+
+    def arrow_note(way, w, h):   # ((Triforce) N64: a note's white disc with a dark arrow, drawn at 4x and taken down
+        k = 4
+        im = Image.new("RGBA", (w * k, h * k), (0, 0, 0, 0))
+        d = ImageDraw.Draw(im)
+        cx, cy, r = w * k / 2, h * k / 2, min(w, h) * k * 0.9 / 2
+        d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=(255, 255, 255, 255))
+        a, b = r * 0.52, r * 0.46   # (the arrow's half length along its way, half width across it)
+        ux, uy = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}[way]
+        tip, back = (cx + ux * a, cy + uy * a), (cx - ux * a * 0.7, cy - uy * a * 0.7)
+        d.polygon([tip, (back[0] - uy * b, back[1] + ux * b), (back[0] + uy * b, back[1] - ux * b)], fill=(0, 0, 0, 255))
+        return im.resize((w, h), Image.LANCZOS)
+
+    for name, way in N64_NOTES.items():
+        t = tex[name]
+        layers.append(Layer(f"{name}.n64.png", name, 0xFE, 0, arrow_note(way, t[2], t[3])))
+    t = tex[N64_A_NOTE]
+    for pad, at, label in inputs:
+        if pad in icons.code:
+            layers.append(Layer(f"{N64_A_NOTE}.n64.{label}.png", N64_A_NOTE, 0x80 + SW["a"], at, note(pad, t[2], t[3])))
     own = None
     if face != "switch" and not keys:   # ((Triforce) the keyboard has no picture: the page keeps the game's controller)
         hand = override(face, PICTURES[0] + ".png")
@@ -973,8 +998,9 @@ def write_ring(path, entries):
 # song is taught to the scarecrow, in the same archive, four copies each): each icon a text pane of its own, drawn from its left,
 # 90 apart, room for the game's icons. A wider one (the Xbox's LB and RB pills) runs into the next, so host/prompts.c moves each
 # icon on by the extra width of the icons bound before it: the last one stays, the others and the text move left. prompts/<face>/hint.bin: "HPHN", u32 count of PADS, each pad input's icon's extra width (f32, layout units), u32
-# panes, then each: u32 offset (its x in prompts/Common.blarc), u8 slot (0-4 the notes' icons in the hint's order, 5 the text),
-# u8 0 x3, f32 its x
+# panes, then each: u32 offset (its x in prompts/Common.blarc), u8 slot (0-4 the notes' icons in the hint's order, 5 the text;
+# + 0x80 in the hints that play the notes, not _01's songbook: VR's Full Gesture moves their text, host/prompts.c), u8 0 x3,
+# f32 its x
 HINTS = ("PaGuideKeyOcarinaInput_00", "PaGuideKeyOcarinaInput_01", "PaGuideKeyCapture_00")
 HINT_PANES = ["T_Icon_00", "T_Icon_01", "T_Icon_02", "T_Icon_03", "T_Icon_04", "T_Guide_00"]
 HINT_FITS = 720   # (the widest advance the game's spacing holds: its own shoulder icons; font units)
@@ -1000,6 +1026,7 @@ def hint_panes(blarc):
     when every value is a pane's x and every slope 0"""
     out = []
     for name in HINTS:
+        notes = 0 if name == "PaGuideKeyOcarinaInput_01" else 0x80   # (_01: the songbook's)
         for a, z in layout_copies(blarc, name):
             lay = blarc[a:z]
             panes = layout_panes(lay)
@@ -1008,8 +1035,8 @@ def hint_panes(blarc):
             xs = {}
             for slot, p in enumerate(HINT_PANES):
                 x = struct.unpack_from("<f", lay, panes[p] + 0x1c)[0]
-                xs.setdefault(x, slot)
-                out.append((a + panes[p] + 0x1c, slot, x))
+                xs.setdefault(x, slot | notes)
+                out.append((a + panes[p] + 0x1c, slot | notes, x))
             for o in range(0, len(lay) - 16, 8):
                 at, n, size = struct.unpack_from("<QII", lay, o)
                 if at != o + 16 or size != 4 or not 2 <= n <= 64 or n % 2 or o + 16 + 4 * n > len(lay):

@@ -76,6 +76,11 @@ static const uint16_t switch_code[HOS_SW_N] = {0xE040, 0xE041, 0xE042, 0xE043, 0
 #define VR_SW_BASE 0xF680
 int vr_prompts_scheme(void);   /* vr_game.c */
 static int live_vr_now;   /* (the scheme the icons show now, 0 none) */
+static int live_vr_lay;   /* (the scheme the layouts are made for now, 0 none: Full Gesture's ocarina hint, layout_runs) */
+/* ((Triforce) the ocarina's N64 (host/vr_game.c): the hint's text by its last two icons (layout_runs; its icons the game's own
+   RS and A then: vr_game.c hos_oot_ocarina_keys) */
+int hos_ocarina_stick_on(void);
+static int live_notes_lay, live_notes_tex;
 /* the pad input whose icon an unbound Switch button shows (nx2/prompt_assets.py DEFAULT: host/nn_hid.c's default controls) */
 static const unsigned char switch_pad[HOS_SW_N] = {
     HOS_PAD_EAST, HOS_PAD_SOUTH, HOS_PAD_NORTH, HOS_PAD_WEST, HOS_PAD_LSTICK, HOS_PAD_RSTICK, HOS_PAD_LSHOULDER,
@@ -274,7 +279,7 @@ static int cmap4_bind(uint8_t *st, size_t n, int face) {
     const int faces = !keys && face < LIVE_FACES && cmap4_glyph(st, n, base + HOS_PAD_SOUTH) != 0;
     int done = 0;
     if (faces && live_vr_now > 0 && cmap4_glyph(st, n, VR_SW_BASE + 16u * (unsigned)(live_vr_now - 1))) {
-        for (int b = 0; b < HOS_SW_N; b++) {   /* ((Triforce VR) the hand controllers' controls */
+        for (int b = 0; b < HOS_SW_N; b++) {   /* ((Triforce VR) the hand controllers' controls (the ocarina's notes: as below) */
             const unsigned gid = cmap4_glyph(st, n, VR_SW_BASE + 16u * (unsigned)(live_vr_now - 1) + (unsigned)b);
             if (gid) done += cmap4_point(st, segs, switch_code[b], gid);
         }
@@ -583,7 +588,10 @@ static Run *texture_runs(const uint8_t *t, long tn, const int *bind, size_t *nru
     for (uint32_t e = 0; e < count && at + 8 <= (size_t)tn; e++) {
         const int sw = t[at], pad = t[at + 1];
         const uint32_t nr = rd32le(t + at + 4);
-        const int on = sw == 0xff || (sw < HOS_SW_N && bind[sw] == pad);
+        /* ((Triforce) the ocarina's N64 notes (nx2/prompt_assets.py N64_NOTES): 0xfe while it plays them, 0x80 + a Switch
+           button its input's icon then (live_notes_tex) */
+        const int on = sw == 0xff || (sw < HOS_SW_N && bind[sw] == pad) || (live_notes_tex && sw == 0xfe) ||
+                       (live_notes_tex && sw >= 0x80 && sw < 0x80 + HOS_SW_N && bind[sw - 0x80] == pad);
         at += 8;
         for (uint32_t r = 0; r < nr && at + 8 <= (size_t)tn; r++) {
             const uint32_t off = rd32le(t + at), len = rd32le(t + at + 4);
@@ -728,17 +736,31 @@ static int layout_runs(const char *dir, int face, const int *bind, Layout *o) {
         }
         for (int i = 3; i >= 0; i--) shift[i] = shift[i + 1] - extra[i];   /* (an icon is drawn from its pane's left) */
         shift[5] = shift[0];   /* (the text with the first icon) */
-        const int spread = shift[0] != 0;
         const uint32_t count = panes_at + 4 <= (size_t)hn ? rd32le(hint + panes_at) : 0;
+        /* ((Triforce) the ocarina's N64, on the screen and in VR: the right stick and A play the notes, the hint's icons
+           none, none, none, RS and A (host/vr_game.c hos_oot_ocarina_keys); the hints that play them (slot + 0x80) have
+           their text beside the fourth icon, the first icon after it (the same layout is the songbook's hint, its one icon
+           the first: ZL, the left grip in VR) */
+        const int vr_notes = live_notes_lay && (face != HOS_PROMPT_KEYBOARD || live_vr_lay);
+        float on = 0;
+        for (uint32_t k = 0, at0 = 0, at3 = 0; vr_notes && k < count && k < ((size_t)hn - panes_at - 4) / 12; k++) {
+            const uint8_t *e = hint + panes_at + 4 + 12 * k;
+            float x;
+            memcpy(&x, e + 8, 4);
+            if (e[4] == 0x80 && !at0++) on -= x;
+            if (e[4] == 0x83 && !at3++) on += x;
+        }
+        const int spread = shift[0] != 0 || vr_notes;
         if (spread && count <= ((size_t)hn - panes_at - 4) / 12) {
             o->xs = (float *)malloc((count ? count : 1) * sizeof *o->xs);
             for (uint32_t k = 0; k < count; k++) {
                 const uint8_t *e = hint + panes_at + 4 + 12 * k;
+                const int slot = e[4] & 0x7f, notes = vr_notes && (e[4] & 0x80);
                 memcpy(&o->xs[k], e + 8, 4);
-                o->xs[k] += shift[e[4] < 6 ? e[4] : 5];
+                o->xs[k] += notes ? (slot == 5 || slot == 0 ? on : 0) : shift[slot < 6 ? slot : 5];
                 add_run(&o->runs, &o->n, &cap_runs, rd32le(e), 4, (const uint8_t *)&o->xs[k]);
             }
-            o->h = fnv(fnv(o->h, shift, sizeof shift), hint, (size_t)hn);
+            o->h = fnv(fnv(fnv(o->h, shift, sizeof shift), &vr_notes, sizeof vr_notes), hint, (size_t)hn);
         }
     }
     const float wide_out = hos_wide_hud_out();
@@ -1356,8 +1378,11 @@ void hos_prompts_live(void) {
         for (int b = 0; b < HOS_SW_N; b++) bind[b] = hos_binding(HOS_BIND_PAD, b, 0);
         const int face = live_face();
         const int vr = vr_prompts_scheme();   /* ((Triforce VR) a session's start or end, or another scheme: the font anew */
-        static int part_vr = -1;
+        static int part_vr = -1, part_vr_lay = -1;
+        const int notes_lay = hos_ocarina_stick_on();   /* ((Triforce) the ocarina's N64 */
+        static int part_notes_lay = -1;
         const int vr_changed = vr != part_vr && font.at != 0;
+        const int vr_lay_changed = vr != part_vr_lay || notes_lay != part_notes_lay;
         /* (the menu asks for a restart then: nothing changes before, no part on another face than the rest) */
         if (face < 0 || face >= LIVE_FACES || (hos_prompts_live_parts() & HOS_PROMPTS_LIVE_ALL) != HOS_PROMPTS_LIVE_ALL) {
             InterlockedExchange(&busy, 0);
@@ -1368,14 +1393,18 @@ void hos_prompts_live(void) {
         const int found[PARTS] = {0, lay.base != 0, font.at != 0};   /* (the textures: looked at under tex_lock) */
         char dir[MAX_PATH];
         int ignored, ready = -1;
-        if (tex.l.base && (part_face[PART_TEXTURES] != face || memcmp(part_bind[PART_TEXTURES], bind, sizeof bind)) &&
+        static int part_notes_tex = -1;
+        if (tex.l.base && (part_face[PART_TEXTURES] != face || memcmp(part_bind[PART_TEXTURES], bind, sizeof bind) || notes_lay != part_notes_tex) &&
             (ready = setup(dir, sizeof dir, &ignored)))
             texture_bin(dir, face);   /* (read before tex_lock) */
         for (int p = 0; p < PARTS; p++) {
             if (p == PART_TEXTURES) AcquireSRWLockExclusive(&tex_lock);   /* (the pool kept, or let go, till its writes end) */
             const int here = p == PART_TEXTURES ? tex.l.base != 0 : found[p];
-            if (here && (part_face[p] != face || memcmp(part_bind[p], bind, sizeof bind) || (p == PART_FONT && vr_changed))) {
+            if (here && (part_face[p] != face || memcmp(part_bind[p], bind, sizeof bind) || (p == PART_FONT && vr_changed) ||
+                         (p == PART_LAYOUTS && vr_lay_changed) || (p == PART_TEXTURES && notes_lay != part_notes_tex))) {
+                if (p == PART_TEXTURES) live_notes_tex = notes_lay, part_notes_tex = notes_lay;
                 if (p == PART_FONT) live_vr_now = vr, part_vr = vr;
+                if (p == PART_LAYOUTS) live_vr_lay = vr, part_vr_lay = vr, live_notes_lay = notes_lay, part_notes_lay = notes_lay;
                 if (ready < 0) ready = setup(dir, sizeof dir, &ignored);
                 if (ready && p == PART_TEXTURES) live_textures(dir, face, bind);
                 if (ready && p == PART_LAYOUTS) live_layouts(dir, face, bind);

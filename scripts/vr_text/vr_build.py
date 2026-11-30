@@ -167,9 +167,48 @@ def main():
     ap.add_argument("--with-pouch", action="store_true", help="(kept for old commands: PouchContent is built anyway)")
     a = ap.parse_args()
     GAME_ROMFS[0] = a.romfs
+    build_all(a)
     originals = game_texts(a.game, a.lang)
     for scheme in [a.scheme] if a.scheme else ["gesture", "simplified"]:
         build(a, scheme, originals)
+
+
+ALL = os.path.join(HERE, "all")
+
+
+def all_edits(lang, originals):
+    """all/'s texts for one language: [(msbt, label, text)], a [New] label's as "+label" (mals_edit.py makes it)"""
+    out = []
+    for path, msbt in text_files(ALL, True):
+        for b in BLOCK.split(open(path, encoding="utf-8").read())[1:]:
+            label = re.match(r"=== (.+?) ===", b).group(1).strip()
+            new, add = section(b, "New").strip("\n"), section(b, "Add").strip("\n")
+            if new:
+                out.append((msbt, "+" + label, join_lines(new.split("\n"))))
+            elif add:
+                out.append((msbt, label, originals(msbt, label) + "\\n" + join_lines(add.split("\n"))))
+    return out
+
+
+def build_all(a):
+    """((Triforce) the ocarina's N64 controls) all/'s texts in every language's archive into <game>/vr_text/all/romfs, with
+    its size table (host/mods.c: always, VR's scheme over it)"""
+    if not os.path.isdir(ALL) or a.dry:
+        return
+    romfs = os.path.join(a.game, "vr_text", "all", "romfs")
+    mals = os.path.join(game_romfs(a.game), "Mals")
+    langs = sorted(n.split(".")[0] for n in os.listdir(mals) if n.endswith(".sarc.zs"))
+    for lang in langs:
+        e = all_edits(lang, game_texts(a.game, lang))
+        tsv = os.path.join(HERE, "all_edits.tsv")
+        with open(tsv, "w", encoding="utf-8") as f:
+            f.write("# made by vr_build.py from all/: MSBT, label, text\n")
+            f.writelines("%s\t%s\t%s\n" % x for x in e)
+        name = next(n for n in os.listdir(mals) if n.lower().startswith(lang.lower() + "."))
+        subprocess.run([sys.executable, "-I", os.path.join(HERE, "mals_edit.py"), "--game", a.game, "--romfs", game_romfs(a.game),
+                        "--lang", lang, "--edits", tsv, "--out", os.path.join(romfs, "Mals", name)], check=True)
+    size_table(a.game, romfs, langs)
+    print("vr_build: all: %d language(s) -> %s" % (len(langs), romfs))
 
 
 SOURCE = [os.path.join(HERE, "edits")]
@@ -185,6 +224,9 @@ def build(a, scheme, originals):
     """one scheme's texts, HUD hint table and size table into <game>/vr_text/<scheme>/romfs (host/mods.c: with VR on, that
     Control Scheme's, over the mods)"""
     e = edits(source(a), scheme, originals, a.with_pouch)
+    if os.path.isdir(ALL):   # ((Triforce) all/'s texts too: this archive is served over all/'s)
+        mine = {(m, l) for m, l, _ in e}
+        e += [x for x in all_edits(a.lang, originals) if (x[0], x[1].lstrip("+")) not in mine]
     tsv = os.path.join(HERE, "vr_edits.tsv")
     with open(tsv, "w", encoding="utf-8") as f:
         f.write("# made by vr_build.py from vr_text/: MSBT, label, text\n")
@@ -198,7 +240,7 @@ def build(a, scheme, originals):
     subprocess.run([sys.executable, "-I", os.path.join(HERE, "mals_edit.py"), "--game", a.game, "--romfs", game_romfs(a.game),
                     "--lang", a.lang,
                     "--edits", tsv, "--out", os.path.join(romfs, "Mals", name)], check=True)
-    size_table(a.game, romfs, a.lang)
+    size_table(a.game, romfs, [a.lang], os.path.join(a.game, "vr_text", "all", "romfs"))
     hint_keys(a.game, romfs, scheme)
 
 
@@ -353,32 +395,35 @@ def hint_keys(game, romfs, scheme):
     print("vr_build: the HUD hints' icons: %d step(s), %d of them made their own set's -> %s" % (done, copied, dest))
 
 
-def size_table(game, romfs, lang):
-    """the mod's own ResourceSizeTable: Triforce's (prompts/rsizetable.zs, the game's with room for the button prompts' font)
-    with the text archive's entry raised to fit the mod's archive. The game loads the texts at its start, before Triforce's
-    own per-file room (host/mods.c hos_mods_table_size) applies, so without this a larger archive does not fit"""
+def size_table(game, romfs, langs, over=None):
+    """the mod's own ResourceSizeTable: Triforce's (prompts/rsizetable.zs, the game's with room for the button prompts' font;
+    or the one in the romfs folder over, whose archives this one's are served over) with each text archive's entry raised to
+    fit the mod's archive. The game loads the texts at its start, before Triforce's own per-file room (host/mods.c
+    hos_mods_table_size) applies, so without this a larger archive does not fit"""
     mals = os.path.join(romfs, "Mals")
-    name = next(n for n in os.listdir(mals) if n.lower().startswith(lang.lower() + "."))
-    real = zstandard.ZstdDecompressor().decompressobj().decompress(open(os.path.join(mals, name), "rb").read())
-    src = os.path.join(game, "prompts", "rsizetable.zs")
+    game_name = next(n for n in os.listdir(os.path.join(game_romfs(game), "System", "Resource")) if n.endswith(".rsizetable.zs"))
+    src = os.path.join(over, "System", "Resource", game_name) if over else ""
     if not os.path.exists(src):
-        src = next(os.path.join(game_romfs(game), "System", "Resource", n)
-                   for n in os.listdir(os.path.join(game_romfs(game), "System", "Resource")) if n.endswith(".rsizetable.zs"))
+        src = os.path.join(game, "prompts", "rsizetable.zs")
+    if not os.path.exists(src):
+        src = os.path.join(game_romfs(game), "System", "Resource", game_name)
     b = bytearray(zstandard.ZstdDecompressor().decompressobj().decompress(open(src, "rb").read()))
     assert b[:6] == b"RESTBL", b[:6]
     _, strsz, ncrc, nname = struct.unpack_from("<IIII", b, 6)
-    key = name[:-3].encode()   # (the table names the unpacked file: Mals/USen.Product.110.sarc)
-    want = len(real) + (64 << 10)
-    crc, at, done = zlib.crc32(b"Mals/" + key), 22, 0
-    for i in range(ncrc):
-        h, s = struct.unpack_from("<II", b, at + 8 * i)
-        if h == crc:
-            struct.pack_into("<I", b, at + 8 * i + 4, max(s, want))
-            done = 1
-            print("vr_build: size table: Mals/%s %d -> %d" % (key.decode(), s, max(s, want)))
-    if not done:
-        raise SystemExit("vr_build: the size table has no Mals/%s" % key.decode())
-    game_name = next(n for n in os.listdir(os.path.join(game_romfs(game), "System", "Resource")) if n.endswith(".rsizetable.zs"))
+    for lang in langs:
+        name = next(n for n in os.listdir(mals) if n.lower().startswith(lang.lower() + "."))
+        real = zstandard.ZstdDecompressor().decompressobj().decompress(open(os.path.join(mals, name), "rb").read())
+        key = name[:-3].encode()   # (the table names the unpacked file: Mals/USen.Product.110.sarc)
+        want = len(real) + (64 << 10)
+        crc, at, done = zlib.crc32(b"Mals/" + key), 22, 0
+        for i in range(ncrc):
+            h, s = struct.unpack_from("<II", b, at + 8 * i)
+            if h == crc:
+                struct.pack_into("<I", b, at + 8 * i + 4, max(s, want))
+                done = 1
+                print("vr_build: size table: Mals/%s %d -> %d" % (key.decode(), s, max(s, want)))
+        if not done:
+            raise SystemExit("vr_build: the size table has no Mals/%s" % key.decode())
     dest = os.path.join(romfs, "System", "Resource", game_name)
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     with open(dest, "wb") as f:

@@ -1744,8 +1744,8 @@ int vr_body_neck_height(double *height) {
 }
 
 /* ---- ((Triforce VR) the fingers: on a hand that holds nothing, Finger_A (the thumb) to Finger_E (the little finger), three
-   joints each, curled as that controller is held (vk_xr_fingers: the thumb on a button or the stick, the index finger on the
-   trigger, the others by the grip). Each joint turns from its rest pose about its own axis across the finger, found from the
+   joints each, curled as that controller is held (vk_xr_fingers: each finger where the controller senses them (Index, Frame),
+   else the thumb on a button or the stick, the index finger on the trigger, the others by the grip). Each joint turns from its rest pose about its own axis across the finger, found from the
    rest pose: the palm's side is where Weapon_ (in the fist) is, else the thumb. Written as the arms are, before the mirror
    (each side its mirrored controller); blended in and out over FG_FADE_NS. VR_FINGER_FLIP=1 curls the other way ---- */
 #define FG_FADE_NS 150000000LL
@@ -1875,7 +1875,7 @@ static void fingers_pose(Ctx *c, const MkwVkXr *x, int mirrored) {
     if (!x->fingers) return;
     fg_load(c);
     if (!fg.ok) return;
-    float curl[6];
+    float curl[10];
     const int tracked = x->fingers(curl);
     const int64_t now = hos_now_ns();
     const double step = fg.at ? (double)(now - fg.at) / FG_FADE_NS : 0;
@@ -1887,7 +1887,7 @@ static void fingers_pose(Ctx *c, const MkwVkXr *x, int mirrored) {
         if (fg.w[s] <= 0) continue;
         const double w = fg.w[s] * fg.w[s] * (3 - 2 * fg.w[s]);
         for (int f = 0; f < 5; f++) {
-            const double amt = curl[h * 3 + (f == 0 ? 0 : f == 1 ? 1 : 2)];
+            const double amt = curl[h * 5 + f];
             for (int j = 0; j < 3; j++) {
                 Xf anim, mine = fg.rest[s][f][j];
                 xf_load(c, fg.slot[s][f][j] + 0x20, &anim);

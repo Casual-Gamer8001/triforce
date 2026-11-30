@@ -272,6 +272,42 @@ def patch_throw_velocity(source):
     return source, 1
 
 
+# ((Triforce) the ocarina's N64 controls) an option's choice labelled, f_833ef7f0 (the item in x0): Ocarina Controls' N64 chosen
+# or left (host/vr_game.c hos_oot_option_label)
+OPTION_LABEL_HEAD = "void f_833ef7f0(Ctx *__restrict A64_NOESC c) {\n"
+
+
+# ((Triforce) the ocarina's N64 controls) the ocarina hint's five icons set, f_833db570 (GuideKeyIcon's keys in x1..x5): N64's
+# none, none, none, RS and A; the ocarina's screen kept for its songbook (host/vr_game.c hos_oot_ocarina_keys)
+OCARINA_KEYS_HEAD = "void f_833db570(Ctx *__restrict A64_NOESC c) {\n"
+
+
+def patch_ocarina_keys(source):
+    """(source, 1 when the hook is in: made here or before)"""
+    hook = "    hos_oot_ocarina_keys(c);   /* (nx2/oot_patches.py: the ocarina's N64) */\n"
+    if OCARINA_KEYS_HEAD + hook in source:
+        return source, 1
+    if source.count(OCARINA_KEYS_HEAD) != 1:
+        return source, 0
+    source = source.replace(OCARINA_KEYS_HEAD, OCARINA_KEYS_HEAD + hook, 1)
+    if "extern void hos_oot_ocarina_keys(Ctx *c);" not in source:
+        source = source.replace('#include "a64.h"\n', '#include "a64.h"\nextern void hos_oot_ocarina_keys(Ctx *c);\n', 1)
+    return source, 1
+
+
+def patch_option_label(source):
+    """(source, 1 when the hook is in: made here or before)"""
+    hook = "    hos_oot_option_label(c);   /* (nx2/oot_patches.py: the ocarina's N64) */\n"
+    if OPTION_LABEL_HEAD + hook in source:
+        return source, 1
+    if source.count(OPTION_LABEL_HEAD) != 1:
+        return source, 0
+    source = source.replace(OPTION_LABEL_HEAD, OPTION_LABEL_HEAD + hook, 1)
+    if "extern void hos_oot_option_label(Ctx *c);" not in source:
+        source = source.replace('#include "a64.h"\n', '#include "a64.h"\nextern void hos_oot_option_label(Ctx *c);\n', 1)
+    return source, 1
+
+
 def patch_after_anim(source):
     """(source, the sites with the hook: made here or before)"""
     sites = 0
@@ -2282,6 +2318,8 @@ def apply(gen, *, protect_hearts=False, required=False):
     sword_sites = 0   # ((Triforce VR) patch_sword: f_81500720
     shield_sites = 0   # ((Triforce VR) patch_shield: f_81500960
     throw_sites = 0   # ((Triforce VR) patch_throw_velocity: f_817d0200
+    option_label_sites = 0   # ((Triforce) patch_option_label: f_833ef7f0
+    ocarina_keys_sites = 0   # ((Triforce) patch_ocarina_keys: f_833db570
     strafe_sites = 0   # ((Triforce VR) patch_strafe: f_80819d40, f_80818f30
     world_sites = 0   # ((Triforce VR) patch_world_pass: the mirrored animation's hook, in f_81501400
     anim_sites = 0   # ((Triforce VR) patch_after_anim: the late bone pass's calls with the arms' hook, 5 in the supported build)
@@ -2407,6 +2445,14 @@ def apply(gen, *, protect_hearts=False, required=False):
             if n:
                 throw_sites += n
                 print("oot_patches: the throw's speed hook in %s" % os.path.basename(path))
+            out, n = patch_ocarina_keys(out)
+            if n:
+                ocarina_keys_sites += n
+                print("oot_patches: the ocarina hint's icons hook (N64) in %s" % os.path.basename(path))
+            out, n = patch_option_label(out)
+            if n:
+                option_label_sites += n
+                print("oot_patches: the options' label hook (the ocarina's N64) in %s" % os.path.basename(path))
             out, n = patch_world_pass(out)
             if n:
                 world_sites += n
@@ -2630,6 +2676,10 @@ def apply(gen, *, protect_hearts=False, required=False):
         print("oot_patches: WARNING: the sword placing's hook was found in %d places, not 1" % sword_sites)
     if protect_hearts and shield_sites != 1:
         print("oot_patches: WARNING: the shield's hook was found in %d places, not 1" % shield_sites)
+    if protect_hearts and ocarina_keys_sites != 1:
+        print("oot_patches: WARNING: the ocarina hint's icons hook was found in %d places, not 1" % ocarina_keys_sites)
+    if protect_hearts and option_label_sites != 1:
+        print("oot_patches: WARNING: the options' label hook was found in %d places, not 1" % option_label_sites)
     if protect_hearts and throw_sites != 1:
         print("oot_patches: WARNING: the throw's speed hook was found in %d places, not 1" % throw_sites)
     if protect_hearts and strafe_sites != len(STRAFE_HOOKS):

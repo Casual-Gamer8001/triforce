@@ -11006,6 +11006,7 @@ void fill_replay_table(MkwVkRenderer& t) {
         if (id == HOS_OPT_CHEAT_SPEED) return menu_link_speed();   // ((Triforce) the Debug tab's Movement speed tool, host/hos_main.c)
         if (id == HOS_OPT_AUDIO_OUTPUT) return opts.audio_output;   // ((Triforce) the Audio output row now: its Mono, host/nn_audio.c audio_mono)
         if (id == HOS_OPT_MUTE_BACKGROUND) return opts.mute_background != 0;   // ((Triforce) the Mute in background row, host/nn_audio.c)
+        if (id == HOS_OPT_OCARINA_STICK) return opts.ocarina_stick != 0;   // ((Triforce) the Ocarina style row, host/vr_game.c)
         if (id == HOS_OPT_MIC_GAIN) return std::clamp(opts.mic_gain, 25, 400);   // ((Triforce) the Microphone gain row, host/nn_audio_in.c)
         if (id == HOS_OPT_STEADY_ROW) return menu_steady_row();   // ((Triforce, 11-26) the Frame pacing row's Steady, now: host/nn_vi.c)
         // ((Triforce, 11-26) 2 and 3, the Render resolution as applied (vk_menu.h applied_resolution): host/nn_vi.c reads them

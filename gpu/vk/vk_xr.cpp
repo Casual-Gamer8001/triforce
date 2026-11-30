@@ -117,6 +117,11 @@ struct Xr {
     bool tried = false, ok = false;
     bool psvr2 = false;   // the headset is a PSVR2 (its system name): its Options cannot reach OpenXR, so L3+R3 are its Menu
     std::vector<const char *> pad_exts;   // the controllers' interaction profile extensions the runtime has (enabled)
+    // ((Triforce VR) XR_EXT_hand_tracking (and its data source: hands from the controller only) for every finger of controllers
+    // that sense each one (Index, Frame); the functions once the instance has them
+    bool hand_ext = false, hand_src_ext = false;
+    PFN_xrCreateHandTrackerEXT xrCreateHandTrackerEXT = nullptr;
+    PFN_xrLocateHandJointsEXT xrLocateHandJointsEXT = nullptr;
     PFN_xrGetInstanceProcAddr gipa = nullptr;
 #define XR_DECLARE(f) PFN_##f f = nullptr;
     XR_FUNCS(XR_DECLARE)
@@ -291,13 +296,17 @@ struct Xr {
     uint64_t hand_buttons = 0;
     bool hand_menu = false;      // the buttons are a menu's (labelled, not play's): vk_xr_menu_buttons gives them to this menu
     float hand_sticks[2][2]{};   // left, right; x right, y up
-    float hand_curl[2][3]{};     // (hands_mu) each hand's fingers: thumb, index, the other three; 0 open, 1 closed
+    float hand_curl[2][5]{};     // (hands_mu) each hand's fingers, the thumb to the little finger; 0 open, 1 closed
     Pose grip[2];
     Pose aim_pose[2];   // the controllers' aim poses (their pointing rays, -z), as their own pointers use
     bool aim_ok[2]{};
     bool grip_ok[2]{};
     uint64_t hands_at = 0;   // when they were last read (plat_now_ns), 0 never
     std::atomic<bool> ocarina{false};   // vr_game.c: Link plays the ocarina (the controllers' Ocarina mode)
+    // ((Triforce VR) the controllers have a pad's buttons, so the game's own ocarina controls play on them (the Steam Frame's:
+    // "frame" in the headset's system name or a controller's profile; vk_xr_pad_buttons)
+    bool frame_system = false;
+    std::atomic<bool> frame_pad{false};
     std::atomic<int> weapon_out{0};   // vr_game.c: Link holds his sword and shield (or another weapon) out; 2 the sword seen in his hand
     std::atomic<bool> child{true};         // vr_game.c: Link is a child (his hands' model)
     std::atomic<bool> two_handed_sword{false};   // ((Triforce VR) vr_game.c: his sword is the Biggoron's
@@ -552,7 +561,10 @@ bool init() {
         x.cylinder |= !std::strcmp(e.extensionName, XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME);
         for (const char *pe : pad_ext_names)
             if (!std::strcmp(e.extensionName, pe)) x.pad_exts.push_back(pe);
+        x.hand_ext |= !std::strcmp(e.extensionName, XR_EXT_HAND_TRACKING_EXTENSION_NAME);
+        x.hand_src_ext |= !std::strcmp(e.extensionName, XR_EXT_HAND_TRACKING_DATA_SOURCE_EXTENSION_NAME);
     }
+    x.hand_src_ext = x.hand_src_ext && x.hand_ext;
     if (!x.cylinder) rt_log("vr: the runtime has no %s: the screen stays flat", XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME);
     if (!vulkan) {
         rt_log("vr: the OpenXR runtime has no %s (is its server running?): VR off", XR_KHR_VULKAN_ENABLE_EXTENSION_NAME);
@@ -561,6 +573,8 @@ bool init() {
     std::vector<const char *> want = {XR_KHR_VULKAN_ENABLE_EXTENSION_NAME};
     if (x.cylinder) want.push_back(XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME);
     want.insert(want.end(), x.pad_exts.begin(), x.pad_exts.end());
+    if (x.hand_ext) want.push_back(XR_EXT_HAND_TRACKING_EXTENSION_NAME);
+    if (x.hand_src_ext) want.push_back(XR_EXT_HAND_TRACKING_DATA_SOURCE_EXTENSION_NAME);
     XrInstanceCreateInfo ci{XR_TYPE_INSTANCE_CREATE_INFO};
     std::strcpy(ci.applicationInfo.applicationName, "Triforce");
     std::strcpy(ci.applicationInfo.engineName, "Triforce");
@@ -587,11 +601,21 @@ bool init() {
         return false;
     }
     XrSystemProperties sp{XR_TYPE_SYSTEM_PROPERTIES};
+    XrSystemHandTrackingPropertiesEXT hp{XR_TYPE_SYSTEM_HAND_TRACKING_PROPERTIES_EXT};
+    if (x.hand_ext) sp.next = &hp;
     x.xrGetSystemProperties(x.instance, x.system, &sp);
+    if (x.hand_ext && hp.supportsHandTracking) {
+        x.gipa(x.instance, "xrCreateHandTrackerEXT", (PFN_xrVoidFunction *)&x.xrCreateHandTrackerEXT);
+        x.gipa(x.instance, "xrLocateHandJointsEXT", (PFN_xrVoidFunction *)&x.xrLocateHandJointsEXT);
+    }
+    x.hand_ext = x.xrCreateHandTrackerEXT && x.xrLocateHandJointsEXT;
+    rt_log("vr: hand tracking %s%s", x.hand_ext ? "on" : "off (the runtime has none)",
+           x.hand_ext ? " (every finger on controllers that sense each)" : "");
     {
         std::string name = sp.systemName;
         for (char &ch : name) ch = (char)std::tolower((unsigned char)ch);
         x.psvr2 = name.find("playstation_vr2") != std::string::npos || name.find("psvr2") != std::string::npos;
+        x.frame_system = name.find("frame") != std::string::npos;
     }
     XrGraphicsRequirementsVulkanKHR req{XR_TYPE_GRAPHICS_REQUIREMENTS_VULKAN_KHR};   // asked before a session, as the spec says
     x.xrGetVulkanGraphicsRequirementsKHR(x.instance, x.system, &req);
@@ -1545,8 +1569,9 @@ void item_remember() {
 // holds his shield. Both arms shaken upward press the D-pad's down (the boots), both hands together before the face
 // its left (the ocarina), both hands beside the head its right (Navi), a hand shaken sideways above the head its up
 // (the mask). Both hands brought together behind the head draw the sword and shield (a tap of Y) or, while they are out,
-// put them away (B). While Link plays the ocarina (vk_xr_ocarina) the notes swap places: the right stick's left, up, right and
-// down play Y, X, A and R, the A button L; no sword or jump meanwhile. They go on the
+// put them away (B). While Link plays the ocarina (vk_xr_ocarina) the notes are the buttons as labelled (the triggers L
+// and R), or the right stick and A with the Ocarina style row's N64 (host/vr_game.c ocarina_notes); no sword or jump
+// meanwhile. They go on the
 // pad (vk_xr_pad); gamepad leaves the pad to the gamepad.
 struct Controls {
     enum { A = 0, B, X, Y, STICK_L, STICK_R, L, R, ZL, ZR, PLUS, MINUS, LEFT, UP, RIGHT, DOWN };
@@ -1558,7 +1583,8 @@ struct Controls {
              grip = XR_NULL_HANDLE, a = XR_NULL_HANDLE, b = XR_NULL_HANDLE, xb = XR_NULL_HANDLE, yb = XR_NULL_HANDLE,
              menu = XR_NULL_HANDLE, aim = XR_NULL_HANDLE, haptic = XR_NULL_HANDLE,   // (haptic: the controllers' vibration, the game's rumble)
              trig_touch = XR_NULL_HANDLE, thumb_touch = XR_NULL_HANDLE;   // (the fingers resting on the trigger, the thumb on a button or the stick)
-    float curl[2][3]{};   // each hand's thumb, index finger and the other three, 0 open to 1 closed (fingers)
+    float curl[2][5]{};   // each hand's fingers, the thumb to the little finger, 0 open to 1 closed (fingers)
+    XrHandTrackerEXT tracker[2]{};   // (the hands' joints where the controller senses every finger)
     bool buzzing[2] = {false, false};
     XrPath hand[2]{};
     XrSpace grip_space[2]{}, aim_space[2]{};
@@ -1661,6 +1687,10 @@ struct Controls {
     uint64_t yaw_t[4]{}, shake_at = 0, shake_flip_at[3]{};
     int yaw_n = 0, shake_dir = 0, shake_flips = 0;
     uint64_t ocarina_off_since = 0;
+    // ((Triforce VR) the ocarina taken out by the gesture (its pose's D-pad left, within 3 s), or by a button: only the
+    // gesture's ends when the hands leave the pose
+    uint64_t ocarina_pose_at = 0;
+    bool ocarina_was = false, ocarina_by_pose = false;
     bool ocarina_left = false;
     // ((Triforce VR) the head's nods: up then down puts the Lens of Truth on, down then up takes it off; within nod_ns, at least
     // nod_speed metres a second each way, then not again for nod_refractory_ns; none within 0.6 s of a swing (the body's lean)
@@ -1743,13 +1773,13 @@ struct Controls {
         // Menu), so a runtime binds the one in hand as made, not remapped from another's. Index: no Menu (its system button
         // is the runtime's), both sticks clicked are its Menu (stick_menu). Vive and Windows Mixed Reality controllers have
         // too few buttons for the game: not bound
-        enum { SQ_VALUE = 1, SQ_CLICK = 2, MENU = 4, ABXY_INDEX = 8, TOUCHES = 16, THUMBREST = 32 };
+        enum { SQ_VALUE = 1, SQ_CLICK = 2, MENU = 4, ABXY_INDEX = 8 };
         const struct {
             const char *profile, *ext;
             unsigned flags;
         } pads[] = {
-            {"/interaction_profiles/oculus/touch_controller", nullptr, SQ_VALUE | MENU | TOUCHES | THUMBREST},
-            {"/interaction_profiles/valve/index_controller", nullptr, SQ_VALUE | ABXY_INDEX | TOUCHES},
+            {"/interaction_profiles/oculus/touch_controller", nullptr, SQ_VALUE | MENU},
+            {"/interaction_profiles/valve/index_controller", nullptr, SQ_VALUE | ABXY_INDEX},
             {"/interaction_profiles/hp/mixed_reality_controller", "XR_EXT_hp_mixed_reality_controller", SQ_VALUE | MENU},
             {"/interaction_profiles/htc/vive_cosmos_controller", "XR_HTC_vive_cosmos_controller_interaction", SQ_CLICK | MENU},
             {"/interaction_profiles/htc/vive_focus3_controller", "XR_HTC_vive_focus3_controller_interaction", SQ_CLICK | MENU},
@@ -1763,39 +1793,48 @@ struct Controls {
                 continue;
             const bool index = pad.flags & ABXY_INDEX;
             const char *sq = pad.flags & SQ_CLICK ? "click" : "value";
-            std::vector<std::pair<XrAction, std::string>> binds;
-            for (int h = 0; h < 2; h++) {
-                const std::string u = h ? "/user/hand/right" : "/user/hand/left";
-                binds.push_back({stick, u + "/input/thumbstick"});
-                binds.push_back({click, u + "/input/thumbstick/click"});
-                binds.push_back({trigger, u + "/input/trigger/value"});
-                binds.push_back({squeeze, u + "/input/squeeze/" + sq});
-                binds.push_back({grip, u + "/input/grip/pose"});
-                binds.push_back({aim, u + "/input/aim/pose"});
-                binds.push_back({haptic, u + "/output/haptic"});
-                if (pad.flags & TOUCHES) {
-                    binds.push_back({trig_touch, u + "/input/trigger/touch"});
-                    binds.push_back({thumb_touch, u + "/input/thumbstick/touch"});
-                    const char *face = index || h ? "ab" : "xy";
-                    for (int f = 0; f < 2; f++) binds.push_back({thumb_touch, u + "/input/" + face[f] + "/touch"});
-                    if (pad.flags & THUMBREST) binds.push_back({thumb_touch, u + "/input/thumbrest/touch"});
-                    if (index) binds.push_back({thumb_touch, u + "/input/trackpad/touch"});
+            // ((Triforce VR) the fingers' touches asked of every controller: all of them (touches 3: the trigger, the stick, the
+            // face buttons, the thumb rest), then fewer, the first set the runtime takes (one path it lacks refuses a whole set)
+            for (int touches = 3; touches >= 0; touches--) {
+                std::vector<std::pair<XrAction, std::string>> binds;
+                for (int h = 0; h < 2; h++) {
+                    const std::string u = h ? "/user/hand/right" : "/user/hand/left";
+                    binds.push_back({stick, u + "/input/thumbstick"});
+                    binds.push_back({click, u + "/input/thumbstick/click"});
+                    binds.push_back({trigger, u + "/input/trigger/value"});
+                    binds.push_back({squeeze, u + "/input/squeeze/" + sq});
+                    binds.push_back({grip, u + "/input/grip/pose"});
+                    binds.push_back({aim, u + "/input/aim/pose"});
+                    binds.push_back({haptic, u + "/output/haptic"});
+                    if (touches >= 1) {
+                        binds.push_back({trig_touch, u + "/input/trigger/touch"});
+                        binds.push_back({thumb_touch, u + "/input/thumbstick/touch"});
+                        if (index) binds.push_back({thumb_touch, u + "/input/trackpad/touch"});
+                    }
+                    if (touches >= 2) {
+                        const char *face = index || h ? "ab" : "xy";
+                        for (int f = 0; f < 2; f++) binds.push_back({thumb_touch, u + "/input/" + face[f] + "/touch"});
+                    }
+                    if (touches >= 3) binds.push_back({thumb_touch, u + "/input/thumbrest/touch"});
                 }
+                binds.push_back({a, "/user/hand/right/input/a/click"});
+                binds.push_back({b, "/user/hand/right/input/b/click"});
+                binds.push_back({xb, index ? "/user/hand/left/input/a/click" : "/user/hand/left/input/x/click"});
+                binds.push_back({yb, index ? "/user/hand/left/input/b/click" : "/user/hand/left/input/y/click"});
+                if (pad.flags & MENU) binds.push_back({menu, "/user/hand/left/input/menu/click"});
+                std::vector<XrActionSuggestedBinding> sb;
+                for (const auto &bd : binds) sb.push_back({bd.first, path(bd.second.c_str())});
+                XrInteractionProfileSuggestedBinding pb{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
+                pb.interactionProfile = path(pad.profile);
+                pb.countSuggestedBindings = (uint32_t)sb.size();
+                pb.suggestedBindings = sb.data();
+                r = x.xrSuggestInteractionProfileBindings(x.instance, &pb);
+                if (XR_SUCCEEDED(r)) {
+                    bound++, rt_log("vr: bound %s (the fingers' touches: %d of 3)", pad.profile, touches);
+                    break;
+                }
+                if (!touches) rt_log("vr: %s: bindings refused (%d)", pad.profile, (int)r);
             }
-            binds.push_back({a, "/user/hand/right/input/a/click"});
-            binds.push_back({b, "/user/hand/right/input/b/click"});
-            binds.push_back({xb, index ? "/user/hand/left/input/a/click" : "/user/hand/left/input/x/click"});
-            binds.push_back({yb, index ? "/user/hand/left/input/b/click" : "/user/hand/left/input/y/click"});
-            if (pad.flags & MENU) binds.push_back({menu, "/user/hand/left/input/menu/click"});
-            std::vector<XrActionSuggestedBinding> sb;
-            for (const auto &bd : binds) sb.push_back({bd.first, path(bd.second.c_str())});
-            XrInteractionProfileSuggestedBinding pb{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
-            pb.interactionProfile = path(pad.profile);
-            pb.countSuggestedBindings = (uint32_t)sb.size();
-            pb.suggestedBindings = sb.data();
-            r = x.xrSuggestInteractionProfileBindings(x.instance, &pb);
-            if (XR_FAILED(r)) rt_log("vr: %s: bindings refused (%d)", pad.profile, (int)r);
-            else bound++, rt_log("vr: bound %s", pad.profile);
         }
         if (!bound) {
             rt_log("vr: every controller's bindings were refused: no hand controllers");
@@ -1819,6 +1858,16 @@ struct Controls {
             sci.action = aim;
             x.xrCreateActionSpace(session, &sci, &aim_space[h]);
         }
+        for (int h = 0; h < 2 && x.hand_ext; h++) {   // ((Triforce VR) each finger, where the controller senses them
+            XrHandTrackerCreateInfoEXT hc{XR_TYPE_HAND_TRACKER_CREATE_INFO_EXT};
+            hc.hand = h ? XR_HAND_RIGHT_EXT : XR_HAND_LEFT_EXT, hc.handJointSet = XR_HAND_JOINT_SET_DEFAULT_EXT;
+            const XrHandTrackingDataSourceEXT from = XR_HAND_TRACKING_DATA_SOURCE_CONTROLLER_EXT;
+            XrHandTrackingDataSourceInfoEXT src{XR_TYPE_HAND_TRACKING_DATA_SOURCE_INFO_EXT};
+            src.requestedDataSourceCount = 1, src.requestedDataSources = const_cast<XrHandTrackingDataSourceEXT *>(&from);
+            if (x.hand_src_ext) hc.next = &src;
+            if (XR_FAILED(x.xrCreateHandTrackerEXT(session, &hc, &tracker[h]))) tracker[h] = XR_NULL_HANDLE;
+        }
+        if (tracker[0] || tracker[1]) rt_log("vr: the hands' joints followed for every finger (where the controllers sense them)");
         ok = true;
         rt_log("vr: hand controllers bound (%d controller types)", bound);
     }
@@ -1897,13 +1946,17 @@ struct Controls {
             squeeze_on[h] = squeeze_on[h] ? s > 0.4f : s > 0.6f;
         }
         for (int h = 0; h < 2; h++) {   // ((Triforce VR) the fingers as the controller is held: Link's hands that hold nothing (vr_body.c)
-            const float t = value(session, trigger, hand[h]), s = value(session, squeeze, hand[h]);
-            bool touch_t = false, touch_b = false;
-            const bool sense_t = sensed(session, trig_touch, hand[h], &touch_t), sense_b = sensed(session, thumb_touch, hand[h], &touch_b);
-            const float want[3] = {sense_b ? (touch_b ? 0.85f : 0.1f) : 0.5f,
-                                   sense_t ? (touch_t || t > 0.02f ? 0.35f + 0.65f * t : 0.0f) : 0.2f + 0.8f * t,
-                                   0.15f + 0.85f * s};
-            for (int k = 0; k < 3; k++) curl[h][k] += (want[k] - curl[h][k]) * 0.35f;
+            float want[5];
+            if (!every_finger(h, space, time, want)) {   // (the touches: the thumb on a button or the stick, the index finger on
+                                                         // the trigger, the other three by the grip)
+                const float t = value(session, trigger, hand[h]), s = value(session, squeeze, hand[h]);
+                bool touch_t = false, touch_b = false;
+                const bool sense_t = sensed(session, trig_touch, hand[h], &touch_t), sense_b = sensed(session, thumb_touch, hand[h], &touch_b);
+                want[0] = sense_b ? (touch_b ? 0.85f : 0.1f) : 0.5f;
+                want[1] = sense_t ? (touch_t || t > 0.02f ? 0.35f + 0.65f * t : 0.0f) : 0.2f + 0.8f * t;
+                want[2] = want[3] = want[4] = 0.15f + 0.85f * s;
+            }
+            for (int k = 0; k < 5; k++) curl[h][k] += (want[k] - curl[h][k]) * 0.35f;
         }
         const bool in_play = x.in_play.load() && !menu_is_open();   // (this menu over play: its buttons, no play roles)
         // ((Triforce VR) the grab: a grip near a body the game's side can take, or holding one, is that hand's alone: no item,
@@ -2160,7 +2213,10 @@ struct Controls {
                 near_mouth = dx * dx + dy * dy + dz * dz < 0.30f * 0.30f;
             }
             const bool still = sideways && lat[0] * (ocarina_left ? -1.0f : 1.0f) > 0.4f && near_mouth;
-            if (x.ocarina.load() && !simple) {   // out of the pose a moment: B ends it (the game's ocarina is not "in play": no gate)
+            const bool playing = x.ocarina.load();
+            if (playing && !ocarina_was) ocarina_by_pose = ocarina_pose_at && now - ocarina_pose_at < 3000000000ull;
+            ocarina_was = playing;
+            if (playing && !simple && ocarina_by_pose) {   // out of the pose a moment: B ends it (the game's ocarina is not "in play": no gate)
                 if (still) ocarina_off_since = 0;
                 else if (!ocarina_off_since) ocarina_off_since = now;
                 else if (ocarina_off_since != 1 && now - ocarina_off_since > 300000000ull)
@@ -2177,7 +2233,7 @@ struct Controls {
             float apart2 = 0;
             for (int c = 0; c < 3; c++) apart2 += (poses[0].p[c] - poses[1].p[c]) * (poses[0].p[c] - poses[1].p[c]);
             if (both_up && pose_ok[0] && pose_ok[1] && apart2 > 0.30f * 0.30f) bit = DOWN;
-            else if (pose_since[0] && now - pose_since[0] >= dwell_ns) bit = LEFT, g_live_mirror.store(ocarina_left ? 1 : 0);
+            else if (pose_since[0] && now - pose_since[0] >= dwell_ns) bit = LEFT, g_live_mirror.store(ocarina_left ? 1 : 0), ocarina_pose_at = now;
             else if (pose_since[1] && now - pose_since[1] >= dwell_ns) bit = RIGHT;
             if (bit >= 0) {
                 dpad_bit = bit, dpad_from = now, dpad_until = now + press_ns, dpad_gesture_at = now;
@@ -2829,15 +2885,8 @@ struct Controls {
             g_two_hands.store(hammer || stick ? (pull_hand >= 0 ? pull_hand : by_mirror) : shield_alone ? 2 : -1);
         }
         if (now < draw_until) set_bit(draw_bit, true);
-        if (ocarina && !simple) {   // the notes: the right stick's left, up, right and down Y, X, A and R; the A button L
-            const bool a_down = bits & (1ull << A);
-            bits &= ~(1ull << A | 1ull << X | 1ull << Y | 1ull << L | 1ull << R);
-            y_down = 0, charging = false, queued = false;   // no sword meanwhile
-            set_bit(L, a_down);
-            const float sx = sticks[1][0], sy = sticks[1][1];
-            if (sx * sx + sy * sy > 0.25f)
-                set_bit(std::fabs(sx) > std::fabs(sy) ? (sx < 0 ? Y : A) : (sy > 0 ? X : R), true);
-        }
+        if (ocarina && !simple) y_down = 0, charging = false, queued = false;   // no sword meanwhile (the notes: the buttons as
+                                                                                 // labelled, or N64's, host/vr_game.c ocarina_notes)
         if (pad_grip && !ocarina) {   // the left stick past 0.6 holds the D-pad its way until back under 0.4
             const float sx = dpad_stick[0], sy = dpad_stick[1], m = std::fmax(std::fabs(sx), std::fabs(sy));
             if (m < 0.4f) pad_dir = -1;
@@ -2853,10 +2902,51 @@ struct Controls {
         if (wheel || eat_back) bits &= ~(1ull << A | 1ull << B | 1ull << X | 1ull << Y);
         publish();
     }
+    // ((Triforce VR) each finger's curl, the thumb to the little finger, from the hand's joints: only on controllers that sense
+    // every finger (the Index's profile, which the Frame's controllers take too; others' touches stay as they are), and only
+    // the controller's joints where the runtime says where they come from. A finger's curl is the sum of the turns between
+    // its bones over a fist's
+    static float bend(const XrHandJointLocationEXT *j, int from, int n, float fist_deg) {
+        float sum = 0;
+        for (int k = from; k + 2 < from + n; k++) {
+            float a[3], b[3], la = 0, lb = 0, dot = 0;
+            for (int c = 0; c < 3; c++) {
+                a[c] = (&j[k + 1].pose.position.x)[c] - (&j[k].pose.position.x)[c];
+                b[c] = (&j[k + 2].pose.position.x)[c] - (&j[k + 1].pose.position.x)[c];
+                la += a[c] * a[c], lb += b[c] * b[c], dot += a[c] * b[c];
+            }
+            if (la < 1e-10f || lb < 1e-10f) continue;
+            sum += std::acos(std::fmax(-1.0f, std::fmin(1.0f, dot / std::sqrt(la * lb))));
+        }
+        return std::fmax(0.0f, std::fmin(1.0f, sum * 57.29578f / fist_deg));
+    }
+    bool every_finger(int h, XrSpace space, XrTime time, float out[5]) {
+        Xr &x = xr();
+        if (!tracker[h] || !index_pad) return false;
+        XrHandJointLocationEXT j[XR_HAND_JOINT_COUNT_EXT];
+        XrHandJointLocationsEXT locs{XR_TYPE_HAND_JOINT_LOCATIONS_EXT};
+        locs.jointCount = XR_HAND_JOINT_COUNT_EXT, locs.jointLocations = j;
+        XrHandTrackingDataSourceStateEXT src{XR_TYPE_HAND_TRACKING_DATA_SOURCE_STATE_EXT};
+        if (x.hand_src_ext) locs.next = &src;
+        XrHandJointsLocateInfoEXT li{XR_TYPE_HAND_JOINTS_LOCATE_INFO_EXT};
+        li.baseSpace = space, li.time = time;
+        if (XR_FAILED(x.xrLocateHandJointsEXT(tracker[h], &li, &locs)) || !locs.isActive) return false;
+        if (x.hand_src_ext && (!src.isActive || src.dataSource != XR_HAND_TRACKING_DATA_SOURCE_CONTROLLER_EXT)) return false;
+        for (int k = XR_HAND_JOINT_THUMB_METACARPAL_EXT; k < XR_HAND_JOINT_COUNT_EXT; k++)
+            if (!(j[k].locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT)) return false;
+        out[0] = bend(j, XR_HAND_JOINT_THUMB_METACARPAL_EXT, 4, 110.0f);
+        out[1] = bend(j, XR_HAND_JOINT_INDEX_METACARPAL_EXT, 5, 250.0f);
+        out[2] = bend(j, XR_HAND_JOINT_MIDDLE_METACARPAL_EXT, 5, 250.0f);
+        out[3] = bend(j, XR_HAND_JOINT_RING_METACARPAL_EXT, 5, 250.0f);
+        out[4] = bend(j, XR_HAND_JOINT_LITTLE_METACARPAL_EXT, 5, 250.0f);
+        if (!told[h]) told[h] = true, rt_log("vr: the %s hand: every finger from the controller", h ? "right" : "left");
+        return true;
+    }
+    bool told[2]{};
     void log_profile(XrSession session) {
         if (!ok) return;
         Xr &x = xr();
-        bool index = false;
+        bool index = false, frame = x.frame_system;
         for (int h = 0; h < 2; h++) {
             XrInteractionProfileState ps{XR_TYPE_INTERACTION_PROFILE_STATE};
             char name[XR_MAX_PATH_LENGTH] = "none";
@@ -2865,8 +2955,12 @@ struct Controls {
                 x.xrPathToString(x.instance, ps.interactionProfile, sizeof name, &n, name);
             rt_log("vr: the %s hand's controller: %s", h ? "right" : "left", name);
             if (!std::strcmp(name, "/interaction_profiles/valve/index_controller")) index = true;
+            for (char *ch = name; *ch; ch++) *ch = (char)std::tolower((unsigned char)*ch);
+            if (std::strstr(name, "frame")) frame = true;
         }
         index_pad = index;
+        if (frame != x.frame_pad.load()) rt_log("vr: the controllers %s a pad's buttons (the Steam Frame's)", frame ? "have" : "have not");
+        x.frame_pad.store(frame);
     }
 };
 
@@ -3420,7 +3514,6 @@ extern "C" int vk_xr_pad(uint64_t *buttons, int32_t left[2], int32_t right[2]) {
         bits = x.hand_buttons;
         std::memcpy(sticks, x.hand_sticks, sizeof sticks);
     }
-    if (x.ocarina.load() && strcmp(cfg_value("VR_CONTROLS"), "simplified") != 0) sticks[1][0] = sticks[1][1] = 0, right[0] = right[1] = 0;   // the right stick plays the notes
     int used = bits != 0;
     int32_t *out[2] = {left, right};
     for (int h = 0; h < 2; h++) {   // a small dead zone, then the stick farther out of the two (the gamepad's or this)
@@ -4319,7 +4412,7 @@ extern "C" void vk_xr_hand_bones(const float bones[24], int ok) {
     std::memcpy(x.drawn.bones, bones, sizeof x.drawn.bones);
 }
 
-extern "C" int vk_xr_fingers(float curl[6]) {
+extern "C" int vk_xr_fingers(float curl[10]) {
     Xr &x = xr();
     if (!x.ok || !x.timeline) return 0;
     std::lock_guard<std::mutex> lk(x.hands_mu);
@@ -4339,6 +4432,7 @@ extern "C" void vk_xr_phys_shapes(const float *caps, int n) {
 extern "C" int vk_xr_held_by(void) { return g_item_hand.load(); }
 extern "C" uint64_t vk_xr_throw_at(void) { return g_throw_at.load(); }
 extern "C" float vk_xr_throw_speed(void) { return g_throw_speed.load(); }
+extern "C" int vk_xr_pad_buttons(void) { return xr().frame_pad.load() ? 1 : 0; }
 extern "C" int vk_xr_last_pull(void) { return plat_now_ns() - g_pull_last_at.load() < 10000000000ull ? g_pull_last.load() : -1; }
 
 extern "C" const MkwVkXr *vk_xr_table(void) {
@@ -4349,7 +4443,7 @@ extern "C" const MkwVkXr *vk_xr_table(void) {
         vk_xr_active, vk_xr_head_worn, vk_xr_hud_hidden, vk_xr_carrying, vk_xr_head_request, vk_xr_item_menu,
         vk_xr_item_pick, vk_xr_grips, vk_xr_grab_hands, vk_xr_two_handed_sword, vk_xr_arms_own, vk_xr_game_paused,
         vk_xr_rumble, vk_xr_turning, vk_xr_combo_want, vk_xr_airborne, vk_xr_item_shape, vk_xr_hand_bones,
-        vk_xr_phys_shapes, vk_xr_fingers, vk_xr_held_by, vk_xr_last_pull, vk_xr_throw_at, vk_xr_throw_speed};
+        vk_xr_phys_shapes, vk_xr_fingers, vk_xr_held_by, vk_xr_last_pull, vk_xr_throw_at, vk_xr_throw_speed, vk_xr_pad_buttons};
     return &t;
 }
 

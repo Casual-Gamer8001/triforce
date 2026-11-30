@@ -352,7 +352,9 @@ enum { HOS_OPT_RES_HELD = 431 };
    percent of what the microphone gives, 25 to 400, 100 its own (host/nn_audio_in.c pump, host/mic_gain.h) */
 enum { HOS_OPT_FOV = 200, HOS_OPT_TEXT_SIZE, HOS_OPT_CAMERA_CENTERING, HOS_OPT_DAMAGE_TAKEN, HOS_OPT_SKIP_OPENING,
        HOS_OPT_SKIP_TITLE, HOS_OPT_AUTOSAVE, HOS_OPT_CHEAT_SPEED, HOS_OPT_AUDIO_OUTPUT, HOS_OPT_MUTE_BACKGROUND,
-       HOS_OPT_MIC_GAIN };
+       HOS_OPT_MIC_GAIN, HOS_OPT_OCARINA_STICK };
+/* ((Triforce) HOS_OPT_OCARINA_STICK: the Controls tab's Ocarina style row, 1 N64: the right stick and A play the ocarina's notes
+   (host/vr_game.c ocarina_notes), on the screen and in VR alike */
 /* ((Triforce) 11-24) A bug capture's settings changed from the defaults (host/bug_capture.c, capture.txt; 286 to 289 the bug
    capture's). HOS_OPT_BUG_SETTINGS, option_set 1: the menu writes down its rows that are not at their defaults, as it shows
    them, "Name: value (default: value)" a line each, or one line that says none is; option: the next byte of that text,
@@ -657,11 +659,13 @@ typedef struct MkwVkXr {
     int (*item_shape)(const char *actor, float out[3]);   /* (Triforce VR, 27) vk_xr_item_shape */
     void (*hand_bones)(const float bones[24], int ok);   /* (Triforce VR, 27) vk_xr_hand_bones */
     void (*phys_shapes)(const float *caps, int n);   /* (Triforce VR, 27) vk_xr_phys_shapes */
-    int (*fingers)(float curl[6]);   /* (Triforce VR, 30) vk_xr_fingers */
+    int (*fingers)(float curl[10]);   /* (Triforce VR, 30) vk_xr_fingers: each hand's fingers, the thumb to the little finger */
     int (*held_by)(void);   /* (Triforce VR, 31) the controller that took out the item in his hand (0 left, 1 right), -1 none */
     int (*last_pull)(void);   /* (Triforce VR, 31) the controller of the last pull from behind (0 left, 1 right) in the last 10 s, -1 none */
     uint64_t (*throw_at)(void);   /* (Triforce VR, 31) when both hands last threw what Link carries or a bomb (0 never): vr_game.c aims it */
     float (*throw_speed)(void);   /* (Triforce VR, 31) that throw's speed: both hands' fastest together ahead in its first 150 ms, m/s */
+    int (*pad_buttons)(void);   /* (Triforce VR, 31) 1: the controllers have a pad's buttons (the Steam Frame's), the game's own
+                                   ocarina controls play on them; else the ocarina is N64's (host/vr_game.c ocarina_notes) */
 } MkwVkXr;
 
 /* the DLL's one export: null when Vulkan is not usable (the executable then falls back to WebGPU) */

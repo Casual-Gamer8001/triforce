@@ -206,6 +206,7 @@ const char* tx_framegen(int v) {
     return framegen_rows::row_label(label, sizeof label, fsr4fg::version());
 }
 const char* tx_onoff(int v) { return v ? "On" : "Off"; }
+const char* tx_ocarina_notes(int v) { return v ? "N64" : "The game's option"; }
 // (Triforce VR) the VR tab's values
 const char* tx_vr_view(int v) { return v ? "Immersive" : "Theater"; }
 const char* tx_normal_inverted(int v) { return v ? "Inverted" : "Normal"; }
@@ -2353,6 +2354,11 @@ Row rows[] = {
     {TAB_CONTROLS, "Right stick dead zone", &opts.rstick_dead_zone, -1, 50, 1, tx_own_dead_zone,
      "How far the right stick moves from its centre before the game sees it, in percent of its travel: lower for a precise "
      "stick, higher for one that drifts. The game's own dead zone still follows.", nullptr, false, true},
+    // ((Triforce) host/vr_game.c ocarina_notes: taken at once. Chosen in the game's own options (Ocarina Controls' N64, host/
+    // vr_game.c hos_oot_option_label), kept here)
+    {TAB_HIDDEN, "Ocarina style", &opts.ocarina_stick, 0, 1, 1, tx_ocarina_notes,
+     "How the ocarina's notes are played: the buttons the game's own Ocarina controls option sets, or N64: the right "
+     "stick's four directions and A, as on the N64's C buttons. Any controller, on the screen or in VR.", nullptr, false, true},
     // (Triforce: host/prompts.c build_camera)
     {TAB_CONTROLS, "Camera speed", &opts.camera_speed, 25, 300, 5, tx_sens,
      "How fast the right stick turns the camera, times the game's own speed. Applies after a restart.", nullptr, true, true},
@@ -9203,7 +9209,13 @@ void perf_machine_start() {
 // ((Triforce) 11-24) what plays the controller used last, as the host wrote it back (menu_option_set)
 int menu_vibration_status_option() { return vibration_status_cache.load(std::memory_order_relaxed); }
 
+extern std::recursive_mutex menu_mu;
 void menu_option_set(int id, int value) {
+    if (id == HOS_OPT_OCARINA_STICK) {   // ((Triforce) the game's Ocarina Controls set to N64 or off it: host/vr_game.c)
+        std::lock_guard<std::recursive_mutex> lk(menu_mu);
+        if (opts.ocarina_stick != (value != 0)) opts.ocarina_stick = value != 0, save();
+        return;
+    }
     if (id == HOS_OPT_RES_HELD) {   // ((Triforce, 11-26) a larger 3D the host keeps for the next start: res_held)
         res_held.store(value, std::memory_order_relaxed);
         return;

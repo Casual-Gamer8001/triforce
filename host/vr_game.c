@@ -400,8 +400,9 @@ int vr_session_on(void) {
     return x && x->active && x->active() && x->head_active && x->head_active();
 }   /* ((Triforce VR) vr_body.c: the arms put on the controllers again before the mirror */
 /* ((Triforce VR) prompts.c: the hand controllers' icons while a VR session plays: 1 Full Gesture, 2 Simplified; 0 none */
+static int pad_last(void);
 int vr_prompts_scheme(void) {
-    if (!vr_session_on()) return 0;
+    if (!vr_session_on() || pad_last()) return 0;   /* (a gamepad used after the hand controllers: its own icons) */
     return strcmp(cfg_value("VR_CONTROLS"), "simplified") ? 1 : 2;
 }
 /* ((Triforce VR) oot_sprint.c: VR plays Simplified, whose left stick click is the sprint's toggle (vk_xr.cpp) */
@@ -927,11 +928,134 @@ static void immersive_zoom(int32_t *ry) {
     d *= exp(-push * kZoomRate * (cfg_int("VR_ZOOM_SPEED") / 10.0) * dt);
     zoom_d = fmax(kZoomLeast, d);
 }
+/* ((Triforce) N64's notes: the Controls tab's Ocarina style row's (HOS_OPT_OCARINA_STICK), or VR's hand controllers' always (no
+   pad's buttons for the game's own: all but the Steam Frame's) unless a gamepad was used after them; chosen while the
+   ocarina is put away, kept while it is out. While Link plays
+   the ocarina the right stick's left, up, right and down play the game's Y, X, A and R notes and A its L (the game's
+   Normal controls), the game's own L, R, X, Y and A none and the right stick no turn; the hint's icons follow
+   (the game's own RS and A: hos_oot_ocarina_keys). Once a read, after the hand controllers', before VR's turn */
+static volatile int g_ocarina_stick, g_n64;
+/* (the last use of a gamepad (host/nn_hid.c hos_input_uses: a button, a stick past a third) and of the hand controllers:
+   vr_pad_read) */
+static volatile uint64_t g_pad_at, g_hands_at;
+static int pad_last(void) { return g_pad_at > g_hands_at; }
+int hos_ocarina_stick_on(void) { return g_n64; }
+/* (the game's own Ocarina controls option, OptionData.OcarinaKeyAssign: its values "Game" (Normal, L R Y X A, the default)
+   and "Performance" (Classic, R Y X A B). N64 plays on Normal's buttons: held there while it is on (chosen there, it is
+   Game already); the player's own put back once the hand controllers' N64 is over; looked at twice a second) */
+static void ocarina_keys_normal(int n64, int chosen) {
+    static uint32_t theirs;
+    static uint64_t at;
+    if (now_ns() - at < 500000000ull) return;
+    at = now_ns();
+    const uint64_t e = oot_data_entry(gw(), 6, 0x38, oot_data_hash("OptionData.OcarinaKeyAssign"));
+    uint32_t v = 0;
+    if (!e || !rd(e + 0x1c, &v, 4)) return;
+    const uint32_t normal = oot_data_hash("Game");
+    if (n64 && v != normal) theirs = chosen ? 0 : v, poke(e + 0x1c, &normal, 4);
+    else if (!n64 && theirs) {
+        if (v == normal) poke(e + 0x1c, &theirs, 4);
+        theirs = 0;
+    }
+}
+/* ((Triforce) N64 a choice of the game's own Ocarina Controls option: its record in the options' list ([[[main's
+   0x84c9e2a8]]+0x500]: a count, then 0x28-byte records: +0 the option (13 OcarinaKeyAssign), +0x10 its choices' count, +0x18
+   their value ids (24 Game, 25 Performance)) given a third, Game's again, in memory of our own: the game plays Normal under
+   N64. Its label OcarinaKeyAssign_02 is ours (scripts/vr_text/all) */
+uint64_t hos_region_alloc(uint64_t size, uint64_t align);   /* hos_mem.c: guest memory of our own */
+static void option_list_n64(void) {
+    static uint64_t ids;
+    const uint64_t g = rd_ptr(0x84c9e2a8ULL), m = g ? rd_ptr(g) : 0, list = m ? rd_ptr(m + 0x500) : 0;
+    int32_t n = 0;
+    if (!list || !rd(list, &n, 4) || n <= 0 || n > 64) return;
+    const uint64_t recs = rd_ptr(list + 8);
+    for (int i = 0; recs && i < n; i++) {
+        const uint64_t r = recs + (uint64_t)i * 0x28;
+        int32_t id = -1, count = 0;
+        if (!rd(r, &id, 4) || id != 13 || !rd(r + 0x10, &count, 4)) continue;
+        if (count != 2) return;
+        if (!ids) {
+            const uint64_t a = hos_region_alloc(0x10000, 0x10000);
+            if (!a) return;
+            static const int32_t three[3] = {24, 25, 24};
+            if (!poke(a, three, sizeof three)) return;
+            ids = a;
+        }
+        const int32_t three_n = 3;
+        poke(r + 0x18, &ids, 8), poke(r + 0x10, &three_n, 4);
+        hos_log("vr: options: Ocarina Controls has N64 (its third choice)");
+        return;
+    }
+}
+/* nx2/oot_patches.py patch_option_label: f_833ef7f0, an option's choice labelled (x0 the item: +0x58 the option, +0x5c its
+   choice). Ocarina Controls' N64 chosen or left: the Ocarina style (HOS_OPT_OCARINA_STICK); the game keeps Game for it, so
+   shown anew (its choice back to 0, Normal: from N64 no step goes there) it is put back on N64 */
+void hos_oot_option_label(Ctx *c) {
+    const uint64_t item = c->x[0];
+    uint32_t id = 0;
+    int32_t at = 0;
+    if (!rd(item + 0x58, &id, 4) || id != 13 || !rd(item + 0x5c, &at, 4)) return;
+    static uint64_t was_item;
+    static int32_t was = -1;
+    const int fresh = item != was_item || was == 2;
+    if (at == 0 && fresh && rx_option(HOS_OPT_OCARINA_STICK, 0)) {
+        at = 2;
+        poke(item + 0x5c, &at, 4);
+    } else {
+        void rx_option_set(int id, int value);
+        if ((at == 2) != (rx_option(HOS_OPT_OCARINA_STICK, 0) != 0)) rx_option_set(HOS_OPT_OCARINA_STICK, at == 2);
+    }
+    was_item = item, was = at;
+}
+/* (nx2/oot_patches.py patch_ocarina_keys: f_833db570, the ocarina hint's five icons set, x1..x5 GuideKeyIcon's keys (0 None,
+   1 A, 3 X, 4 Y, 5 L, 7 R, 27 RS): Normal's L R Y X A, with N64 none, none, none, RS and A, the game's own icons) */
+/* (the ocarina's screen, as it opens the notes' hint (from 0x8341086c, in x19): +0x278 1 while its songbook is open, which has
+   its own controls, as the game has them and its hint says, not N64's) */
+static volatile uint64_t g_ocarina_screen;
+void hos_oot_ocarina_keys(Ctx *c) {
+    if (c->x[1] != 5 || c->x[2] != 7 || c->x[3] != 4 || c->x[4] != 3 || c->x[5] != 1) return;
+    if (c->x[30] == 0x8341086cULL) g_ocarina_screen = c->x[19];
+    if (g_n64) c->x[1] = c->x[2] = c->x[3] = 0, c->x[4] = 27, c->x[5] = 1;
+}
+static void ocarina_notes(uint64_t *buttons, int32_t stick[4]) {
+    const MkwVkXr *x = xr();
+    const int hands = x && x->active && x->active() && !(x->pad_buttons && x->pad_buttons()) && !pad_last();
+    char st[48] = "";
+    if (!rx_option(1, 0)) oot_link_state_at(st, 0x244);
+    const int playing = !strncmp(st, "DemoOcarina", 11);
+    static int was;
+    if (!playing || !was) g_n64 = rx_option(HOS_OPT_OCARINA_STICK, 0) || hands;
+    was = playing;
+    ocarina_keys_normal(g_n64, rx_option(HOS_OPT_OCARINA_STICK, 0));
+    option_list_n64();
+    uint8_t songbook = 0;
+    if (!playing) g_ocarina_screen = 0;
+    else if (g_ocarina_screen) rd(g_ocarina_screen + 0x278, &songbook, 1);
+    g_ocarina_stick = g_n64 && playing && songbook != 1;
+    if (!g_ocarina_stick) return;
+    const int a = (int)(*buttons >> HOS_SW_A & 1);
+    *buttons &= ~(1ull << HOS_SW_A | 1ull << HOS_SW_X | 1ull << HOS_SW_Y | 1ull << HOS_SW_L | 1ull << HOS_SW_R);
+    if (a) *buttons |= 1ull << HOS_SW_L;
+    const int32_t sx = stick[2], sy = stick[3];
+    if ((int64_t)sx * sx + (int64_t)sy * sy > (int64_t)16384 * 16384)
+        *buttons |= 1ull << (abs(sx) > abs(sy) ? (sx < 0 ? HOS_SW_Y : HOS_SW_A) : (sy > 0 ? HOS_SW_X : HOS_SW_R));
+    stick[2] = stick[3] = 0;
+}
 void vr_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
     const MkwVkXr *x = xr();
     /* (no session, VR off or no headset: nothing of VR's here, which runs on every pad read the game makes) */
-    if (!x || !x->active || !x->active()) return;
-    if (!rx_option(1, 0)) x->pad(buttons, stick, stick + 2);   /* the hand controllers, as the pad (the Insert menu's own while it is open) */
+    {
+        unsigned hos_input_uses(int device);
+        static unsigned pad_uses;
+        const unsigned u = hos_input_uses(2);
+        if (u != pad_uses) pad_uses = u, g_pad_at = now_ns();
+    }
+    if (!x || !x->active || !x->active()) {
+        ocarina_notes(buttons, stick);
+        return;
+    }
+    if (!rx_option(1, 0) && x->pad(buttons, stick, stick + 2)) g_hands_at = now_ns();   /* the hand controllers, as the pad (the Insert menu's own while it is open) */
+    ocarina_notes(buttons, stick);
     if (x->combo_want) {   /* ((Triforce VR) the gesture-chosen slash: Link's combo counter (component 107 +0x177c: n-1 plays CutSn next,
                               5 its finisher) set at each read for up to 200 ms, until that slash begins (the game puts it back to the
                               start as it takes a press after the combo's time ran out) */
@@ -963,10 +1087,9 @@ void vr_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
         if (rev_x) stick[2] = stick[2] == INT32_MIN ? INT32_MAX : -stick[2];
         if (rev_y) stick[3] = stick[3] == INT32_MIN ? INT32_MAX : -stick[3];
     }
-    /* ((Triforce VR) Immersive: the right stick moves the view around Link the way it is pushed, as on a rail (the game's
-       camera turns the other way, which on a flat screen reads right); the game's own camera inversion setting turns it back */
+    /* ((Triforce VR) Immersive: the right stick turns the camera as in Theater and on a flat screen (the game's own horizontal
+       camera inversion the same in all) */
     const int immersive = !rx_option(1, 0) && !g_aiming && !strcmp(cfg_value("VR_VIEW"), "head") && !strcmp(cfg_value("VR_CAMERA"), "third");
-    if (immersive) stick[2] = stick[2] == INT32_MIN ? INT32_MAX : -stick[2];   /* (the game's own Invert camera turns it back) */
     {   /* ((Triforce VR) Immersive, aiming: the game's own horizontal camera inversion turned back, so the aim goes the way it is pushed */
         const int imm_aim = !rx_option(1, 0) && g_aiming && !strcmp(cfg_value("VR_VIEW"), "head") && !strcmp(cfg_value("VR_CAMERA"), "third");
         int reversed = 0;

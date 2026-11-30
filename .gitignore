@@ -52,3 +52,4 @@ third_party/renhdrum/renhdrum.so
 # ((Triforce VR) scripts/vr_text: made from the game on your PC (work/ is above)
 scripts/vr_text/work_all/
 scripts/vr_text/vr_edits.tsv
+scripts/vr_text/all_edits.tsv

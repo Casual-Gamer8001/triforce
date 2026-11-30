@@ -95,12 +95,38 @@ def msbt_replace(m, edits):
         pad = end + (-end % 16)
         sections.append([magic, bytes(m[at + 8:at + 16]), bytes(m[at + 16:end]), bytes(m[end:pad])])
         at = pad
-    _, _, labels, texts, _ = mals_dump.msbt(m)
+    _, _, labels, texts, attrs = mals_dump.msbt(m)
     by_name = {v: k for k, v in labels.items()}
+    added = []
     for label, text in edits.items():
+        if label.startswith("+"):   # ((Triforce) a label of our own, added when the file has none such: its text last)
+            label = label[1:]
+            if label not in by_name:
+                if attrs:
+                    raise SystemExit("mals_edit: a new label in a file with attributes (ATR1) is not made: %s" % label)
+                by_name[label] = len(texts)
+                texts.append(b"")
+                added.append(label)
         if label not in by_name:
             raise SystemExit("mals_edit: no label %s (its labels: %s ...)" % (label, ", ".join(sorted(by_name)[:8])))
         texts[by_name[label]] = encode(text, enc)
+    if added:   # (the label table made again: each label in its slot by the format's hash of its name)
+        for s in sections:
+            if s[0] == b"LBL1":
+                slots, = struct.unpack_from("<I", s[2], 0)
+                buckets = [[] for _ in range(slots)]
+                for name, k in sorted(by_name.items(), key=lambda kv: kv[1]):
+                    h = 0
+                    for ch in name.encode("ascii"):
+                        h = (h * 0x492 + ch) & 0xFFFFFFFF
+                    buckets[h % slots].append((name, k))
+                head, body = bytearray(struct.pack("<I", slots)), bytearray()
+                at = 4 + 8 * slots
+                for bk in buckets:
+                    head += struct.pack("<II", len(bk), at + len(body))
+                    for name, k in bk:
+                        body += bytes([len(name)]) + name.encode("ascii") + struct.pack("<I", k)
+                s[2] = bytes(head + body)
     offs, at = [], 4 + 4 * len(texts)
     for t in texts:
         offs.append(at)
@@ -202,7 +228,7 @@ def main():
         enc, _, lab, texts, _ = mals_dump.msbt(out[s2:e2])
         idx = {v: k for k, v in lab.items()}
         for label, text in labels.items():
-            assert bytes(texts[idx[label]]) == encode(text, enc), (msbt, label)
+            assert bytes(texts[idx[label.lstrip("+")]]) == encode(text, enc), (msbt, label)
     packed = zstandard.ZstdCompressor(level=19, write_content_size=True).compress(out)
     dest = a.out or os.path.join(a.game, "mods", a.mod, "romfs", "Mals", name)
     os.makedirs(os.path.dirname(os.path.abspath(dest)), exist_ok=True)
