@@ -65,6 +65,8 @@ namespace {
 // ((Triforce VR) the gestures' own lines (grips, slashes, the head's, the fishing rod's, tracking): nothing in a release; the
 // vr-debug branch prints them
 #define rt_trace(...) ((void)0)
+extern "C" void menu_vr_recommended(uint32_t w, uint32_t h, int steamvr);   // ((Triforce VR) vk_menu.cpp: the Render resolution's
+
 #define XR_FUNCS(X)                                                                                                    \
     X(xrDestroyInstance) X(xrGetInstanceProperties) X(xrGetSystem) X(xrGetSystemProperties) X(xrPollEvent)            \
     X(xrCreateSession) X(xrBeginSession) X(xrEndSession) X(xrWaitFrame) X(xrBeginFrame) X(xrEndFrame)                 \
@@ -74,7 +76,7 @@ namespace {
     X(xrLocateViews) X(xrLocateSpace) X(xrStringToPath) X(xrPathToString) X(xrCreateActionSet) X(xrCreateAction)   \
     X(xrSuggestInteractionProfileBindings) X(xrAttachSessionActionSets) X(xrSyncActions) X(xrGetActionStateBoolean)  \
     X(xrGetActionStateFloat) X(xrGetActionStateVector2f) X(xrCreateActionSpace) X(xrGetCurrentInteractionProfile)    \
-    X(xrApplyHapticFeedback) X(xrStopHapticFeedback)
+    X(xrApplyHapticFeedback) X(xrStopHapticFeedback) X(xrEnumerateViewConfigurationViews)
 
 // Tangents of a lens's four edges (left and down negative), as OpenXR's angles are
 struct Lens {
@@ -634,6 +636,18 @@ bool init() {
            XR_VERSION_PATCH(ip.runtimeVersion), sp.systemName, XR_VERSION_MAJOR(req.minApiVersionSupported),
            XR_VERSION_MINOR(req.minApiVersionSupported), XR_VERSION_MAJOR(req.maxApiVersionSupported),
            XR_VERSION_MINOR(req.maxApiVersionSupported), x.instance_exts.c_str(), x.device_exts.c_str());
+    {   // ((Triforce VR) the headset's recommended eye size (SteamVR's has its Render Resolution in it): the VR tab's Render
+        // resolution (vk_menu.cpp menu_vr_recommended)
+        XrViewConfigurationView views[2] = {{XR_TYPE_VIEW_CONFIGURATION_VIEW}, {XR_TYPE_VIEW_CONFIGURATION_VIEW}};
+        uint32_t nv = 0;
+        if (XR_SUCCEEDED(x.xrEnumerateViewConfigurationViews(x.instance, x.system, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 2, &nv, views)) && nv) {
+            const bool steam = std::strstr(ip.runtimeName, "SteamVR") != nullptr;
+            menu_vr_recommended(views[0].recommendedImageRectWidth, views[0].recommendedImageRectHeight, steam ? 1 : 0);
+            rt_log("vr: the headset's recommended eye %ux%u (most %ux%u)%s", views[0].recommendedImageRectWidth,
+                   views[0].recommendedImageRectHeight, views[0].maxImageRectWidth, views[0].maxImageRectHeight,
+                   steam ? ", SteamVR's own Render Resolution" : "");
+        }
+    }
     x.ok = true;
     return true;
 }
@@ -3014,8 +3028,8 @@ void run(void *) {
     const auto make_swapchain = [&]() -> bool {
         uint32_t w = x.want_w.load(), h = x.want_h.load();
         if (!w || !h) return false;
-        const uint32_t most = w > h ? w : h;
-        if (most > 3840) w = w * 3840 / most, h = h * 3840 / most;
+        const uint32_t most = w > h ? w : h;   // ((Triforce VR) the game's frame, which the VR tab's Render resolution sizes)
+        if (most > 8192) w = w * 8192 / most, h = h * 8192 / most;
         x.width = w & ~1u, x.height = h & ~1u;
         XrSwapchainCreateInfo sw{XR_TYPE_SWAPCHAIN_CREATE_INFO};
         sw.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT;
@@ -3104,6 +3118,29 @@ void run(void *) {
         XrFrameWaitInfo wi{XR_TYPE_FRAME_WAIT_INFO};
         XrFrameState fs{XR_TYPE_FRAME_STATE};
         if (XR_FAILED(x.xrWaitFrame(session, &wi, &fs))) continue;
+        {   // ((Triforce VR) the headset's recommended eye asked again every 3 s: the VR software's resolution changed while the
+            // game runs goes to the menu, which saves it and asks for the restart that takes it (vk_menu.cpp)
+            static uint64_t asked_at;
+            static uint32_t told_h;
+            const uint64_t now = plat_now_ns();
+            if (now - asked_at > 3000000000ull) {
+                asked_at = now;
+                XrViewConfigurationView views[2] = {{XR_TYPE_VIEW_CONFIGURATION_VIEW}, {XR_TYPE_VIEW_CONFIGURATION_VIEW}};
+                uint32_t nv = 0;
+                if (XR_SUCCEEDED(x.xrEnumerateViewConfigurationViews(x.instance, x.system, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 2, &nv, views)) && nv) {
+                    const uint32_t h = views[0].recommendedImageRectHeight;
+                    if (told_h && h != told_h)
+                        rt_log("vr: the headset's recommended eye is %ux%u now: the game's frame at the next start",
+                               views[0].recommendedImageRectWidth, h);
+                    if (h != told_h) {
+                        told_h = h;
+                        XrInstanceProperties ip{XR_TYPE_INSTANCE_PROPERTIES};
+                        x.xrGetInstanceProperties(x.instance, &ip);
+                        menu_vr_recommended(views[0].recommendedImageRectWidth, h, std::strstr(ip.runtimeName, "SteamVR") ? 1 : 0);
+                    }
+                }
+            }
+        }
         XrFrameBeginInfo bfi{XR_TYPE_FRAME_BEGIN_INFO};
         x.xrBeginFrame(session, &bfi);
         frames++;

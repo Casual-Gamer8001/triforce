@@ -217,6 +217,19 @@ static int output_mode(void) {
                 out_wh[0] = s[0], out_wh[1] = s[1];
             }
         }
+        /* ((Triforce VR) with VR on, the frame the VR tab's Render resolution asks for (vr_output_height, 16:9 at that height:
+           gpu/vk/vk_menu.cpp), as the sizes a picture can have take it; the game's own 2048 x 1152 for its Game's native (0) or
+           before a headset has told it; not over HOS_OUTPUT_RES */
+        if (ini_option("vr", 0) && !getenv("HOS_OUTPUT_RES")) {
+            const long vh = ini_option("vr_resolution", 0) > 0 ? ini_option("vr_output_height", 0) : 0;
+            unsigned uw = 0, uh = 0;
+            if (vh > 0 && output_size_used((vh * 16 / 9) & ~1L, vh, &uw, &uh)) {
+                v = OUTPUT_CUSTOM, out_wh[0] = uw, out_wh[1] = uh;
+                hos_log("oe: VR: the headset's frame %ldx%ld%s", (vh * 16 / 9) & ~1L, vh,
+                        uh < (unsigned)vh ? " (held at the most the game draws)" : "");
+            } else
+                v = 0;
+        }
         /* (0, the game's own 2048 x 1152: its display size 2560 x 1440 at its graphics scale x0.8, above) */
         if (v < OUTPUT_SCREEN) out_wh[0] = output_fixed_size(v ? v : 1, 0), out_wh[1] = output_fixed_size(v ? v : 1, 1);
         if (v >= OUTPUT_SCREEN) hos_log("oe: output resolution %s %ux%u", names[v], out_wh[0], out_wh[1]);

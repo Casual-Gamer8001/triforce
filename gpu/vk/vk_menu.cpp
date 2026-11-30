@@ -226,7 +226,41 @@ const char* tx_view3d(int v) {   // ((Triforce VR) each flat screen 3D style fol
 const char* tx_vr_camera(int v) { return v ? "Third person" : "First person"; }
 const char* tx_vr_cutscenes(int v) { return v ? "First person" : "Classic"; }
 const char* tx_resolution(int v);
-const char* tx_vr_resolution(int v) { return v <= 0 ? "As in Graphics" : tx_resolution(v); }
+// ((Triforce VR) the VR tab's Render resolution: the game's frame while VR is on: its own 2048 x 1152, or 16:9 at a height of
+// the headset's recommended eye (vk_xr.cpp menu_vr_recommended) times kVrScale, each side. SteamVR puts its own Render
+// Resolution into that recommendation: there, its size and the row fixed. WiVRn's resolution scale is its stream's, not
+// the recommendation's (2064 x 2162 on a Quest 3 at any scale): the row is the player's. The 3D drawn at the whole frame. The
+// host takes it at the next start (vr_output_height, host/nn_applet.c), held where the game's render targets end
+// (gpu/vk/output_sizes.h)
+static const int kVrScale[] = {0, 100, 110, 120, 130, 150, 170, 200};
+static uint32_t vr_rec_h;
+static bool vr_rec_steam;
+static int vr_scale_percent(int v) { return vr_rec_steam ? 100 : v > 0 && v < (int)(sizeof kVrScale / sizeof kVrScale[0]) ? kVrScale[v] : 0; }
+static int vr_frame_height(int v) {
+    const int p = vr_scale_percent(v);
+    return p && vr_rec_h ? (int)(((uint64_t)vr_rec_h * (uint64_t)p / 100u) & ~1u) : 0;
+}
+const char* tx_vr_resolution(int v) {
+    static char b[64];
+    if (!vr_rec_steam && v <= 0) return "Game's native (2048x1152)";
+    const int h = vr_frame_height(v);
+    unsigned uw = 0, uh = 0;   // (as the host will take it: output_sizes.h, held at the most the game draws)
+    const bool sized = h && output_size_used((h * 16 / 9) & ~1, h, &uw, &uh);
+    const char* held = sized && (int)uh < h ? ", the most" : "";
+    if (vr_rec_steam) snprintf(b, sizeof b, sized ? "SteamVR's (%ux%u%s)" : "SteamVR's", uw, uh, held);
+    else if (sized) snprintf(b, sizeof b, "%d%% (%ux%u%s)", vr_scale_percent(v), uw, uh, held);
+    else snprintf(b, sizeof b, "%d%% of the headset's", vr_scale_percent(v));
+    return b;
+}
+void save();   // (below)
+void vr_frame_save() {   // (saved when the frame the row asks for is not the one written)
+    if (vr_rec_h && vr_frame_height(opts.vr_resolution) != opts.vr_output_height) save();
+}
+void vr_recommended_set(uint32_t w, uint32_t h, bool steamvr) {   // (menu_vr_recommended, below)
+    (void)w;
+    vr_rec_h = h, vr_rec_steam = steamvr;
+    if (steamvr) opts.vr_resolution = 1;   // (SteamVR's own, whatever was chosen before)
+}
 const char* tx_flat3d(int v) {
     static const char* const t[] = {"Off", "Red/cyan glasses", "Side by side (3D TV)", "Crossed eyes", "Above and below", "Side by side (Cardboard)"};
     return t[v >= 0 && v < 6 ? v : 0];
@@ -1163,6 +1197,7 @@ void n64_act(int action) {
 bool vr_row_locked(const int* value);   // ((Triforce VR) below
 bool row_fixed(const int* value) {
     if (vr_row_locked(value)) return true;
+    if (value == &opts.vr_resolution && vr_rec_steam) return true;   // ((Triforce VR) SteamVR's own size)
     // ((Triforce) the Ultrawide row while the Output resolution's own shape or HOS_ASPECT is the picture's; the Custom rows
     // while HOS_OUTPUT_SIZE is Custom's size)
     if (value == &opts.ultrawide && shape_owner() != 0) return true;
@@ -2546,10 +2581,13 @@ Row rows[] = {
      "Curves the floating screen around you, like a cinema's, so its edges stay as near as its middle. Off: a flat "
      "screen.", nullptr, false, true, -1, false, "vr_screen_curve"},
     MENU_HEADING(TAB_VRSET, "View"),
-    {TAB_VRSET, "Render resolution", &opts.vr_resolution, 0, ur::kValues - 1, 1, tx_vr_resolution,
-     "The size the 3D is drawn at while VR is on, in every stereo mode. As in Graphics: the Graphics tab's Render resolution "
-     "(Auto lowers it under load, which looks blocky in the headset). A fixed size costs more GPU time but stays sharp. "
-     "Applies after a restart.", nullptr, true, true, -1, false, "vr_resolution"},
+    {TAB_VRSET, "Render resolution", &opts.vr_resolution, 0, 7, 1, tx_vr_resolution,
+     "The size the game draws at while VR is on, in every stereo mode: the game's native 2048x1152, or your headset's "
+     "recommended size and steps above it (each side). SteamVR sets it itself, from its Render Resolution (the game sees a "
+     "change there while it runs). Larger costs more GPU time but looks sharper; very large sizes are held at the most the "
+     "game can draw. Applies after a restart.", nullptr, true, true, -1, false, "vr_resolution"},
+    {TAB_HIDDEN, "VR output height", &opts.vr_output_height, 0, 20000, 1, nullptr, nullptr, nullptr, false, true, -1, false,
+     "vr_output_height"},
     {TAB_VRSET, "Stereo Vision", &opts.vr_stereo, 0, 2, 1, tx_vr_stereo,
      "Performant: the game draws one picture and each eye's is made from it and its depth at the game's full rate; "
      "edges beside near things can smear. Balanced: each eye is drawn in turn, true depth everywhere, with the game's "
@@ -3196,6 +3234,7 @@ int restart_value_of(const Row& r) {
     if (r.value == &merged.framegen) return opts.dlssg;
     if (r.value == &merged.view3d) return opts.vr;   // ((Triforce VR) VR on or off alone: the 3D styles apply at once)
     if (r.value == &opts.resolution) return res_held.load(std::memory_order_relaxed) != 0;
+    if (r.value == &opts.vr_resolution) return opts.vr_output_height;   // ((Triforce VR) the headset's frame saved for the next start
     // ((Triforce) Audio output: Mono is stereo's layout, the game asked for the same speakers; its average is taken at once)
     if (r.value == &opts.audio_output && *r.value == 3) return 1;
     return *r.value;
@@ -3909,6 +3948,13 @@ void mic_chosen() {
     mic_tell_host();
 }
 void save() {
+    {   // ((Triforce VR) the frame the VR tab's Render resolution asks for, for the host's next start (host/nn_applet.c)
+        const int h = vr_frame_height(opts.vr_resolution);
+        if (vr_rec_h && h != opts.vr_output_height) {
+            opts.vr_output_height = h;
+            logf("menu: VR's frame %s at the next start", h ? (std::to_string((h * 16 / 9) & ~1) + "x" + std::to_string(h)).c_str() : "the game's 2048x1152");
+        }
+    }
     lang_store();   // (Triforce: the Game language row's choice is language.txt's, not this file's)
     const std::lock_guard ini_lock(ini_mu);
     const bool merge = options_merge_on();
@@ -8708,8 +8754,8 @@ void menu_first_start() {
 
 // ((Triforce VR) the VR tab's Render resolution over the applied one while VR is on: read once, at the start)
 static int resolution_in_effect() {
-    static const int v = opts.vr && opts.vr_resolution > 0 && opts.vr_resolution < ur::kValues ? opts.vr_resolution : -1;
-    return v >= 0 ? v : applied_resolution();
+    static const bool vr = opts.vr != 0;   // ((Triforce VR) the 3D at the whole frame, whose size the VR tab chose: read once, at the start)
+    return vr ? 1 : applied_resolution();
 }
 // ((Triforce, 11-26) the Render resolution and the Upscaler as applied (applied_resolution, applied_dlss): what the host takes
 // each present (vk_replay.cpp options 2 and 3). The engine by the applied choice on this PC alone (upscaler_of's now false):
@@ -9210,6 +9256,13 @@ void perf_machine_start() {
 int menu_vibration_status_option() { return vibration_status_cache.load(std::memory_order_relaxed); }
 
 extern std::recursive_mutex menu_mu;
+}  // namespace mkwvk
+// ((Triforce VR) vk_xr.cpp, once a headset is found: its recommended eye's size and whether SteamVR runs it)
+extern "C" void menu_vr_recommended(uint32_t w, uint32_t h, int steamvr) {
+    std::lock_guard<std::recursive_mutex> lk(mkwvk::menu_mu);
+    mkwvk::vr_recommended_set(w, h, steamvr != 0);   // (written by the menu's tick, once it has read the file: vr_frame_save)
+}
+namespace mkwvk {
 void menu_option_set(int id, int value) {
     if (id == HOS_OPT_OCARINA_STICK) {   // ((Triforce) the game's Ocarina Controls set to N64 or off it: host/vr_game.c)
         std::lock_guard<std::recursive_mutex> lk(menu_mu);
@@ -9896,6 +9949,7 @@ void mic_test_tick(bool focused) {
 constexpr int64_t kNavFirstNs = 330000000LL, kNavStepNs = 135000000LL;
 void menu_tick() {
     std::lock_guard<std::recursive_mutex> bridge_lk(menu_mu);   // ((Triforce) the control bridge's settings: menu_setting_set)
+    vr_frame_save();   // ((Triforce VR) the headset's frame for the next start, once known (never before the file was read)
     vr_settings_sync();   // ((Triforce VR) VR turned on or off since
     auto_tick();   // ((Triforce) Auto (this PC): a step its tuning asked for
     if (sim_turf_tick(prof_now())) menu_refresh = true;   // ((Triforce, 11-24) the Simulated turf page: its rows' changes, the area)
