@@ -658,6 +658,10 @@ typedef struct MkwVkXr {
     void (*hand_bones)(const float bones[24], int ok);   /* (Triforce VR, 27) vk_xr_hand_bones */
     void (*phys_shapes)(const float *caps, int n);   /* (Triforce VR, 27) vk_xr_phys_shapes */
     int (*fingers)(float curl[6]);   /* (Triforce VR, 30) vk_xr_fingers */
+    int (*held_by)(void);   /* (Triforce VR, 31) the controller that took out the item in his hand (0 left, 1 right), -1 none */
+    int (*last_pull)(void);   /* (Triforce VR, 31) the controller of the last pull from behind (0 left, 1 right) in the last 10 s, -1 none */
+    uint64_t (*throw_at)(void);   /* (Triforce VR, 31) when both hands last threw what Link carries or a bomb (0 never): vr_game.c aims it */
+    float (*throw_speed)(void);   /* (Triforce VR, 31) that throw's speed: both hands' fastest together ahead in its first 150 ms, m/s */
 } MkwVkXr;
 
 /* the DLL's one export: null when Vulkan is not usable (the executable then falls back to WebGPU) */

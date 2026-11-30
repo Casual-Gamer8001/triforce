@@ -6,7 +6,7 @@
 
 === Step 1: Use ===
 [Icon] ZR
-[VR icon] R_Grip
+[VR icon] Swing
 [VR] 
 [VR2 icon] 
 [VR2] 

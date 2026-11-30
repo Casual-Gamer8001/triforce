@@ -6,14 +6,23 @@
 
 === Step 1: Throw ===
 [Icon] ZR
-[VR icon] Swing
+[VR icon] Swing2
 [VR] 
 [VR2 icon] 
 [VR2] 
 
+=== Step 2: Put ===
+[Icon] -
+[VR icon] R_Grip
+[VR] 
+[VR2 icon] 
+[VR2] 
+[VR word] Move
+[VR2 word] Move
+
 === Step 3: PutAway ===
 [Icon] B_OptionX
-[VR icon] B
+[VR icon] A
 [VR] 
 [VR2 icon] 
 [VR2] 

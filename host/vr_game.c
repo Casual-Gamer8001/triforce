@@ -139,6 +139,10 @@ static int oot_paused(void) {
 int vr_game_paused(void) { return oot_paused(); }
 /* ((Triforce VR) Link moving sideways: sidehops and walking locked on (vr_body.c: his legs left as the animation makes them) */
 static volatile int g_sidestep;
+static uint64_t g_throw_until;   /* (Link turned the way of a throw until then, not the head's way) */
+static double g_throw_power = 1;   /* (hos_vr_throw_velocity: the throw's speed scale, until then) */
+static uint64_t g_power_until;
+static int face_link(uint64_t actor, float s, float co);
 int vr_game_sidestep(void) { return g_sidestep; }
 void hos_vr_screen(Ctx *c, int open) {
     if (!xr()) return;
@@ -368,6 +372,8 @@ static volatile int g_hand_out;
 int vr_game_hand_held(void) { return g_hand_out; }
 static volatile int g_ocarina;   /* (vr_tick: Link plays the ocarina) */
 int vr_game_ocarina(void) { return g_ocarina; }
+static volatile int g_carry;   /* (vr_tick: 1 lifting something of the world's, 2 carrying it, 0 neither or throwing it) */
+int vr_game_carry(void) { return g_carry; }
 static volatile int g_held_boomerang;    /* (vr_tick: the boomerang in his hand) */
 static volatile int g_held_hookshot;     /* (vr_tick: the hookshot or the longshot in his hand) */
 static volatile int32_t stick_aim[2];       /* ((Triforce VR) steer_aim: the right stick that turns the aim onto the pointer */
@@ -746,6 +752,7 @@ static void vr_tick(Ctx *c, const MkwVkXr *x) {
         g_hand_out = !out ? VR_HELD_NONE : !item[0] ? VR_HELD_SWORD : !strcmp(item, "Item_DekuStick") ? VR_HELD_DEKU_STICK
                    : !strcmp(item, "Item_Hammer") ? VR_HELD_HAMMER : VR_HELD_OTHER;
         g_item_out = item[0] != 0;
+        if (strcmp(g_held, item)) hos_log("vr: in his hand: %s (was %s) at %llu ms", item[0] ? item : "-", g_held[0] ? g_held : "-", (unsigned long long)(now_ns() / 1000000));
         snprintf(g_held, sizeof g_held, "%s", item);
         if (x->two_handed_sword) x->two_handed_sword(vr_game_two_handed());
         if (x->airborne) x->airborne((!strncmp(state, "Jump", 4) || !strncmp(state, "Fall", 4)) && !strstr(state, "Land"));
@@ -767,6 +774,32 @@ static void vr_tick(Ctx *c, const MkwVkXr *x) {
             carry = 1, arms_at = now_ns(), ending = !strcmp(state, "LiftThrow") || !strcmp(state, "LiftPut") || !strcmp(state, "LiftStand");
         else if (ending || now_ns() - arms_at > 300000000ull) carry = ending = 0;
         x->carrying(carry);
+        if (x->throw_at) {   /* ((Triforce VR) both hands' throw (something carried, a bomb): Link faced the way the hands went for
+                                0.4 s, the way the game throws it (his own facing, not the head's turn of the body) */
+            static uint64_t seen;
+            static float fs, fc;
+            const uint64_t t = x->throw_at();
+            static int sped;   /* (the hands' speed taken once its first 150 ms are over) */
+            if (t != seen) sped = 0;
+            if (t && !sped && x->throw_speed && now_ns() - t > 150000000ull && now_ns() - t < 1000000000ull) {
+                sped = 1;
+                const double v = x->throw_speed();
+                g_throw_power = fmax(0.5, fmin(1.6, 0.5 + (v - 1.0) / 3.0)), g_power_until = now_ns() + 1000000000ull;
+                hos_log("vr: throw: the hands at %.2f m/s ahead: x%.2f", v, g_throw_power);
+            }
+            if (t != seen) {
+                seen = t;
+                double d[3];
+                int vr_body_throw_dir(double out[3]);
+                if (t && vr_body_throw_dir(d)) {
+                    const double n = sqrt(d[0] * d[0] + d[2] * d[2]);
+                    fs = (float)(d[0] / n), fc = (float)(d[2] / n), g_throw_until = now_ns() + 400000000ull;
+                    hos_log("vr: throw: toward %.2f %.2f (the hands at %.1f m/s)", fs, fc, n);
+                }
+            }
+            if (now_ns() < g_throw_until) face_link(player(), fs, fc);
+        }
+        g_carry = !carry || ending ? 0 : !strcmp(state, "LiftReady") || !strcmp(state, "LiftUp") ? 1 : 2;
     }
     if (x->head_worn) {   /* his head's item and whether it is worn: the mask's and the Lens of Truth's gestures */
         char head[64] = "";
@@ -983,9 +1016,42 @@ int hos_oot_move_test(Ctx *c) { return test_with_zl(c, 0x80818f30ULL); }
 int hos_oot_jump_test_a(Ctx *c) { return test_with_zl(c, 0x8081b860ULL); }
 int hos_oot_jump_test_b(Ctx *c) { return test_with_zl(c, 0x8081bbb0ULL); }
 
-/* his facing as the game keeps it, from which his rotation, his physics and the rest are made each frame: the object
-   component 0 points at (+0x60), its 3x4 matrix by rows at +0x1f8 (the position in each row's fourth float); s, co the
-   sine and cosine of the way he faces. 0 when he is not upright now */
+/* his physics body's rotation, which his facing is made from each frame (his actor's rows, his throws' way): component 506's
+   +0x628 his physics object, its +0x78's +8 its id; the physics world (main's global at 0x84c9df00, +0xc0, the world its
+   +0x70 bit 5 picks, +0xe0) keeps each id's record in chunks of 42 (+0x48, 0xc0 each), whose +0x80 is the body's handle in
+   the world's bodies (+0x708: chunks of 64, 0x80 each), the rotation a quaternion at the body's start. 0 when not found */
+static uint64_t link_body(uint64_t actor) {
+    const uint64_t components = rd_ptr(actor + 0x270), c506 = components ? rd_ptr(components + 506 * 8) : 0;
+    const uint64_t obj = c506 ? rd_ptr(c506 + 0x628) : 0, ref = obj ? rd_ptr(obj + 0x78) : 0;
+    uint32_t id = 0, h = 0, back_id = 0;
+    uint64_t flags = 0;
+    if (!ref || !rd(ref + 8, &id, 4) || !rd(obj + 0x70, &flags, 8)) return 0;
+    const uint64_t g = rd_ptr(0x84c9df00ULL), mgr = g ? rd_ptr(g) : 0, worlds = mgr ? rd_ptr(mgr + 0xc0) : 0;
+    const uint64_t w0 = worlds ? rd_ptr(worlds + ((flags >> 5) & 1) * 8 + 0xc8) : 0, world = w0 ? rd_ptr(w0 + 0xe0) : 0;
+    if (!world || rd_ptr(world + 0x1098)) return 0;
+    const uint32_t i = id & 0xffffff;
+    const uint64_t records = rd_ptr(world + 0x48), chunk = records ? rd_ptr(records + (i / 42) * 8) : 0;
+    const uint64_t record = chunk ? chunk + (uint64_t)(i % 42) * 0xc0 : 0;
+    if (!record || rd_ptr(record + 0xb8) != obj || !rd(record + 0x80, &h, 4)) return 0;
+    const uint64_t bodies = rd_ptr(world + 0x708), bchunk = bodies ? rd_ptr(bodies + (uint64_t)(h >> 6) * 8) : 0;
+    const uint64_t body = bchunk ? bchunk + (uint64_t)(h & 63) * 0x80 : 0;
+    if (!body || !rd(body + 0x60, &back_id, 4) || back_id != id || !game_rw(body, 16)) return 0;
+    return body;
+}
+/* ((Triforce VR) a throw's power from the hands: what he throws is launched from 0x804f6698 (nx2/oot_patches.py
+   patch_throw_velocity) within 1 s of both hands' throw, its speed ahead scaled by the hands' (g_throw_power), up by its root */
+void hos_vr_throw_velocity(Ctx *c) {
+    if (c->x[30] != 0x804f6698ULL || now_ns() >= g_power_until) return;
+    float v[3];
+    if (!rd(c->x[2], v, sizeof v)) return;
+    const float f = (float)g_throw_power, up = sqrtf(f);
+    const float w[3] = {v[0] * f, v[1] * up, v[2] * f};
+    if (poke(c->x[2], w, sizeof w))
+        hos_log("vr: throw: launched at %.1f %.1f %.1f, made %.1f %.1f %.1f (x%.2f)", v[0], v[1], v[2], w[0], w[1], w[2], f);
+}
+/* Link turned to face s, co (the sine and cosine of the way): his body's look (the object component 0 points at (+0x60), its
+   3x4 matrix by rows at +0x1f8, the position in each row's fourth float) and his facing itself (his physics body's rotation,
+   what the game makes his rotation and his throws' way from). 0 when he is not upright now */
 static int face_link(uint64_t actor, float s, float co) {
     const uint64_t components = rd_ptr(actor + 0x270), c0 = components ? rd_ptr(components) : 0;
     const uint64_t facing = c0 ? rd_ptr(c0 + 0x60) : 0;
@@ -994,11 +1060,20 @@ static int face_link(uint64_t actor, float s, float co) {
     rd(facing + 0x1f8, t, sizeof t);
     if (fabsf(t[5] - 1.0f) > 0.01f) return 0;   /* not upright now */
     const float r[12] = {co, 0, s, t[3], 0, 1, 0, t[7], -s, 0, co, t[11]};
-    return poke(facing + 0x1f8, r, sizeof r);
+    if (!poke(facing + 0x1f8, r, sizeof r)) return 0;
+    static uint64_t was;
+    const uint64_t body = link_body(actor);
+    if (body != was) hos_log("vr: facing: Link's physics body %#llx", (unsigned long long)body), was = body;
+    if (body) {
+        const double half = atan2(s, co) / 2;
+        const float q[4] = {0, (float)sin(half), 0, (float)cos(half)};
+        poke(body, q, sizeof q);
+    }
+    return 1;
 }
 static void turn_link(const double ahead[3]) {
     const uint64_t actor = player();
-    if (!actor || strcmp(cfg_value("VR_CAMERA"), "first")) return;
+    if (!actor || strcmp(cfg_value("VR_CAMERA"), "first") || now_ns() < g_throw_until) return;
     const double n = sqrt(ahead[0] * ahead[0] + ahead[2] * ahead[2]);
     if (!(n > 1e-4)) return;
     head_s = ahead[0] / n, head_c = ahead[2] / n, head_at = now_ns();

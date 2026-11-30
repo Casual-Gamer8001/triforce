@@ -50,8 +50,10 @@ Write yours under `[VR]` (Full Gesture) and `[VR2]` (Simplified):
   `[VR icon]` is the icon that step shows in VR (the build changes that step's key in the hint table).
 - `prompts/tutorial_popups/`: `Title_` the heading, `Msg_` the line, `Guide_..._00/_01/_02` the words beside each step's
   icon. The game's code chooses those icons by button, so in VR they follow the VR control of that button.
-- Icon names: `L_Grip R_Grip L_Trigger R_Trigger Swing Menu`, the game's buttons (`A B X Y Plus Minus ...`),
-  `LS_Click RS_Click` (a stick pressed in), `-` (no icon: a gesture of the body).
+- Icon names: `L_Grip R_Grip L_Trigger R_Trigger Swing Swing2 Menu` (`Swing2`: both hands' swing, two swing icons), the game's buttons (`A B X Y Plus Minus ...`),
+  `Trigger_Swing` (the trigger, then the swing), `LS_Click RS_Click` (a stick pressed in), `-` (no icon: a gesture of the body).
+- `[VR word]` (`[VR2 word]`): another of the game's hint words for that step alone, by its label (`ReleaseHand`: Let Go), where
+  changing the shared word would change it in every set that shows it.
 
 The VR icons themselves are drawn into the game's icon font at build time (`nx2/prompt_vr.py`): the triggers and grips
 from the game's own L, R, ZL and ZR with their letters cut anew, the swing and the Menu from `icons/` (the swing's outline

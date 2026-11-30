@@ -6,14 +6,14 @@
 
 === Step 1: Swing ===
 [Icon] ZR
-[VR icon] Swing
+[VR icon] Swing2
 [VR] 
-[VR2 icon] 
+[VR2 icon] Swing
 [VR2] 
 
 === Step 2: PutAway ===
 [Icon] B_OptionX
-[VR icon] R_Grip
+[VR icon] B
 [VR] 
 [VR2 icon] B
 [VR2] 

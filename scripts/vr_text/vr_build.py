@@ -203,18 +203,89 @@ def build(a, scheme, originals):
 
 
 # the HUD hints' icons: each [VR icon] ([VR2 icon]) as a key of StaticMsg/GuideKeyIcon whose Switch button the game, in a VR
-# session, shows as that control (nx2/prompt_vr.py MAP). "-" a key with no icon there
+# session, shows as that control (nx2/prompt_vr.py MAP). "-" a key with no icon there. "Swing2" both hands' swing: RS_Shake, a key no
+# hint set of the game shows, its text two swing icons in VR (edits/other/GuideKeyIcon.txt). "Trigger_Swing" the trigger then the
+# swing: LeftDownRight, another key no hint set shows
 HINT_KEY = {
-    "gesture": {"Swing": "Y", "R_Grip": "ZR", "L_Grip": "ZR", "R_Trigger": "R", "L_Trigger": "L", "A": "A", "B": "B",
+    "gesture": {"Swing": "Y", "Swing2": "RS_Shake", "Trigger_Swing": "LeftDownRight", "R_Grip": "ZR", "L_Grip": "ZR", "R_Trigger": "R", "L_Trigger": "L", "A": "A", "B": "B",
                 "Menu": "Plus", "RS_Click": "X_OptionB", "LS_Click": "X_OptionB", "-": "ZL"},
-    "simplified": {"Swing": "Y", "R_Grip": "ZR", "L_Grip": "ZR", "R_Trigger": "R", "L_Trigger": "ZL", "A": "A", "B": "B",
+    "simplified": {"Swing": "Y", "Swing2": "RS_Shake", "Trigger_Swing": "LeftDownRight", "R_Grip": "ZR", "L_Grip": "ZR", "R_Trigger": "R", "L_Trigger": "ZL", "A": "A", "B": "B",
                    "Menu": "Plus", "RS_Click": "X_OptionB", "LS_Click": "X_OptionB", "-": "L"},
 }
 HINT_TABLE = "UI/CtrlGuideSetTable/CtrlGuideSetTable.game__ui__CtrlGuideSetTable.bgyml"
 
 
-def guide_key_offsets(b):
-    """the hint table's steps: [[the offset of each step's GuideKey value, None without one] per hint set]"""
+def own_steps(b, edited, keyed=()):
+    """the hint table with each edited set's steps its own: the game's table keeps one node for every set that shows the same thing
+    (Throw: the bomb's, the nut's, the boomerang's, the carried things' step, and the very list of the sets that show it alone),
+    so an edited set's own node, its list of steps and each edited step are copied to the table's end and pointed at. A step in
+    keyed that has no GuideKey of its own (the game's code chooses its icon: the bomb's Set Down) is given one in its copy"""
+    e = "<" if b[:2] == b"YB" else ">"
+    u32 = lambda o: struct.unpack_from(e + "I", b, o)[0]
+    n = u32(4)
+    keys = [b[u32(n + 4 + 4 * i) + n:b.index(b"\0", u32(n + 4 + 4 * i) + n)].decode() for i in range(u32(n) >> 8)]
+
+    def slot(off, name):   # where a dictionary keeps its value of name
+        for i in range(u32(off) >> 8):
+            p = off + 4 + 8 * i
+            if keys[u32(p) & 0xFFFFFF if e == "<" else u32(p) >> 8] == name:
+                return p + 4
+        return None
+
+    def slots(off):   # an array's values' places
+        cnt = u32(off) >> 8
+        return [off + 4 + ((cnt + 3) & ~3) + 4 * i for i in range(cnt)]
+
+    def copy(at, size):   # the node at the offset kept at "at": copied to the end, "at" pointed at the copy
+        node = u32(at)
+        b.extend(b"\0" * (-len(b) % 4))
+        struct.pack_into(e + "I", b, at, len(b))
+        b.extend(b[node:node + size])
+        return u32(at)
+    gk = keys.index("GuideKey")
+    gk_type = None   # (the type a GuideKey's value has where the game gives one)
+    for si, sv in enumerate(slots(u32(slot(u32(12), "GuideSetArray")))):
+        g = slot(u32(sv), "GuideArray")
+        for at in slots(u32(g)) if g is not None else []:
+            k = slot(u32(at), "GuideKey")
+            if k is not None:
+                gk_type = b[k - 1]
+
+    def keyed_copy(at):   # the step at the offset kept at "at": copied with a GuideKey added, its entries in their keys' order
+        node = u32(at)
+        cnt = u32(node) >> 8
+        ents = [bytes(b[node + 4 + 8 * i:node + 12 + 8 * i]) for i in range(cnt)]
+        new = (struct.pack(e + "I", gk)[:3] if e == "<" else struct.pack(e + "I", gk)[1:]) + bytes([gk_type]) + b"\0\0\0\0"
+        idx = lambda ent: struct.unpack(e + "I", (ent[:3] + b"\0") if e == "<" else (b"\0" + ent[:3]))[0]
+        ents = sorted(ents + [new], key=idx)
+        b.extend(b"\0" * (-len(b) % 4))
+        struct.pack_into(e + "I", b, at, len(b))
+        b.extend(struct.pack(e + "I", (cnt + 1) << 8 | 0xC1) if e == "<" else struct.pack(e + "I", 0xC1 << 24 | (cnt + 1)))
+        b.extend(b"".join(ents))
+    copied = 0
+    for si, sv in enumerate(slots(u32(slot(u32(12), "GuideSetArray")))):
+        steps = sorted(st for s2, st in edited if s2 == si)
+        if not steps:
+            continue
+        d = copy(sv, 4 + 8 * (u32(u32(sv)) >> 8))
+        ga = slot(d, "GuideArray")
+        if ga is None:
+            continue
+        cnt = u32(u32(ga)) >> 8
+        arr = copy(ga, 4 + ((cnt + 3) & ~3) + 4 * cnt)
+        for st in steps:
+            if st < cnt:
+                at = slots(arr)[st]
+                if (si, st) in keyed and slot(u32(at), "GuideKey") is None and gk_type is not None:
+                    keyed_copy(at)
+                else:
+                    copy(at, 4 + 8 * (u32(u32(at)) >> 8))
+                copied += 1
+    return copied
+
+
+def guide_key_offsets(b, field="GuideKey"):
+    """the hint table's steps: [[the offset of each step's GuideKey (field's) value, None without one] per hint set]"""
     e = "<" if b[:2] == b"YB" else ">"
     u32 = lambda o: struct.unpack_from(e + "I", b, o)[0]
     n = u32(4)
@@ -237,7 +308,7 @@ def guide_key_offsets(b):
         steps = []
         g = entries(v).get("GuideArray")
         for t2, v2 in array(g[1]) if g else []:
-            k = entries(v2).get("GuideKey")
+            k = entries(v2).get(field)
             steps.append(k[2] if k else None)
         sets.append(steps)
     return sets
@@ -249,14 +320,14 @@ def hint_keys(game, romfs, scheme):
     import ctrlguide
     d = os.path.join(SOURCE[0], "prompts", "hud_hints")
     b = bytearray(open(os.path.join(game_romfs(game), HINT_TABLE), "rb").read())
-    sets = guide_key_offsets(bytes(b))
     e = "<" if b[:2] == b"YB" else ">"
     done = 0
+    plan = []   # (set, step, key)
+    nsets = len(guide_key_offsets(bytes(b)))
     for fn in sorted(os.listdir(d)):
         m = re.match(r"(\d+)_", fn)
-        if not m or not fn.endswith(".txt") or int(m.group(1)) >= len(sets):
+        if not m or not fn.endswith(".txt") or int(m.group(1)) >= nsets:
             continue
-        steps = sets[int(m.group(1))]
         for blk in BLOCK.split(open(os.path.join(d, fn), encoding="utf-8").read())[1:]:
             n = int(re.match(r"=== Step (\d+):", blk).group(1)) - 1
             line = lambda tag: (re.search(r"(?m)^\[%s\][ \t]*(.*)$" % re.escape(tag), blk) or [None, ""])[1].strip()
@@ -264,13 +335,22 @@ def hint_keys(game, romfs, scheme):
             key = HINT_KEY[scheme].get(icon)
             if icon and not key:
                 print("vr_build: %s step %d: no key shows the icon %s" % (fn, n + 1, icon))
-            if key and n < len(steps) and steps[n] is not None:
-                struct.pack_into(e + "I", b, steps[n], ctrlguide.murmur3(key.encode()))
-                done += 1
+            if key:
+                plan.append((int(m.group(1)), n, "GuideKey", key))
+            word = line("VR2 word") if scheme == "simplified" and line("VR2 word") else line("VR word")
+            if word:   # (another of the game's words, by its label in CtrlGuide_00: this step's alone)
+                plan.append((int(m.group(1)), n, "Command", word))
+    copied = own_steps(b, {(si, n) for si, n, _, _ in plan}, {(si, n) for si, n, f, _ in plan if f == "GuideKey"})
+    where = {f: guide_key_offsets(bytes(b), f) for f in ("GuideKey", "Command")}
+    for si, n, f, key in plan:
+        sets = where[f]
+        if si < len(sets) and n < len(sets[si]) and sets[si][n] is not None:
+            struct.pack_into(e + "I", b, sets[si][n], ctrlguide.murmur3(key.encode()))
+            done += f == "GuideKey"
     dest = os.path.join(romfs, HINT_TABLE)
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     open(dest, "wb").write(bytes(b))
-    print("vr_build: the HUD hints' icons: %d step(s) -> %s" % (done, dest))
+    print("vr_build: the HUD hints' icons: %d step(s), %d of them made their own set's -> %s" % (done, copied, dest))
 
 
 def size_table(game, romfs, lang):

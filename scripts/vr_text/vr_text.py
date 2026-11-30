@@ -104,6 +104,7 @@ def save(a):
                 if icon:
                     body.append(icon.group(0))
                 body += ["[%s] %s" % (tag, f[tag]) for tag in FIELDS]
+                body += [w.group(0) for w in re.finditer(r"(?m)^\[VR2? word\].*\S.*$", b)]
                 body.append("")
             else:
                 for tag in FIELDS:
@@ -152,6 +153,8 @@ def open_work(a):
         if not os.path.exists(path):
             continue
         mine = {b.splitlines()[0]: fields(b, rel) for b in BLOCK.split(open(os.path.join(EDITS, rel), encoding="utf-8").read())[1:]}
+        mine_words = {b.splitlines()[0]: re.findall(r"(?m)^\[VR2? word\].*\S.*$", b)
+                      for b in BLOCK.split(open(os.path.join(EDITS, rel), encoding="utf-8").read())[1:]}
         parts = BLOCK.split(open(path, encoding="utf-8").read())
         for i, b in enumerate(parts[1:], 1):
             f = mine.get(b.splitlines()[0])
@@ -164,6 +167,9 @@ def open_work(a):
             for tag in FIELDS:
                 if f.get(tag):
                     b = put(b, rel, tag, f[tag])
+            if hud(rel):   # (a step's own word: kept as edits/ has it)
+                for w in mine_words.get(b.splitlines()[0], []):
+                    b = b.rstrip("\n") + "\n" + w + "\n\n"
             parts[i] = b
             filled += 1
         open(path, "w", encoding="utf-8").write("".join(parts))

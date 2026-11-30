@@ -41,6 +41,8 @@ int vr_game_childhood(void);
 int vr_game_two_handed(void);
 /* nn_hid.c vibration_send: the game's rumble on a side (0 left, 1 right), 0 to 1, to the hand controllers */
 void vr_rumble(int side, float strength);
+/* vr_game.c: 1 Link lifts something of the world's (a pot, a rock), 2 carries it, 0 neither or throws it */
+int vr_game_carry(void);
 /* vr_game.c: the item in his hand, its model's name ("" none) */
 const char *vr_game_held(void);
 /* vr_game.c: Link shows an item (a quest item held up) */

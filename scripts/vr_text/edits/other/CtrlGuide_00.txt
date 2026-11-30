@@ -1,0 +1,11 @@
+# LayoutMsg/CtrlGuide_00.msbt
+# Under each label: your text under [VR] (Full Gesture) and [VR2] (Simplified); empty or <game> keeps the game's.
+# Move: no hint set of the game shows it; in VR the word a step points at with [VR word] Move: the bomb's Drop (07_Bomb).
+
+=== Move ===
+[VR]
+Drop
+
+[VR2]
+
+

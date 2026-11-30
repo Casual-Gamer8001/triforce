@@ -333,6 +333,10 @@ extern "C" int vk_xr_live_sword(void) { return g_live_sword.load(); }
 static std::atomic<int> g_live_mirror{-1};
 // ((Triforce VR) the hand holding the item out (the one that pulled it), -1 none: the aim's pointer is that hand's)
 static std::atomic<int> g_item_hand{-1};
+static std::atomic<float> g_throw_speed{0};   // ((Triforce VR) that throw's speed (vk_xr_throw_speed)
+static std::atomic<uint64_t> g_throw_at{0};   // ((Triforce VR) both hands' last throw (vk_xr_throw_at)
+static std::atomic<int> g_pull_last{-1};   // ((Triforce VR) the last pull from behind: its hand, and when (vk_xr_last_pull)
+static std::atomic<uint64_t> g_pull_last_at{0};
 // ((Triforce VR) the bow's and the slingshot's draw: while drawn, the aim is from the drawing hand to the holding hand (LOCAL
 // space, the grips' places), not where a controller points; g_draw_on 1 while it holds)
 static std::atomic<bool> g_draw_on{false};
@@ -1627,10 +1631,11 @@ struct Controls {
     uint64_t zr_until = 0, b_until = 0;
     // ((Triforce VR) something of the world's carried: in both his hands, each put on its own side of it by the game, so not mirrored
     // from then on (the next item, draw or shield sets it), or they cross; thrown by both hands together (carry_share of a
-    // swing's speed each, much the same way: carry_same, the cosine between them)
+    // swing's speed each, ahead of the head, much the same way: carry_same, the cosine between them)
     bool carry = false;
+    bool bomb_held = false;   // ((Triforce VR) a bomb (not a Bombchu) in his hand: held in both, thrown as a carried thing is (vr_body.c)
     bool shield_alone = false;   // ((Triforce VR) the shield raised with no sword out, and none drawn since (Y)
-    static constexpr float carry_share = 0.6f, carry_same = 0.6f;
+    static constexpr float carry_share = 0.35f, carry_same = 0.4f;
     // the bow's and the slingshot's draw: the other hand's grip squeezed within draw_reach of the holding hand arms it (about
     // where the string is: no need to touch the hands); drawn back bow_pull from where it was taken, still squeezed, ZR held (the aim, its direction
     // from the drawing hand to the holding hand); let go, or brought back within 4 cm of where it was taken, the shot
@@ -2164,7 +2169,7 @@ struct Controls {
         }
         pose_since[0] = at_face ? (pose_since[0] ? pose_since[0] : now) : 0;
         pose_since[1] = beside ? (pose_since[1] ? pose_since[1] : now) : 0;
-        if (x.carrying.load()) pose_since[0] = pose_since[1] = 0;   // ((Triforce VR) his hands are full: none of these
+        if (x.carrying.load() || bomb_held) pose_since[0] = pose_since[1] = 0;   // ((Triforce VR) his hands are full: none of these
         else if (in_play && !simple && !x.ocarina.load() && now - dpad_gesture_at >= dpad_refractory_ns) {
             int bit = -1;
             (void)wave;   // ((Triforce VR) the mask: the grips on and before the head now, below)
@@ -2188,6 +2193,7 @@ struct Controls {
             std::lock_guard<std::mutex> lk(x.gear_mu);
             std::memcpy(held_item, x.held_item, sizeof held_item);
         }
+        bomb_held = strstr(held_item, "Item_Bomb") && !strstr(held_item, "Bombchu");
         const bool fishing = strstr(held_item, "FishingRod") != nullptr;   // ((Triforce VR) the fishing pond's rod
         if (!fishing) rod_hand = -1, cast_wait = reeling = false, reel_turn = 0.0f;
         if (chosen) {   // the panel shut on an item: the game has it on the item button (ZR), the right grip presses it
@@ -2342,6 +2348,7 @@ struct Controls {
                 if (!sq[item_arm]) item_arm = -1;
                 else if (pose_ok[item_arm] && back_any[item_arm] < -ahead_on) {
                     item_hand = pull_hand = item_arm, item_arm = -1, zr_until = now + press_ns;
+                    g_pull_last.store(pull_hand), g_pull_last_at.store(now);
                     empty_since = now;   // (the game shows it a few frames later: not put away meanwhile)
                     item_seen[0] = 0;    // ((Triforce VR) a new pull: its hand found again, the same item in the other hand too
                     take_at = now, take_tries = 0;
@@ -2365,12 +2372,15 @@ struct Controls {
             if (strstr(held_item, "Hookshot") || strstr(held_item, "Boomerang")) {
                 if (hook_hand < 0 && pull_hand >= 0) hook_hand = pull_hand;   // (the hand that pulled it, even let go already)
             } else if (!hook_kept && (held_item[0] || gone)) hook_hand = -1;
-            if (item_hand >= 0 && !sq[item_hand]) item_release_at = now, item_hand = -1;   // (let go: put away; B a backup)
+            if (item_hand >= 0 && !sq[item_hand]) {   // (let go: put away; B a backup)
+                if (bomb) rt_log("vr: grips: the %s grip let go of %s at %llu ms", item_hand ? "right" : "left", held_item, (unsigned long long)(now / 1000000));
+                item_release_at = now, item_hand = -1;
+            }
             if (item_release_at && pull_hand >= 0 && sq[pull_hand] && held_item[0])   // (its own hand gripped again: kept out)
                 item_release_at = 0, item_sent_at = 0, item_hand = pull_hand;
             if (item_release_at) {   // (pressed again every resend_ns while it shows out: until it is gone, however long)
                 if (bomb) {   // (a bomb or a Bombchu: dropped or let go once (A); the game shows it held still, after, so done)
-                    a_until = now + press_ns, rt_trace("vr: grips: let go: %s dropped (A)", held_item);
+                    a_until = now + press_ns, rt_log("vr: grips: let go: %s dropped (A) at %llu ms", held_item, (unsigned long long)(now / 1000000));
                     item_release_at = 0, item_sent_at = 0, pull_hand = -1;
                 } else if (held_item[0] && now - item_sent_at >= resend_ns) {
                     b_until = now + press_ns, rt_trace("vr: grips: let go: item put away");
@@ -2381,10 +2391,16 @@ struct Controls {
             if (gone) pull_hand = -1;   // (put away for good: either hand may pull the next; a gamepad's item is aimed with the pad)
             // the item out: Link's hand for it, the hand that pulled it ((Triforce VR) even let go already: the game shows it a
             // few frames after the pull, often after the grip is let go)
+            {   // ((Triforce VR) an item seen with no hand that pulled it: the mirror left as it was (logged once each)
+                static char unpulled[96];
+                if (pull_hand < 0 && held_item[0] && strcmp(held_item, item_seen) && strcmp(held_item, unpulled))
+                    snprintf(unpulled, sizeof unpulled, "%s", held_item), rt_log("vr: grips: %s out, no hand pulled it: the mirror kept (%d)", held_item, g_live_mirror.load());
+                if (!held_item[0]) unpulled[0] = 0;
+            }
             if (pull_hand >= 0 && held_item[0] && strcmp(held_item, item_seen)) {
                 snprintf(item_seen, sizeof item_seen, "%s", held_item);
                 g_live_mirror.store(item_mirrored_right(held_item) ? pull_hand : 1 - pull_hand);
-                rt_trace("vr: grips: %s in the %s hand: %s", held_item, pull_hand ? "right" : "left", g_live_mirror.load() ? "mirrored" : "as made");
+                rt_log("vr: grips: %s in the %s hand: %s", held_item, pull_hand ? "right" : "left", g_live_mirror.load() ? "mirrored" : "as made");
             }
             // ((Triforce VR) an item put away for good: the hand it was in is kept (the next draw or pull chooses again))
             if (gone && item_seen[0]) item_seen[0] = 0;
@@ -2484,6 +2500,9 @@ struct Controls {
                 const bool any = bits & face;
                 bits &= ~face;
                 if (any) set_bit(B, true);
+                static bool any_was;
+                if (any && !any_was) rt_log("vr: grips: %s put away by a face button (B) at %llu ms", held_item, (unsigned long long)(now / 1000000));
+                any_was = any;
             }
             {   // ((Triforce VR) ZR let go: a shot (the bow's or slingshot's release, the hookshot's trigger, the boomerang's throw):
                 // the aim held where it was just before, as the release's own motion would turn it (vk_xr_pointer)
@@ -2565,9 +2584,8 @@ struct Controls {
             }
             shielding = keep && !x.ocarina.load() && in_play;   // (no shield, ZL, in the menus)
             if (shielding) set_bit(ZL, true);
-            {   // ((Triforce VR) the shield's Z-target where no hand is free for the shield: tilted past 35 degrees to either side,
-                // until back within 25. The bow, the slingshot or the hookshot: the hand holding it turned on its side; a bomb or a
-                // Bombchu, the Biggoron's Sword out: the head
+            {   // ((Triforce VR) the shield's Z-target where no hand is free for the shield: the hand holding the bow, the slingshot
+                // or the hookshot turned on its side, past 35 degrees to either side, until back within 25
                 static bool tilt_z;
                 static const float right_of[3] = {1, 0, 0};
                 const auto tilt_of = [](const float q[4]) {
@@ -2577,15 +2595,12 @@ struct Controls {
                 };
                 const bool ranged = strstr(held_item, "Bow") || strstr(held_item, "SlingShot") || strstr(held_item, "Slingshot") ||
                                     strstr(held_item, "Pachinko") || strstr(held_item, "Hookshot");
-                const bool by_head = strstr(held_item, "Item_Bomb") || (!held_item[0] && x.weapon_out.load() > (simple ? 1 : 0) && x.two_handed_sword.load());
                 // ((Triforce VR) not in Simplified: there the aiming hand turns freely, the left trigger is Z)
                 const int hand = ranged && !simple ? (hook_hand >= 0 ? hook_hand : pull_hand) : -1;
-                const float tilt = hand >= 0 && pose_ok[hand] ? tilt_of(poses[hand].q) : by_head ? tilt_of(head_pose.q) : 0.0f;
+                const float tilt = hand >= 0 && pose_ok[hand] ? tilt_of(poses[hand].q) : 0.0f;
                 const bool was = tilt_z;
-                // ((Triforce VR) in Simplified only the Biggoron's Sword's head tilt is Z (no hand's, no bomb's))
-                const bool tilt_ok = !simple || (by_head && !held_item[0]);
-                tilt_z = tilt_ok && (hand >= 0 || by_head) && in_play && !x.ocarina.load() && (tilt > 35.0f || (tilt_z && tilt > 25.0f));
-                if (tilt_z != was) rt_log("vr: %s tilt: Z-target %s", hand >= 0 ? "hand" : "head", tilt_z ? "on" : "off");
+                tilt_z = hand >= 0 && in_play && !x.ocarina.load() && (tilt > 35.0f || (tilt_z && tilt > 25.0f));
+                if (tilt_z != was) rt_log("vr: hand tilt: Z-target %s", tilt_z ? "on" : "off");
                 if (tilt_z) set_bit(ZL, true);
             }
         }
@@ -2747,15 +2762,19 @@ struct Controls {
             if (was_swinging && !swinging && start_at >= 0 && path_n - start_at < 180) start_at = -1;
             was_swinging = swinging;
         }
-        if (carry) {   // (both hands together, neither back toward the body nor down, as it is put down; one alone throws nothing)
+        if (carry || bomb_held) {   // (both hands together and ahead, neither back toward the body nor down, as it is put down; one alone throws nothing)
             swung = outward = charging = false;
             const float least = carry_share * swing_on;
             float vm[3], dot = 0;
             for (int c = 0; c < 3; c++) vm[c] = 0.5f * (hv[0][c] + hv[1][c]), dot += hv[0][c] * hv[1][c];
             const float m = std::sqrt(vm[0] * vm[0] + vm[1] * vm[1] + vm[2] * vm[2]);
-            if (pose_ok[0] && pose_ok[1] && hspeed[0] > least && hspeed[1] > least && dot > carry_same * hspeed[0] * hspeed[1] &&
+            const float ahead0 = hv[0][0] * fx + hv[0][2] * fz, ahead1 = hv[1][0] * fx + hv[1][2] * fz;   // (away ahead: a lift is no throw)
+            if (now - g_throw_at.load() < 150000000ull && 0.5f * (ahead0 + ahead1) > g_throw_speed.load())
+                g_throw_speed.store(0.5f * (ahead0 + ahead1));
+            if (pose_ok[0] && pose_ok[1] && ahead0 > least && ahead1 > least && dot > carry_same * hspeed[0] * hspeed[1] &&
                 vm[0] * fx + vm[2] * fz > -0.5f * m && vm[1] > -0.7f * m && now - swing_at >= refractory_ns)
-                swung = true, swing_at = now, rt_trace("vr: carry: thrown by both hands");
+                swung = true, swing_at = now, g_throw_speed.store(0.5f * (ahead0 + ahead1)), g_throw_at.store(now),
+                rt_trace("vr: carry: thrown by both hands");
         }
         if (swung && !slash_wait) queued = true;
         if (slash_wait && slash_ready) {   // ((Triforce VR) the gesture-chosen slash: its step set, then the swing's press; none ignored
@@ -2782,7 +2801,7 @@ struct Controls {
         if (!y_down && queued && now - y_up >= gap_ns) {
             // what the swing does in play: the sword out (no item) its swing, Y; the hammer, the Deku Stick or an empty
             // bottle out their use, ZR (the hammer's or stick's swing, the bottle's scoop); else nothing
-            // ((Triforce VR) a bomb or a Bombchu: the swing throws it (ZR, the game's RT))
+            // ((Triforce VR) a bomb or a Bombchu: the swing throws it (ZR, the game's RT); a bomb's swing is both hands' (as carried))
             const bool swinger = strstr(held_item, "Hammer") || strstr(held_item, "DekuStick") || !strcmp(held_item, "Item_Bottle") ||
                                  strstr(held_item, "Item_Bomb");
             // (something of the world's carried: the throw, Y, whatever item was out before)
@@ -4317,6 +4336,11 @@ extern "C" void vk_xr_phys_shapes(const float *caps, int n) {
     x.phys_n = n;
 }
 
+extern "C" int vk_xr_held_by(void) { return g_item_hand.load(); }
+extern "C" uint64_t vk_xr_throw_at(void) { return g_throw_at.load(); }
+extern "C" float vk_xr_throw_speed(void) { return g_throw_speed.load(); }
+extern "C" int vk_xr_last_pull(void) { return plat_now_ns() - g_pull_last_at.load() < 10000000000ull ? g_pull_last.load() : -1; }
+
 extern "C" const MkwVkXr *vk_xr_table(void) {
     static const MkwVkXr t = {
         vk_xr_cfg, vk_xr_head_active, vk_xr_camera, vk_xr_lens, vk_xr_holds_time, vk_xr_update_step, vk_xr_pad,
@@ -4325,7 +4349,7 @@ extern "C" const MkwVkXr *vk_xr_table(void) {
         vk_xr_active, vk_xr_head_worn, vk_xr_hud_hidden, vk_xr_carrying, vk_xr_head_request, vk_xr_item_menu,
         vk_xr_item_pick, vk_xr_grips, vk_xr_grab_hands, vk_xr_two_handed_sword, vk_xr_arms_own, vk_xr_game_paused,
         vk_xr_rumble, vk_xr_turning, vk_xr_combo_want, vk_xr_airborne, vk_xr_item_shape, vk_xr_hand_bones,
-        vk_xr_phys_shapes, vk_xr_fingers};
+        vk_xr_phys_shapes, vk_xr_fingers, vk_xr_held_by, vk_xr_last_pull, vk_xr_throw_at, vk_xr_throw_speed};
     return &t;
 }
 

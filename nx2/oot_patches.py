@@ -254,6 +254,24 @@ def patch_strafe(source):
     return source, sites
 
 
+# (Triforce VR) a body's velocities set, f_817d0200 (the physics world in x0, the body's id x1, the linear velocity at x2):
+# what Link throws is launched from 0x804f6698, its speed there made the hands' (host/vr_game.c hos_vr_throw_velocity)
+THROW_HEAD = "void f_817d0200(Ctx *__restrict A64_NOESC c) {\n"
+
+
+def patch_throw_velocity(source):
+    """(source, 1 when the hook is in: made here or before)"""
+    hook = "    hos_vr_throw_velocity(c);   /* (nx2/oot_patches.py: VR) */\n"
+    if THROW_HEAD + hook in source:
+        return source, 1
+    if source.count(THROW_HEAD) != 1:
+        return source, 0
+    source = source.replace(THROW_HEAD, THROW_HEAD + hook, 1)
+    if "extern void hos_vr_throw_velocity(Ctx *c);" not in source:
+        source = source.replace('#include "a64.h"\n', '#include "a64.h"\nextern void hos_vr_throw_velocity(Ctx *c);\n', 1)
+    return source, 1
+
+
 def patch_after_anim(source):
     """(source, the sites with the hook: made here or before)"""
     sites = 0
@@ -2263,6 +2281,7 @@ def apply(gen, *, protect_hearts=False, required=False):
     shadow_step_sites = 0   # ((Triforce, 11-21, GAME-05) patch_shadow_step: the one read of a shadow map's side)
     sword_sites = 0   # ((Triforce VR) patch_sword: f_81500720
     shield_sites = 0   # ((Triforce VR) patch_shield: f_81500960
+    throw_sites = 0   # ((Triforce VR) patch_throw_velocity: f_817d0200
     strafe_sites = 0   # ((Triforce VR) patch_strafe: f_80819d40, f_80818f30
     world_sites = 0   # ((Triforce VR) patch_world_pass: the mirrored animation's hook, in f_81501400
     anim_sites = 0   # ((Triforce VR) patch_after_anim: the late bone pass's calls with the arms' hook, 5 in the supported build)
@@ -2384,6 +2403,10 @@ def apply(gen, *, protect_hearts=False, required=False):
             if n:
                 strafe_sites += n
                 print("oot_patches: %d of the first-person strafe's hooks in %s" % (n, os.path.basename(path)))
+            out, n = patch_throw_velocity(out)
+            if n:
+                throw_sites += n
+                print("oot_patches: the throw's speed hook in %s" % os.path.basename(path))
             out, n = patch_world_pass(out)
             if n:
                 world_sites += n
@@ -2607,6 +2630,8 @@ def apply(gen, *, protect_hearts=False, required=False):
         print("oot_patches: WARNING: the sword placing's hook was found in %d places, not 1" % sword_sites)
     if protect_hearts and shield_sites != 1:
         print("oot_patches: WARNING: the shield's hook was found in %d places, not 1" % shield_sites)
+    if protect_hearts and throw_sites != 1:
+        print("oot_patches: WARNING: the throw's speed hook was found in %d places, not 1" % throw_sites)
     if protect_hearts and strafe_sites != len(STRAFE_HOOKS):
         print("oot_patches: WARNING: the strafe's hooks were found in %d places, not %d" % (strafe_sites, len(STRAFE_HOOKS)))
     if protect_hearts and world_sites != 1:   # ((Triforce VR) without it right-handed play shows his animations unmirrored)

@@ -326,6 +326,8 @@ static struct {
     uint32_t id[OB_N];
     uint64_t slot[OB_N], world[OB_N];
     uint64_t neck_world;   /* (the head's parent, Neck: its world entry, for sinking the head; 0 if none) */
+    uint32_t weap_id[2];   /* ((Triforce VR) Weapon_L, Weapon_R: what his hands hold hangs from them; weap_slot 0 if none */
+    uint64_t weap_slot[2], weap_world[2];
     uint64_t cap_world[7];   /* ((Triforce VR) the cap's physics bones Ph_Cap_1..7: their world entries, 0 for one not found */
     double rest[2][2];     /* (each arm's forearm and hand offsets' own lengths (side 0 left), the shortest seen) */
     int valid;
@@ -364,6 +366,17 @@ static void pose_cache(Ctx *c, uint64_t actor) {
         inst = recomp_load64(c, inst);
         const uint64_t w = recomp_load64(c, recomp_load64(c, inst + 0xf8) + 0x20) + (uint64_t)(int16_t)(id >> 16) * 64;
         if (plausible(w, 64)) ob.cap_world[n] = w;
+    }
+    for (int h = 0; h < 2; h++) {   /* (optional: the Bombchu turned in his hand, chu_turn) */
+        ob.weap_slot[h] = 0;
+        ob.weap_world[h] = 0;
+        if (ok && bone_id(c, model, h ? "Weapon_R" : "Weapon_L", &ob.weap_id[h])) {
+            ob.weap_slot[h] = bone_slot(c, model, ob.weap_id[h]);
+            uint64_t inst = recomp_load64(c, recomp_load64(c, model + 0x28) + (int16_t)(ob.weap_id[h] & 0xffff) * 8);
+            inst = recomp_load64(c, inst);
+            const uint64_t w = recomp_load64(c, recomp_load64(c, inst + 0xf8) + 0x20) + (uint64_t)(int16_t)(ob.weap_id[h] >> 16) * 64;
+            if (plausible(w, 64)) ob.weap_world[h] = w;
+        }
     }
     for (int n = 0; ok && n < 3 && !ob.neck_world; n++) {   /* (optional: without it the head is only shrunk; Link has "Neck") */
         uint32_t nid;
@@ -664,6 +677,24 @@ typedef struct {
     Xf bangle_rest;   /* (its rest local) */
     int written;
 } MaPart;
+/* ((Triforce VR) a Bombchu out: turned upside down in his hand (a half turn about the hand's side-to-side axis, its bone's parent's x),
+   so held overhead it is upside down and only lowered to the ground is it upright, set down there to steer (let go overhead it runs
+   off to the side). The mirror turns it in its own pass (ma_part_mirror), without it chu_turn */
+#define CHU_TURN_DEG 180.0
+static volatile int chu_turn_on, chu_axes_learning;
+/* (the axis turned about: Link's side-to-side as the game's own hold has it (the Bombchu upright, facing ahead), in each hand bone's
+   own frame, learnt while that hold shows: chu_axis without the mirror, chu_axis_mm the mirrored pose's) */
+static double chu_axis[2][3] = {{1, 0, 0}, {1, 0, 0}}, chu_axis_mm[2][3] = {{1, 0, 0}, {1, 0, 0}};
+/* (and its up, his root's y there, the same way: the Bombchu slid CHU_SLIDE toward its own bottom, so his hands hold it higher up
+   than the game's hold (turned over, its body otherwise reaches back into the head)) */
+#define CHU_SLIDE 0.30
+static double chu_up[2][3] = {{0, 1, 0}, {0, 1, 0}}, chu_up_mm[2][3] = {{0, 1, 0}, {0, 1, 0}};
+static void axis_in(M3 bone, const double side[3], double out[3]) {   /* (side, a direction, in the bone's own frame) */
+    M3 t;
+    m3_t(bone, t);
+    m3_v(t, side, out);
+    v3_norm(out);
+}
 static struct {
     uint64_t actor, model;
     MaPart part[MA_PARTS];
@@ -696,11 +727,20 @@ static int ma_wanted(void) {
     static int64_t show_at;
     static int showing;
     if (now - show_at > 50000000LL) show_at = now, showing = vr_game_showing_item();
+    int r = -1;
     {   /* (in VR what the hands last did decides: the sword's hand, an item's, the ocarina's pointing) */
-        const char *m = body_cfg("VR_MIRROR");
-        if (m[0]) return !strcmp(m, "on") != showing;
+        const char *m = body_cfg("VR_MIRROR");   /* (r: the answer, -1 none yet) */
+        if (m[0]) r = !strcmp(m, "on") != showing;
+        /* ((Triforce VR) an item shown that a hand pulled from behind (the bean, a trade item: the show begins before the pull reaches
+           the hands' choice) is in that hand: the right mirrored */
+        const MkwVkXr *xx = rx_xr();
+        const int pulled = showing && xx && xx->last_pull ? xx->last_pull() : -1;
+        if (pulled >= 0) r = pulled == 1;
     }
-    return (opt || vr_sword_right()) != showing;
+    if (r < 0) r = (opt || vr_sword_right()) != showing;
+    static int r_was = -1;   /* (logged when it changes) */
+    if (r != r_was) r_was = r, hos_log("vr: body: mirror %s (the hands' last: %s, an item shown %d)", r ? "on" : "off", body_cfg("VR_MIRROR"), showing);
+    return r;
 }
 static void xf_id(Xf *x) {
     memset(x, 0, sizeof *x);
@@ -859,6 +899,24 @@ static void ma_part_mirror(Ctx *c, int part, MaPart *mp) {
                     for (int k = 0; k < 3; k++)
                         if (k != ax) x->m[r][k] = -x->m[r][k];
             }
+        for (int h = 0; h < 2 && (chu_axes_learning || chu_turn_on); h++) {   /* ((Triforce VR) the Bombchu upside down in the hand */
+            const int b = h ? mp->hand_r : mp->hand_l;
+            M3 R;
+            m3_of(&Mm[b], R);
+            if (chu_axes_learning) {
+                double side[3] = {Mm[0].m[0][0], Mm[0].m[1][0], Mm[0].m[2][0]};   /* (his root's x: side to side) */
+                double up[3] = {Mm[0].m[0][1], Mm[0].m[1][1], Mm[0].m[2][1]};
+                if (v3_norm(side)) axis_in(R, side, chu_axis_mm[h]);
+                if (v3_norm(up)) axis_in(R, up, chu_up_mm[h]);
+            } else {
+                M3 T;
+                m3_axis(chu_axis_mm[h], CHU_TURN_DEG * 3.14159265358979 / 180, T);
+                m3_mul(R, T, R), m3_set(&Mm[b], R);
+                double d[3];
+                m3_v(R, chu_up_mm[h], d);
+                for (int r = 0; r < 3; r++) Mm[b].m[r][3] -= CHU_SLIDE * d[r];
+            }
+        }
     }
     for (int b = 0; b < mp->n; b++) {
         Xf L, pi;
@@ -870,6 +928,11 @@ static void ma_part_mirror(Ctx *c, int part, MaPart *mp) {
         bone_write(c, ma.model, (uint32_t)part | ((uint32_t)b << 16), L.m);
     }
     for (int b = 0; b < mp->n; b++) ma_snap(c, slots, mp, b);
+    /* ((Triforce VR) his arms and head as mirrored taken as the arms' hook's own: the hook runs on every model's late bone pass, and
+       one after this (another thread's, while his world pass is under way) took the mirror's write for the animation's and put the
+       arms back unmirrored, so the world pass sometimes made them so (an arm following the other controller, mirrored). Now only
+       the animation's next write sets the hook going again */
+    if (ob.valid && ma.model == ob.model) ob_snap(c, OB_ARM1_L), ob_snap(c, OB_ARM1_R), ob_snap(c, OB_HEAD);
     mp->written = 1;
     ma_done++;
 }
@@ -1533,6 +1596,83 @@ static const Grip GRIP_BIGGORON_CHILD = {{0.3071, -0.3371, -0.8900, -0.9143, 0.1
 static const Grip GRIP_STICK_CHILD = {{-0.2794, 0.3076, -0.9096, 0.1452, 0.9499, 0.2767, 0.9491, -0.0548, -0.3101}, {0.0188, -0.0655, 0.0932}, {-0.8138, -0.1347, 0.5653, 0.0676, -0.9881, -0.1381, 0.5772, -0.0742, 0.8132}};
 static const Grip GRIP_BIGGORON_ADULT = {{-0.3929, 0.4328, -0.8114, -0.0885, 0.8605, 0.5018, 0.9153, 0.2689, -0.2998}, {0.0511, -0.2393, 0.1344}, {-0.7637, 0.0385, 0.6445, -0.0131, -0.9989, 0.0442, 0.6455, 0.0253, 0.7633}};
 static const Grip GRIP_HAMMER_ADULT = {{0.0503, 0.2819, 0.9581, -0.9330, -0.3290, 0.1459, 0.3564, -0.9012, 0.2465}, {0.0151, -0.5284, -0.0191}, {-0.3324, 0.0127, -0.9431, 0.0052, -0.9999, -0.0153, -0.9431, -0.0100, 0.3323}};
+/* ((Triforce VR) something of the world's carried: its hold as the game's lift leaves his hands on it, learnt while it lifts; a
+   Bombchu's or a bomb's (chu_grip) as the game holds it out, learnt the moment after it is taken out */
+static Grip carry_grip, chu_grip;
+static int carry_ok, chu_ok;
+static int chu_pending;   /* (a Bombchu's hold being learnt: the game's arms held still then are not "unchanged", or it never ends) */
+static void grip_learn(Ctx *c, Grip *g, int *ok, const char *what) {
+    Xf rt, wl, wr;
+    const MaPart *mp = &ma.part[0];
+    const int br = (int16_t)(ob.id[OB_ROOT] >> 16), bl = (int16_t)(ob.id[OB_WRIST_L] >> 16), bw = (int16_t)(ob.id[OB_WRIST_R] >> 16);
+    if (ma.parts && ma_wanted()) {   /* (mirrored: the animation's own pose, as the arms are written) */
+        if (!mp->written || br < 0 || bl < 0 || bw < 0 || br >= mp->n || bl >= mp->n || bw >= mp->n) return;
+        rt = mp->Mo[br], wl = mp->Mo[bl], wr = mp->Mo[bw];
+    } else
+        xf_load(c, ob.world[OB_ROOT], &rt), xf_load(c, ob.world[OB_WRIST_L], &wl), xf_load(c, ob.world[OB_WRIST_R], &wr);
+    M3 Rr, Rl, Rw, T, A;
+    m3_of(&rt, Rr), m3_of(&wl, Rl), m3_of(&wr, Rw);
+    double d[3] = {wr.m[0][3] - wl.m[0][3], wr.m[1][3] - wl.m[1][3], wr.m[2][3] - wl.m[2][3]}, o[3];
+    m3_t(Rl, T), m3_v(T, d, o);
+    const double apart = sqrt(o[0] * o[0] + o[1] * o[1] + o[2] * o[2]);
+    if (!(apart > 0.05 && apart < 0.8)) return;
+    m3_mul(T, Rw, A);
+    for (int i = 0; i < 9; i++) g->R[i] = A[i / 3][i % 3];
+    m3_t(Rr, T), m3_mul(T, Rl, A);
+    for (int i = 0; i < 9; i++) g->L[i] = A[i / 3][i % 3];
+    memcpy(g->o, o, sizeof o);
+    if (!*ok && what) hos_log("vr: body: %s: his hands' hold learnt from the game's (%.2f m apart)", what, apart);
+    *ok = 1;
+}
+/* (the Bombchu taken out: his arms the game's this long, its hold the one with his hands closest together (both on it) */
+#define CHU_LEARN_NS 700000000LL
+/* (1: both hands hold and aim it (the game's hold turned onto the controllers' line, tipped by both controllers' pointing);
+   0: the hand that took it out holds it as one-handed, the other only put on it) */
+#define CHU_BOTH_AIM 1
+/* (without the mirror: both hands' bones written turned, the animation's own kept and put back when none is out) */
+static void chu_learn_axes(Ctx *c) {   /* (without the mirror: from the world entries as the game's hold left them) */
+    Xf rt, w;
+    xf_load(c, ob.world[OB_ROOT], &rt);
+    double side[3] = {rt.m[0][0], rt.m[1][0], rt.m[2][0]}, up[3] = {rt.m[0][1], rt.m[1][1], rt.m[2][1]};
+    if (!v3_norm(side) || !v3_norm(up)) return;
+    for (int h = 0; h < 2; h++) {
+        if (!ob.weap_world[h]) continue;
+        xf_load(c, ob.weap_world[h], &w);
+        M3 R;
+        m3_of(&w, R);
+        axis_in(R, side, chu_axis[h]);
+        axis_in(R, up, chu_up[h]);
+    }
+}
+static void chu_turn(Ctx *c, int on) {
+    static float orig[2][12], wrote[2][12];
+    static int turned[2];
+    for (int h = 0; h < 2; h++) {
+        if (!ob.weap_slot[h]) continue;
+        const uint64_t a = ob.weap_slot[h] + 0x20;
+        float now[12];
+        for (int k = 0; k < 12; k++) now[k] = ld_f(c, a + (k / 3) * 16 + (k % 3) * 4);
+        const int ours = turned[h] && !memcmp(now, wrote[h], sizeof now);   /* (still as written here: the animation not back) */
+        if (!ours) memcpy(orig[h], now, sizeof now), turned[h] = 0;
+        if (!on && !ours) continue;
+        Xf x;
+        for (int r = 0; r < 3; r++)
+            for (int k = 0; k < 4; k++) x.m[r][k] = orig[h][k * 3 + r];
+        if (on) {
+            M3 R, T;
+            m3_of(&x, R);
+            m3_axis(chu_axis[h], CHU_TURN_DEG * 3.14159265358979 / 180, T);
+            m3_mul(R, T, R);
+            m3_set(&x, R);
+            double d[3];   /* (slid toward its own bottom, CHU_SLIDE: its up in the parent's frame, R chu_up) */
+            m3_v(R, chu_up[h], d);
+            for (int r = 0; r < 3; r++) x.m[r][3] -= CHU_SLIDE * d[r];
+        }
+        bone_write(c, ob.model, ob.weap_id[h], x.m);
+        if (on) for (int k = 0; k < 12; k++) wrote[h][k] = ld_f(c, a + (k / 3) * 16 + (k % 3) * 4);
+        turned[h] = on;
+    }
+}
 /* the head sunk this far into the chest (metres), in the neck's frame */
 #define HEAD_SINK 0.25
 
@@ -1568,6 +1708,35 @@ static volatile int64_t neck_at;
 /* ((Triforce VR) vr_game.c: Link as his movement update found him, 0 before (the game's own pointer to him is filled later at a
    start from a file) */
 uint64_t vr_body_link(void) { return ob.valid ? ob.actor : 0; }
+/* ((Triforce VR) the hands' world places as the arms were last put on them (both tracked), for a throw's way: vr_body_throw_dir */
+#define HAND_HIST 32
+static struct { int64_t t; double p[6]; } hand_hist[HAND_HIST];
+static volatile int hand_hist_n;
+static void hand_hist_add(const double hand[6], int64_t t) {
+    for (int k = 0; k < 6; k += 3)
+        if (hand[k] == 0 && hand[k + 1] == 0 && hand[k + 2] == 0) return;
+    const int i = hand_hist_n % HAND_HIST;
+    hand_hist[i].t = t, memcpy(hand_hist[i].p, hand, sizeof hand_hist[i].p);
+    hand_hist_n++;
+}
+/* both hands' mean motion over the last 120 ms, level (the world's x and z), the way something thrown goes; 0 if too little */
+int vr_body_throw_dir(double out[3]) {
+    const int n = hand_hist_n;
+    if (n < 2) return 0;
+    const int last = (n - 1) % HAND_HIST;
+    int first = last;
+    for (int k = 1; k < HAND_HIST && k < n; k++) {
+        const int i = (n - 1 - k) % HAND_HIST;
+        if (hand_hist[last].t - hand_hist[i].t > 120000000LL) break;
+        first = i;
+    }
+    const double dt = (hand_hist[last].t - hand_hist[first].t) / 1e9;
+    if (first == last || dt <= 0) return 0;
+    for (int k = 0; k < 3; k++)
+        out[k] = 0.5 * ((hand_hist[last].p[k] - hand_hist[first].p[k]) + (hand_hist[last].p[3 + k] - hand_hist[first].p[3 + k])) / dt;
+    out[1] = 0;
+    return out[0] * out[0] + out[2] * out[2] > 0.3 * 0.3;   /* (at least 0.3 m/s level) */
+}
 int vr_body_neck_height(double *height) {
     if (!neck_at || hos_now_ns() - neck_at > 200000000LL) return 0;
     *height = neck_height;
@@ -1745,7 +1914,7 @@ void hos_oot_after_anim(Ctx *c) {
     const int arms = body_arms();
     if (!arms && hos_now_ns() - neck_at < 4000000LL) return;
     /* (quick, for every model's pass: Link's slots as this hook left them: the animation has not been back, leave) */
-    if (arms && !arms_forced && ob_unchanged(c, OB_ARM1_L) && ob_unchanged(c, OB_ARM1_R) && ob_unchanged(c, OB_HEAD)) return;
+    if (arms && !arms_forced && !chu_pending && ob_unchanged(c, OB_ARM1_L) && ob_unchanged(c, OB_ARM1_R) && ob_unchanged(c, OB_HEAD)) return;
     if (!TryAcquireSRWLockExclusive(&ob_lock)) return;
     /* (the cache still Link's: a level change frees his model before the movement update notices; never write a freed one) */
     if (!ob.valid || !plausible(ob.actor, 0x330) || recomp_load64(c, ob.actor) != 0x84b45e18ULL ||
@@ -1787,7 +1956,49 @@ void hos_oot_after_anim(Ctx *c) {
     double hand[6], point[6], palm[6], cam_feet[3];
     /* ((Triforce VR) a bow or slingshot drawn, a hammer swing: his arms the game's animation for now (the shot's own pose),
        his head still hidden */
-    const int arms_own = x->arms_own && x->arms_own();
+    const int carry = vr_game_carry();
+    if (carry == 1) grip_learn(c, &carry_grip, &carry_ok, "carried");
+    else if (!carry) carry_ok = 0;
+    static int64_t chu_at;   /* ((Triforce VR) a Bombchu in his hand since, 0 none */
+    int chu_learning = 0;
+    static int chu_is_chu;   /* ((Triforce VR) the held in both hands learnt below: 1 a Bombchu, 0 a bomb (the same hold, none of the
+                                Bombchu's own turn, slide or aim) */
+    const char *two_item = vr_game_held();
+    const int two_chu = strstr(two_item, "Bombchu") != NULL, two_bomb = !two_chu && strstr(two_item, "Item_Bomb") != NULL;
+    if (chu_at && (two_chu || two_bomb) && two_chu != chu_is_chu) chu_at = 0;   /* (the other one out now: learnt anew) */
+    if (two_chu || two_bomb) {
+        const int64_t now_c = hos_now_ns();
+        static Grip best;
+        static double best_d;
+        static char seen[160];
+        static int64_t seen_at;
+        if (!chu_at) {
+            chu_at = now_c, chu_ok = 0, best_d = 1e9, seen[0] = 0, seen_at = 0, chu_is_chu = two_chu;
+            hos_log("vr: body: a %s out: learning its hold", two_chu ? "Bombchu" : "bomb");
+        }
+        if (now_c - chu_at < CHU_LEARN_NS) {
+            chu_learning = 1;
+            int ok = 0;
+            grip_learn(c, &chu_grip, &ok, NULL);
+            const double d = ok ? sqrt(chu_grip.o[0] * chu_grip.o[0] + chu_grip.o[1] * chu_grip.o[1] + chu_grip.o[2] * chu_grip.o[2]) : 0;
+            if (ok && d < best_d && now_c - chu_at > 60000000LL) best_d = d, best = chu_grip;   /* (not the first frames: the arms there are still the controllers') */
+            if (ok && now_c - seen_at >= 50000000LL && strlen(seen) + 6 < sizeof seen)
+                seen_at = now_c, snprintf(seen + strlen(seen), sizeof seen - strlen(seen), " %.2f", d);
+        } else if (!chu_ok && best_d >= 1e9) {
+            chu_ok = -1;
+            hos_log("vr: body: the %s: no hold seen in %d ms (%s)", chu_is_chu ? "Bombchu" : "bomb", (int)(CHU_LEARN_NS / 1000000), seen[0] ? seen : "no pass");
+        } else if (!chu_ok && best_d < 1e9) {
+            chu_grip = best, chu_ok = 1;
+            hos_log("vr: body: the %s: its hold, his hands %.2f m apart (every 50 ms:%s)", chu_is_chu ? "Bombchu" : "bomb", best_d, seen);
+        }
+    } else
+        chu_at = 0;
+    chu_pending = chu_at && !chu_ok;
+    chu_axes_learning = chu_learning && chu_is_chu;
+    if (chu_axes_learning && !(ma.parts && ma_wanted())) chu_learn_axes(c);
+    if (!chu_at || chu_ok <= 0 || !chu_is_chu) chu_turn_on = 0;
+    /* (the lift his own, the Bombchu's first moment too: they show where his hands go on it) */
+    const int arms_own = (x->arms_own && x->arms_own()) || carry == 1 || chu_learning;
     if (!arms_own && x->hands(hand, point, palm) && vr_play_anchor(cam_feet)) {
         /* the hands were placed from where Link stood at the camera update: moved by however far he has gone since (a
            run's frame is ~8 cm), and smoothed relative to him, so only the hand's own motion is smoothed (One-Euro: still
@@ -1814,6 +2025,7 @@ void hos_oot_after_anim(Ctx *c) {
             euro3(&f_point[h], point + h * 3, dt, 1.5, 0.4);
             euro3(&f_palm[h], palm + h * 3, dt, 1.5, 0.4);
         }
+        hand_hist_add(hand, now_s);
         const Grip *grip = NULL;   /* ((Triforce VR) the game's own hold of what both hands hold, NULL: the old placing below */
         {   /* ((Triforce VR) held in both hands: the Biggoron's Sword out (not while it is the shield alone that is), the hammer, the Deku
                Stick: the other hand on its handle under the holding one (along where that one points, the handle's way), its palm
@@ -1837,6 +2049,16 @@ void hos_oot_after_anim(Ctx *c) {
                     point[o * 3 + k] = along[k], palm[o * 3 + k] = -palm[sw * 3 + k];
                 }
         }
+        if (carry == 2 && carry_ok) grip = &carry_grip;   /* (carried: his hands kept on it as the lift left them, the controllers moving it) */
+        else if (chu_at && chu_ok > 0) grip = &chu_grip;   /* (the Bombchu: the other hand on it as well) */
+        {   /* ((Triforce VR) which two-handed hold, when it changes (logged) */
+            static const Grip *was = (const Grip *)1;
+            if (grip != was) {
+                was = grip;
+                hos_log("vr: body: both hands: %s (in his hand: %s)", !grip ? "none" : grip == &carry_grip ? "carried" : grip == &chu_grip ? "bomb/Bombchu"
+                        : grip == &GRIP_HAMMER_ADULT ? "hammer" : grip == &GRIP_STICK_CHILD ? "Deku Stick" : "Biggoron's Sword", vr_game_held()[0] ? vr_game_held() : "-");
+            }
+        }
         M3 off;
         m3_axis((double[3]){0, 0, 1}, HAND_GRIP_DEG * 3.14159265358979 / 180, off);
         double stretch = atoi(body_cfg("VR_ARM_REACH")) / 100.0;
@@ -1857,7 +2079,15 @@ void hos_oot_after_anim(Ctx *c) {
         int gripped = 0;
         M3 grip_turn[2];
         double grip_off[3];
-        if (grip && have_inv) {
+        /* ((Triforce VR) the Bombchu (gripped 2): the holding arm its controller's alone, as one-handed (it goes where that hand
+           sets it down); the other wrist put on it after, where the game's two-handed hold has it */
+        int chu_placed = 0, chu_arm = 0;   /* (the Bombchu: Link's arm on the controller that took it out, the other placed on it) */
+        if (grip == &chu_grip && chu_is_chu && have_inv && !CHU_BOTH_AIM) {
+            gripped = 2;
+            const int by = x->held_by ? x->held_by() : -1;
+            if (by >= 0) chu_arm = mirrored ? 1 - by : by;
+        }
+        else if (grip && have_inv) {
             double Tg[2][3];
             int ok = 1;
             for (int s = 0; s < 2 && ok; s++) {
@@ -1877,8 +2107,31 @@ void hos_oot_after_anim(Ctx *c) {
                 double oh[3] = {grip->o[0], grip->o[1], grip->o[2]}, a[3];
                 v3_norm(oh);
                 m3_v(RL, oh, a);
+                if (grip == &chu_grip && chu_is_chu) {   /* ((Triforce VR) the Bombchu: its hands' line in the game's hold runs partly along his
+                                              forward; that part kept out of what turns onto the controllers' line */
+                    double fw[3] = {Rr[0][2], Rr[1][2], Rr[2][2]}, side_only[3];
+                    const double d = a[0] * fw[0] + a[1] * fw[1] + a[2] * fw[2];
+                    for (int k = 0; k < 3; k++) side_only[k] = a[k] - d * fw[k];
+                    if (v3_norm(side_only)) memcpy(a, side_only, sizeof a);
+                }
                 m3_between(a, u, S);
                 m3_mul(S, RL, grip_turn[0]);
+                double F[3] = {point[0] + point[3], point[1] + point[4], point[2] + point[5]};
+                if (grip == &chu_grip && chu_is_chu && v3_norm(F)) {   /* ((Triforce VR) the Bombchu: turned about the line between the hands until the
+                                                            holding hand points the way both controllers point (a controller's way is the
+                                                            wrist's +y, ik_arm with the grip's turn) */
+                    if (mirrored) xf_dir(&root_now_inv, F, F), F[0] = -F[0], xf_dir(&root_now, F, F);
+                    double fc[3], y[3] = {0, 1, 0};
+                    m3_v(grip_turn[0], y, fc);
+                    const double du = fc[0] * u[0] + fc[1] * u[1] + fc[2] * u[2], dF = F[0] * u[0] + F[1] * u[1] + F[2] * u[2];
+                    double a1[3], b1[3];
+                    for (int k = 0; k < 3; k++) a1[k] = fc[k] - du * u[k], b1[k] = F[k] - dF * u[k];
+                    const double cr[3] = {a1[1] * b1[2] - a1[2] * b1[1], a1[2] * b1[0] - a1[0] * b1[2], a1[0] * b1[1] - a1[1] * b1[0]};
+                    const double ang = atan2(cr[0] * u[0] + cr[1] * u[1] + cr[2] * u[2], a1[0] * b1[0] + a1[1] * b1[1] + a1[2] * b1[2]);
+                    M3 tw;
+                    m3_axis(u, ang, tw);
+                    m3_mul(tw, grip_turn[0], grip_turn[0]);
+                }
                 m3_mul(grip_turn[0], relR, grip_turn[1]);
                 m3_v(grip_turn[0], grip->o, grip_off);
                 for (int k = 0; k < 3; k++) grip_off[k] += Tg[0][k];
@@ -1886,7 +2139,8 @@ void hos_oot_after_anim(Ctx *c) {
             }
         }
         if (xf_inv(&root, &root_inv))
-            for (int s = 0; s < 2; s++) {   /* (s 0: Link's left arm; 1: his right) */
+            for (int si = 0; si < 2; si++) {   /* (s 0: Link's left arm; 1: his right; the Bombchu's own arm first) */
+                const int s = gripped == 2 && chu_arm == 1 ? 1 - si : si;
                 const int h = mirrored ? 1 - s : s;   /* (the controller: 0 left, 1 right) */
                 if (hand[h * 3] == 0 && hand[h * 3 + 1] == 0 && hand[h * 3 + 2] == 0) continue;   /* (not tracked: his own) */
                 const int clav = s ? OB_CLAV_R : OB_CLAV_L, b1 = s ? OB_ARM1_R : OB_ARM1_L;
@@ -1923,7 +2177,7 @@ void hos_oot_after_anim(Ctx *c) {
                     xf_dir(&root_now_inv, pt, pt), pt[0] = -pt[0], xf_dir(&root_now, pt, pt);
                     xf_dir(&root_now_inv, Nm, Nm), Nm[0] = -Nm[0], xf_dir(&root_now, Nm, Nm);
                 }
-                if (gripped && s == 1) for (int k = 0; k < 3; k++) T[k] = grip_off[k];   /* (the other wrist where the game grips) */
+                if ((gripped == 1 && s == 1) || (gripped == 2 && s != chu_arm && chu_placed)) for (int k = 0; k < 3; k++) T[k] = grip_off[k];   /* (the other wrist where the game grips) */
                 xf_pt(&cinv, T, T);
                 /* the elbow's pole in Link's frame: down, out to his side and a little back; then in the clavicle's */
                 double P[3] = {side * 0.35, -1, -0.3}, D[3], N[3] = {Nm[0], Nm[1], Nm[2]};
@@ -1940,7 +2194,7 @@ void hos_oot_after_anim(Ctx *c) {
                     if (len > 0.01 && (ob.rest[s][j] <= 0 || len < ob.rest[s][j])) ob.rest[s][j] = len;
                 }
                 ik_arm(&L1, &L2, &L3, T, P, have_pt ? D : NULL, side, have_pt && have_palm ? N : NULL, off, stretch, ob.rest[s]);
-                if (gripped) {   /* (the wrist turned as the grip has it: its local = (clavicle arm forearm)^-1 the turn) */
+                if (gripped == 1 || (gripped == 2 && s != chu_arm && chu_placed)) {   /* (the wrist turned as the grip has it: its local = (clavicle arm forearm)^-1 the turn) */
                     M3 Rc, R1, R2, P12, Pc, Pt, W;
                     m3_of(&cn, Rc), m3_of(&L1, R1), m3_of(&L2, R2);
                     m3_mul(R1, R2, P12), m3_mul(Rc, P12, Pc), m3_t(Pc, Pt);
@@ -1958,8 +2212,28 @@ void hos_oot_after_anim(Ctx *c) {
                         for (int k = 0; k < 3; k++) j[i][k] += origin[k];
                     }
                     arm_publish(mirrored ? 1 - s : s, j);
+                    if (gripped == 2 && s == chu_arm) {   /* (the Bombchu: the other wrist's place and turn from this one's as it is now) */
+                        M3 Rw, relR, Rl;
+                        m3_of(&a3, Rw);
+                        for (int i = 0; i < 9; i++) relR[i / 3][i % 3] = chu_grip.R[i];
+                        double oo[3] = {chu_grip.o[0], chu_grip.o[1], chu_grip.o[2]};
+                        if (s == 0) {   /* (the hold learnt from his left wrist: the right one at o in its frame, turned relR) */
+                            m3_v(Rw, oo, grip_off);
+                            for (int k = 0; k < 3; k++) grip_off[k] += a3.m[k][3];
+                            m3_mul(Rw, relR, grip_turn[1]);
+                        } else {   /* (held by his right: the left wrist the other way round) */
+                            M3 relRt;
+                            m3_t(relR, relRt), m3_mul(Rw, relRt, Rl);
+                            m3_v(Rl, oo, grip_off);
+                            for (int k = 0; k < 3; k++) grip_off[k] = a3.m[k][3] - grip_off[k];
+                            memcpy(grip_turn[0], Rl, sizeof(M3));
+                        }
+                        chu_placed = 1;
+                    }
                 }
             }
+        chu_turn_on = grip == &chu_grip && chu_is_chu && gripped;
+        chu_turn(c, chu_turn_on && !mirrored);
         fingers_pose(c, x, ma.parts && ma_wanted());
         static int arms_logged;
         if (!arms_logged++) hos_log("vr: body: Link's arms follow the controllers");
