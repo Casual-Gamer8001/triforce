@@ -351,6 +351,9 @@ static std::atomic<uint64_t> g_pull_last_at{0};
 // ((Triforce VR) the bow's and the slingshot's draw: while drawn, the aim is from the drawing hand to the holding hand (LOCAL
 // space, the grips' places), not where a controller points; g_draw_on 1 while it holds)
 static std::atomic<bool> g_draw_on{false};
+// ((Triforce VR) the bow drawn (its arms the game's draw: vk_xr_arms_own), the slingshot's stone in the other hand's grip (its
+// pouch at that hand, the arms the controllers': vr_body.c sling_pouch, vk_xr_sling_held)
+static std::atomic<bool> g_draw_bow{false}, g_sling_grip{false};
 static float g_draw_dir[3];   // (under hands_mu)
 // ((Triforce VR) both his hands on what one holds: the hammer's or the Deku Stick's hand (0 left, 1 right), -1 neither out; 2 the
 // shield raised alone, until the sword is swung or drawn: a two-handed sword on his back is not in them
@@ -2308,7 +2311,8 @@ struct Controls {
                     std::lock_guard<std::mutex> lk(x.hands_mu);
                     for (int c = 0; c < 3; c++) g_draw_dir[c] = dv[c] / n;
                 }
-            } else bow_arm = bow_drawn = false;
+                g_draw_bow.store(drawing && !sling), g_sling_grip.store(sling && bow_arm);
+            } else bow_arm = bow_drawn = false, g_draw_bow.store(false), g_sling_grip.store(false);
             g_draw_on.store(drawing);
             return drawing;
         };
@@ -3579,7 +3583,7 @@ extern "C" void vk_xr_rumble(int side, float strength) { g_rumble[side & 1].stor
 // holding hand pointing the slingshot or bow as the one-handed aim does)
 extern "C" int vk_xr_arms_own(void) {
     const uint64_t swung = g_hammer_swung.load();
-    const bool draw_own = g_draw_on.load() && strcmp(cfg_value("VR_CONTROLS"), "simplified") != 0;
+    const bool draw_own = g_draw_bow.load() && strcmp(cfg_value("VR_CONTROLS"), "simplified") != 0;   // (the bow's: not the slingshot's)
     return draw_own || (swung && plat_now_ns() - swung < kHammerSwingNs);
 }
 extern "C" void vk_xr_child(int child) { xr().child.store(child != 0); }
@@ -4469,6 +4473,7 @@ extern "C" void vk_xr_phys_shapes(const float *caps, int n) {
 extern "C" int vk_xr_held_by(void) { return g_item_hand.load(); }
 extern "C" uint64_t vk_xr_throw_at(void) { return g_throw_at.load(); }
 extern "C" float vk_xr_throw_speed(void) { return g_throw_speed.load(); }
+extern "C" int vk_xr_sling_held(void) { return g_sling_grip.load() ? 1 : 0; }
 extern "C" int vk_xr_pad_buttons(void) { return xr().frame_pad.load() ? 1 : 0; }
 extern "C" int vk_xr_last_pull(void) { return plat_now_ns() - g_pull_last_at.load() < 10000000000ull ? g_pull_last.load() : -1; }
 
@@ -4480,7 +4485,7 @@ extern "C" const MkwVkXr *vk_xr_table(void) {
         vk_xr_active, vk_xr_head_worn, vk_xr_hud_hidden, vk_xr_carrying, vk_xr_head_request, vk_xr_item_menu,
         vk_xr_item_pick, vk_xr_grips, vk_xr_grab_hands, vk_xr_two_handed_sword, vk_xr_arms_own, vk_xr_game_paused,
         vk_xr_rumble, vk_xr_turning, vk_xr_combo_want, vk_xr_airborne, vk_xr_item_shape, vk_xr_hand_bones,
-        vk_xr_phys_shapes, vk_xr_fingers, vk_xr_held_by, vk_xr_last_pull, vk_xr_throw_at, vk_xr_throw_speed, vk_xr_pad_buttons};
+        vk_xr_phys_shapes, vk_xr_fingers, vk_xr_held_by, vk_xr_last_pull, vk_xr_throw_at, vk_xr_throw_speed, vk_xr_pad_buttons, vk_xr_sling_held};
     return &t;
 }
 

@@ -1344,6 +1344,10 @@ static int mirror_attach(Ctx *c, uint64_t fn) {
         maker = n && strstr(n, "CreateAndDelete") != NULL;
     }
     if (maker) return 0;
+    {   /* ((Triforce VR) the slingshot's pouch and bands at the drawing hand, just before its world is made from them) */
+        void sling_attach(Ctx *c);
+        sling_attach(c);
+    }
     cap_hide(c);
     if (shield_inside || !ma.parts) return 0;
     const int wanted = ma_wanted();
@@ -1870,6 +1874,128 @@ static int fg_free(int s) {
     if (vr_game_ocarina() || vr_game_showing_item() || vr_game_two_handed()) return 0;
     if (held == VR_HELD_HAMMER || held == VR_HELD_DEKU_STICK) return 0;   /* (both hands on it) */
     return s == 0 ? held == VR_HELD_NONE : held != VR_HELD_SWORD;
+}
+/* ((Triforce VR) the slingshot's stone gripped (vk_xr_sling_held): its pouch Ph_Belt (the bands and the seed hang from it) at
+   the drawing hand, Link's hand (Weapon_L or _R) farther from the slingshot's Skl_Root, its parent; its turn the animation's.
+   Written as locals at the slingshot's placing in his hand (mirror_attach), just before its world is made of them, through
+   the frame before's world of Skl_Root. World entries are their instance's, relative to its origin (+0x2d0) */
+static void sling_pouch(Ctx *c, int held, uint64_t bones) {
+    static uint64_t model, inst, world, parent, slot, actor_was, band_slot[2][4];
+    static uint32_t id, pid, band_id[2][4], arm_id[2];
+    static int64_t looked;
+    static int have_left;
+    if (!held || !ob.valid) {
+        have_left = 0;
+        return;
+    }
+    const int64_t now = hos_now_ns();
+    if (now - looked > 500000000LL || ob.actor != actor_was) {   /* (the slingshot found again twice a second) */
+        looked = now, actor_was = ob.actor, model = 0;
+        const uint64_t list = plausible(ob.actor + 0x1b0, 8) ? recomp_load64(c, ob.actor + 0x1b0) : 0;
+        char name[48];
+        for (int i = 0; plausible(list, 1024 * 0x60) && i < 1024 && !model; i++) {
+            const uint64_t w = recomp_load64(c, list + (uint64_t)i * 0x60 + 0x40);
+            if (!w || !plausible(w, 0x40) || recomp_load64(c, w) != 0x84b45e18ULL || !actor_name(c, w, name)) continue;
+            if (strncmp(name, "Weapon_Range_SlingShot", 22)) continue;
+            const uint64_t m = vr_call(c, 0x80994de0ULL, w, 0, 0, 0);
+            if (!plausible(m, 0x30) || !bone_id(c, m, "Ph_Belt", &id) || !bone_id(c, m, "Skl_Root", &pid)) continue;
+            const uint64_t parts = recomp_load64(c, m + 0x28);
+            if (!plausible(parts + (uint64_t)(int16_t)(id & 0xffff) * 8, 8)) continue;
+            inst = recomp_load64(c, recomp_load64(c, parts + (uint64_t)(int16_t)(id & 0xffff) * 8));
+            if (!plausible(inst + 0xf8, 8) || !plausible(inst + 0x2d0, 12)) continue;
+            world = recomp_load64(c, recomp_load64(c, inst + 0xf8) + 0x20) + (uint64_t)(int16_t)(id >> 16) * 64;
+            parent = world + ((int64_t)(int16_t)(pid >> 16) - (int16_t)(id >> 16)) * 64;   /* (Skl_Root: the pouch's parent) */
+            slot = bone_slot(c, m, id);
+            static const char *const band[2][4] = {{"Ph_Belt_1_L", "Ph_String_1_L", "Ph_String_2_L", "Ph_String_3_L"},
+                                                   {"Ph_Belt_1_R", "Ph_String_1_R", "Ph_String_2_R", "Ph_String_3_R"}};
+            int bands = bone_id(c, m, "Arm_2_L", &arm_id[0]) && bone_id(c, m, "Arm_2_R", &arm_id[1]);
+            for (int sd = 0; sd < 2; sd++)
+                for (int j = 0; j < 4 && bands; j++)
+                    bands = bone_id(c, m, band[sd][j], &band_id[sd][j]) && (band_slot[sd][j] = bone_slot(c, m, band_id[sd][j]));
+            if (!bands) band_slot[0][0] = 0;
+            if (plausible(world, 64) && slot) {
+                model = m;
+                static int told;
+                if (!told++) hos_log("vr: body: the slingshot's pouch (Ph_Belt) found: it follows the drawing hand");
+            }
+        }
+    }
+    if (!model || !plausible(world, 64) || !plausible(parent, 64) || !slot) return;
+    if (!plausible(inst + 0xf8, 8) || bones != recomp_load64(c, inst + 0xf8)) return;   /* (the slingshot's own world pass alone) */
+    double so[3], lo[3], hand[2][3];
+    for (int k = 0; k < 3; k++) so[k] = ld_f(c, inst + 0x2d0 + k * 4), lo[k] = ld_f(c, ob.origin + k * 4);
+    /* (the drawing hand: the one farther from the slingshot's own bone, the other holds it) */
+    Xf P, Pi, want, out;
+    xf_load(c, parent, &P);
+    int pull = -1;
+    double farthest = -1;
+    for (int h = 0; h < 2; h++) {
+        if (!ob.weap_world[h]) return;
+        Xf H;
+        xf_load(c, ob.weap_world[h], &H);
+        double d = 0;
+        for (int k = 0; k < 3; k++) {
+            hand[h][k] = H.m[k][3] + lo[k] - so[k];
+            const double e = hand[h][k] - P.m[k][3];
+            d += e * e;
+        }
+        if (d > farthest) farthest = d, pull = h;
+    }
+    if (!xf_inv(&P, &Pi)) return;
+    xf_load(c, world, &want);
+    for (int k = 0; k < 3; k++) want.m[k][3] = hand[pull][k];
+    xf_mul(&Pi, &want, &out);
+    bone_write(c, model, id, out.m);
+    /* (each band straight from the pouch to its arm's tip: Ph_Belt_1 turned onto the tip, the three Ph_String bones straight
+       on its x, their lengths stretched to reach it (moved, not scaled) */
+    if (band_slot[0][0]) {
+        Xf B, Bi;
+        xf_mul(&P, &out, &B);
+        if (xf_inv(&B, &Bi)) {
+            const uint64_t base = world - (uint64_t)(int16_t)(id >> 16) * 64;
+            for (int sd = 0; sd < 2; sd++) {
+                Xf L1, A, Wd, loc;
+                xf_load(c, band_slot[sd][0] + 0x20, &L1);
+                xf_load(c, base + (uint64_t)(int16_t)(arm_id[sd] >> 16) * 64, &A);
+                xf_mul(&B, &L1, &Wd);
+                static const double seg[3] = {0.0939, 0.0735, 0.0828};   /* (Ph_String_1..3's lengths, the model's) */
+                const double len = seg[0] + seg[1] + seg[2];
+                double to[3], xw[3];
+                for (int k = 0; k < 3; k++) to[k] = A.m[k][3] - Wd.m[k][3], xw[k] = Wd.m[k][0];
+                const double dist = v3_len(to) / v3_len(xw);
+                if (len < 1e-4 || dist < 1e-4) continue;
+                M3 Q, R, Rn;
+                m3_between(xw, to, Q);
+                m3_of(&Wd, R);
+                m3_mul(Q, R, Rn);
+                m3_set(&Wd, Rn);
+                xf_mul(&Bi, &Wd, &loc);
+                /* (the animation's stretch of the bands, a scale kept apart from the local that writing the local leaves on: the
+                   world the game made of the last frame's lengths over those lengths) */
+                static double wrote[2], k_was[2] = {1, 1};
+                double k = k_was[sd];
+                if (have_left && wrote[sd] > 1e-4) {
+                    Xf G0, G1;
+                    xf_load(c, base + (uint64_t)(int16_t)(band_id[sd][0] >> 16) * 64, &G0);
+                    xf_load(c, base + (uint64_t)(int16_t)(band_id[sd][1] >> 16) * 64, &G1);
+                    double g[3] = {G1.m[0][3] - G0.m[0][3], G1.m[1][3] - G0.m[1][3], G1.m[2][3] - G0.m[2][3]};
+                    const double m = v3_len(g) / wrote[sd];
+                    if (m > 0.9 && m < 3) k = m;   /* (about 2.1 drawn; a grab's first frames, the animation's own still, read wild) */
+                }
+                k_was[sd] = k, wrote[sd] = seg[0] * dist / len / k;
+                bone_write(c, model, band_id[sd][0], loc.m);
+                for (int j = 1; j < 4; j++) {
+                    Xf S = {{{1, 0, 0, seg[j - 1] * dist / len / k}, {0, 1, 0, 0}, {0, 0, 1, 0}}};
+                    bone_write(c, model, band_id[sd][j], S.m);
+                }
+            }
+        }
+    }
+    have_left = 1;
+}
+void sling_attach(Ctx *c) {
+    const MkwVkXr *x = rx_xr();
+    if (x && x->hands && vr_first_person_now()) sling_pouch(c, x->sling_held && x->sling_held(), c->x[0]);
 }
 static void fingers_pose(Ctx *c, const MkwVkXr *x, int mirrored) {
     if (!x->fingers) return;
