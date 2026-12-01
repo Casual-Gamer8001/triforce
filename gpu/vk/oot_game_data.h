@@ -1,5 +1,6 @@
 /* Ocarina of Time 1.1.1's game data and Link's actor read straight from
-   guest memory, for VR's side in the game (host/vr_game.c). A read
+   guest memory, for VR's side in the game (host/vr_game.c), the radial menus' on the renderer's side (gpu/vk/radial_menu.cpp)
+   and the host's (host/radial_menu_game.c). A read
    of a guest page that is not committed answers 0 instead of faulting (Windows reserves the window PAGE_NOACCESS; on Linux
    every page reads). C and C++, header-only: each side passes the guest window's base.
 

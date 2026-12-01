@@ -25,8 +25,9 @@ extern "C" {
    panel's calls (item_menu, item_pick) in MkwVkXr, and aim's and weapon_out's 2 (aiming, its aim not on the pointer yet;
    the sword seen in his hand). 27: (Triforce VR) the grab's and push's calls (grips, grab_hands, item_shape, hand_bones,
    phys_shapes) in MkwVkXr. 28: room_shot in MkwVkXr (the VR room, on the vr-debug branch). 29: (Triforce VR) MkwVkXr as
-   27 again, the room out. 30: (Triforce VR) fingers in MkwVkXr */
-#define MKWVK_API_VERSION 30
+   27 again, the room out. 30: (Triforce VR) fingers in MkwVkXr. 31: (Triforce VR) held_by
+   to sling_held in MkwVkXr. 32: (Triforce) the radial menus' table (radial_menu) at MkwVkRenderer's end */
+#define MKWVK_API_VERSION 32
 enum { HOS_OPT_CHEAT_HEARTS = 32, HOS_OPT_CHEAT_FLIGHT, HOS_OPT_CHEAT_ACTION, HOS_OPT_CHEAT_CAMERA };
 /* (hookshot) the Motion page's rows (host/pad_sdl.c reads them, vk_replay.cpp's option answers them): Motion controls on
    or off, the horizontal's and the vertical's sensitivity in percent, each turned around, and the deadzone (0 to 2) */
@@ -214,6 +215,9 @@ enum { HOS_MENU_SOUND_OPEN = 1, HOS_MENU_SOUND_CLOSE, HOS_MENU_SOUND_CURSOR, HOS
        /* ((Triforce, 11-25) a toggle of the settings' tabs switched On, and switched Off (the owner, in the lab: "the on
           and off SFX are incorrect"): a sound each, set by itself as the seven above are */
        HOS_MENU_SOUND_SETTINGS_ON, HOS_MENU_SOUND_SETTINGS_OFF,
+       HOS_MENU_SOUND_ITEM_EQUIP,   /* ((Triforce) an item or a gear put on the D-pad: the pause menu's equip sound) */
+       HOS_MENU_SOUND_ITEM_ERROR,   /* ((Triforce) a put on the D-pad refused: the pause menu's own */
+       HOS_MENU_SOUND_RADIAL_CURSOR, HOS_MENU_SOUND_RADIAL_SWAP,   /* ((Triforce) a radial slot picked; ZR's variant step */
        HOS_MENU_SOUND_N };
 /* (Triforce) The Mods entry under a game list's last button (host/oot_menu.c tells, gpu/vk/vk_menu.cpp draws it): the pause
    menu's System page and the title's list. Each frame such a list runs, option_set: HOS_OPT_MODS_X0 .. HOS_OPT_MODS_Y1 its
@@ -603,6 +607,8 @@ typedef struct MkwVkRenderer {
        RX_VK_LOAD=create; without it, only RX_VK_LOG_PROGRAM_LIFE's log). Its stages' code and control sections are in the
        game's memory at this call */
     void (*nvn_program_created)(const nvn_prog *p);
+    /* (Triforce) the radial menus' table (gpu/vk/radial_menu.cpp), for the game's side (host/radial_menu_game.c) */
+    const struct MkwVkRadialMenu *(*radial_menu)(void);
 } MkwVkRenderer;
 
 /* (Triforce VR) the Simplified item panel's list, by the game's side at its open: each item's actor (its picture and name), its count
@@ -668,6 +674,22 @@ typedef struct MkwVkXr {
                                    ocarina controls play on them; else the ocarina is N64's (host/vr_game.c ocarina_notes) */
     int (*sling_held)(void);   /* (Triforce VR, 31) 1 while the slingshot's stone is in the other hand's grip (host/vr_body.c sling_pouch) */
 } MkwVkXr;
+
+/* (Triforce) the radial menus (gpu/vk/radial_menu.h has what each does): the pad read's L and R open them in play */
+typedef struct MkwVkRadialMenu {
+    int (*pad)(uint64_t *buttons, int32_t left[2], int32_t right[2], int want);
+    int (*used)(int *kind, int *slot);
+    const char *(*equip)(int slot);
+    int (*open)(int *slot);
+    int (*enabled)(void);
+    const char *(*dpad_equip)(int dir);
+    void (*menu_page)(int page);
+    int (*dpad_put_item)(int dir, const char *item, int from_layout, float x, float y);
+    const char *(*dpad_gear)(int dir, const char **member);
+    int (*dpad_mode)(void);
+    const char *(*gear_member)(const char *name);
+    const char *(*gear_equip)(int slot, const char **member);
+} MkwVkRadialMenu;
 
 /* the DLL's one export: null when Vulkan is not usable (the executable then falls back to WebGPU) */
 typedef const MkwVkRenderer *(*mkwvk_init_fn)(const MkwVkHost *host);

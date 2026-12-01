@@ -19,6 +19,7 @@ layout(push_constant) uniform Push {
     float plane_b;
     float most;       // the largest move, in the picture's [0, 1]
     float nearest;    // 1 / the nearest distance used, so a point at the camera does not move without end
+    float fill;       // 1: a gap beside a near thing filled softly from the background beside it; 0: the scene's texel there as it is
 } p;
 
 float inv_distance(ivec2 t) { return clamp((texelFetch(depth, t, 0).r - p.plane_a) / p.plane_b, 0.0, p.nearest); }
@@ -59,7 +60,7 @@ void main() {
         }
         ia = ib, ua = ub, la = lb;
     }
-    if (best < 0.0 && hole < 1e9) {
+    if (best < 0.0 && hole < 1e9 && p.fill > 0.5) {
         vec4 sum = vec4(0.0);
         for (int j = 0; j < 6; j++) sum += texture(color, vec2(hole_u + hole_dir * float(j) * 1.5 / w, uv.y));
         imageStore(eye, at, sum / 6.0);

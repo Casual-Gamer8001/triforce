@@ -39,6 +39,7 @@
 #include <cstdio>
 #include <cstring>
 #include <iterator>
+#include <deque>
 #include <mutex>
 #include <string>
 #include <thread>   // ((Triforce) the name pages' read of the game's files)
@@ -98,6 +99,8 @@
 #include "game_language.h"  // (the Game language row: what language.txt chooses and offers)
 #include "vk_xr.h"          // ((Triforce VR) vk_xr_cfg)
 #include "vk_menu_i18n.h"   // ((Triforce) the menu's languages: the Menu language row, the texts looked up (vk_ui.h))
+#include "game_assets.h"    // ((Triforce) the radial menus' icons from the game's files)
+#include "radial_menu.h"     // ((Triforce) the radial menus: what each slot holds, which is open)
 #include "menu_restart.h"
 #include "mod_cheat_rows.h"   // (Triforce: the System tab's rows for the cheats of the mods' cheat files)
 #include "achievement_rows.h"   // (Triforce: the achievements the host names, their notice and their page)
@@ -283,6 +286,8 @@ const char* tx_degrees(int v) { return tx_unit(v, "%d degrees"); }
 const char* tx_cm(int v) { return tx_unit(v, "%d cm"); }
 const char* tx_cm_signed(int v) { return tx_unit(v, "%+d cm"); }
 const char* tx_cm_s(int v) { return tx_unit(v, "%d cm/s"); }
+// ((Triforce) the Assignable D-Pad: up keeps Navi with three slots)
+const char* tx_radial_dpad(int v) { return v == 1 ? "3-Slot + Navi" : v == 2 ? "4-Slot" : "Off"; }
 const char* tx_dlssg(int v) { return v == 1 ? "2x" : v == 2 ? "3x" : v == 3 ? "4x" : "Off"; }
 /// (what runs in this session, or why not: vk_dlssg.cpp. Variant 0 stands for the longest line, for the menu's height)
 const char* hn_dlssg(int v, int variant) {
@@ -2460,6 +2465,17 @@ Row rows[] = {
     {TAB_CONTROLS, "Camera centering", &opts.camera_centering, 0, 1, 1, tx_onoff,
      "Whether the camera turns by itself the way Link moves. Off: it stays where you put it, which suits the mouse; the "
      "game's own recentring still works.", nullptr, false, true},
+    {TAB_CONTROLS, "Assignable D-Pad", &opts.radial_dpad, 0, 2, 1, tx_radial_dpad,   // ((Triforce) radial_menu.cpp)
+     "Puts your own items and gear on the D-pad, in place of what the game keeps there: press a D-pad direction on the "
+     "pause menu's Items or Equipment page, or in a radial menu, to put what is pointed at on that direction. Off keeps "
+     "the game's own D-pad.",
+     nullptr, false, true},
+    {TAB_CONTROLS, "Radial menus", &opts.radial_menus, 0, 1, 1, tx_onoff,   // ((Triforce) radial_menu.cpp)
+     "In play, holding R opens a radial menu of your items in place of the item bar, and holding L one of your swords, "
+     "tunics and shields. Point the right stick at a slot and let go of the button to use or wear it; flick the stick at a "
+     "slot and back to switch between its variants. With an Assignable D-Pad, pressing a D-pad direction while pointing at "
+     "a slot puts it on that direction.",
+     nullptr, false, true},
     {TAB_MOTION, "Motion controls", &opts.gyro, 0, 1, 1, tx_gyro,
      "Aims and looks with the controller's gyroscope where the game uses motion, as on the Switch: Switch Pro controllers "
      "and pads in Switch mode, DualSense and DualShock 4.", hn_gyro, false, true},
@@ -3673,6 +3689,7 @@ const char* ini_key(const Row& r) {
     for (const auto& k : kept)
         if (r.value && !strcmp(r.name, k[0])) return k[1];
     if (r.value == &opts.resolution) return "resolution";
+    if (!strcmp(r.name, "Assignable D-Pad")) return "assignable_dpad";   // ((Triforce) not the name's "assignable_d-pad")
     if (r.value == &opts.fps_cap) return "frame_rate_cap";   // (host/nn_vi.c reads it at the start)
     if (r.value == &opts.dlss) return "dlss";   // (as opts.dlss and RX_VK_DLSS)
     // ((Triforce) NX2navi's key, not the name cut at 31 letters; vk_replay.cpp tail_wanted reads it at the start)
@@ -8160,6 +8177,325 @@ void draw_perf(ui::Ctx& c) {
     }
 }
 
+// ---- (Triforce) The radial menus (radial_menu.cpp radial_menu_open: in place of the game's item bar, L or R held in play), around
+// the middle of the window, slot 0 up and clockwise (kind 1 the D-pad's four actions, 2 the items): each slot the game's icon of what it holds,
+// empty when the save does not own it; the slot the stick is held toward lit, its icon large in the middle, its name under the
+// disc. The icons come from the player's game files: each decoded once on a worker, its texture made here at its first drawing
+// and kept.
+struct WheelIcon {
+    std::string file, tex;
+    bool gray = false;   // ((Triforce) without colour: a gear Link's age cannot wear, as the game's Equipment page shows it)
+    std::atomic<int> state{0};   // (0 waiting for the worker, 1 decoded, 2 not in the files)
+    uint8_t* rgba = nullptr;
+    uint32_t w = 0, h = 0;
+    ImTextureData* t = nullptr;
+};
+std::deque<WheelIcon> wheel_icons;   // (the render thread alone adds; a deque keeps each one where it is)
+std::atomic<bool> wheel_worker{false};
+std::mutex wheel_icons_mu;   // (the worker's walk and the render thread's adds)
+
+void wheel_decode() {
+    for (;;) {
+        WheelIcon* todo = nullptr;
+        {
+            std::lock_guard lk(wheel_icons_mu);
+            for (WheelIcon& ic : wheel_icons)
+                if (ic.state.load(std::memory_order_acquire) == 0) {
+                    todo = &ic;
+                    break;
+                }
+        }
+        if (!todo) break;
+        size_t n = 0;
+        uint8_t* bntx = game_asset_load(todo->file.c_str(), &n);
+        const int ok = bntx && game_asset_texture(bntx, n, todo->tex.c_str(), &todo->rgba, &todo->w, &todo->h);
+        free(bntx);
+        if (ok && todo->gray)   // (its light alone, a little dimmed; its alpha kept)
+            for (size_t i = 0, px = (size_t)todo->w * todo->h; i < px; i++) {
+                uint8_t* q = todo->rgba + 4 * i;
+                const uint8_t l = (uint8_t)((q[0] * 77 + q[1] * 150 + q[2] * 29) * 0.8f / 256);
+                q[0] = q[1] = q[2] = l;
+            }
+        if (!ok) logf("radial menus: icon %s of %s not decoded", todo->tex.c_str(), todo->file.c_str());
+        todo->state.store(ok ? 1 : 2, std::memory_order_release);
+    }
+    wheel_worker.store(false, std::memory_order_release);
+}
+
+/// An icon's texture, nullptr until it is there (or when the files do not have it)
+ImTextureData* wheel_icon(const RadialMenuTex& ic) {
+    if (!ic.file[0] || !ic.tex[0]) return nullptr;
+    WheelIcon* found = nullptr;
+    for (WheelIcon& w : wheel_icons)
+        if (w.file == ic.file && w.tex == ic.tex && w.gray == (ic.gray != 0)) found = &w;
+    if (!found) {
+        if (wheel_icons.size() >= 96) return nullptr;
+        std::lock_guard lk(wheel_icons_mu);
+        WheelIcon& w = wheel_icons.emplace_back();
+        w.file = ic.file, w.tex = ic.tex, w.gray = ic.gray != 0;
+        found = &w;
+    }
+    const int st = found->state.load(std::memory_order_acquire);
+    if (st == 0) {
+        bool idle = false;
+        if (wheel_worker.compare_exchange_strong(idle, true)) std::thread(wheel_decode).detach();
+        return nullptr;
+    }
+    if (st != 1) return nullptr;
+    if (!found->t && found->rgba) {
+        ImTextureData* t = IM_NEW(ImTextureData)();
+        t->Create(ImTextureFormat_RGBA32, (int)found->w, (int)found->h);
+        memcpy(t->GetPixels(), found->rgba, (size_t)found->w * found->h * 4);
+        t->UseColors = true;
+        ImGui::RegisterUserTexture(t);
+        found->t = t;
+        free(found->rgba), found->rgba = nullptr;
+    }
+    return found->t;
+}
+
+/// a count, size high, centred on c or (corner) with its bottom right at c, outlined so it reads over any icon: green full
+/// (max known), yellow at a quarter of the max or less, red none, white otherwise
+void wheel_count(ui::Ctx& c, int n, int max, ImVec2 at, float size, bool corner) {
+    if (n < 0) return;
+    ImFont* font = c.f.strong ? c.f.strong : c.f.body;
+    if (!font) return;
+    char text[16];
+    snprintf(text, sizeof text, "%d", n);
+    const ImVec2 ts = ui::size_of(font, size, text);
+    const ImVec2 p = corner ? ImVec2(at.x - ts.x, at.y - ts.y + size * 0.1f) : ImVec2(at.x - ts.x * 0.5f, at.y - ts.y * 0.5f);
+    const float o = std::max(1.0f, size * 0.07f);
+    for (int dx = -1; dx <= 1; dx++)
+        for (int dy = -1; dy <= 1; dy++)
+            if (dx || dy) c.d->AddText(font, size, ImVec2(p.x + dx * o, p.y + dy * o), ui::rgba(0, 0, 0, 230), text);
+    const ImU32 col = n <= 0 ? ui::rgba(255, 110, 90) : max > 0 && n >= max ? ui::rgba(120, 255, 120)
+                      : max > 0 && n * 4 <= max ? ui::rgba(255, 225, 80) : ui::rgba(255, 255, 255);
+    c.d->AddText(font, size, p, col, text);
+}
+/// a slot's icon centred on p, size wide, and the adult's arrows in a row along its bottom (the one in use framed)
+void wheel_slot_icon(ui::Ctx& c, const RadialMenuSlot& s, ImVec2 p, float size) {
+    const float h = size * 0.5f;
+    if (ImTextureData* t = wheel_icon(s.main)) c.d->AddImage(t->GetTexRef(), ImVec2(p.x - h, p.y - h), ImVec2(p.x + h, p.y + h));
+    if (!s.minis || s.mini_selected < 0) return;
+    const float m = size * 0.3f, gap = m * 0.08f, row = s.minis * m + (s.minis - 1) * gap;
+    float x = p.x - row * 0.5f;
+    const float y = p.y + h - m * 0.75f;
+    for (int i = 0; i < s.minis; i++, x += m + gap) {
+        if (ImTextureData* t = wheel_icon(s.mini[i])) c.d->AddImage(t->GetTexRef(), ImVec2(x, y), ImVec2(x + m, y + m));
+        wheel_count(c, s.mini_count[i], s.mini_max[i], ImVec2(x + m, y + m), m * 0.36f, true);
+        if (i == s.mini_selected) c.d->AddRect(ImVec2(x - 1, y - 1), ImVec2(x + m + 1, y + m + 1), ui::rgba(255, 255, 255), 0, 0, 2.0f);
+    }
+}
+void draw_radial_menu(ui::Ctx& c, int kind, int picked) {
+    const int n = radial_menu_slots(kind);
+    if (n <= 0) return;
+    const ImVec2 mid(c.w * 0.5f, c.h * 0.5f);
+    const float R = 0.36f * std::min(c.w, c.h), r = 0.34f * R, pi = 3.14159265f, step = 2 * pi / n;
+    // ((Triforce) the item radial menu's first slot centred at the top; the gear's a half slot on: a third's edge at the top,
+    // its swords, tunics and shields three thirds)
+    const float turn = kind == RADIAL_MENU_GEAR ? 0.5f : 0.0f;
+    c.d->AddCircleFilled(mid, R, ui::rgba(24, 18, 12, 235), 96);
+    const auto at = [&](float a, float rad) { return ImVec2(mid.x + std::sin(a) * rad, mid.y - std::cos(a) * rad); };
+    // (each slot's icon as large as fits between its lines and the rings)
+    const float ring = 0.5f * (R + r), chord = 2 * ring * std::sin(step * 0.5f);
+    const float icon = 0.92f * std::min(chord, R - r);
+    RadialMenuSlot s;
+    int fly_dir, fly_kind = 0, fly_slot = -1, fly_layout;
+    float fly_x, fly_y, fly_t;
+    if (!radial_menu_dpad_fly(&fly_dir, &fly_kind, &fly_slot, &fly_layout, &fly_x, &fly_y, &fly_t) || fly_kind != kind) fly_slot = -1;
+    for (int i = 0; i < n; i++) {
+        const float a0 = (i - 0.5f + turn) * step, a1 = (i + 0.5f + turn) * step, ai = (i + turn) * step;
+        if (i == picked) {   // (one path, one fill: no seams between pieces)
+            for (int k = 0; k <= 12; k++) c.d->PathLineTo(at(a0 + (a1 - a0) * k / 12, R - 2));
+            for (int k = 12; k >= 0; k--) c.d->PathLineTo(at(a0 + (a1 - a0) * k / 12, r));
+            c.d->PathFillConcave(ui::rgba(150, 112, 50, 235));
+        }
+        c.d->AddLine(at(a0, r), at(a0, R), ui::kGold, kind == RADIAL_MENU_GEAR && i % 3 == 0 ? 4.0f : 2.0f);
+        // (its count between the icon and the inner ring, its swaps by the outer one; none while it flies to the D-pad: pulled)
+        if (i != fly_slot && radial_menu_slot(kind, i, &s)) {
+            ImVec2 spot = at(ai, ring);
+            float st;
+            if (radial_menu_shake(kind, i, &st))   // (a refused put: shaken side to side, dying out, as the pause menu does)
+                spot.x += std::sin(st * 6 * 2 * 3.14159265f) * (1 - st) * icon * 0.12f;
+            // ((Triforce) the picked slot's icons kept from frame to frame: a ZL/ZR swap turns each from where it was to its new
+            // place, half a circle about their midpoint (clockwise to a later variant, counter-clockwise to an earlier), growing or shrinking on the way)
+            struct Placed { RadialMenuTex tex; ImVec2 p; float size; };
+            static Placed last[4], from[4];
+            static int last_n = 0, last_kind = 0, last_slot = -1, from_n = 0;
+            static uint64_t from_id = 0;
+            Placed now_at[4];
+            int now_n = 0;
+            const bool minis_out = s.minis && s.mini_selected < 0;
+            const float m = icon * 0.42f, out = 0.5f * (ring + icon * 0.5f + R), spread = m * 1.1f / out;
+            if (i == picked && minis_out) {
+                now_at[now_n++] = {s.main, spot, icon};
+                for (int k = 0; k < s.minis && now_n < 4; k++) now_at[now_n++] = {s.mini[k], at(ai + (k - 0.5f * (s.minis - 1)) * spread, out), m};
+            }
+            float sw_t;
+            uint64_t sw_id;
+            int sw_cw = 0;
+            bool turning = false;
+            if (i == picked && now_n && radial_menu_swap_anim(kind, i, &sw_t, &sw_id, &sw_cw)) {
+                if (sw_id != from_id) {
+                    from_id = sw_id, from_n = last_kind == kind && last_slot == i ? last_n : 0;
+                    for (int k = 0; k < from_n; k++) from[k] = last[k];
+                }
+                turning = from_n > 0;
+            }
+            if (turning) {
+                const float e = sw_t * sw_t * (3 - 2 * sw_t), th = (sw_cw ? -e : e) * pi;
+                for (int k = 0; k < now_n; k++) {
+                    const Placed& b = now_at[k];
+                    ImVec2 p = b.p;
+                    float size = b.size;
+                    for (int j = 0; j < from_n; j++) {
+                        if (strcmp(from[j].tex.file, b.tex.file) || strcmp(from[j].tex.tex, b.tex.tex)) continue;
+                        const ImVec2 o((from[j].p.x + b.p.x) * 0.5f, (from[j].p.y + b.p.y) * 0.5f);
+                        const float vx = from[j].p.x - o.x, vy = from[j].p.y - o.y;
+                        p = ImVec2(o.x + vx * std::cos(th) + vy * std::sin(th), o.y - vx * std::sin(th) + vy * std::cos(th));
+                        size = from[j].size + (b.size - from[j].size) * e;
+                        break;
+                    }
+                    if (ImTextureData* t = wheel_icon(b.tex))
+                        c.d->AddImage(t->GetTexRef(), ImVec2(p.x - size * 0.5f, p.y - size * 0.5f), ImVec2(p.x + size * 0.5f, p.y + size * 0.5f));
+                }
+            } else {
+                wheel_slot_icon(c, s, spot, icon);
+                wheel_count(c, s.count, s.max, at(ai, 0.5f * (r + ring - icon * 0.5f)), icon * 0.28f, false);
+                if (minis_out)
+                    for (int k = 0; k < s.minis; k++) {
+                        const ImVec2 p = at(ai + (k - 0.5f * (s.minis - 1)) * spread, out);
+                        if (ImTextureData* t = wheel_icon(s.mini[k]))
+                            c.d->AddImage(t->GetTexRef(), ImVec2(p.x - m * 0.5f, p.y - m * 0.5f), ImVec2(p.x + m * 0.5f, p.y + m * 0.5f));
+                        wheel_count(c, s.mini_count[k], s.mini_max[k], ImVec2(p.x + m * 0.5f, p.y + m * 0.5f), m * 0.36f, true);
+                    }
+            }
+            if (i == picked) {
+                last_kind = kind, last_slot = i, last_n = now_n;
+                for (int k = 0; k < now_n; k++) last[k] = now_at[k];
+            }
+        }
+    }
+    c.d->AddCircle(mid, R - 1, ui::kGold, 96, 3.0f);
+    c.d->AddCircle(mid, r, ui::kGold, 64, 2.0f);
+    if (picked < 0 || !radial_menu_slot(kind, picked, &s)) return;
+    const bool swap = radial_menu_can_swap(kind, picked);
+    {   // (the middle: only what the release equips; raised and smaller while ZR can swap, for its prompt under it)
+        RadialMenuSlot only{};
+        only.main = s.now, only.count = -1;
+        wheel_slot_icon(c, only, swap ? ImVec2(mid.x, mid.y - 0.22f * r) : mid, swap ? 1.05f * r : 1.35f * r);
+    }
+    if (swap) {   // (ZL/ZR's icons, the swap arrows under them, then "Swap")
+        const float k = 0.7f;   // (the prompt's size; its parts keep their proportions, "Swap" stays at the bottom)
+        float y = mid.y + (0.8f - k * 0.42f) * r;
+        ImFont* slash_font = c.f.strong ? c.f.strong : c.f.body;
+        if (c.f.glyph && slash_font) {
+            const float px = k * 0.42f * r, spx = k * 0.3f * r;
+            // ((Triforce VR) the hand controllers' grips (the icon font's LG and RG, nx2/prompt_vr.py ICON_BASE + 2, + 3) while
+            // they play, else the gamepad's ZL and ZR)
+            const bool hands = radial_menu_hands();
+            const char *icon_l = hands ? "\xEF\x9B\x82" : ui::kIconZL, *icon_r = hands ? "\xEF\x9B\x83" : ui::kIconZR;
+            const ImVec2 zl = ui::size_of(c.f.glyph, px, icon_l), zr = ui::size_of(c.f.glyph, px, icon_r),
+                         sl = ui::size_of(slash_font, spx, "/");
+            float x = mid.x - (zl.x + sl.x + zr.x) * 0.5f;
+            c.d->AddText(c.f.glyph, px, ImVec2(x, y - zl.y * 0.5f), ui::kInk, icon_l), x += zl.x;
+            ui::text_mid(c, slash_font, spx, x, y, ui::kInk, "/"), x += sl.x;
+            c.d->AddText(c.f.glyph, px, ImVec2(x, y - zr.y * 0.5f), ui::kInk, icon_r);
+        } else if (slash_font) {
+            ui::text_mid_centre(c, slash_font, k * 0.24f * r, mid.x, y, ui::kInk, "ZL/ZR");
+        }
+        y = mid.y + (0.8f - k * 0.18f) * r;
+        const float hw = k * 0.17f * r, gap = k * 0.05f * r, head = k * 0.07f * r, th = std::max(1.5f, k * 0.03f * r);
+        c.d->AddLine(ImVec2(mid.x - hw, y - gap), ImVec2(mid.x + hw - head, y - gap), ui::kInk, th);
+        c.d->AddTriangleFilled(ImVec2(mid.x + hw, y - gap), ImVec2(mid.x + hw - head, y - gap - head * 0.6f),
+                               ImVec2(mid.x + hw - head, y - gap + head * 0.6f), ui::kInk);
+        c.d->AddLine(ImVec2(mid.x + hw, y + gap), ImVec2(mid.x - hw + head, y + gap), ui::kInk, th);
+        c.d->AddTriangleFilled(ImVec2(mid.x - hw, y + gap), ImVec2(mid.x - hw + head, y + gap + head * 0.6f),
+                               ImVec2(mid.x - hw + head, y + gap - head * 0.6f), ui::kInk);
+        if (ImFont* f = c.f.body ? c.f.body : c.f.strong) ui::text_mid_centre(c, f, k * 0.15f * r, mid.x, mid.y + 0.8f * r, ui::kInk, "Swap");
+    }
+    ImFont* font = c.f.body ? c.f.body : c.f.strong;
+    if (!s.label || !font) return;
+    // (the name on a small box under the disc, as the game names the item under its own bar)
+    const float px = 20 * c.s;
+    const ImVec2 ts = ui::size_of(font, px, s.label);
+    const float padx = 14 * c.s, pady = 7 * c.s;
+    const ImVec2 a(mid.x - ts.x * 0.5f - padx, mid.y + R + 8 * c.s), b(mid.x + ts.x * 0.5f + padx, a.y + ts.y + 2 * pady);
+    ui::box(c, a, b, 0.9f);
+    c.d->AddText(font, px, ImVec2(a.x + padx, a.y + pady), ui::kInk, s.label);
+}
+
+/// (Triforce) the D-pad's items (radial_menu.h radial_menu_dpad) around the game's HUD D-pad, whose own icons are off: each
+/// direction's item icon and its count, where the game puts its own (the HUD's D-pad, 1280x720: its middle at 96,152, an icon
+/// 40 wide 40 from it; the HUD scales with the height, from the left)
+/// glyph: the game's D-pad drawn again under them (a radial menu open: the HUD's own is blurred behind the pause), four white
+/// rings, each with its direction's arrow (1280x720: 24 wide)
+/// A radial menu's slot's place and its icon's size (draw_radial_menu's)
+static ImVec2 radial_slot_at(const ui::Ctx& c, int kind, int slot, float* icon) {
+    const int n = std::max(1, radial_menu_slots(kind));
+    const float R = 0.36f * std::min(c.w, c.h), r = 0.34f * R, step = 2 * 3.14159265f / n, ring = 0.5f * (R + r);
+    const float a = (slot + (kind == RADIAL_MENU_GEAR ? 0.5f : 0.0f)) * step;
+    *icon = 0.92f * std::min(2 * ring * std::sin(step * 0.5f), R - r);
+    return ImVec2(c.w * 0.5f + std::sin(a) * ring, c.h * 0.5f - std::cos(a) * ring);
+}
+
+
+void draw_radial_dpad_at(ui::Ctx& c, ImVec2 mid, float size, float off, float u, bool glyph) {
+    static const float dx[4] = {0, 1, 0, -1}, dy[4] = {-1, 0, 1, 0};
+    if (glyph)
+        for (int d = 0; d < 4; d++) {
+            const ImVec2 q(mid.x + dx[d] * 7.5f * u, mid.y + dy[d] * 7.5f * u);
+            c.d->AddCircleFilled(q, 4.6f * u, ui::rgba(40, 40, 40, 235), 24);
+            c.d->AddCircle(q, 4.6f * u, ui::rgba(240, 240, 235), 24, 1.6f * u);
+            const float a = 2.2f * u, nx = -dy[d], ny = dx[d];
+            c.d->AddTriangleFilled(ImVec2(q.x + dx[d] * a, q.y + dy[d] * a),
+                                   ImVec2(q.x - dx[d] * a * 0.6f + nx * a, q.y - dy[d] * a * 0.6f + ny * a),
+                                   ImVec2(q.x - dx[d] * a * 0.6f - nx * a, q.y - dy[d] * a * 0.6f - ny * a), ui::rgba(240, 240, 235));
+        }
+    // (a put's flight: from its radial menu slot or its pause menu place to its direction, eased out, shrinking to the
+    // D-pad's size; the direction's own icon waits for it to land)
+    int fly_dir = -1, fly_kind, fly_slot, fly_layout;
+    float fly_x, fly_y, fly_t;
+    if (!radial_menu_dpad_fly(&fly_dir, &fly_kind, &fly_slot, &fly_layout, &fly_x, &fly_y, &fly_t) || (fly_slot < 0 && !fly_layout)) fly_dir = -1;
+    const bool navi = radial_menu_dpad_mode() == 1;   // (up Navi's: the game's own D-pad right)
+    RadialMenuTex tex;
+    int count, max;
+    for (int d = 0; d < 4; d++) {
+        const ImVec2 p(mid.x + dx[d] * off, mid.y + dy[d] * off);
+        if (d == 0 && navi) {   // (the HUD's own Navi, as the game's D-pad showed her)
+            RadialMenuTex nv{};
+            snprintf(nv.file, sizeof nv.file, "UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2.bntx.zs");
+            snprintf(nv.tex, sizeof nv.tex, "HUDNaviIcon_Body_00");
+            if (ImTextureData* t = wheel_icon(nv))
+                c.d->AddImage(t->GetTexRef(), ImVec2(p.x - size * 0.5f, p.y - size * 0.5f), ImVec2(p.x + size * 0.5f, p.y + size * 0.5f));
+            continue;
+        }
+        if (!radial_menu_dpad_icon(d, &tex, &count, &max)) continue;
+        float sz = size;
+        ImVec2 at = p;
+        if (d == fly_dir) {
+            // (the pause menu's layout: 3840 x 2160 from the middle, y up, fit to the screen, as host/oot_menu.c's mouse)
+            const float units = std::max(3840.0f / c.w, 2160.0f / c.h);
+            float from_size = size * 1.6f;
+            const ImVec2 from = fly_slot >= 0 ? radial_slot_at(c, fly_kind, fly_slot, &from_size)
+                                              : ImVec2(c.w * 0.5f + fly_x / units, c.h * 0.5f - fly_y / units);
+            const float e = 1 - (1 - fly_t) * (1 - fly_t) * (1 - fly_t);
+            at = ImVec2(from.x + (p.x - from.x) * e, from.y + (p.y - from.y) * e), sz = from_size + (size - from_size) * e;
+        }
+        if (ImTextureData* t = wheel_icon(tex))
+            c.d->AddImage(t->GetTexRef(), ImVec2(at.x - sz * 0.5f, at.y - sz * 0.5f), ImVec2(at.x + sz * 0.5f, at.y + sz * 0.5f));
+        if (d != fly_dir) wheel_count(c, count, max, ImVec2(p.x + size * 0.5f, p.y + size * 0.5f), size * 0.36f, true);
+    }
+}
+/// page: 0 the HUD's place; the pause menu's Equipment page 1 (over the left of its Link), Items page 2 (the top left of its
+/// item's picture) or Collection page 3 (the top right of its item's picture), from the middle as the pause menu is (1280x720:
+/// 333,140, 800,145 and 480,127)
+void draw_radial_dpad(ui::Ctx& c, bool glyph, int page = 0) {
+    const float u = c.h / 720.0f;
+    const ImVec2 mid = page == 1 ? ImVec2(c.w * 0.5f - 307 * u, 140 * u) : page == 3 ? ImVec2(c.w * 0.5f - 160 * u, 127 * u) : page == 2 ? ImVec2(c.w * 0.5f + 160 * u, 145 * u) : ImVec2(96 * u, 164 * u);
+    draw_radial_dpad_at(c, mid, 40 * u, 40 * u, u, glyph);
+}
+
 /// (Triforce) The game's own tab inside its Options screen: our header over the screen's own (the same picture), the tabs on
 /// it with "Game" chosen; the rest is the game's. It comes in over the screen's opening and goes with its closing
 /// ((Triforce, 11-19) whether the game's own prompts show a controller's buttons: the face it was given at its start
@@ -8828,6 +9164,8 @@ static_assert(menu_sound::kOpen == HOS_MENU_SOUND_OPEN && menu_sound::kClose == 
               menu_sound::kModsNavigate == HOS_MENU_SOUND_MODS_NAVIGATE && menu_sound::kModsSelect == HOS_MENU_SOUND_MODS_SELECT &&
               menu_sound::kModsBack == HOS_MENU_SOUND_MODS_BACK && menu_sound::kPauseBack == HOS_MENU_SOUND_PAUSE_BACK &&
               menu_sound::kSettingsOn == HOS_MENU_SOUND_SETTINGS_ON && menu_sound::kSettingsOff == HOS_MENU_SOUND_SETTINGS_OFF &&
+              menu_sound::kItemEquip == HOS_MENU_SOUND_ITEM_EQUIP && menu_sound::kItemError == HOS_MENU_SOUND_ITEM_ERROR &&
+              menu_sound::kRadialCursor == HOS_MENU_SOUND_RADIAL_CURSOR && menu_sound::kRadialSwap == HOS_MENU_SOUND_RADIAL_SWAP &&
               menu_sound::kLast + 1 == HOS_MENU_SOUND_N,
               // ((Triforce) the fanfare and the system menu's two: the Mods screen's and entry's own, not the options')
               "menu_sound_events.h's sounds are vk_api.h's HOS_MENU_SOUND_*");
@@ -8902,7 +9240,13 @@ static menu_sound::State sound_state() {
     }
     return s;
 }
-int menu_take_sound() { return sound_queue.take(prof_now()); }   // (the options' next sound, for the host's sound thread)
+// (the options' next sound, for the host's sound thread; (Triforce) first a D-pad put's, the pause menu's equip sound)
+int menu_take_sound() {
+    if (const int put = radial_menu_take_put_sound(); put && opts.menu_sounds > 0)
+        return put == 2 ? HOS_MENU_SOUND_ITEM_ERROR : put == 3 ? HOS_MENU_SOUND_RADIAL_CURSOR : put == 4 ? HOS_MENU_SOUND_RADIAL_SWAP
+                                                                                    : HOS_MENU_SOUND_ITEM_EQUIP;
+    return sound_queue.take(prof_now());
+}
 void mods_sound(int id) { if (opts.menu_sounds > 0) sound_queue.put(id, prof_now()); }   // ((Triforce) the Mods entry's and screen's own sounds
 /// ((Triforce, 11-25) the owner's "They should be using the title screen's SFX instead of the in-game Menu SFX", each a sound
 /// that can be set by itself) The sound of a step back out of the Mods screen: back to the pause menu's System list it is that
@@ -11286,6 +11630,8 @@ namespace {
 struct Showing {
     bool start = false, fps = false, open = false, note = false, game_tab = false, mods_row = false, bench_on = false;
     bool earned = false;   // ((Triforce, 11-23) an achievement's notice (draw_ach_notice), flat over the TV as the notice
+    int wheel = 0, wheel_slot = -1, pause_page = -1;   // ((Triforce) a radial menu open and its slot; the pause menu's page (radial_menu.cpp)
+    bool dpad = false;   // ((Triforce) the D-pad's items around the HUD's D-pad
 };
 MkwVkBench overlay_bench;   // ((Triforce) benchmark mode: its panel over everything else)
 Showing showing_now() {
@@ -11300,6 +11646,9 @@ Showing showing_now() {
     s.game_tab = !s.open && !s.start && embed_allowed() && game_seen && prof_now() - game_seen < 250000000LL && embed_since;
     s.mods_row = !s.open && !s.start && (mods_list_fresh() || mods_title_fading());   // ((Triforce) the Mods entry under the game's list)
     perf_rect[2] = 0;   // ((Triforce VR) drawn again, or not this frame)
+    s.wheel = s.open || s.start ? 0 : radial_menu_open(&s.wheel_slot);   // ((Triforce) a radial menu open: radial_menu.cpp)
+    s.dpad = !s.open && !s.start && !s.wheel && radial_menu_dpad_hud();   // ((Triforce) the D-pad's items around the HUD's D-pad)
+    s.pause_page = s.open || s.start ? -1 : radial_menu_menu_page_now();   // ((Triforce) the pause menu's Equipment 1, Items 2 or Collection 3: the D-pad's items too)
     s.earned = !s.start && ach_notice >= 0 && prof_now() - ach_notice_at < kAchNoticeMs * 1000000;   // ((Triforce) an achievement's notice)
     return s;
 }
@@ -11339,6 +11688,24 @@ void draw_overlays(uint32_t w, uint32_t h, const Showing& s, ImDrawList* under) 
     if (s.fps && !full) draw_fps(c, (s.open && page != kModsRowPage) || s.game_tab);   // ((Triforce) the Mods entry: the counter stays where the game list has it)
     if (s.note) draw_notice(c);
     if (s.earned) draw_ach_notice(c);   // ((Triforce, 11-23) flat on top, as the notice
+    {   // ((Triforce) the radial menus and the D-pad's items in a list of their own: over the window after the rest, and onto
+        // VR's HUD panel (vk_imgui.h extra_list, vk_xr.cpp overlay_onto_hud))
+        static ImDrawList* list = nullptr;
+        ui::extra_list = nullptr;
+        const bool dpad = (s.dpad || s.wheel) && radial_menu_dpad_mode(), page = !dpad && s.pause_page > 0;
+        if (s.wheel || dpad || page) {
+            if (!list) list = IM_NEW(ImDrawList)(ImGui::GetDrawListSharedData());
+            list->_ResetForNewFrame();
+            list->PushTexture(ImGui::GetIO().Fonts->TexRef);
+            list->PushClipRectFullScreen();
+            ui::Ctx rc = c;
+            rc.d = list;
+            if (s.wheel) draw_radial_menu(rc, s.wheel, s.wheel_slot);
+            if (dpad) draw_radial_dpad(rc, true);   // (the D-pad drawn over the HUD's: crisp over the blur of a radial menu)
+            else if (page) draw_radial_dpad(rc, true, s.pause_page);
+            ui::extra_list = list;
+        }
+    }
     if (s.bench_on) {   // ((Triforce) benchmark mode's panel, in the overlay's own fonts, over the rest
         ui::Ctx bc = ui_ctx(w, h);
         draw_bench(bc, overlay_bench);
@@ -11388,7 +11755,7 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h) {
     const Showing s = tv_asked ? tv_showing : showing_now();
     tv_asked = false;
     if (!s.start) bugshot_record(cmd, index, w, h);   // (Triforce: a bug capture's picture of this frame, before anything is drawn over it)
-    if (!s.start && !s.fps && !s.open && !s.note && !s.game_tab && !s.mods_row && !s.bench_on && !s.earned) {   // (nothing shows: no ImGui frame, no render pass)
+    if (!s.start && !s.fps && !s.open && !s.note && !s.game_tab && !s.mods_row && !s.bench_on && !s.earned && !s.wheel && !s.dpad && s.pause_page <= 0) {   // (nothing shows: no ImGui frame, no render pass)
         // (but a new window size or Menu size since the last bake: one frame with nothing drawn that bakes the menu's glyphs
         // and measures its page for the new size, so the next open has no hitch whatever was resized while nothing showed)
         if (prebake_needed(w, h) && ui::begin(w, h)) {
@@ -11554,3 +11921,25 @@ static int menu_rect_of(const float f[4], int r[4]) {
     return 1;
 }
 int menu_perf_rect(int r[4]) { return menu_rect_of(mkwvk::perf_rect, r); }
+// (Triforce) the Controls tab's Radial menus row (radial_menu.cpp)
+int menu_radial_menus() { return mkwvk::opts.radial_menus; }
+// (Triforce) the Controls tab's Assignable D-Pad row (radial_menu.h): its own, with or without the radial menus
+int radial_menu_dpad_mode(void) { return std::clamp(mkwvk::opts.radial_dpad, 0, 2); }
+// (Triforce) the D-pad's items' file (radial_menu.cpp), beside the options file
+const char* menu_radial_dpad_path() {
+    static const std::string path = [] {
+        const std::string ini = mkwvk::ini_path();
+        return ini.substr(0, ini.find_last_of("\\/") + 1) + "triforce_radial_dpad.txt";
+    }();
+    return path.c_str();
+}
+
+// (Triforce) the game's language now, as its message archives name it (romfs Mals/<region>.*), for the radial menus' names
+const char* menu_game_mals() {
+    static const char* const mals[mkwvk::game_language::kCount] = {"USen", "EUen", "EUfr", "USfr", "EUde", "EUit", "EUes", "USes",
+                                                                   "USpt", "EUnl", "EUpl", "EUru", "JPja", "KRko", "CNzh", "TWzh"};
+    const int at = mkwvk::lang_saved >= 0 && mkwvk::lang_saved < mkwvk::lang_count ? mkwvk::lang_entries[mkwvk::lang_saved]
+                                                                                  : mkwvk::game_language::kDefault;
+    return at >= 0 && at < mkwvk::game_language::kCount ? mals[at] : "USen";
+}
+

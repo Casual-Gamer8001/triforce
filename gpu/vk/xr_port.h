@@ -97,6 +97,11 @@ bool menu_embedded();   // open over the game's own Options screen
 bool menu_game_options();   // ((Triforce VR) the game's own Options screen runs (our tabs drawn over its header): vk_menu.cpp
 }
 int menu_perf_rect(int r[4]);
+// ((Triforce) the radial menus and the D-pad's items drawn this frame, and drawn over a w x h image of VR's (vk_imgui.h record_onto)
+namespace mkwvk::ui {
+bool extra_drawn();
+void record_onto(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w, uint32_t h, float x, float y, float sw, float sh);
+}
 namespace mkwvk {
 void menu_record_item_panel(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w, uint32_t h, const MkwVkItemMenu& m,
                             const int* order, int pick, int sort);

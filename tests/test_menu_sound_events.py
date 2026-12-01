@@ -215,6 +215,7 @@ int main() {
     /* ((Triforce) 11-19) the Mods entry's and screen's own: the system menu's cursor and decide, and the fanfare, are queued
        and taken as the others are (they were dropped: the entry under the title's list made no sound) */
     CHECK(kFanfare == kTabRight + 1 && kSysCursor == kFanfare + 1 && kSysDecide == kSysCursor + 1 && kLast > kSysDecide);
+    CHECK(kItemEquip == kSettingsOff + 1 && kItemError == kItemEquip + 1 && kRadialCursor == kItemError + 1 && kRadialSwap == kRadialCursor + 1 && kLast == kRadialSwap);
     CHECK(q.put(kSysCursor, 1000) && q.put(kSysDecide, 1000) && q.put(kFanfare, 1000));
     CHECK(q.take(1000) == kSysCursor && q.take(1000) == kSysDecide && q.take(1000) == kFanfare);
     /* ((Triforce, 11-25) and the nine that say whose sound it is (a toggle's On and Off the last two), the last of them the
@@ -328,7 +329,11 @@ def main():
     check(tick.index("else if (press[7] && share_row(r)) share_press(") < put < tick.index("names_tick();"),
           "the sound is not told after the tick's input (and with the Menu sounds row above 0 alone)")
     check(tick.count("sound_queue.put(") == 1, "menu_tick puts a sound in more than one place")
-    check("int menu_take_sound() { return sound_queue.take(prof_now()); }" in menu, "menu_take_sound does not take from the queue")
+    # ((Triforce) a D-pad put's sound first, from the radial menus' own flag: the queue has one putter, the menu's thread)
+    take = menu[menu.find("int menu_take_sound() {"):]
+    take = take[:take.find("\n}\n")]
+    check("return sound_queue.take(prof_now());" in take and "radial_menu_take_put_sound()" in take and
+          "opts.menu_sounds > 0" in take, "menu_take_sound does not take from the queue (after a D-pad put's own sound)")
     check("if (id == HOS_OPT_MENU_SOUND) return menu_take_sound();" in replay and
           "if (id == HOS_OPT_MENU_SOUND_VOLUME) return std::clamp(opts.menu_sounds, 0, 100);" in replay,
           "the renderer does not answer the host's two options: the sounds asked for, the Menu sounds row")

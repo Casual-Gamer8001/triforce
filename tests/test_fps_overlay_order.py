@@ -63,6 +63,10 @@ bool ease_live = false;   // (menu_record's frames step the easing; a still, men
 int64_t prof_now() { return 1000; }
 // ((Triforce VR) the HUD panel's place of the counter's overlay)
 float perf_rect[4];
+// ((Triforce) the radial menus: never open here
+int radial_menu_open(int* slot) { *slot = -1; return 0; }
+int radial_menu_dpad_hud() { return 0; }   // ((Triforce) the D-pad's items: never shown here
+int radial_menu_menu_page_now() { return -1; }
 namespace ui {
 struct Ctx {};
 bool begin(uint32_t, uint32_t) { calls += "b"; return can_draw; }
@@ -95,6 +99,8 @@ int ach_notice = -1;                       // ((Triforce) no achievement earned 
 int64_t ach_notice_at = 0;
 constexpr int64_t kAchNoticeMs = 4000;
 void draw_ach_notice(ui::Ctx&) { calls += "a"; }
+void draw_radial_menu(ui::Ctx&, int, int) { calls += "w"; }   // ((Triforce) never here: radial_menu_open answers none)
+void draw_radial_dpad(ui::Ctx&, bool, bool = false) { calls += "d"; }   // ((Triforce) never here: radial_menu_dpad_hud answers no)
 ''' + fn + r'''
 int main() {
     for (bool startup : {false, true}) for (int fps : {0, 1, 2}) for (bool menu : {false, true}) for (bool can : {true, false}) {

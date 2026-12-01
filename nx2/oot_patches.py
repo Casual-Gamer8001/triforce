@@ -372,6 +372,52 @@ def patch_vr(source):
     body = body.replace(anchor, anchor + "    hos_vr_camera(c);\n", 1)
     return (source[:start] + body + source[end:]).replace(
         '#include "a64.h"\n', '#include "a64.h"\nextern void hos_vr_camera(Ctx *c);\nextern void hos_vr_lens(Ctx *c);\n', 1)
+# (Triforce) The radial menus (host/radial_menu_game.c): the item bar is the sequence's ShortCut.module, which pauses the game
+# (ShortCutPauseOn.module), opens its screens through the generic open-screen node (f_80c86420, ScreenName ShortCut_00 and its
+# background ShortCutBG_00), and closes them through the close-screen node (f_80ba0e60). At the start of both nodes the host is
+# asked first: with the radial menus on, the bar's screen (not its background, the paused game's blurred picture) is neither
+# opened nor closed (the node marked done as it marks itself) and a radial menu shows in its place, so the bar never exists;
+# the rest of the module, its pause with it, runs.
+RADIAL_SITES = (
+    ("radial menus' open-screen hook", "void f_80c86420(Ctx *__restrict A64_NOESC c) {\n",
+     "    if (hos_radial_screen(c, 1)) return;   /* (nx2/oot_patches.py: the radial menus) */\n",
+     "extern int hos_radial_screen(Ctx *c, int open);\n"),
+    ("radial menus' close-screen hook", "void f_80ba0e60(Ctx *__restrict A64_NOESC c) {\n",
+     "    if (hos_radial_screen(c, 0)) return;   /* (nx2/oot_patches.py: the radial menus) */\n",
+     "extern int hos_radial_screen(Ctx *c, int open);\n"),
+    # (the HUD's D-pad: its controller handed over at its setup, and its icons' Is*Visible animations, put at their end to
+    # show, kept at their start: the D-pad's own icons off while the radial menus are on)
+    ("radial menus' HUD D-pad hook", "void f_833dad80(Ctx *__restrict A64_NOESC c) {\n",
+     "    hos_radial_dpad_hud(c->x[0]);   /* (nx2/oot_patches.py: the radial menus) */\n",
+     "extern void hos_radial_dpad_hud(uint64_t hud);\n"),
+    ("radial menus' HUD D-pad icons' show", "void f_802f0f00(Ctx *__restrict A64_NOESC c) {\n",
+     "    if (hos_radial_dpad_icon(c, c->x[0])) { f_802f0fe0(c); return; }   /* (nx2/oot_patches.py: the radial menus) */\n",
+     "extern int hos_radial_dpad_icon(Ctx *c, uint64_t anim);\nvoid f_802f0fe0(Ctx *A64_NOESC);\n"),
+    ("radial menus' HUD D-pad icons' frame", "void f_802f2d90(Ctx *__restrict A64_NOESC c) {\n",
+     "    if (hos_radial_dpad_icon(c, c->x[0])) { f_802f0fe0(c); return; }   /* (nx2/oot_patches.py: the radial menus, a frame) */\n",
+     "extern int hos_radial_dpad_icon(Ctx *c, uint64_t anim);\nvoid f_802f0fe0(Ctx *A64_NOESC);\n"),
+    # (the pause menu's handler of a pane getting the focus, f_802ed660 (screen, pane): its page and the pane, for the D-pad's
+    # items put from the Items and Equipment pages)
+    ("radial menus' pause menu focus hook", "void f_802ed660(Ctx *__restrict A64_NOESC c) {\n",
+     "    hos_radial_menu_focus(c->x[0], c->x[1]);   /* (nx2/oot_patches.py: the radial menus) */\n",
+     "extern void hos_radial_menu_focus(uint64_t screen, uint64_t pane);\n"),
+)
+
+
+def patch_radial_screens(source):
+    """The radial menus' hooks (RADIAL_SITES): (source, the names of those patched here)"""
+    made = []
+    for name, head, hook, decl in RADIAL_SITES:
+        at = source.find(head)
+        if at < 0 or hook in source:
+            continue
+        at += len(head)
+        source = source[:at] + hook + source[at:]
+        for line in decl.splitlines(keepends=True):
+            if line not in source:
+                source = source.replace('#include "a64.h"\n', '#include "a64.h"\n' + line, 1)
+        made.append(name)
+    return source, made
 
 
 # Native mouse look (host/mouse_native.c): the player camera's update, f_80644c80 (a virtual method, the camera in x0), hands
@@ -2292,6 +2338,8 @@ def apply(gen, *, protect_hearts=False, required=False):
         done["free camera"] = 0
         done["mouse camera"] = 0
         done["vr camera"] = 0   # ((Triforce VR) without it VR shows the game on its screen alone: host/vr_game.c)
+        for name, *_ in RADIAL_SITES:   # ((Triforce) without them the item bar shows behind a radial menu, the D-pad's icons)
+            done[name] = 0
         done["scene colour target format"] = 0   # (local, RenoDX port)
         done.update({"text draw hook": 0, "glyph hook": 0, "text layout hook": 0})   # ((Triforce) the prompts' live part)
     step_sites, step_files = 0, []   # (the divides with the hook, and the files that have it)
@@ -2457,6 +2505,11 @@ def apply(gen, *, protect_hearts=False, required=False):
             if n:
                 world_sites += n
                 print("oot_patches: the mirrored animation's hook in the world pass in %s" % os.path.basename(path))
+        if protect_hearts:   # ((Triforce) the radial menus' hooks: host/radial_menu_game.c)
+            out, made = patch_radial_screens(out)
+            for name in made:
+                done[name] += 1
+                print("oot_patches: the %s in %s" % (name, os.path.basename(path)))
         out, sites = patch_frame_seconds(out)
         if STEP_MARK in out:   # (made now, or by an earlier run over this file)
             step_sites += out.count(STEP_MARK)

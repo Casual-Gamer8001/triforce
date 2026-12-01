@@ -130,6 +130,7 @@ static void mods_input(uint64_t *buttons, int32_t stick[4]) { (void)buttons, (vo
 int hos_bench_input_only(void) { return 0; }   /* ((Triforce) host/hos_bench.c: benchmark mode off */
 /* ((Triforce) host/control.c: the control bridge off (HOS_CONTROL unset), its presses none */
 static int hos_control_input(uint64_t *buttons, int32_t stick[4]) { (void)buttons, (void)stick; return 0; }
+void radial_menu_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) { (void)c; (void)buttons; (void)stick; }   /* ((Triforce) host/radial_menu_game.c: no renderer here) */
 """
     # ((Triforce) 11-24: hold-to-toggle's rule and its state as nn_hid.c has them, beside its bindings; every row off here)
     toggle_at = hid.index("static volatile LONG toggle_reset;")

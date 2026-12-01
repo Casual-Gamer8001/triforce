@@ -47,6 +47,7 @@
 #include <windows.h>
 int rx_option(int id, int otherwise);                                              /* rx_backend.c */
 uint8_t *hos_fs_rom_file(const char *rel, uint64_t most, uint64_t *size);   /* nn_fs.c */
+uint8_t *hos_rom_bank_sound(const char *rel, uint64_t most, uint64_t *size);   /* rom_bank.c: "<bank>#<entry>" */
 static void load_all(void);
 static DWORD WINAPI load_main(void *arg) {
     (void)arg;
@@ -101,6 +102,13 @@ static const char *files[SOUNDS] = {   /* (a role's is another's when the enviro
        owner chose them, On the system menu's small decide, Off its cancel */
     [HOS_MENU_SOUND_SETTINGS_ON] = "Sound/Resource/Stream/SE_Sys_SysMenu_DecideS00.bwav",
     [HOS_MENU_SOUND_SETTINGS_OFF] = "Sound/Resource/Stream/SE_Sys_SysMenu_Cansel00.bwav",
+    /* ((Triforce) the radial menus: an item or a gear put on the D-pad, as the pause menu sounds an item equipped) */
+    [HOS_MENU_SOUND_ITEM_EQUIP] = "Sound/Resource/Stream/SE_Sys_PlusMenu_ItemEquip00.bwav",
+    /* ((Triforce) the pause menu's own refusal, kept in its sound bank alone) */
+    [HOS_MENU_SOUND_ITEM_ERROR] = "Sound/Resource/UI_Static.Product.111.bars.zs#SE_Sys_PlusMenu_ItemInvalid00",
+    /* ((Triforce) the radial menus: a slot picked, as the game's own item bar; ZR stepping a slot's variants, a page turned */
+    [HOS_MENU_SOUND_RADIAL_CURSOR] = "Sound/Resource/UI_Static.Product.111.bars.zs#SE_Sys_ShortCut_ItemSelect00",
+    [HOS_MENU_SOUND_RADIAL_SWAP] = "Sound/Resource/Stream/SE_Sys_ItemMenu_WinScroll_Right.bwav",
 };
 
 /* ((Triforce, 11-25) the seven roles above, each with the variable of the environment that names another sound for it, so
@@ -279,7 +287,7 @@ static int load_sound(int id) {
     for (int k = 1; k < id; k++)
         if (!strcmp(files[k], files[id])) return sounds[id] = sounds[k], sounds[id].pcm != NULL;
     uint64_t size = 0;
-    uint8_t *b = hos_fs_rom_file(files[id], FILE_MOST, &size);
+    uint8_t *b = strchr(files[id], '#') ? hos_rom_bank_sound(files[id], FILE_MOST, &size) : hos_fs_rom_file(files[id], FILE_MOST, &size);
     if (!b) return 0;
     uint32_t frames = 0;
     float *pcm = hos_menu_sound_decode(b, size, &frames);

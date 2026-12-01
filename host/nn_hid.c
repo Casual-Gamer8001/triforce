@@ -42,6 +42,7 @@
 #include "input_movie.h"   /* ((Triforce) MoviePad, MovieMotion: input recordings, host/input_movie.c) */
 _Static_assert(sizeof(HosMotionState) == sizeof(((MovieMotion *)0)->v), "a motion reading is 18 floats in a recording");
 #include "flight_jump.h"   /* ((Triforce, 11-24) the no-clip flight's Jump) */
+#include "radial_menu_game.h"   /* ((Triforce) radial_menu_pad_read) */
 
 enum { B_A = 0, B_B, B_X, B_Y, B_LS, B_RS, B_L, B_R, B_ZL, B_ZR, B_PLUS, B_MINUS, B_LEFT, B_UP, B_RIGHT, B_DOWN };
 #define STATE_SIZE 0x28
@@ -1831,6 +1832,7 @@ static void npad_states(Ctx *c) {
             else toggles.previous = own, toggles.blocked = 0;
         }
         vr_pad_read(c, &buttons, stick);   /* ((Triforce VR) the Touch controllers, first person's strafe: vr_game.c) */
+        radial_menu_pad_read(c, &buttons, stick);   /* ((Triforce) the radial menus: radial_menu_game.c) */
         /* (mouse_native.c) the keys, the pads and the scripted presses are the right stick too: while they turn the camera,
            its angles are the native mouse's new start, so the two do not undo each other. ((Triforce, 11-22) Told after
            every read, not at the end of the window-in-front one alone: with the window behind another and Controller in

@@ -49,6 +49,7 @@
 #include "present_smooth.h"   // (Triforce: Frame pacing on the plain present, RX_VK_PACE_SMOOTH: present_image)
 #include "present_thread.h"   // (Triforce: the present thread, RX_VK_PRESENT_THREAD: present_image)
 #include "vk_xr.h"   // (Triforce VR: the renderer's table, the present's copy for the headset)
+#include "radial_menu.h"   // (Triforce: the radial menus' table)
 #include "vk_reflex.h"
 #include "vk_antilag.h"
 #include "vk_draw.h"
@@ -11057,6 +11058,7 @@ void fill_replay_table(MkwVkRenderer& t) {
     t.nvn_vmap_changing = vmap_changing;
     t.nvn_texture_created = texture_created_of;
     t.xr = vk_xr_table;   // (Triforce VR: vk_xr.cpp)
+    t.radial_menu = radial_menu_table;   // (Triforce: radial_menu.cpp)
 }
 
 std::atomic<bool> par_active{false};

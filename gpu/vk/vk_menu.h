@@ -268,6 +268,8 @@ struct Options {
     // ((Triforce) 11-24) the Graphics tab's ReShade preset (reshade/fx_builtin.h): 0 Off, the default; 1 Warm, 2 Cool, 3 User (its
     // file named in the game folder's reshade/selected.txt), 4.. the others. Saved as reshade_preset
     int reshade = 0;
+    int radial_menus = 0;        // (Triforce) the gamepad's L and R open the radial menus in play (radial_menu.cpp)
+    int radial_dpad = 0;         // (Triforce) the Assignable D-Pad: 0 off (the game's own), 1 three slots and Navi, 2 four slots
 };
 extern Options opts;
 /// (local, RenoDX port) opts.hdr as triforce_options.ini had it at the start (menu_init), before any change in play: what

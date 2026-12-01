@@ -939,6 +939,10 @@ static volatile int g_ocarina_stick, g_n64;
    vr_pad_read) */
 static volatile uint64_t g_pad_at, g_hands_at;
 static int pad_last(void) { return g_pad_at > g_hands_at; }
+/* ((Triforce VR) the D-pad directions the hand controllers pressed at this read (their gestures: the ocarina, Navi, the mask),
+   which an Assignable D-Pad leaves to the game (host/radial_menu_game.c) */
+static uint64_t g_vr_dpad;
+uint64_t vr_pad_dpad(void) { return g_vr_dpad; }
 int hos_ocarina_stick_on(void) { return g_n64; }
 /* (the game's own Ocarina controls option, OptionData.OcarinaKeyAssign: its values "Game" (Normal, L R Y X A, the default)
    and "Performance" (Classic, R Y X A B). N64 plays on Normal's buttons: held there while it is on (chosen there, it is
@@ -1054,7 +1058,9 @@ void vr_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
         ocarina_notes(buttons, stick);
         return;
     }
+    const uint64_t before = *buttons;
     if (!rx_option(1, 0) && x->pad(buttons, stick, stick + 2)) g_hands_at = now_ns();   /* the hand controllers, as the pad (the Insert menu's own while it is open) */
+    g_vr_dpad = *buttons & ~before & (0xfull << 12);   /* ((Triforce VR) the D-pad the hands' gestures press: the game's own */
     ocarina_notes(buttons, stick);
     if (x->combo_want) {   /* ((Triforce VR) the gesture-chosen slash: Link's combo counter (component 107 +0x177c: n-1 plays CutSn next,
                               5 its finisher) set at each read for up to 200 ms, until that slash begins (the game puts it back to the

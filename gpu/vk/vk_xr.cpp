@@ -327,6 +327,11 @@ struct Xr {
     VkImage item_img = VK_NULL_HANDLE;   // the panel drawn over the HUD's box: the window's format, the box's size
     VkImageView item_view = VK_NULL_HANDLE;
     uint32_t item_w = 0, item_h = 0;
+    // ((Triforce) the radial menus and the D-pad's items drawn over a copy of the HUD's box the same way (overlay_onto_hud)
+    VkImage extra_img = VK_NULL_HANDLE;
+    VkImageView extra_view = VK_NULL_HANDLE;
+    uint32_t extra_w = 0, extra_h = 0;
+    VkFormat window_format = VK_FORMAT_UNDEFINED;
     std::atomic<bool> in_play{false};      // vr_game.c: play (not a menu, a pause, an event): the grips' and swing's play roles
     // ((Triforce VR) the grab, host/vr_physics.c) grip_held: the grips squeezed in play (bit 0 left, 1 right), for the game's
     // side; grab_hands: the hands it marks as near a body it can take or holding one (their grips have no play roles)
@@ -717,6 +722,7 @@ bool is_srgb(VkFormat f) {
 // two UNORM formats keeps the bytes, so the copy into the sRGB swapchain shows them as the window does
 bool make_boxes(VkFormat window) {
     Xr &x = xr();
+    x.window_format = window;
     const bool srgb = is_srgb(window);
     const VkFormat format = x.rgba ? (srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM)
                                    : (srgb ? VK_FORMAT_B8G8R8A8_SRGB : VK_FORMAT_B8G8R8A8_UNORM);
@@ -1041,11 +1047,13 @@ bool clip_rect(const int r[4], VkExtent2D extent, int out[4]) {
 
 // The host's own overlay drawn into the window (vk_menu.cpp) onto the HUD's box: the performance overlay at the top middle.
 // Without a HUD box this frame (d.hud and d.menu false) one is made clear first.
+void extra_onto_hud(VkCommandBuffer cb, int slot, VkExtent2D extent);
 void overlay_onto_hud(VkCommandBuffer cb, int slot, VkImage window, VkExtent2D extent, Drawn &d) {
     Xr &x = xr();
     int r[4], perf[4] = {};
     const bool has_perf = menu_perf_rect(r) && clip_rect(r, extent, perf);
-    if (!has_perf) return;
+    const bool has_extra = mkwvk::ui::extra_drawn();   // ((Triforce) a radial menu, the D-pad's items)
+    if (!has_perf && !has_extra) return;
     const VkImage hb = x.hud_boxes[slot];
     const bool fresh = !d.hud && !d.menu;
     barrier(cb, hb, fresh ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
@@ -1069,6 +1077,42 @@ void overlay_onto_hud(VkCommandBuffer cb, int slot, VkImage window, VkExtent2D e
     }
     barrier(cb, hb, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     if (fresh && !d.menu) d.hud = true;
+    if (has_extra) extra_onto_hud(cb, slot, extent);
+}
+
+// ((Triforce) the radial menus and the D-pad's items (vk_imgui.h extra_list) over the HUD's box (TRANSFER_SRC_OPTIMAL before
+// and after), as the item panel: the box copied into extra_img, the list drawn over it at the window's place of the picture,
+// copied back
+void extra_onto_hud(VkCommandBuffer cb, int slot, VkExtent2D extent) {
+    Xr &x = xr();
+    const VkFormat view_format = mkwvk::ui::draw_format();
+    if (view_format == VK_FORMAT_UNDEFINED || x.window_format == VK_FORMAT_UNDEFINED) return;
+    if (!x.extra_img || x.extra_w != x.width || x.extra_h != x.height) {
+        x.extra_img = VK_NULL_HANDLE, x.extra_view = VK_NULL_HANDLE;   // (another size's is left behind, as the item panel's)
+        if (!make_image(x.width, x.height, x.window_format,
+                        VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                        x.extra_img, x.extra_view, VK_IMAGE_ASPECT_COLOR_BIT, view_format)) {
+            x.extra_img = VK_NULL_HANDLE;
+            return;
+        }
+        x.extra_w = x.width, x.extra_h = x.height;
+        rt_log("vr: the radial menus' picture over the HUD: %ux%u, format %d (drawn through %d)", x.width, x.height,
+               (int)x.window_format, (int)view_format);
+    }
+    const VkImage hb = x.hud_boxes[slot];
+    VkImageBlit b{};
+    b.srcSubresource = b.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    b.srcOffsets[1] = b.dstOffsets[1] = {(int32_t)x.width, (int32_t)x.height, 1};
+    barrier(cb, x.extra_img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    vkCmdBlitImage(cb, hb, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, x.extra_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_NEAREST);
+    barrier(cb, x.extra_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    int wr[4];
+    gfx_fit_rect((int)x.width, (int)x.height, (int)extent.width, (int)extent.height, wr);
+    mkwvk::ui::record_onto(cb, x.extra_img, x.extra_view, x.width, x.height, (float)wr[0], (float)wr[1], (float)wr[2], (float)wr[3]);
+    barrier(cb, x.extra_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    barrier(cb, hb, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    vkCmdBlitImage(cb, x.extra_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, hb, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_NEAREST);
+    barrier(cb, hb, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
 }
 
 // The depth stereo shader (shaders/xr_depth.comp): the scene and its depth sampled, the eye's RGBA8 image out
@@ -1086,7 +1130,7 @@ bool make_depth_pipeline() {
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, li.bindingCount = 4, li.pBindings = b;
     if (vkCreateDescriptorSetLayout(x.device, &li, nullptr, &x.depth_set) != VK_SUCCESS) return false;
-    const VkPushConstantRange pr{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(float) * 7};
+    const VkPushConstantRange pr{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(float) * 8};
     VkPipelineLayoutCreateInfo pi{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     pi.setLayoutCount = 1, pi.pSetLayouts = &x.depth_set, pi.pushConstantRangeCount = 1, pi.pPushConstantRanges = &pr;
     if (vkCreatePipelineLayout(x.device, &pi, nullptr, &x.depth_layout) != VK_SUCCESS) return false;
@@ -1534,7 +1578,9 @@ bool eyes_from(VkCommandBuffer cb, const float shift[2], const float planes[2]) 
         vkCmdPushDescriptorSetKHR(cb, VK_PIPELINE_BIND_POINT_COMPUTE, x.depth_layout, 0, 4, w);
         // the largest move, at most a quarter of the picture: the shader scans no further
         const float most = std::min(0.25f, 0.5f * std::fabs(shift[e]) * near_inv + 0.002f);
-        const float pc[7] = {(float)x.hud_w, (float)x.hud_h, shift[e], planes[0], planes[1], most, near_inv};
+        // (the gaps beside near things filled softly from the background; RX_XR_GAP_FILL=0: the scene's texel there, as it is)
+        static const float fill = getenv("RX_XR_GAP_FILL") && atoi(getenv("RX_XR_GAP_FILL")) == 0 ? 0.0f : 1.0f;
+        const float pc[8] = {(float)x.hud_w, (float)x.hud_h, shift[e], planes[0], planes[1], most, near_inv, fill};
         vkCmdPushConstants(cb, x.depth_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
         vkCmdDispatch(cb, (x.hud_w + 7) / 8, (x.hud_h + 7) / 8, 1);
         barrier(cb, x.eye8[e], VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL);
