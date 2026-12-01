@@ -1200,6 +1200,18 @@ static int face_link(uint64_t actor, float s, float co) {
     }
     return 1;
 }
+/* ((Triforce VR) the states in which the game moves Link along a path of its own from his facing, or holds something in
+   front of him by it: opening a door (OpenDoor, from OpenDoorStartPos through the doorway; a dungeon's shutter), a block
+   grabbed, pushed or pulled (GrabPushPull, GrabPushPullCapstan), a climb, a ladder, a ledge, a clamber. Turned to the head
+   there, the door's walk goes where the head looks (into the frame, off the floor: the drop at Link's house door) and what
+   he holds swings with him into what blocks it, the pushes coming back when he lets go (the fling). By the start of his
+   state's name (+0x244); the head's view still turns, Link again once the state ends */
+static int game_steers(const char *st) {
+    static const char *const steered[] = {"OpenDoor", "Door", "Shutter", "Grab", "PushPull", "Climb", "Clamber", "Cliff"};
+    for (unsigned i = 0; i < sizeof steered / sizeof *steered; i++)
+        if (!strncmp(st, steered[i], strlen(steered[i]))) return 1;
+    return 0;
+}
 static void turn_link(const double ahead[3]) {
     const uint64_t actor = player();
     if (!actor || strcmp(cfg_value("VR_CAMERA"), "first") || now_ns() < g_throw_until) return;
@@ -1214,6 +1226,20 @@ static void turn_link(const double ahead[3]) {
         char st[48];
         oot_link_state_at(st, 0x244);
         if (!strncmp(st, "Cut", 3) || !strcmp(st, "ChargeWait") || !strncmp(st, "ChargeAttack", 12)) return;
+        {   /* ((Triforce VR) nor while the game steers him (game_steers). Each state seen first here logged, at most 64, and
+               each hold's start: the names the list goes by */
+            static char seen[64][48], held_in[48];
+            static int seen_n;
+            int known = 0;
+            for (int i = 0; i < seen_n && !known; i++) known = !strcmp(seen[i], st);
+            if (!known && st[0] && seen_n < 64) snprintf(seen[seen_n++], sizeof seen[0], "%s", st), hos_log("vr: facing: Link's state %s", st);
+            if (game_steers(st)) {   /* (still first person, as while strafing: the sticks stay the head's through a long push) */
+                if (strcmp(held_in, st)) snprintf(held_in, sizeof held_in, "%s", st), hos_log("vr: facing: held while %s (the game steers him)", st);
+                fp_at = now_ns();
+                return;
+            }
+            held_in[0] = 0;
+        }
     }
     const int straight = now_ns() - run_at < 100000000ull;   /* running straight ahead: that way */
     const float s = (float)(straight ? run_s : head_s), co = (float)(straight ? run_c : head_c);
