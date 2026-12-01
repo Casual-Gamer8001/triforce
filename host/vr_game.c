@@ -1145,6 +1145,51 @@ int hos_oot_move_test(Ctx *c) { return test_with_zl(c, 0x80818f30ULL); }
 int hos_oot_jump_test_a(Ctx *c) { return test_with_zl(c, 0x8081b860ULL); }
 int hos_oot_jump_test_b(Ctx *c) { return test_with_zl(c, 0x8081bbb0ULL); }
 
+/* ((Triforce VR) 12-01) The ZL split: the lock-on apart from the shield, so VR can give each its own control. ZL is both in
+   the game: Link's pad reading (f_80594ab0) puts it in his held buttons (bit 2 of [component 107 +0x50]), which his Z stance
+   follows (LockOnWait, LockOnMove: the sword and shield out, the strafe), and, each frame it is held, in his lock-on
+   component's flags (component 43, his [components +0x158], +0x1bc bit 3: the lock-on's button), whose update (f_80608d00,
+   this hook at its head: nx2/oot_patches.py patch_lock_button) locks on, holds and lets go from it. With the split on
+   (HOS_ZL_SPLIT=1, or vr_game_zl_split), bit 3 is the lock-on button's (vr_game_lock_button: L on a pad), so ZL is the
+   stance alone, nothing locked on, and L locks on without the stance; held together they are ZL as before. While neither is
+   held bit 3 stays as the game set it. Found from outside on a flat screen (12-01, a withered Deku Baba ahead): bit 3 set
+   alone locked on (component 43's +0x108 to 2, then 3) and Link walked freely; ZL held with bit 3 cleared kept the stance and
+   strafed with nothing locked on. 0: the game's update goes on */
+static int g_zl_split, g_lock_button;
+void vr_game_zl_split(int on) { __atomic_store_n(&g_zl_split, on != 0, __ATOMIC_RELAXED); }
+void vr_game_lock_button(int held) { __atomic_store_n(&g_lock_button, held != 0, __ATOMIC_RELAXED); }
+static int zl_split(void) {
+    static int env = -1;
+    if (env < 0) {
+        const char *e = getenv("HOS_ZL_SPLIT");
+        env = e && atoi(e) > 0;
+    }
+    return env || __atomic_load_n(&g_zl_split, __ATOMIC_RELAXED);
+}
+int hos_oot_lock_button(Ctx *c) {
+    if (!zl_split() || !c->x[0]) return 0;
+    const uint64_t actor = player(), comps = actor ? rd_ptr(actor + 0x270) : 0;
+    if (!comps || rd_ptr(comps + 0x158) != c->x[0]) return 0;   /* (his lock-on alone, not another actor's) */
+    const uint64_t c107 = rd_ptr(comps + 107 * 8), held = c107 ? rd_ptr(c107 + 0x50) : 0;
+    uint32_t state[2] = {0, 0};   /* (component 107 +0x28, +0x2c) */
+    uint16_t flags = 0;
+    uint8_t buttons = 0;
+    if (!c107 || !rd(c->x[0] + 0x1bc, &flags, 2) || !rd(c107 + 0x28, state, 8) || (held && !rd(held, &buttons, 1))) return 0;
+    /* (the gates the game's own ZL passes, f_80594ab0 +0x400..+0x42c and +0xd78: no lock-on while the manager at 0x84eb4840
+       has its +0x68 (an event), nor while component 107 has +0x2c bit 11 or 12 or +0x28 bit 18; +0x2c bit 28 is the game's
+       own lock-on, which ZL alone does not undo here) */
+    const uint64_t mgr = rd_ptr(0x84eb4840ULL);
+    const int open = !(mgr && rd_ptr(mgr + 0x68)) && !(state[1] & 0x1800) && !(state[0] & 0x40000);
+    const int lock = open && __atomic_load_n(&g_lock_button, __ATOMIC_RELAXED) && !g_ocarina_stick;   /* (L is a note on the ocarina) */
+    uint16_t want = flags;
+    if (lock) want |= 8;
+    else if (buttons & 4 && !(state[1] >> 28 & 1)) want &= (uint16_t)~8;
+    if (want != flags) poke(c->x[0] + 0x1bc, &want, 2);
+    static int told;
+    if (!told && (lock || buttons & 4)) told = 1, hos_log("vr: ZL split on: ZL the shield and the Z stance, L the lock-on");
+    return 0;
+}
+
 /* his physics body's rotation, which his facing is made from each frame (his actor's rows, his throws' way): component 506's
    +0x628 his physics object, its +0x78's +8 its id; the physics world (main's global at 0x84c9df00, +0xc0, the world its
    +0x70 bit 5 picks, +0xe0) keeps each id's record in chunks of 42 (+0x48, 0xc0 each), whose +0x80 is the body's handle in
