@@ -672,7 +672,8 @@ typedef struct MkwVkXr {
     float (*throw_speed)(void);   /* (Triforce VR, 31) that throw's speed: both hands' fastest together ahead in its first 150 ms, m/s */
     int (*pad_buttons)(void);   /* (Triforce VR, 31) 1: the controllers have a pad's buttons (the Steam Frame's), the game's own
                                    ocarina controls play on them; else the ocarina is N64's (host/vr_game.c ocarina_notes) */
-    int (*sling_held)(void);   /* (Triforce VR, 31) 1 while the slingshot's stone is in the other hand's grip (host/vr_body.c sling_pouch) */
+    int (*sling_held)(void);   /* (Triforce VR, 31) 1 while the slingshot's stone or the bow's string is in the other hand's grip
+                                  (host/vr_body.c sling_pouch, bow_string) */
 } MkwVkXr;
 
 /* (Triforce) the radial menus (gpu/vk/radial_menu.h has what each does): the pad read's L and R open them in play */

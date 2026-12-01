@@ -356,9 +356,9 @@ static std::atomic<uint64_t> g_pull_last_at{0};
 // ((Triforce VR) the bow's and the slingshot's draw: while drawn, the aim is from the drawing hand to the holding hand (LOCAL
 // space, the grips' places), not where a controller points; g_draw_on 1 while it holds)
 static std::atomic<bool> g_draw_on{false};
-// ((Triforce VR) the bow drawn (its arms the game's draw: vk_xr_arms_own), the slingshot's stone in the other hand's grip (its
-// pouch at that hand, the arms the controllers': vr_body.c sling_pouch, vk_xr_sling_held)
-static std::atomic<bool> g_draw_bow{false}, g_sling_grip{false};
+// ((Triforce VR) the slingshot's stone or the bow's string in the other hand's grip: the pouch or the string at that hand, the
+// arms the controllers' (vr_body.c sling_pouch, bow_string; vk_xr_sling_held)
+static std::atomic<bool> g_sling_grip{false};
 static float g_draw_dir[3];   // (under hands_mu)
 // ((Triforce VR) both his hands on what one holds: the hammer's or the Deku Stick's hand (0 left, 1 right), -1 neither out; 2 the
 // shield raised alone, until the sword is swung or drawn: a two-handed sword on his back is not in them
@@ -2357,8 +2357,8 @@ struct Controls {
                     std::lock_guard<std::mutex> lk(x.hands_mu);
                     for (int c = 0; c < 3; c++) g_draw_dir[c] = dv[c] / n;
                 }
-                g_draw_bow.store(drawing && !sling), g_sling_grip.store(sling && bow_arm);
-            } else bow_arm = bow_drawn = false, g_draw_bow.store(false), g_sling_grip.store(false);
+                g_sling_grip.store(bow_arm);
+            } else bow_arm = bow_drawn = false, g_sling_grip.store(false);
             g_draw_on.store(drawing);
             return drawing;
         };
@@ -3624,13 +3624,11 @@ extern "C" void vk_xr_two_handed_sword(int on) { xr().two_handed_sword.store(on 
 extern "C" void vk_xr_game_paused(int on) { xr().game_paused.store(on != 0); }
 extern "C" void vk_xr_turning(float strength) { g_turning.store(strength), g_turning_at.store(plat_now_ns()); }
 extern "C" void vk_xr_rumble(int side, float strength) { g_rumble[side & 1].store(strength), g_rumble_at[side & 1].store(plat_now_ns()); }
-// ((Triforce VR) vr_body.c: Link's arms as the game's animation has them now, not on the controllers: the bow or the slingshot
-// drawn (its ZR), the hammer's swing. ((Triforce VR) Simplified: not the draw: both hands stay on the controllers, the
-// holding hand pointing the slingshot or bow as the one-handed aim does)
+// ((Triforce VR) vr_body.c: Link's arms as the game's animation has them now, not on the controllers: the hammer's swing. A bow
+// or slingshot drawn keeps them on the controllers, its string at the drawing hand (vr_body.c bow_string, sling_pouch)
 extern "C" int vk_xr_arms_own(void) {
     const uint64_t swung = g_hammer_swung.load();
-    const bool draw_own = g_draw_bow.load() && strcmp(cfg_value("VR_CONTROLS"), "simplified") != 0;   // (the bow's: not the slingshot's)
-    return draw_own || (swung && plat_now_ns() - swung < kHammerSwingNs);
+    return swung && plat_now_ns() - swung < kHammerSwingNs;
 }
 extern "C" void vk_xr_child(int child) { xr().child.store(child != 0); }
 

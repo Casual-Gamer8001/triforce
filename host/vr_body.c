@@ -1346,7 +1346,9 @@ static int mirror_attach(Ctx *c, uint64_t fn) {
     if (maker) return 0;
     {   /* ((Triforce VR) the slingshot's pouch and bands at the drawing hand, just before its world is made from them) */
         void sling_attach(Ctx *c);
+        int arrow_place(Ctx *c, uint64_t fn);
         sling_attach(c);
+        if (arrow_place(c, fn)) return 1;
     }
     cap_hide(c);
     if (shield_inside || !ma.parts) return 0;
@@ -1412,7 +1414,11 @@ static int mirror_attach(Ctx *c, uint64_t fn) {
     call.x[31] = m;
     shield_inside = 1;
     vr_call(&call, fn, c->x[0], m, c->x[2], c->x[8]);
-    if (wanted) strap_place(c, c->x[0], mi_inst[it], odd);
+    /* (his strap and the shield's where the mirrored shield's would hang, not with a bow or the slingshot in his hand: the shield
+       is on his back then, and its strap put at the animation's arm stretched from there to his hand, which the controller
+       drawing it has elsewhere) */
+    const char *held = vr_game_held();
+    if (wanted && !strstr(held, "Bow") && !strstr(held, "SlingShot")) strap_place(c, c->x[0], mi_inst[it], odd);
     shield_inside = 0;
     if (odd) {   /* (reflected: its bones' turns, rows, to the renderer: the draws it turns the faces of) */
         extern void hos_vk_mirror_publish(const float *turns, int n);
@@ -1993,9 +1999,168 @@ static void sling_pouch(Ctx *c, int held, uint64_t bones) {
     }
     have_left = 1;
 }
+/* ((Triforce VR) the bow's string gripped (vk_xr_sling_held): its middle (String_2_L and _R, on one point) at the drawing
+   controller (the other than the one that took the bow out), no further from the string's rest (the middle of its ends,
+   String_1_L and _R, the limbs' tips) than a full draw, and at rest while the hand is in front of it; Link's drawing hand kept
+   on it (the arms' placing), past a full draw too, still turned with the controller. Written as locals
+   at the bow's placing in his hand (mirror_attach), through the frame before's worlds of the limbs' tips; the animation's
+   own stretch of the string, kept apart from the local as the slingshot's bands' is, measured and taken off. The nocked arrow
+   (the one Item_Arrow_ placed in a hand) is placed from there to the grip (arrow_attach) */
+/* (the controllers' places for Link's hands this frame, in the world, before any hold moves them: the bow's string follows
+   the drawing hand's own, not his hand that it holds) */
+static double ctrl_hand[2][3];
+static int64_t ctrl_at;
+static struct {
+    uint64_t model, inst, worlds, actor_was;
+    uint32_t grip, s1[2], s2[2];
+    int pull;   /* (the controller drawing it) */
+    uint64_t slot2[2];
+    int64_t looked;
+    int ok;
+    double wrote[2], k[2];
+    int n_arrows;
+    uint64_t arrow_bones[32], arrow_inst[32];
+    double nock[3], grip_at[3];   /* (this frame's, in the world: the arrow's) */
+    int64_t at;
+} bw;
+static void bow_find(Ctx *c) {
+    const int64_t now = hos_now_ns();
+    if (now - bw.looked < 500000000LL && ob.actor == bw.actor_was) return;
+    bw.looked = now, bw.actor_was = ob.actor, bw.ok = 0, bw.n_arrows = 0;
+    const uint64_t list = plausible(ob.actor + 0x1b0, 8) ? recomp_load64(c, ob.actor + 0x1b0) : 0;
+    char name[48];
+    for (int i = 0; plausible(list, 1024 * 0x60) && i < 1024; i++) {
+        const uint64_t w = recomp_load64(c, list + (uint64_t)i * 0x60 + 0x40);
+        if (!w || !plausible(w, 0x40) || recomp_load64(c, w) != 0x84b45e18ULL || !actor_name(c, w, name)) continue;
+        const int bow = !strncmp(name, "Weapon_Range_Bow", 16), arrow = !strncmp(name, "Item_Arrow_", 11);
+        if (!bow && !(arrow && bw.n_arrows < 32)) continue;
+        const uint64_t m = vr_call(c, 0x80994de0ULL, w, 0, 0, 0);
+        if (!plausible(m, 0x30)) continue;
+        const uint64_t parts = recomp_load64(c, m + 0x28);
+        if (!plausible(parts, 8)) continue;
+        const uint64_t inst = recomp_load64(c, recomp_load64(c, parts));
+        if (!plausible(inst + 0xf8, 8) || !plausible(inst + 0x2d0, 12)) continue;
+        if (arrow) {
+            bw.arrow_bones[bw.n_arrows] = recomp_load64(c, inst + 0xf8), bw.arrow_inst[bw.n_arrows++] = inst;
+            continue;
+        }
+        if (bw.ok || !bone_id(c, m, "Skl_Root", &bw.grip) || !bone_id(c, m, "String_1_L", &bw.s1[0]) ||
+            !bone_id(c, m, "String_1_R", &bw.s1[1]) || !bone_id(c, m, "String_2_L", &bw.s2[0]) || !bone_id(c, m, "String_2_R", &bw.s2[1]))
+            continue;
+        bw.slot2[0] = bone_slot(c, m, bw.s2[0]), bw.slot2[1] = bone_slot(c, m, bw.s2[1]);
+        bw.worlds = recomp_load64(c, recomp_load64(c, inst + 0xf8) + 0x20);
+        if (!bw.slot2[0] || !bw.slot2[1] || !plausible(bw.worlds, 64 * 10)) continue;
+        bw.model = m, bw.inst = inst, bw.ok = 1;
+        static int told;
+        if (!told++) hos_log("vr: body: the bow's string (String_2_L, _R) found: it follows the drawing hand");
+    }
+}
+static void bone_pos(Ctx *c, uint64_t worlds, uint32_t id, double p[3]) {
+    for (int k = 0; k < 3; k++) p[k] = ld_f(c, worlds + (uint64_t)(int16_t)(id >> 16) * 64 + 48 + k * 4);
+}
+static void bow_string(Ctx *c, int held, uint64_t bones) {
+    if (!held || !ob.valid) {
+        bw.at = 0, bw.wrote[0] = bw.wrote[1] = 0;
+        return;
+    }
+    bow_find(c);
+    if (!bw.ok || !plausible(bw.inst + 0xf8, 8) || bones != recomp_load64(c, bw.inst + 0xf8)) return;
+    double so[3], g[3], t1[2][3], mid[3], back[3], hand[2][3];
+    for (int k = 0; k < 3; k++) so[k] = ld_f(c, bw.inst + 0x2d0 + k * 4);
+    bone_pos(c, bw.worlds, bw.grip, g);
+    bone_pos(c, bw.worlds, bw.s1[0], t1[0]);
+    bone_pos(c, bw.worlds, bw.s1[1], t1[1]);
+    for (int k = 0; k < 3; k++) mid[k] = 0.5 * (t1[0][k] + t1[1][k]), back[k] = mid[k] - g[k];
+    if (!v3_norm(back)) return;
+    if (!ctrl_at || hos_now_ns() - ctrl_at > 200000000LL) return;
+    int pull = -1;
+    double farthest = -1;
+    for (int h = 0; h < 2; h++) {   /* (else the controller farther from the grip draws) */
+        double d = 0;
+        for (int k = 0; k < 3; k++) hand[h][k] = ctrl_hand[h][k] - so[k], d += (hand[h][k] - g[k]) * (hand[h][k] - g[k]);
+        if (d > farthest) farthest = d, pull = h;
+    }
+    {   /* (the hand that took the bow out holds it: the other draws, never the bow's own (its hand kept on the string would carry
+           the bow back with it, and the grip with it, each frame further) */
+        const MkwVkXr *x = rx_xr();
+        const int by = x && x->held_by ? x->held_by() : -1;
+        if (by == 0 || by == 1) pull = 1 - by;
+    }
+    bw.pull = pull;
+    /* (a full draw: half the bow's length, its tips 1.094 of the model apart) */
+    double tips[3] = {t1[0][0] - t1[1][0], t1[0][1] - t1[1][1], t1[0][2] - t1[1][2]}, v[3], target[3];
+    const double most = 0.5 * v3_len(tips);
+    for (int k = 0; k < 3; k++) v[k] = hand[pull][k] - mid[k];
+    const double along = v3_dot(v, back), len = v3_len(v);
+    for (int k = 0; k < 3; k++) target[k] = mid[k] + (along <= 0 ? 0 : v[k] * (len > most ? most / len : 1));
+    for (int sd = 0; sd < 2; sd++) {
+        Xf P, Pi, L;
+        xf_load(c, bw.worlds + (uint64_t)(int16_t)(bw.s1[sd] >> 16) * 64, &P);
+        if (!xf_inv(&P, &Pi)) return;
+        if (bw.wrote[sd] > 1e-4) {   /* (the animation's stretch: the world the game made of the last frame's local over it) */
+            double s2[3], e[3];
+            bone_pos(c, bw.worlds, bw.s2[sd], s2);
+            for (int k = 0; k < 3; k++) e[k] = s2[k] - P.m[k][3];
+            const double m = v3_len(e) / bw.wrote[sd];
+            if (m > 0.5 && m < 4) bw.k[sd] = m;
+        }
+        if (!(bw.k[sd] > 0)) bw.k[sd] = 1;
+        xf_load(c, bw.slot2[sd] + 0x20, &L);
+        double t[3];
+        for (int r = 0; r < 3; r++) t[r] = (Pi.m[r][0] * target[0] + Pi.m[r][1] * target[1] + Pi.m[r][2] * target[2] + Pi.m[r][3]) / bw.k[sd];
+        for (int r = 0; r < 3; r++) L.m[r][3] = t[r];
+        bw.wrote[sd] = v3_len(t);
+        bone_write(c, bw.model, bw.s2[sd], L.m);
+    }
+    for (int k = 0; k < 3; k++) bw.nock[k] = target[k] + so[k], bw.grip_at[k] = g[k] + so[k];
+    bw.at = hos_now_ns();
+}
+/* the nocked arrow placed from the string's middle toward the grip, its own z (its length) along that line: its base matrix
+   (x1, columns of 4) made so on the guest's stack and the placing run with it; 1 when done here */
+static int arrow_attach(Ctx *c, uint64_t fn) {
+    if (shield_inside || !bw.at || hos_now_ns() - bw.at > 100000000LL) return 0;   /* (shield_inside: our own run of the placing) */
+    int i = 0;
+    while (i < bw.n_arrows && bw.arrow_bones[i] != c->x[0]) i++;
+    if (i == bw.n_arrows || !plausible(bw.arrow_inst[i] + 0x2d0, 12)) return 0;
+    const uint64_t base = c->x[1];
+    if (!plausible(base, 64)) return 0;
+    double B[4][3], z[3], x[3], y[3], len[3];
+    for (int k = 0; k < 4; k++)
+        for (int r = 0; r < 3; r++) B[k][r] = ld_f(c, base + (uint64_t)(k * 16 + r * 4));
+    for (int k = 0; k < 3; k++) len[k] = v3_len(B[k]);
+    for (int r = 0; r < 3; r++) z[r] = bw.grip_at[r] - bw.nock[r], x[r] = B[0][r];
+    if (!v3_norm(z)) return 0;
+    const double dx = v3_dot(x, z);
+    for (int r = 0; r < 3; r++) x[r] -= dx * z[r];
+    if (!v3_norm(x)) return 0;
+    v3_cross(z, x, y);
+    const uint64_t m = (c->x[31] - 256) & ~15ULL;
+    for (int k = 0; k < 16; k++) {
+        const int col = k / 4, r = k % 4;
+        float f = r == 3 ? (col == 3 ? 1.0f : 0.0f)
+                : col == 0 ? (float)(x[r] * len[0]) : col == 1 ? (float)(y[r] * len[1]) : col == 2 ? (float)(z[r] * len[2])
+                : (float)(bw.nock[r] - ld_f(c, bw.arrow_inst[i] + 0x2d0 + (uint64_t)r * 4));
+        if (r == 3) f = ld_f(c, base + (uint64_t)k * 4);
+        uint32_t bits;
+        memcpy(&bits, &f, 4);
+        recomp_store32_sp(c, m + (uint64_t)k * 4, bits);
+    }
+    static int told;
+    if (!told++) hos_log("vr: body: the nocked arrow placed from the bow's string to its grip");
+    Ctx call = *c;
+    call.x[31] = m;
+    shield_inside = 1;
+    vr_call(&call, fn, c->x[0], m, c->x[2], c->x[8]);
+    shield_inside = 0;
+    return 1;
+}
+int arrow_place(Ctx *c, uint64_t fn) { return arrow_attach(c, fn); }
 void sling_attach(Ctx *c) {
     const MkwVkXr *x = rx_xr();
-    if (x && x->hands && vr_first_person_now()) sling_pouch(c, x->sling_held && x->sling_held(), c->x[0]);
+    if (!x || !x->hands || !vr_first_person_now()) return;
+    const int held = x->sling_held && x->sling_held();
+    sling_pouch(c, held, c->x[0]);
+    bow_string(c, held, c->x[0]);
 }
 static void fingers_pose(Ctx *c, const MkwVkXr *x, int mirrored) {
     if (!x->fingers) return;
@@ -2152,6 +2317,11 @@ void hos_oot_after_anim(Ctx *c) {
             euro3(&f_palm[h], palm + h * 3, dt, 1.5, 0.4);
         }
         hand_hist_add(hand, now_s);
+        for (int h = 0; h < 2; h++)
+            for (int k = 0; k < 3; k++) ctrl_hand[h][k] = hand[h * 3 + k];
+        ctrl_at = now_s;
+        if (bw.at && now_s - bw.at < 100000000LL && bw.pull >= 0)   /* ((Triforce VR) the bow drawn: that hand on its string */
+            for (int k = 0; k < 3; k++) hand[bw.pull * 3 + k] = bw.nock[k];
         const Grip *grip = NULL;   /* ((Triforce VR) the game's own hold of what both hands hold, NULL: the old placing below */
         {   /* ((Triforce VR) held in both hands: the Biggoron's Sword out (not while it is the shield alone that is), the hammer, the Deku
                Stick: the other hand on its handle under the holding one (along where that one points, the handle's way), its palm
