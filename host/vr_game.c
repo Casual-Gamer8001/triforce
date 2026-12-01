@@ -1312,9 +1312,27 @@ static double update_seconds(void) {
     return ok ? moved / 60.0 : step_seconds;
 }
 void vr_update_step(double seconds) { step_seconds = seconds; }
+/* ((Triforce VR) Stereo Balanced's hold of the game's time (one update a shortest step, the next the two frames' time) let go
+   while the game moves Link along a path of its own and for a second after: a block grabbed, pushed or pulled, a door, a
+   climb, a ladder, a ledge. Its odd steps through those put him metres away as they ended (behind him or into the block,
+   through the floor at a door), which Stereo Performant, the time never held, never did. By the start of his state's name */
+static int game_steers(void) {
+    static const char *const steered[] = {"Grab", "PrePush", "Push", "Pull", "OpenDoor", "Door", "Shutter", "Climb", "Clamber",
+                                          "Cliff", "Ladder"};
+    static uint64_t at;
+    char st[48];
+    oot_link_state_at(st, 0x244);
+    for (unsigned i = 0; st[0] && i < sizeof steered / sizeof *steered; i++)
+        if (!strncmp(st, steered[i], strlen(steered[i]))) {
+            at = now_ns();
+            break;
+        }
+    return at && now_ns() - at < 1000000000ull;
+}
 int vr_holds_time(void) {
     const MkwVkXr *x = xr();
-    return x ? x->holds_time() : 0;
+    const int holds = x ? x->holds_time() : 0;
+    return holds == 1 && game_steers() ? 0 : holds;
 }
 
 /* ((Triforce VR) how the event playing is seen, by its name and Link's state: from Link's eyes always (load zones, a void out,
