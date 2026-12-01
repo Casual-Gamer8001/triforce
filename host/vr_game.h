@@ -18,6 +18,10 @@ void hos_vr_screen(Ctx *c, int open);
 /* nn_hid.c npad_states: the Touch controllers onto the pad (buttons, stick[0..1] left, [2..3] right), then first person's
    strafe (the game's thread) */
 void vr_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]);
+/* the ZL split (HOS_ZL_SPLIT=1, or on here): ZL Link's Z stance and shield alone, the lock-on button the lock-on alone;
+   nn_hid.c npad_states gives the lock-on button L's state at each read (vr_game.c hos_oot_lock_button) */
+void vr_game_zl_split(int on);
+void vr_game_lock_button(int held);
 /* nn_vi.c realtime_step: Stereo Balanced's hold of the game's time (1: the update about to run steps two frames' time, the
    next none), and the seconds the update steps, for the eye it draws */
 int vr_holds_time(void);

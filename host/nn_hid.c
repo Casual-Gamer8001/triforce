@@ -1833,6 +1833,7 @@ static void npad_states(Ctx *c) {
         }
         vr_pad_read(c, &buttons, stick);   /* ((Triforce VR) the Touch controllers, first person's strafe: vr_game.c) */
         radial_menu_pad_read(c, &buttons, stick);   /* ((Triforce) the radial menus: radial_menu_game.c) */
+        vr_game_lock_button((int)(buttons >> B_L & 1));   /* ((Triforce VR) the ZL split's lock-on button: vr_game.c) */
         /* (mouse_native.c) the keys, the pads and the scripted presses are the right stick too: while they turn the camera,
            its angles are the native mouse's new start, so the two do not undo each other. ((Triforce, 11-22) Told after
            every read, not at the end of the window-in-front one alone: with the window behind another and Controller in
