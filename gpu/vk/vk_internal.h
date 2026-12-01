@@ -418,6 +418,10 @@ uint64_t memory_writeback_value(uint64_t guest, uint64_t size, bool* ever);
 /// ((Triforce, THREAD-25) page_marks.h, no lock) false: no write-back ever reached a page of the range: *ever above is false
 bool memory_writeback_marked(uint64_t guest, uint64_t size);
 void memory_note_readback(uint64_t guest, uint64_t size);   // (PR 430) a CPU read of GPU results: see memory_rb_refresh
+/// ((Triforce, 11-28) a collection's CPU-written pages (capture_make, memory_collect_written); whether the CPU wrote a read-back
+/// range lately, after reading it: its readback waits for the last part of its writer's recording (readback_recorded_wait)
+void memory_rb_cpu_collected(const uint32_t* pages, int64_t n);
+bool memory_rb_cpu_written(uint64_t guest, uint64_t size);
 /// (Triforce) around the write of an NVN event's word by a command buffer's signal: its write-back is not one the captures of
 /// its page wait for (vk_memory.cpp). This thread's bindings while on
 void memory_bind_event_write(bool on);

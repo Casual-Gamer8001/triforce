@@ -15,8 +15,10 @@
      {name|text} text (itself a template) when name is not empty, else nothing
      {!name|text} text when name is empty (the title: {!location|...})
      {{ and }}   a brace */
-/* ((Triforce) the defaults: the status as it was before these settings, "Triforce v0.7.1" with Triforce's logo) */
-#define DISCORD_TEXT_DEFAULT "Triforce {release}"
+/* ((Triforce) the defaults: Triforce's logo, and (11-28) the status that names where Link is (DISCORD_TEXT_PLACE below). It was
+   "Triforce {release}" (the status from before these settings), which asks for no place: the game's state was never read
+   and every player saw "Triforce v0.8.5" alone, the place, age and stats only with a discord_text= line of their own) */
+#define DISCORD_TEXT_DEFAULT DISCORD_TEXT_PLACE
 #define DISCORD_IMAGE_DEFAULT "triangle_emblem_discord_zoomed_out_transparent"   /* (the logo's art asset key on Discord's side) */
 #define DISCORD_IMAGE_TEXT_DEFAULT "Triforce {release}"
 /* (a template that names where Link is, his age and his stats: "Kakariko Village - Adult" over hearts, Gold Skulltula tokens
