@@ -3551,6 +3551,15 @@ def main(a=None):
                 tag = f.readline().strip()
             if tag:
                 break
+    if not tag and os.path.isdir(os.path.join(ROOT, ".git")):
+        # ((Triforce) a build from a checkout: the release its sources are on, the latest version tag before them, so the
+        # update offer neither offers that release again nor takes the folder for the one an AppImage once built it from)
+        try:
+            r = subprocess.run(["git", "-C", ROOT, "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*"],
+                               capture_output=True, text=True, timeout=20)
+            tag = r.stdout.strip() if r.returncode == 0 else ""
+        except (OSError, subprocess.SubprocessError):
+            tag = ""
     if tag:
         with open(os.path.join(out, "triforce_version.txt"), "w", encoding="utf-8", newline="\n") as f:
             f.write("version=%s\n" % tag)
