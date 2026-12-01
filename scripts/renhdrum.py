@@ -17,7 +17,8 @@ third_party/renhdrum leaves out), with the same C compiler that links it:
 No time stamp and no path of this machine go in: the same source gives the same bytes. Its output (--out, default
 third_party/renhdrum/renhdrum.dll or .so, which .gitignore leaves out) is checked as `check` checks it.
 
-(Triforce) Built by hand: Triforce's release scripts do not run it yet. When the file is in third_party/renhdrum/,
+(Triforce) The releases build it (11-29): setup/pack_tools.ps1 puts renhdrum.dll in the tools zip's
+third_party/renhdrum/, scripts/linux/appimage.sh renhdrum.so in the AppImage's. When the file is in third_party/renhdrum/,
 nx2/build.py copies it beside the game. A build without it plays every controller's motors or its own HD rumble, as
 before.
 

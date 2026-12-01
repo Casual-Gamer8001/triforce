@@ -261,6 +261,7 @@ public sealed partial class Backend
                 if ((DateTime.UtcNow - last).TotalMilliseconds < 400) return;
                 last = DateTime.UtcNow;
                 SendRando();
+                if (pageScreen == "char") SendChar();
             }, CancellationToken.None);
             randoToolLine = "Reading its settings";
             SendRando();
@@ -273,7 +274,12 @@ public sealed partial class Backend
             Log.Write("randomizer: install: " + e);
             Toast("The randomizer could not be installed: " + H(e.Message), "error");
         }
-        finally { randoToolBusy = false; randoToolLine = ""; Interlocked.Exchange(ref randoInstalling, 0); SendRando(true); }
+        finally
+        {
+            randoToolBusy = false; randoToolLine = ""; Interlocked.Exchange(ref randoInstalling, 0); SendRando(true);
+            // ((Triforce, 11-29) the Character page uses the same program for Link's colors)
+            if (pageScreen == "char") _ = CharOpen(); else SendChar();
+        }
     }
 
     // ---------------- the settings ----------------
@@ -427,7 +433,7 @@ public sealed partial class Backend
             }, cts.Token, preset);
             var wins = made.Shared.Where(x => x.Wins).ToList();
             var msg = "<b>&#9670;</b> Seed <b>" + H(made.Seed.Seed) + "</b> is on · start a <b>new game</b> in an empty file";
-            if (wins.Count > 0) msg += " · " + H(string.Join(", ", wins.Select(x => x.Name))) + " " + (wins.Count == 1 ? "changes" : "change") + " some of the same files and " + (wins.Count == 1 ? "wins" : "win") + " them (Mods page)";
+            if (wins.Count > 0) msg += " · " + H(string.Join(", ", wins.Select(x => x.Name))) + " " + (wins.Count == 1 ? "changes" : "change") + " some of the same files and " + (wins.Count == 1 ? "wins" : "win") + " them: the seed may not work (chests that stay shut) while " + (wins.Count == 1 ? "it is" : "they are") + " on (Mods page)";
             Toast(msg, "success");
             Sfx("success");
             // (the next seed gets a new text: the one just used is kept with its seed. One typed while this one was made stays)

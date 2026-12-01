@@ -15,7 +15,8 @@ out); libopus is compiled by the same C compiler that links it, its paths relati
 crates Cargo.lock names, unpacked from the cache (each checked by its Cargo.lock SHA-256, one that is not refused); what
 fails the check is not copied out. A Rust download whose SHA-256 is not the pinned one is refused and not kept.
 
-(Triforce) It is built by hand; nx2/build.py copies it beside the game when third_party/renhdrum/ has it, and
+(Triforce) The releases build it: setup/pack_tools.ps1 into the tools zip, scripts/linux/appimage.sh into the AppImage
+(a pack without it stops unless told); nx2/build.py copies it beside the game when third_party/renhdrum/ has it, and
 nx2/make_game.py stages it with the game's other files. third_party/renhdrum holds the source, with its upstream archive
 named.
 
@@ -377,6 +378,20 @@ class Ships(unittest.TestCase):
         module = (ROOT / "host" / "rumble_renhdrum.c").read_text(encoding="utf-8")
         self.assertIn("SetThreadErrorMode(SEM_FAILCRITICALERRORS", module)
         self.assertIn("LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR", module)
+
+    def test_the_releases_build_it(self):
+        # ((11-29) v0.8.0 to v0.8.5.2 shipped the code without the library: git ignores renhdrum.dll, and the tools zip packs
+        # tracked files. The pack builds it into the tools' third_party/renhdrum/, where build.py looks, and stops without it)
+        pack = (ROOT / "setup" / "pack_tools.ps1").read_text(encoding="utf-8")
+        self.assertIn("scripts\\renhdrum.py') build --target windows --llvm-mingw $rhMingw", pack)
+        self.assertIn("$rhOut = Join-Path $tools 'third_party\\renhdrum\\renhdrum.dll'", pack)
+        self.assertIn("if (-not $AllowNoRenhdrum) { throw", pack)
+        self.assertLess(pack.index("$rhOut = "), pack.index("# 5. the zips"))
+        # (the AppImage: renhdrum.so, the Linux target named, into its tools' third_party/renhdrum/)
+        image = (ROOT / "scripts" / "linux" / "appimage.sh").read_text(encoding="utf-8")
+        self.assertIn('scripts/renhdrum.py build --target linux --cache "$B/renhdrum-rust" '
+                      '--out "$T/third_party/renhdrum/renhdrum.so"', image)
+        self.assertLess(image.index("renhdrum.py build"), image.index("# ---- what it builds with ----"))
 
 if __name__ == "__main__":
     unittest.main()

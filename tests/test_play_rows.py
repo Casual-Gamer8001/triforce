@@ -307,6 +307,7 @@ ROWS = (
     ("Skip opening", "TAB_SYSTEM", "skip_opening", "0", "1", 1, 0, "HOS_OPT_SKIP_OPENING", "Game"),
     ("Skip title screen", "TAB_SYSTEM", "skip_title", "0", "1", 1, 0, "HOS_OPT_SKIP_TITLE", "Game"),
     ("Autosave", "TAB_SYSTEM", "autosave", "0", "1", 1, 1, "HOS_OPT_AUTOSAVE", "Saves & reports"),
+    ("Unlimited amiibo uses", "TAB_SYSTEM", "amiibo_unlimited", "0", "1", 1, 0, "HOS_OPT_AMIIBO_UNLIMITED", "NFC"),
     ("Mute in background", "TAB_AUDIO", "mute_background", "0", "1", 1, 0, "HOS_OPT_MUTE_BACKGROUND", "Sound"),
     ("Microphone gain", "TAB_AUDIO", "mic_gain", "25", "400", 25, 100, "HOS_OPT_MIC_GAIN", "Microphone"),
 )

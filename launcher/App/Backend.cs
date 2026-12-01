@@ -11,7 +11,8 @@ namespace Triforce.Launcher;
 ///   Backend.Saves.cs     the Saves page                                  (RegisterSaves)
 ///   Backend.Mods.cs      the Mods page                                   (RegisterMods)
 ///   Backend.Settings.cs  the Settings page, sound, uninstall             (RegisterSettings)
-///   Backend.Randomizer.cs the Randomizer page (OOTRR's seeds)            (RegisterRandomizer)</summary>
+///   Backend.Randomizer.cs the Randomizer page (OOTRR's seeds)            (RegisterRandomizer)
+///   Backend.Character.cs the Character page (Link in 3D, his colors)     (RegisterCharacter)</summary>
 public sealed partial class Backend
 {
     readonly IHost host;
@@ -20,13 +21,15 @@ public sealed partial class Backend
     readonly TriforceContext ctx;
     readonly StartupResult start;
     readonly Dictionary<string, Action<JsonNode, string[]>> cmds = new();
+    /// <summary>The screen the page shows (its 'screen' message).</summary>
+    string? pageScreen;
 
     public Backend(IHost host, Content content, TriforceContext ctx, StartupResult start, string dataDir)
     {
         this.host = host; this.content = content; this.ctx = ctx; this.start = start; this.dataDir = dataDir;
         content.Media = MediaFor;
         content.SavePicture = SavePicture;
-        RegisterCore(); RegisterSaves(); RegisterMods(); RegisterSettings(); RegisterBench(); RegisterGameOpts(); RegisterTexturePack(); RegisterRandomizer();
+        RegisterCore(); RegisterSaves(); RegisterMods(); RegisterSettings(); RegisterBench(); RegisterGameOpts(); RegisterTexturePack(); RegisterRandomizer(); RegisterCharacter();
     }
 
     partial void RegisterSaves();

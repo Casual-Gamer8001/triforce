@@ -56,6 +56,19 @@ def main():
                         ("mouse_look_move(invert_x ? -dx : dx, invert ? dy : -dy);", hid)):
         if text not in where:
             raise SystemExit("the mouse's left and right are not swapped where it is read: " + text)
+    # ((Triforce, 11-30) every change of the sensitivity is logged with its writer: the file at the start, the host's keys, the
+    # options' own input at a tick's end, and any other at a tick's start (a player's 0.30 that nobody's log explained)
+    watch = menu[menu.index("void sens_watch(const char* why) {"):]
+    watch = watch[:watch.index("\n}\n")]
+    if "opts.mouse_sens" not in watch or "logf(" not in watch:
+        raise SystemExit("sens_watch no longer logs the sensitivity's changes")
+    tick = menu[menu.index("void menu_tick() {"):]
+    if not tick.startswith('void menu_tick() {\n    sens_watch("another writer'):
+        raise SystemExit("menu_tick does not look for another writer of the sensitivity first")
+    for need in ("sens_watch(\"the options' input at this tick", 'sens_watch("the host: its - or = key',
+                 'sens_watch("as the options file has it, at the start")'):
+        if need not in menu:
+            raise SystemExit("a writer of the sensitivity is not logged: " + need)
     if not preset_exempt(menu, "mouse_sens"):
         raise SystemExit("a mouse setting turns the quality preset to Custom")
     print("PASS: the mouse's settings are the menu's")

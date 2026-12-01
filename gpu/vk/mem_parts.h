@@ -219,9 +219,12 @@ inline bool query_used_on(const char* query_used, const char* census, const char
     return !(query_used && query_used[0] == '0' && !query_used[1]) && census_on;
 }
 /// (11-22) Whether the precompile keeps every pipeline for a PC of under 20 GB (vk_draw.cpp precompile_keeps_all): on a discrete
-/// GPU with the game told its mapped pages are used (query_on), which lets old areas go; total 0: not known
-inline bool keep_all_small_pc(bool discrete, uint64_t total, bool query_on) {
-    return discrete && query_on && total && total < (20ull << 30);
+/// GPU with the game told its mapped pages are used (query_on), which lets old areas go; total 0: not known.
+/// ((Triforce, 11-30) Not on AMD's driver (amd): it holds each kept pipeline's code itself (own_for_keep, above), and #bug-tracker's
+/// RX 580s of 16 GB kept 16,963 of them (the renderer's census, v0.8.5.2) while their RAM ran out ("The Game is using all of my
+/// ram", "Computer keeps crashing during the shader compilation phase"); the RAM rule decides there, by what is free)
+inline bool keep_all_small_pc(bool discrete, uint64_t total, bool query_on, bool amd = false) {
+    return discrete && !amd && query_on && total && total < (20ull << 30);
 }
 
 /// (11-22, after Casual Gamer's fix) Whether the retired imports kept for good (vk_memory.cpp retired_imports_give_back: Windows,

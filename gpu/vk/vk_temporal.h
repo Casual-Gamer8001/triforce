@@ -107,6 +107,7 @@ struct CaptureDraw {
     int itype = 0, count = 0, base_vertex = 0;
     uint64_t program = 0;
     uint64_t camera = 0, camera_size = 0;   // (the vertex stage's uniform buffer 3: the camera it is drawn with, its jitter)
+    uint64_t object = 0, object_size = 0;   // ((Triforce) its object buffer, buffer 4: a skinned draw's origin at 0x40, a plain draw's world matrix at 0)
     VkPrimitiveTopology topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     bool restart = false;             // (primitive restart, as the draw has it)
     uint64_t stream_pos = 0;          // (Triforce: its place in the stream, as SkinnedDraw's)

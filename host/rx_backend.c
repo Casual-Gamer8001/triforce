@@ -447,7 +447,7 @@ int rx_async_replay(void) {
             on = atoi(e) != 0;
         } else if (vk && vk->option) {
             /* ((Triforce) unset: the renderer's answer, resolved once (HOS_OPT_RENDER_THREAD: the Debug tab's Threaded rendering
-               row or RX_VK_THREADED, gpu/vk/threaded_rendering.h; off by default, so 0 as before) */
+               row or RX_VK_THREADED, gpu/vk/threaded_rendering.h; Auto by default, Off 0 as before) */
             on = vk->option(HOS_OPT_RENDER_THREAD) > 0;
         } else {
             /* (asked before the renderer runs: hos_reserved_cpus at its device's pick. RX_VK_THREADED=1 or on says it already;

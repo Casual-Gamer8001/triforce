@@ -74,9 +74,15 @@ cp -a gpu/vk gpu/compat gpu/third_party "$T/gpu/"
 cp -a third_party/imgui third_party/fonts "$T/third_party/"
 # ((Triforce) the ReShade presets' FX compiler and PNG decoder, compiled into the renderer: nx2/reshade_fx.py)
 cp -a third_party/reshade_fx third_party/stb_image "$T/third_party/"
-# ((Triforce, 11-24) RenHDrum' C header, host/rumble_renhdrum.c includes it (the library itself is the player's own renhdrum.dll / .so))
+# ((Triforce, 11-24) RenHDrum' C header, host/rumble_renhdrum.c includes it)
 mkdir -p "$T/third_party/renhdrum"
 cp -a third_party/renhdrum/include third_party/renhdrum/LICENSE-MIT third_party/renhdrum/LICENSE-APACHE third_party/renhdrum/NOTICE third_party/renhdrum/PROVENANCE.md "$T/third_party/renhdrum/"
+# ((Triforce, 11-29) and the library, renhdrum.so, built here from that source with the pinned Rust (scripts/renhdrum.py,
+# linked by this system's cc against the C library the image is for): nx2/build.py copies it beside the player's game.
+# Up to v0.8.5.2 no image carried it and no Linux player had RenHDrum's haptics. RENHDRUM=0 builds the image without it)
+if [ "${RENHDRUM:-1}" != "0" ]; then
+    "$PY" -I scripts/renhdrum.py build --target linux --cache "$B/renhdrum-rust" --out "$T/third_party/renhdrum/renhdrum.so"
+fi
 mkdir -p "$T/third_party/zbic" "$T/third_party/a64-kit"
 cp -a third_party/zbic/zbic.so third_party/zbic/LICENSE third_party/zbic/PROVENANCE.md "$T/third_party/zbic/"
 cp -a third_party/a64-kit/* "$T/third_party/a64-kit/"

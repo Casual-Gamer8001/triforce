@@ -776,6 +776,8 @@ public static class GameOptionsSchema
         PadSound("Fishing"), PadSound("Bottles"),
         Row(GameOptionTab.System, "Saves & reports", "Autosave", 0, 1, 1, 1, GameOptionKind.Choice, TxOnoff, false, true,
             "Whether the game saves by itself as you go from one area to another. Off skips those saves; saving from the pause menu still works."),
+        Row(GameOptionTab.System, "NFC", "Unlimited amiibo uses", 0, 1, 1, 0, GameOptionKind.Choice, TxOnoff, false, true,
+            "Off: each figure gives its reward once a day, as in the game. On: a figure can be scanned again at once, any number of times, and gives its reward each time (choose it again under NFC tag for each scan). Your dumps are not changed."),
         Row(GameOptionTab.System, "Online", "Discord status", 0, 1, 1, 1, GameOptionKind.Choice, TxOnoff, false, true,
             "Shows \"Playing Triforce\" and the time played in your Discord status, while Discord runs on this PC."),
         Row(GameOptionTab.Controls, "Controller", "Controller in background", 0, 1, 1, 0, GameOptionKind.Choice, TxOnoff, false, false,
