@@ -25,6 +25,7 @@
 int rx_option(int id, int otherwise);
 int hos_ini_option(const char *key, int otherwise);
 uint64_t vr_game_link_c107(void);   /* host/vr_game.c */
+uint64_t vr_game_link_actor(void);
 int vr_game_free_play(void);
 int vr_session_on(void);
 int vr_game_rd(uint64_t a, void *out, size_t n);
@@ -214,3 +215,67 @@ void hos_oot_sword_pad(uint64_t *buttons) {
     if (a_mine) out = (out & ~PAD_A) | PAD_B;
     *buttons = out;
 }
+
+/* (research) Link's state machine's set-state (f_80953270: x0 component 107, w1 layer, x2 &name, w3, w4): the upper body's
+   weapon names logged with the guest frames that asked */
+int hos_oot_set_state(Ctx *c) {
+    static int on = -1;
+    if (on < 0) on = getenv("HOS_DRAW_LOG") != NULL;
+    const uint64_t c107 = vr_game_link_c107();
+    if (!on || !c107 || c->x[0] != c107 || !c->x[2]) return 0;
+    uint64_t name = 0;
+    char s[48] = "?";
+    if (!(vr_game_rd(c->x[2], &name, 8) && name > 0x80000000ULL && vr_game_rd(name, s, 47) && s[0] >= 'A' && s[0] <= 'z') &&
+        !(vr_game_rd(c->x[2] + 8, &name, 8) && name > 0x80000000ULL && vr_game_rd(name, s, 47) && s[0] >= 'A' && s[0] <= 'z'))
+        return 0;   /* (&name, or a layer's record: its name at +8) */
+    s[47] = 0;
+    static int first;
+    if (!first++) hos_log("draw: first call, x2 %#llx: %s", (unsigned long long)c->x[2], s);
+    if (!strstr(s, "Equip") && !strstr(s, "Upper") && !strstr(s, "Guard")) return 0;
+    char bt[256] = "";
+    uint64_t fp = c->x[29], fr[2];
+    for (int d = 0; d < 12 && fp && vr_game_rd(fp, fr, 16); d++) {
+        snprintf(bt + strlen(bt), sizeof bt - strlen(bt), " %llx", (unsigned long long)fr[1]);
+        if (fr[0] <= fp) break;
+        fp = fr[0];
+    }
+    hos_log("draw: layer %u %s w3 %#x w4 %#x lr %#llx frames%s", (unsigned)c->x[1], s, (unsigned)c->x[3], (unsigned)c->x[4],
+            (unsigned long long)c->x[30], bt);
+    return 0;
+}
+
+/* (research) the upper body's selector's tests (x0 Link's actor), their results logged as they change */
+static int upper_test_log(Ctx *c, uint64_t addr, int k) {
+    static __thread int inside;
+    static int on = -1;
+    if (on < 0) on = getenv("HOS_DRAW_LOG") != NULL;
+    if (inside || !on) return 0;
+    if (c->x[0] != vr_game_link_actor()) {
+        static int told[8];
+        if (vr_game_link_actor() && told[k] < 3) told[k]++, hos_log("upper test %llx: x0 %#llx, Link's actor %#llx, c107 %#llx", (unsigned long long)addr,
+                                            (unsigned long long)c->x[0], (unsigned long long)vr_game_link_actor(),
+                                            (unsigned long long)vr_game_link_c107());
+        return 0;
+    }
+    const A64Fn fn = a64_lookup(addr);
+    if (!fn) return 0;
+    inside = 1;
+    fn(c);
+    inside = 0;
+    static unsigned last[8] = {9, 9, 9, 9, 9, 9, 9, 9};
+    const unsigned r = (unsigned)c->x[0] & 0xffff;
+    if (r != last[k]) {
+        char st[48] = "";
+        const uint64_t c107 = vr_game_link_c107();
+        if (c107 && readable(c107 + 0x244, 47)) memcpy(st, GP(c107 + 0x244), 47), st[47] = 0;
+        hos_log("upper test %llx: %#x in %s", (unsigned long long)addr, r, st);
+        last[k] = r;
+    }
+    return 1;
+}
+int hos_oot_ut_75b0(Ctx *c) { return upper_test_log(c, 0x804c75b0ULL, 0); }
+int hos_oot_ut_60d0(Ctx *c) { return upper_test_log(c, 0x804c60d0ULL, 1); }
+int hos_oot_ut_8260(Ctx *c) { return upper_test_log(c, 0x804c8260ULL, 2); }
+int hos_oot_ut_7470(Ctx *c) { return upper_test_log(c, 0x804c7470ULL, 3); }
+int hos_oot_ut_9c30(Ctx *c) { return upper_test_log(c, 0x804b9c30ULL, 4); }
+int hos_oot_ut_7120(Ctx *c) { return upper_test_log(c, 0x804c7120ULL, 5); }

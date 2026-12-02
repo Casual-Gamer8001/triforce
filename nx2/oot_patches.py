@@ -1439,7 +1439,15 @@ SPRINT_DECL = ("extern uint64_t hos_oot_sprint_link(Ctx *c, uint64_t link, uint6
 # component 107, the action at +0x1850); f_80a8b060 looks a text up (x2 its file's name, x3 its label, each a pointer to the
 # string). The host runs each and sees to the A prompt's Put Away; with the Sword button Y they return 0 and run as they are.
 PUT_AWAY_HOOKS = (("void f_80223b70(Ctx *__restrict A64_NOESC c) {\n", "hos_oot_put_away_action"),
-                  ("void f_80a8b060(Ctx *__restrict A64_NOESC c) {\n", "hos_oot_put_away_text"))
+                  ("void f_80a8b060(Ctx *__restrict A64_NOESC c) {\n", "hos_oot_put_away_text"),
+                  ("void f_80953270(Ctx *__restrict A64_NOESC c) {\n", "hos_oot_set_state"),
+                  ("void f_804bae20(Ctx *__restrict A64_NOESC c) {\n", "hos_oot_set_state"),
+                  ("void f_804c60d0(Ctx *__restrict A64_NOESC c) {\n", "hos_oot_ut_60d0"),
+                  ("void f_804c75b0(Ctx *__restrict A64_NOESC c) {\n", "hos_oot_ut_75b0"),
+                  ("void f_804c8260(Ctx *__restrict A64_NOESC c) {\n", "hos_oot_ut_8260"),
+                  ("void f_804c7470(Ctx *__restrict A64_NOESC c) {\n", "hos_oot_ut_7470"),
+                  ("void f_804b9c30(Ctx *__restrict A64_NOESC c) {\n", "hos_oot_ut_9c30"),
+                  ("void f_804c7120(Ctx *__restrict A64_NOESC c) {\n", "hos_oot_ut_7120"))
 
 
 def patch_put_away(s):
@@ -1479,19 +1487,24 @@ SHIELD_AIM_CALL = "    if (hos_oot_shield_aim(c)) return;   /* (nx2/oot_patches.
 # call alone, so the mirrored animation turns the shield the aim's way (hos_oot_stance_mirror)
 STANCE_MIRROR_HEAD = "void f_80c225d0(Ctx *__restrict A64_NOESC c) {\n"
 STANCE_MIRROR_CALL = "    if (hos_oot_stance_mirror(c)) return;   /* (nx2/oot_patches.py: Right handed Link's shield aim) */\n"
+# f_804c7270 (x0 its node), the upper body's selector, which the Z stance starts with the weapons out: not run while the lock-on
+# alone is held, so it is the game's Z stance and lock-on with nothing drawn (hos_oot_upper_select)
+UPPER_SELECT_HEAD = "void f_804c7270(Ctx *__restrict A64_NOESC c) {\n"
+UPPER_SELECT_CALL = "    if (hos_oot_upper_select(c)) return;   /* (nx2/oot_patches.py: the Shield button's lock-on alone) */\n"
 STATUS_HEAD = "void f_833dad80(Ctx *__restrict A64_NOESC c) {\n"
 STATUS_CALL = "    hos_oot_status_screen(c);   /* (nx2/oot_patches.py: the Shield button's HUD) */\n"
 
 
 def patch_status_screen(s):
-    """(s, the hooks in it, of 5 (the status screen's, the camera's, the crouched stab's, the shield's aim, its mirror): made now
-    or before)"""
+    """(s, the hooks in it, of 6 (the status screen's, the camera's, the crouched stab's, the shield's aim, its mirror, the upper
+    body's selector's): made now or before)"""
     n = 0
     for head, call, decl in ((STATUS_HEAD, STATUS_CALL, "extern void hos_oot_status_screen(Ctx *c);\n"),
                              (SHIELD_CAMERA_HEAD, SHIELD_CAMERA_CALL, "extern int hos_oot_shield_camera(Ctx *c);\n"),
                              (STAB_HEAD, STAB_CALL, "extern void hos_oot_stab_hold(Ctx *c);\n"),
                              (SHIELD_AIM_HEAD, SHIELD_AIM_CALL, "extern int hos_oot_shield_aim(Ctx *c);\n"),
-                             (STANCE_MIRROR_HEAD, STANCE_MIRROR_CALL, "extern int hos_oot_stance_mirror(Ctx *c);\n")):
+                             (STANCE_MIRROR_HEAD, STANCE_MIRROR_CALL, "extern int hos_oot_stance_mirror(Ctx *c);\n"),
+                             (UPPER_SELECT_HEAD, UPPER_SELECT_CALL, "extern int hos_oot_upper_select(Ctx *c);\n")):
         if call in s:
             n += 1
             continue
@@ -2867,8 +2880,8 @@ def apply(gen, *, protect_hearts=False, required=False):
         print("oot_patches: WARNING: the sprint button's calls were found at %d of 2 places" % sprint_sites)
     if put_away_sites != len(PUT_AWAY_HOOKS):   # (without them the A prompt does not show Put Away)
         print("oot_patches: WARNING: the put-away prompt's hooks were found at %d of %d places" % (put_away_sites, len(PUT_AWAY_HOOKS)))
-    if status_sites != 5:   # (without them the ZR item's HUD shows, ZL turns no camera, the crouched stab steps forward and the shield aims as the game's)
-        print("oot_patches: WARNING: the Shield button's hooks were found at %d of 5 places" % status_sites)
+    if status_sites != 6:   # (without them the ZR item's HUD shows, ZL turns no camera, the crouched stab steps forward and the shield aims as the game's)
+        print("oot_patches: WARNING: the Shield button's hooks were found at %d of 6 places" % status_sites)
     if protect_hearts and mod_size_sites != 1:   # (without it a mod's bigger model can crash the game: host/mods.c)
         print("oot_patches: WARNING: the resource size table's lookup was found at %d of 1 place" % mod_size_sites)
     if protect_hearts and tex_compact_sites != 1:   # (without it the compaction is neither counted nor paced: host/oot_tex_compact.c)

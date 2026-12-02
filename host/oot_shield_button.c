@@ -4,9 +4,10 @@
    (host/nn_hid.c), so theirs still use it. A press is decided at its start for its whole length; out of free play it is
    the game's. In a VR session ZR is the hand controllers' item button: left as it is.
    ZR is the shield instead: the ZL split on (host/vr_game.c hos_oot_lock_button), ZR held in free play is the game's ZL
-   for Link's guard and Z stance, nothing locked on. ZL is the lock-on button alone, as the N64's Z: kept from the game in
-   free play (no stance, so no shield), Link strafing as with it while the stick moves him (vr_game_strafe), the camera
-   turned behind him as ZL does (hos_oot_shield_camera); ZR and ZL together are the game's ZL. In a VR session
+   for Link's guard and Z stance, nothing locked on. ZL is the lock-on button alone, as the N64's Z: the game's own ZL, its
+   Z stance and lock-on, his upper body's selector (f_804c7270, x0 its node, Link's actor at [[node +8] +8] +0x1f0) not run
+   meanwhile (hos_oot_upper_select): the stance starts it, and with none of its tests passing it takes its first child, the
+   weapons out; so no shield and no sword come out; ZR and ZL together are the game's ZL. In a VR session
    the split is Full Gesture's hands' own, whatever this row (host/vr_game.c vr_pad_read). The shield alone (ZR without ZL)
    holds Link where he stands, as the N64's R did (the left stick none); while ZL is held the right stick is kept from the game
    (no aim, no camera turn). The shield alone's aim follows where its stick points (the right; the left with the R Stick
@@ -50,7 +51,6 @@ void vr_game_lock_button(int held);
 uint64_t vr_game_link_component(int n);
 uint64_t vr_game_link_actor(void);
 uint64_t vr_game_link_c107(void);
-void vr_game_strafe(void);
 #include <math.h>
 #define STATUS_SETUP_RET 0x8341630cULL
 
@@ -234,6 +234,15 @@ int hos_oot_shield_camera(Ctx *c) {
     return 1;
 }
 
+/* f_804c7270, the upper body's selector (x0 its node), not run with the lock-on alone: no child picked, none changed */
+int hos_oot_upper_select(Ctx *c) {
+    if (!g_lock_alone) return 0;
+    const uint64_t up = ld64(c->x[0] + 8), owner = up ? ld64(up + 8) : 0;
+    if (!owner || ld64(owner + 0x1f0) != vr_game_link_actor()) return 0;
+    c->x[0] = 0;
+    return 1;
+}
+
 /* the shield alone's aim, where its stick points (the right stick; the left with the R Stick Mode's C buttons, Link standing, the
    left stick his no more): its reach scaled by how far it is pushed, back to the middle when let go, each axis on its own,
    eased at most twice the game's 150 degrees a second and set as the game's own (component 109's world direction, from the pad
@@ -363,9 +372,6 @@ void hos_oot_shield_pad(uint64_t *buttons, int32_t stick[4]) {
         }
         stab = stab_until != 0;
     }
-    if (zl_mine && !zr_kept) {   /* (the lock-on alone: no stance; the strafe while the stick moves him) */
-        *buttons &= ~PAD_ZL, lock = 1;
-        if ((int64_t)stick[0] * stick[0] + (int64_t)stick[1] * stick[1] > (int64_t)6000 * 6000) vr_game_strafe();
-    }
+    if (zl_mine && !zr_kept) lock = 1;   /* (the lock-on alone: the game's ZL, its weapon draw without it: hos_oot_draw_test) */
     g_guard_alone = guard, g_lock_alone = lock, g_crouch = crouch, g_stab_hold = stab;
 }
