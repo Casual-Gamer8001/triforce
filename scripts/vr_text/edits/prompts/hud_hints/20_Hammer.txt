@@ -6,8 +6,8 @@
 
 === Step 1: Hit ===
 [Icon] ZR
-[VR icon] Swing
-[VR] Swing
-[VR2 icon] 
+[VR icon] Swing2
+[VR] 
+[VR2 icon] Swing
 [VR2] 
 
