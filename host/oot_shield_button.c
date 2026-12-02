@@ -9,12 +9,12 @@
    turned behind him as ZL does (hos_oot_shield_camera); ZR and ZL together are the game's ZL. In a VR session
    the split is Full Gesture's hands' own, whatever this row (host/vr_game.c vr_pad_read). The shield alone (ZR without ZL)
    holds Link where he stands, as the N64's R did (the left stick none); while ZL is held the right stick is kept from the game
-   (no aim, no camera turn). The shield alone's aim follows where the left stick points (Link stands, the stick his no more;
-   the right stick then the R Stick Mode's C buttons' or nothing's), each axis easing
+   (no aim, no camera turn). The shield alone's aim follows where its stick points (the right; the left with the R Stick
+   Mode's C buttons, Link standing, the right then theirs), each axis easing
    there, back to the middle when it is let go (shield_aim): the game keeps it in Link's component 109 at +0x430, a world
    direction (not a number while the shield is down) that it turns by his rotation (his actor's +0x328, by rows) into the aim
    his component 64 holds at +0x1368 (f_80609d00); within its reach, 50 degrees to either side, 40 up, 60 down. The
-   game's own aim is steered there by a right stick made here, the camera turning with it. With the Shield crouch
+   shield's stick turns the camera as the game's right stick does. With the Shield crouch
    row on he crouches behind the shield alone (host/vr_body.c shield_crouch), not in the game's own CrouchGuard, and the
    sword's press there (Y, or B with the Sword button B) is a stab, with no stick (the stick ahead walks him in the stance):
    Link's attack's kind (component 107 +0x1780: 0 a slash, 5 the thrust, as the stance and the stick ahead make it) set to the
@@ -160,6 +160,38 @@ void hos_oot_status_screen(Ctx *c) {
 
 int hos_shield_button_zr(void) { return setting(); }
 
+/* f_80c225d0, Link's stance and camera update (x0 his component 107), which makes his shield's animation's left and right from
+   component 109's aim (+0x430, a world direction): with Right handed Link (his animations mirrored, host/vr_body.c) run with that
+   aim reflected across his facing (its part along his side, his rotation's first column, turned about) and put back after, so the
+   mirrored animation turns the shield the way the aim is; the game's own aim and the Shield button's alike */
+int hos_oot_stance_mirror(Ctx *c) {
+    static __thread int inside;
+    static int file = -1;
+    if (file < 0) file = hos_ini_option("right_handed_link", 0);
+    if (inside || !rx_option(HOS_OPT_RIGHT_HANDED, file)) return 0;
+    const uint64_t c107 = vr_game_link_c107(), actor = vr_game_link_actor(), c109 = vr_game_link_component(109);
+    const A64Fn fn = a64_lookup(0x80c225d0ULL);
+    {
+        static int told;
+        if (!told && getenv("HOS_SHIELD_BUTTON_LOG") && c107)
+            told = 1, hos_log("shield button: the stance update's x0 %#llx, Link's component 107 %#llx", (unsigned long long)c->x[0],
+                              (unsigned long long)c107);
+    }
+    if (!c107 || c->x[0] != c107 || !fn || !readable(c109 + 0x430, 12) || !readable(actor + 0x328, 36)) return 0;
+    float *w = (float *)GP(c109 + 0x430);
+    if (!isfinite(w[0]) || !isfinite(w[1]) || !isfinite(w[2])) return 0;   /* (the shield down) */
+    const float *r = (const float *)GP(actor + 0x328);
+    const float side[3] = {r[0], r[3], r[6]};   /* (his x in the world: the rotation's first column, by rows) */
+    const float was[3] = {w[0], w[1], w[2]};
+    const float d = was[0] * side[0] + was[1] * side[1] + was[2] * side[2];
+    for (int i = 0; i < 3; i++) w[i] = was[i] - 2 * d * side[i];
+    inside = 1;
+    fn(c);
+    inside = 0;
+    w[0] = was[0], w[1] = was[1], w[2] = was[2];
+    return 1;
+}
+
 int vr_game_rd(uint64_t a, void *out, size_t n);   /* host/vr_game.c */
 int vr_game_poke(uint64_t a, const void *from, size_t n);
 /* f_80156ae0, an actor's new transform (x0 the actor, x1 the 3x4 by rows): Link's kept at the crouched stab's place */
@@ -202,9 +234,12 @@ int hos_oot_shield_camera(Ctx *c) {
     return 1;
 }
 
-/* the shield alone's aim, where the left stick points (its reach scaled by how far it is pushed; let go, the middle; Link stands,
-   the left stick his no more), each axis on its own: the game's own aim steered there by a right stick made here, which turns
-   the camera with it. The player's own right stick is then the C buttons' (hos_shield_right_stick), else nothing's */
+/* the shield alone's aim, where its stick points (the right stick; the left with the R Stick Mode's C buttons, Link standing, the
+   left stick his no more): its reach scaled by how far it is pushed, back to the middle when let go, each axis on its own,
+   eased at most twice the game's 150 degrees a second and set as the game's own (component 109's world direction, from the pad
+   read and after the game's own copy of it, f_8073a4a0: hos_oot_shield_aim). The camera turned by that stick, given the game as
+   its right stick, as the game's own turns it. With the C buttons the player's own right stick is theirs
+   (hos_shield_right_stick) */
 static int32_t g_own_right[2];
 static volatile int g_own_right_set;
 int hos_shield_right_stick(int32_t out[2]) {
@@ -212,23 +247,56 @@ int hos_shield_right_stick(int32_t out[2]) {
     out[0] = g_own_right[0], out[1] = g_own_right[1];
     return 1;
 }
-static void shield_aim(int32_t stick[4], const int32_t left[2]) {
-    const uint64_t c109 = vr_game_link_component(109), actor = vr_game_link_actor();
-    if (!c109 || !readable(c109 + 0x430, 12) || !readable(actor + 0x328, 36)) return;
-    const float *w = (const float *)GP(c109 + 0x430);
-    const float *r = (const float *)GP(actor + 0x328);   /* (his rotation by rows: local = r^T world) */
+static double g_aim_side, g_aim_up;   /* (degrees, right and up: the shield alone's aim as made here) */
+static volatile int g_aim_on;
+static void aim_write(uint64_t c109, uint64_t actor) {   /* (the aim into component 109's world direction, his rotation by rows) */
+    if (!readable(c109 + 0x430, 12) || !readable(actor + 0x328, 36)) return;
+    float *w = (float *)GP(c109 + 0x430);
     if (!isfinite(w[0]) || !isfinite(w[1]) || !isfinite(w[2])) return;   /* (the shield down) */
-    double l[3];
-    for (int j = 0; j < 3; j++) l[j] = r[j] * w[0] + r[3 + j] * w[1] + r[6 + j] * w[2];
-    const double side = fmax(-50.0, fmin(50.0, atan2(-l[0], l[2]) * 57.29578));
-    const double up = fmax(-60.0, fmin(40.0, asin(fmax(-1.0, fmin(1.0, l[1]))) * 57.29578));   /* (degrees, right and up) */
-    double sx = left[0] / 32767.0, sy = left[1] / 32767.0;
+    const float *r = (const float *)GP(actor + 0x328);
+    const double s = g_aim_side / 57.29578, u = g_aim_up / 57.29578;
+    const double l[3] = {sin(s) * cos(u), sin(u), cos(s) * cos(u)};   /* (the game's direction's x is to his right) */
+    for (int i = 0; i < 3; i++) w[i] = (float)(r[i * 3] * l[0] + r[i * 3 + 1] * l[1] + r[i * 3 + 2] * l[2]);
+}
+static void shield_aim(int32_t stick[4], const int32_t from[2]) {
+    static uint64_t at;
+    const uint64_t now = (uint64_t)hos_now_ns();
+    const double dt = at && now - at < 100000000ull ? (now - at) / 1e9 : 0.0;
+    at = now;
+    const int32_t cam[2] = {from[0], from[1]};
+    stick[2] = cam[0], stick[3] = cam[1];   /* (the camera: the stick as the game's right, its own way) */
+    const uint64_t c109 = vr_game_link_component(109), actor = vr_game_link_actor();
+    if (!c109 || !readable(c109 + 0x430, 12) || !readable(actor + 0x328, 36)) { g_aim_on = 0; return; }
+    const float *w = (const float *)GP(c109 + 0x430);
+    if (!isfinite(w[0]) || !isfinite(w[1]) || !isfinite(w[2])) { g_aim_on = 0; return; }   /* (the shield down) */
+    if (!g_aim_on) {   /* (from where the game has it: the middle at a fresh raise) */
+        const float *r = (const float *)GP(actor + 0x328);
+        double l[3];
+        for (int j = 0; j < 3; j++) l[j] = r[j] * w[0] + r[3 + j] * w[1] + r[6 + j] * w[2];
+        g_aim_side = fmax(-50.0, fmin(50.0, atan2(l[0], l[2]) * 57.29578));
+        g_aim_up = fmax(-60.0, fmin(40.0, asin(fmax(-1.0, fmin(1.0, l[1]))) * 57.29578));
+    }
+    double sx = from[0] / 32767.0, sy = from[1] / 32767.0;
     if (sx * sx + sy * sy < 0.15 * 0.15) sx = sy = 0;
     const double want_side = sx * 50.0, want_up = sy > 0 ? sy * 40.0 : sy * 60.0;
-    /* (the game's stick toward there: full at 15 degrees off and more, none within 1) */
-    const double ds = want_side - side, du = want_up - up;
-    const double px = fabs(ds) < 1.0 ? 0.0 : fmax(-1.0, fmin(1.0, ds / 15.0)), py = fabs(du) < 1.0 ? 0.0 : fmax(-1.0, fmin(1.0, du / 15.0));
-    stick[2] = (int32_t)(px * 32767.0), stick[3] = (int32_t)(py * 32767.0);
+    const double k = 1.0 - exp(-12.0 * dt), most = 300.0 * dt;
+    g_aim_side += fmax(-most, fmin(most, (want_side - g_aim_side) * k)), g_aim_up += fmax(-most, fmin(most, (want_up - g_aim_up) * k));
+    g_aim_on = 1;
+    aim_write(c109, actor);
+}
+/* f_8073a4a0, the game's copy of the shield's aim into component 109 (its object [x0 +0x28], component 109 at its +0xfe0): run,
+   then the shield alone's aim set again over it */
+int hos_oot_shield_aim(Ctx *c) {
+    static __thread int inside;
+    if (inside || !g_aim_on) return 0;
+    const A64Fn fn = a64_lookup(0x8073a4a0ULL);
+    if (!fn) return 0;
+    const uint64_t obj = ld64(c->x[0] + 0x28);
+    inside = 1;
+    fn(c);
+    inside = 0;
+    if (obj && ld64(obj + 0x18) == vr_game_link_actor()) aim_write(ld64(obj + 0xfe0), ld64(obj + 0x18));
+    return 1;
 }
 
 /* The controller as the game is about to read it (host/nn_hid.c npad_states), before the radial menus' */
@@ -236,20 +304,20 @@ void hos_oot_shield_pad(uint64_t *buttons, int32_t stick[4]) {
     static uint64_t last;
     static int zr_kept, zl_mine;   /* (ZR's press the shield's; ZL's the lock-on's alone) */
     static uint64_t stab_until;
+    int hos_rstick_c(void);   /* (host/radial_menu_game.c: R Stick Mode C Buttons) */
     const uint64_t now = *buttons, fresh = now & ~last;
+    /* (this read's flags, made here and each stored once at the end: the pad is read on several workers a frame, and the bone
+       pass, the camera's and the stab's hooks would otherwise see them cleared on the way) */
+    int guard = 0, lock = 0, crouch = 0, stab = 0;
     status_apply();
-    g_guard_alone = g_lock_alone = 0;
-    g_crouch = 0, g_stab_hold = 0;
-    if (vr_session_on()) {   /* (the hands' split: vr_pad_read) */
-        zr_kept = 0, last = now, g_own_right_set = 0;
+    if (vr_session_on() || !setting()) {   /* (in a VR session the hands' split: vr_pad_read) */
+        if (!vr_session_on()) vr_game_zl_split(0), vr_game_lock_button(0);
+        zr_kept = 0, last = now, g_own_right_set = 0, g_aim_on = 0;
+        g_guard_alone = g_lock_alone = g_crouch = g_stab_hold = 0;
         return;
     }
-    vr_game_zl_split(setting());
-    vr_game_lock_button(setting() && (now & PAD_ZL));
-    if (!setting()) {
-        zr_kept = 0, last = now, g_own_right_set = 0;
-        return;
-    }
+    vr_game_zl_split(1);
+    vr_game_lock_button((now & PAD_ZL) != 0);
     if (now & ~last & PAD_ZR) {
         zr_kept = vr_game_free_play();
         if (zr_kept && getenv("HOS_SHIELD_BUTTON_LOG")) hos_log("shield button: ZR kept from the items");
@@ -260,23 +328,25 @@ void hos_oot_shield_pad(uint64_t *buttons, int32_t stick[4]) {
     last = now;
     if (zr_kept) *buttons = (now & ~PAD_ZR) | PAD_ZL;   /* (the guard: ZL, the split keeping it from the lock-on) */
     const int32_t left[2] = {stick[0], stick[1]};
-    if (zr_kept && !(now & PAD_ZL)) stick[0] = stick[1] = 0, g_guard_alone = 1;
-    int hos_rstick_c(void);   /* (host/radial_menu_game.c: R Stick Mode C Buttons keeps the stick from the game itself) */
+    if (zr_kept && !(now & PAD_ZL)) stick[0] = stick[1] = 0, guard = 1;
     if (zl_mine && !hos_rstick_c()) stick[2] = stick[3] = 0;   /* (ZL held: the right stick turns neither the shield nor the camera) */
-    g_own_right[0] = stick[2], g_own_right[1] = stick[3], g_own_right_set = g_guard_alone;
-    if (g_guard_alone) shield_aim(stick, left);
+    g_own_right[0] = stick[2], g_own_right[1] = stick[3], g_own_right_set = guard && hos_rstick_c();
+    if (guard) {   /* (the shield's stick: the left with the C buttons, else the right) */
+        const int32_t right[2] = {g_own_right[0], g_own_right[1]};
+        shield_aim(stick, hos_rstick_c() ? left : right);
+    } else g_aim_on = 0;
     {
-        const uint64_t c107 = g_guard_alone ? vr_game_link_c107() : 0;
-        g_crouch = c107 && readable(c107 + 0x244, 12) && crouch_setting() && strncmp((const char *)GP(c107 + 0x244), "CrouchGuard", 11);
+        const uint64_t c107 = guard ? vr_game_link_c107() : 0;
+        crouch = c107 && readable(c107 + 0x244, 12) && crouch_setting() && strncmp((const char *)GP(c107 + 0x244), "CrouchGuard", 11);
     }
     {   /* (crouched: the sword's presses stabs, from the first until the attack is over) */
         static int begun;
         static char attack_state[24];
         const uint64_t t = (uint64_t)hos_now_ns(), attack = PAD_Y | (hos_sword_button_b() ? PAD_B : 0);
         const uint64_t c107 = vr_game_link_c107(), actor = c107 ? ld64(c107 + 0x18) : 0;
-        if (g_crouch && (fresh & attack) && !stab_until && readable(actor + 0x31c, 12))
+        if (crouch && (fresh & attack) && !stab_until && readable(actor + 0x31c, 12))
             stab_until = t + STAB_NS, begun = 0, memcpy(g_stab_at, GP(actor + 0x31c), sizeof g_stab_at);
-        if (stab_until && (!g_crouch || t >= stab_until)) stab_until = 0;
+        if (stab_until && (!crouch || t >= stab_until)) stab_until = 0;
         if (stab_until && c107 && readable(c107 + 0x244, sizeof attack_state)) {
             const char *st = (const char *)GP(c107 + 0x244);
             if (!begun && strncmp(st, "LockOnWait", 10) && strncmp(st, "ChargeWait", 10)) {
@@ -291,10 +361,11 @@ void hos_oot_shield_pad(uint64_t *buttons, int32_t stick[4]) {
             *(int32_t *)GP(c107 + 0x177c) = 0;
             *(int32_t *)GP(c107 + 0x1780) = 5;
         }
-        g_stab_hold = stab_until != 0;
+        stab = stab_until != 0;
     }
     if (zl_mine && !zr_kept) {   /* (the lock-on alone: no stance; the strafe while the stick moves him) */
-        *buttons &= ~PAD_ZL, g_lock_alone = 1;
+        *buttons &= ~PAD_ZL, lock = 1;
         if ((int64_t)stick[0] * stick[0] + (int64_t)stick[1] * stick[1] > (int64_t)6000 * 6000) vr_game_strafe();
     }
+    g_guard_alone = guard, g_lock_alone = lock, g_crouch = crouch, g_stab_hold = stab;
 }

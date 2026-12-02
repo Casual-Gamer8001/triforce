@@ -1469,16 +1469,29 @@ STAB_CALL = "    hos_oot_stab_hold(c);   /* (nx2/oot_patches.py: the Shield butt
 # the host runs it with that bit on for the lock-on alone (ZL kept from the game: hos_oot_shield_camera).
 SHIELD_CAMERA_HEAD = "void f_82ea25b0(Ctx *__restrict A64_NOESC c) {\n"
 SHIELD_CAMERA_CALL = "    if (hos_oot_shield_camera(c)) return;   /* (nx2/oot_patches.py: the Shield button's camera) */\n"
+# f_8073a4a0 copies the shield's aim into Link's component 109 (its object [x0 +0x28], component 109 at that object's +0xfe0,
+# the aim at +0x430), from which f_80609d00 turns the shield: the host runs it, then sets the shield alone's aim over it
+# (hos_oot_shield_aim)
+SHIELD_AIM_HEAD = "void f_8073a4a0(Ctx *__restrict A64_NOESC c) {\n"
+SHIELD_AIM_CALL = "    if (hos_oot_shield_aim(c)) return;   /* (nx2/oot_patches.py: the Shield button's aim) */\n"
+# f_80c225d0, Link's stance and camera update (x0 his component 107), makes his shield's animation's left and right from the aim
+# component 109 keeps: with Right handed Link (his animations mirrored) it is shown that aim reflected across his facing, for its
+# call alone, so the mirrored animation turns the shield the aim's way (hos_oot_stance_mirror)
+STANCE_MIRROR_HEAD = "void f_80c225d0(Ctx *__restrict A64_NOESC c) {\n"
+STANCE_MIRROR_CALL = "    if (hos_oot_stance_mirror(c)) return;   /* (nx2/oot_patches.py: Right handed Link's shield aim) */\n"
 STATUS_HEAD = "void f_833dad80(Ctx *__restrict A64_NOESC c) {\n"
 STATUS_CALL = "    hos_oot_status_screen(c);   /* (nx2/oot_patches.py: the Shield button's HUD) */\n"
 
 
 def patch_status_screen(s):
-    """(s, the hooks in it, of 3 (the status screen's, the camera's, the crouched stab's): made now or before)"""
+    """(s, the hooks in it, of 5 (the status screen's, the camera's, the crouched stab's, the shield's aim, its mirror): made now
+    or before)"""
     n = 0
     for head, call, decl in ((STATUS_HEAD, STATUS_CALL, "extern void hos_oot_status_screen(Ctx *c);\n"),
                              (SHIELD_CAMERA_HEAD, SHIELD_CAMERA_CALL, "extern int hos_oot_shield_camera(Ctx *c);\n"),
-                             (STAB_HEAD, STAB_CALL, "extern void hos_oot_stab_hold(Ctx *c);\n")):
+                             (STAB_HEAD, STAB_CALL, "extern void hos_oot_stab_hold(Ctx *c);\n"),
+                             (SHIELD_AIM_HEAD, SHIELD_AIM_CALL, "extern int hos_oot_shield_aim(Ctx *c);\n"),
+                             (STANCE_MIRROR_HEAD, STANCE_MIRROR_CALL, "extern int hos_oot_stance_mirror(Ctx *c);\n")):
         if call in s:
             n += 1
             continue
@@ -2854,8 +2867,8 @@ def apply(gen, *, protect_hearts=False, required=False):
         print("oot_patches: WARNING: the sprint button's calls were found at %d of 2 places" % sprint_sites)
     if put_away_sites != len(PUT_AWAY_HOOKS):   # (without them the A prompt does not show Put Away)
         print("oot_patches: WARNING: the put-away prompt's hooks were found at %d of %d places" % (put_away_sites, len(PUT_AWAY_HOOKS)))
-    if status_sites != 3:   # (without them the ZR item's HUD shows, ZL turns no camera and the crouched stab steps forward)
-        print("oot_patches: WARNING: the Shield button's hooks were found at %d of 3 places" % status_sites)
+    if status_sites != 5:   # (without them the ZR item's HUD shows, ZL turns no camera, the crouched stab steps forward and the shield aims as the game's)
+        print("oot_patches: WARNING: the Shield button's hooks were found at %d of 5 places" % status_sites)
     if protect_hearts and mod_size_sites != 1:   # (without it a mod's bigger model can crash the game: host/mods.c)
         print("oot_patches: WARNING: the resource size table's lookup was found at %d of 1 place" % mod_size_sites)
     if protect_hearts and tex_compact_sites != 1:   # (without it the compaction is neither counted nor paced: host/oot_tex_compact.c)
