@@ -162,8 +162,31 @@ int hos_oot_put_away_text(Ctx *c) {
     return 1;
 }
 
+/* ((Triforce) Right handed Link (his animations mirrored, host/vr_body.c): a side slash's kind, as the game picks it from the
+   stick in the wind-up (component 107 +0x1780: 3 the slash to the left, 4 to the right), turned about, so the mirrored animation
+   slashes the way the stick is; each pick of the game's once (a pick changed in the wind-up, the stick moved: that one too),
+   never the kind put here. Through his attack (the wind-up, ChargeWait, and the slashes, Cut...) */
+static void mirror_side_slash(void) {
+    static int put = -1;   /* (the kind last put here, this attack) */
+    static int file = -1;
+    if (file < 0) file = hos_ini_option("right_handed_link", 0);
+    const uint64_t c107 = vr_game_link_c107();
+    if (!rx_option(HOS_OPT_RIGHT_HANDED, file) || !c107 || !readable(c107 + 0x1780, 4) || !readable(c107 + 0x244, 12)) {
+        put = -1;
+        return;
+    }
+    const char *st = (const char *)GP(c107 + 0x244);
+    if (strncmp(st, "ChargeWait", 10) && strncmp(st, "Cut", 3)) {
+        put = -1;
+        return;
+    }
+    int32_t *kind = (int32_t *)GP(c107 + 0x1780);
+    if ((*kind == 3 || *kind == 4) && *kind != put) put = 7 - *kind, *kind = put;
+}
+
 /* The controller as the game is about to read it (host/nn_hid.c npad_states), after the sprint button's */
 void hos_oot_sword_pad(uint64_t *buttons) {
+    mirror_side_slash();
     static uint64_t last;
     static int b_mine, a_mine, y_kept;   /* the press now held is the sword's (B), the put-away's (A), kept from the game (Y) */
     const uint64_t now = *buttons;

@@ -667,6 +667,7 @@ typedef struct {
     int n;
     int16_t par[MA_BONES], mate[MA_BONES];
     uint8_t leg[MA_BONES];   /* (Waist and every bone under it: his legs and skirt) */
+    uint8_t head[MA_BONES];  /* ((Triforce) Neck and every bone under it: his head, face, hair and cap) */
     int16_t hand_l, hand_r;   /* (Weapon_L and Weapon_R: what he holds hangs from them; their places swapped, -1 if none) */
     Xf F[MA_BONES];   /* (B_mate^-1 S B: the rest frames' reflection, S = his model's x) */
     Xf orig[MA_BONES];   /* (each local as the animation last made it) */
@@ -823,6 +824,7 @@ static int ma_part_load(Ctx *c, uint64_t bones, MaPart *mp) {
         xf_mul(&t, &B[i], &mp->F[i]);
     }
     for (int i = 0; i < n; i++) mp->leg[i] = !strcmp(names[i], "Waist") || (mp->par[i] >= 0 && mp->leg[mp->par[i]]);
+    for (int i = 0; i < n; i++) mp->head[i] = !strcmp(names[i], "Neck") || (mp->par[i] >= 0 && mp->head[mp->par[i]]);
     mp->hand_l = mp->hand_r = mp->strap = mp->bangle = -1;
     for (int i = 0; i < n; i++) {
         if (!strcmp(names[i], "Ph_ArmStrap")) mp->strap = (int16_t)i;
@@ -880,6 +882,20 @@ static void ma_part_mirror(Ctx *c, int part, MaPart *mp) {
                     Mm[b] = M[b];
                     for (int r = 0; r < 3; r++) Mm[b].m[r][3] += d[r];
                 }
+            /* ((Triforce) and from his neck up as the animation made it too: the game turns his head the way he goes, or to what he
+               is locked on to, which the mirror turned the other way; moved so his neck stays where the mirrored body has it) */
+            int neck = -1;
+            for (int b = 0; b < mp->n && neck < 0; b++)
+                if (mp->head[b]) neck = b;
+            if (neck >= 0) {
+                double h[3];
+                for (int r = 0; r < 3; r++) h[r] = Mm[neck].m[r][3] - M[neck].m[r][3];
+                for (int b = 0; b < mp->n; b++)
+                    if (mp->head[b]) {
+                        Mm[b] = M[b];
+                        for (int r = 0; r < 3; r++) Mm[b].m[r][3] += h[r];
+                    }
+            }
         }
     }
     memcpy(mp->Mo, M, sizeof(Xf) * mp->n), memcpy(mp->Mmir, Mm, sizeof(Xf) * mp->n);
