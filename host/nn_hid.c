@@ -1844,6 +1844,8 @@ static void npad_states(Ctx *c) {
         {   /* (Triforce) the sprint button's press is its own while Link plays (host/oot_sprint.c) */
             void hos_oot_sprint_pad(uint64_t *buttons);
             hos_oot_sprint_pad(&buttons);
+            void hos_oot_sword_pad(uint64_t *buttons);   /* ((Triforce) the Sword button row: host/oot_sword_button.c) */
+            hos_oot_sword_pad(&buttons);
         }
         const int menu_open = rx_option(1, 0);
         const int free_camera = rx_option(HOS_OPT_CHEAT_CAMERA, 0);

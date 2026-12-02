@@ -137,6 +137,20 @@ static int oot_paused(void) {
 }
 
 int vr_game_paused(void) { return oot_paused(); }
+/* ((Triforce) host/oot_b_extra.c: Link's component 107 (his states, his action masks), 0 when he is not there; and whether
+   the game is in free play: not paused, no event (a conversation, a cutscene, an item got), Link not in a scripted state */
+uint64_t vr_game_link_c107(void) {
+    const uint64_t actor = player(), components = actor ? rd_ptr(actor + 0x270) : 0;
+    return components ? rd_ptr(components + 107 * 8) : 0;
+}
+int vr_game_rd(uint64_t a, void *out, size_t n) { return rd(a, out, n); }
+int vr_game_poke(uint64_t a, const void *from, size_t n) { return poke(a, from, n); }
+int vr_game_free_play(void) {
+    if (oot_paused() || oot_event_playing()) return 0;
+    char st[48];
+    oot_link_state_at(st, 0x244);
+    return st[0] && strncmp(st, "Demo", 4) && strncmp(st, "Evt", 3);
+}
 /* ((Triforce VR) Link moving sideways: sidehops and walking locked on (vr_body.c: his legs left as the animation makes them) */
 static volatile int g_sidestep;
 static uint64_t g_throw_until;   /* (Link turned the way of a throw until then, not the head's way) */

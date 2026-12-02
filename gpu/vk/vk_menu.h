@@ -222,6 +222,7 @@ struct Options {
     int sprint_button = 0;   // (Triforce) the sprint button: 0 off, 1 the left stick's click, 2 B (host/oot_sprint.h)
     int right_handed = 0;    // (Triforce) Link right-handed: his animation mirrored, what he holds in the other hand (host/vr_body.c)
     int sprint_mode = 0;     // 0 toggle (a press starts it, the next ends it), 1 hold
+    int sword_button = 0;    // (Triforce) the sword's button: 0 Y, the game's; 1 B (host/oot_sword_button.c)
     // ((Triforce) 11-23) the System tab's Achievements group (host/achievements.c): whether anything is earned, and whether
     // one earned shows its notice and plays its sound. HOS_ACHIEVEMENTS=0 still turns them off whole
     int achievements = 1;

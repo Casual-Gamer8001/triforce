@@ -1417,6 +1417,30 @@ SPRINT_DECL = ("extern uint64_t hos_oot_sprint_link(Ctx *c, uint64_t link, uint6
                "extern uint64_t hos_oot_sprint_stance(Ctx *c, uint64_t link, uint64_t flags);\n")
 
 
+# (Triforce) The Sword button's put-away prompt (host/oot_sword_button.c): f_80223b70 chooses Link's A action each frame (x0 his
+# component 107, the action at +0x1850); f_80a8b060 looks a text up (x2 its file's name, x3 its label, each a pointer to the
+# string). The host runs each and sees to the A prompt's Put Away; with the Sword button Y they return 0 and run as they are.
+PUT_AWAY_HOOKS = (("void f_80223b70(Ctx *__restrict A64_NOESC c) {\n", "hos_oot_put_away_action"),
+                  ("void f_80a8b060(Ctx *__restrict A64_NOESC c) {\n", "hos_oot_put_away_text"))
+
+
+def patch_put_away(s):
+    """(s, the hooks in it: made now or before)"""
+    sites = 0
+    for head, fn in PUT_AWAY_HOOKS:
+        call = "    if (%s(c)) return;   /* (nx2/oot_patches.py: the Sword button's put-away prompt) */\n" % fn
+        if head + call in s:
+            sites += 1
+            continue
+        if s.count(head) != 1:
+            continue
+        s = s.replace(head, head + call, 1)
+        if "extern int %s(Ctx *c);" % fn not in s:
+            s = s.replace('#include "a64.h"\n', '#include "a64.h"\nextern int %s(Ctx *c);\n' % fn, 1)
+        sites += 1
+    return s, sites
+
+
 def patch_sprint(s):
     """The sprint button's two calls: (s, how many of the two are in s, made now or before). A function whose code differs
     (another game version) is left as it is."""
@@ -2356,6 +2380,7 @@ def apply(gen, *, protect_hearts=False, required=False):
     jump_sites = velocity_sites = 0   # (patch_jump_speed, patch_takeoff_velocity: a jump's takeoff speed and its set-velocity call)
     cloth_sites = cloth_solve_sites = 0   # (patch_cloth_time, patch_cloth_solve: the cloth's setup and its solve job)
     sprint_sites = 0  # (patch_sprint: its two calls)
+    put_away_sites = 0  # (patch_put_away)
     zstd_sites = 0   # (patch_host_zstd: its two calls, the supported build's alone)
     mod_size_sites = 0   # ((Triforce) patch_mod_sizes: its one call, the supported build's alone)
     heap_sites = [0, 0]   # (the GPU memory's sites, the CPU buffers': patch_heap_retry, the supported build only)
@@ -2621,6 +2646,11 @@ def apply(gen, *, protect_hearts=False, required=False):
         if sprinted != out:
             print("oot_patches: the sprint button in", os.path.basename(path))
         out = sprinted
+        prompt, found = patch_put_away(out)
+        put_away_sites += found
+        if prompt != out:
+            print("oot_patches: the Sword button's put-away prompt in", os.path.basename(path))
+        out = prompt
         if protect_hearts:   # (found by address: the supported build's functions)
             zstd, found = patch_host_zstd(out)
             zstd_sites += found
@@ -2759,6 +2789,8 @@ def apply(gen, *, protect_hearts=False, required=False):
         print("oot_patches: WARNING: the song playbacks' note flag was found at %d of %d places" % (cue_sites, len(SONG_CUE_SITES)))
     if sprint_sites != 2:   # (without them the Sprint button row does nothing)
         print("oot_patches: WARNING: the sprint button's calls were found at %d of 2 places" % sprint_sites)
+    if put_away_sites != len(PUT_AWAY_HOOKS):   # (without them the A prompt does not show Put Away)
+        print("oot_patches: WARNING: the put-away prompt's hooks were found at %d of %d places" % (put_away_sites, len(PUT_AWAY_HOOKS)))
     if protect_hearts and mod_size_sites != 1:   # (without it a mod's bigger model can crash the game: host/mods.c)
         print("oot_patches: WARNING: the resource size table's lookup was found at %d of 1 place" % mod_size_sites)
     if protect_hearts and tex_compact_sites != 1:   # (without it the compaction is neither counted nor paced: host/oot_tex_compact.c)

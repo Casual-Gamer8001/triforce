@@ -1538,6 +1538,7 @@ const char* tx_volume(int v) { return v ? tx_percent(v) : "Muted"; }
 const char* tx_menu_sounds(int v) { return v ? tx_percent(v) : "Off"; }   // (Triforce: the Menu sounds row)
 const char* tx_sprint(int v) { return v == 1 ? "Left stick click" : v == 2 ? "B" : "Off"; }
 const char* tx_sprint_mode(int v) { return v ? "Hold" : "Toggle"; }
+const char* tx_sword_button(int v) { return v ? "B" : "Y"; }
 // (hookshot) Menu size: how large the overlays are drawn (vk_ui.h unit); Auto is Large in fullscreen at 1080 lines and up while
 // a controller is the menu's input, else Medium
 bool pad_last = false;   // (a controller was the menu's last input: its buttons in the prompts)
@@ -2458,6 +2459,10 @@ Row rows[] = {
     {TAB_CONTROLS, "Sprint mode", &opts.sprint_mode, 0, 1, 1, tx_sprint_mode,
      "Toggle: a press starts the sprint, the next press or stopping ends it. Hold: Link sprints while the button is held.",
      nullptr, false, true},
+    {TAB_CONTROLS, "Sword button", &opts.sword_button, 0, 1, 1, tx_sword_button,
+     "The button that draws and swings the sword. Y: the game's. B: B draws and swings it in play, and A puts away what "
+     "Link holds once he stands still, when A has nothing else to do. In menus, conversations and cutscenes B is the "
+     "game's. With Sprint button B, a press while Link moves sprints.", nullptr, false, true},
     {TAB_CONTROLS, "Right handed Link", &opts.right_handed, 0, 1, 1, tx_onoff,
      "Link holds his sword and what he uses in his right hand, his shield on his left arm: his moves are mirrored, his body "
      "is not.", nullptr, false, true},
