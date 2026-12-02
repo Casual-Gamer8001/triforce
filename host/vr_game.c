@@ -144,6 +144,11 @@ uint64_t vr_game_link_c107(void) {
     return components ? rd_ptr(components + 107 * 8) : 0;
 }
 int vr_game_rd(uint64_t a, void *out, size_t n) { return rd(a, out, n); }
+uint64_t vr_game_link_actor(void) { return player(); }
+uint64_t vr_game_link_component(int n) {   /* (host/oot_shield_button.c: component 109, the shield's aim) */
+    const uint64_t actor = player(), components = actor ? rd_ptr(actor + 0x270) : 0;
+    return components ? rd_ptr(components + (uint64_t)n * 8) : 0;
+}
 int vr_game_poke(uint64_t a, const void *from, size_t n) { return poke(a, from, n); }
 int vr_game_free_play(void) {
     if (oot_paused() || oot_event_playing()) return 0;
@@ -865,6 +870,9 @@ static double base_s, base_c = 1;   /* the game's own camera's, before the head 
 static double run_s, run_c = 1;     /* the way a run straight ahead takes */
 static uint64_t run_at;             /* when the stick last ran him straight ahead */
 static volatile uint64_t strafe_at; /* when the stick last pointed outside RUN_CONE */
+/* ((Triforce) host/oot_shield_button.c: Link strafes as now, his strafe and move tests and side hops as with ZL (hos_oot_strafe_yes,
+   test_with_zl), without the Z stance */
+void vr_game_strafe(void) { strafe_at = now_ns(); }
 
 static void vr_pad(uint64_t *buttons, int32_t *lx, int32_t *ly) {
     {   /* the item button's and the sword's presses, for the item in hand (hand_item) */
@@ -1068,12 +1076,19 @@ void vr_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
         const unsigned u = hos_input_uses(2);
         if (u != pad_uses) pad_uses = u, g_pad_at = now_ns();
     }
-    if (!x || !x->active || !x->active()) {
+    if (!x || !x->active || !x->active()) {   /* (the ZL split there: the Shield button row's, host/oot_shield_button.c) */
         ocarina_notes(buttons, stick);
         return;
     }
     const uint64_t before = *buttons;
     if (!rx_option(1, 0) && x->pad(buttons, stick, stick + 2)) g_hands_at = now_ns();   /* the hand controllers, as the pad (the Insert menu's own while it is open) */
+    {   /* ((Triforce VR) the ZL split (hos_oot_lock_button): Full Gesture's hands always have it on, their lock-on button with it
+           (vk_xr.cpp bits 41 and 42, taken off here); a gamepad used after them has the game's own ZL again */
+        const uint64_t lock = 1ull << 41, split = 1ull << 42;
+        vr_game_zl_split((*buttons & split) && !pad_last());
+        vr_game_lock_button((*buttons & lock) != 0);
+        *buttons &= ~(lock | split);
+    }
     g_vr_dpad = *buttons & ~before & (0xfull << 12);   /* ((Triforce VR) the D-pad the hands' gestures press: the game's own */
     ocarina_notes(buttons, stick);
     if (x->combo_want) {   /* ((Triforce VR) the gesture-chosen slash: Link's combo counter (component 107 +0x177c: n-1 plays CutSn next,
@@ -1164,24 +1179,19 @@ int hos_oot_jump_test_b(Ctx *c) { return test_with_zl(c, 0x8081bbb0ULL); }
    follows (LockOnWait, LockOnMove: the sword and shield out, the strafe), and, each frame it is held, in his lock-on
    component's flags (component 43, his [components +0x158], +0x1bc bit 3: the lock-on's button), whose update (f_80608d00,
    this hook at its head: nx2/oot_patches.py patch_lock_button) locks on, holds and lets go from it. With the split on
-   (HOS_ZL_SPLIT=1, or vr_game_zl_split), bit 3 is the lock-on button's (vr_game_lock_button: L on a pad), so ZL is the
-   stance alone, nothing locked on, and L locks on without the stance; held together they are ZL as before. While neither is
+   (vr_game_zl_split: the Shield button row's ZR, host/oot_shield_button.c, a gamepad's ZL the lock-on and ZR the shield; Full
+   Gesture's hands always, the shield hand's trigger the lock-on), bit 3 is the lock-on button's (vr_game_lock_button), so
+   ZL without it is the stance alone, nothing locked on; held together they are ZL as before. While neither is
    held bit 3 stays as the game set it. Found from outside on a flat screen (12-01, a withered Deku Baba ahead): bit 3 set
    alone locked on (component 43's +0x108 to 2, then 3) and Link walked freely; ZL held with bit 3 cleared kept the stance and
    strafed with nothing locked on. 0: the game's update goes on */
 static int g_zl_split, g_lock_button;
 void vr_game_zl_split(int on) { __atomic_store_n(&g_zl_split, on != 0, __ATOMIC_RELAXED); }
 void vr_game_lock_button(int held) { __atomic_store_n(&g_lock_button, held != 0, __ATOMIC_RELAXED); }
-static int zl_split(void) {
-    static int env = -1;
-    if (env < 0) {
-        const char *e = getenv("HOS_ZL_SPLIT");
-        env = e && atoi(e) > 0;
-    }
-    return env || __atomic_load_n(&g_zl_split, __ATOMIC_RELAXED);
-}
+static int zl_split(void) { return __atomic_load_n(&g_zl_split, __ATOMIC_RELAXED); }
 int hos_oot_lock_button(Ctx *c) {
-    if (!zl_split() || !c->x[0]) return 0;
+    static __thread int inside;
+    if (inside || !zl_split() || !c->x[0]) return 0;
     const uint64_t actor = player(), comps = actor ? rd_ptr(actor + 0x270) : 0;
     if (!comps || rd_ptr(comps + 0x158) != c->x[0]) return 0;   /* (his lock-on alone, not another actor's) */
     const uint64_t c107 = rd_ptr(comps + 107 * 8), held = c107 ? rd_ptr(c107 + 0x50) : 0;
@@ -1200,8 +1210,21 @@ int hos_oot_lock_button(Ctx *c) {
     else if (buttons & 4 && !(state[1] >> 28 & 1)) want &= (uint16_t)~8;
     if (want != flags) poke(c->x[0] + 0x1bc, &want, 2);
     static int told;
-    if (!told && (lock || buttons & 4)) told = 1, hos_log("vr: ZL split on: ZL the shield and the Z stance, L the lock-on");
-    return 0;
+    if (!told && (lock || buttons & 4)) told = 1, hos_log("ZL split on: the shield and the Z stance apart from the lock-on");
+    /* ((Triforce) the shield alone (ZL held for the guard, no lock-on button): nothing is to be locked on, so the update's targets
+       this frame are none (its request slots +0x38..+0x60 -1, their count +0x78 and its next state +0xc8 0), as where none is
+       near: the game raises the shield only with no target at hand, and a friendly one (a sign, a Kokiri) kept it down */
+    if (!(buttons & 4) || lock || state[1] >> 28 & 1) return 0;
+    const A64Fn update = a64_lookup(0x80608d00ULL);
+    if (!update) return 0;
+    const uint64_t comp = c->x[0];
+    inside = 1;
+    update(c);
+    inside = 0;
+    static const int32_t none[11] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
+    const uint32_t zero = 0;
+    poke(comp + 0x38, none, sizeof none), poke(comp + 0x78, &zero, 4), poke(comp + 0xc8, &zero, 4);
+    return 1;
 }
 
 /* his physics body's rotation, which his facing is made from each frame (his actor's rows, his throws' way): component 506's

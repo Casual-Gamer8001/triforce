@@ -76,7 +76,12 @@ const char *radial_menu_dpad_equip(int dir);   // its value now (radial_menu_equ
 // its icon (gray: not owned, or the other age's), and its count (-1 none) and how many can be carried; 0 when nothing owned is on it
 int radial_menu_dpad_icon(int dir, RadialMenuTex *out, int *count, int *max);
 int radial_menu_dpad_hud(void);                // the game's HUD shows its D-pad now (in play, nothing over it)
+int radial_menu_hud_play(void);                // play as the HUD's own items show (0.5 s on, not paused, no event; vk_menu.cpp's C buttons)
 const char *menu_radial_dpad_path(void);       // the file the D-pad's items are kept in (vk_menu.cpp)
+const char *menu_radial_cbtn_path(void);       // ((Triforce) the file the C buttons' items are kept in (vk_menu.cpp)
+int menu_rstick_c(void);
+void radial_menu_navi_advice(int on);          // ((Triforce) Navi has something to say (host/radial_menu_game.c)
+int radial_menu_navi_advice_now(void);         // ((Triforce) as last told: the C buttons' Navi shows only then                       // ((Triforce) the R Stick Mode row's C Buttons (vk_menu.cpp): directions 4..6 are C-left, C-right, C-down
 // The pause menu's page shown now (host/radial_menu_game.c: 1 Equipment, 2 Items, 3 Collection; -1 none or another): on those the D-pad's
 // items show (vk_menu.cpp), and a D-pad press puts the item the cursor is on (its item name, the game's: "Item_DekuStick")
 void radial_menu_menu_page(int page);

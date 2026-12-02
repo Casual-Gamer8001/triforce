@@ -2196,7 +2196,79 @@ static void fingers_pose(Ctx *c, const MkwVkXr *x, int mirrored) {
     }
 }
 
+/* ---- ((Triforce) the Shield crouch (host/oot_shield_button.c hos_shield_crouching: the Shield button ZR's shield alone, the
+   Shield crouch row on, not the game's own CrouchGuard): after the late bone pass, Link's legs bent (Leg_1 the thigh, Leg_2 the
+   shin, Ankle), each turned about its own z (the thigh 40 degrees, the knee -80, the ankle 40, a child's as an adult's, both
+   legs alike), and his hips (Skl_Root) lowered by as much as the bend lifts the left ankle toward them (through Waist and the
+   hips' own turn), so his feet stay down. Once a fresh animation: the hips' local as last written here means done ---- */
+int hos_shield_crouching(void);
+uint64_t vr_game_link_actor(void);
+enum { CR_ROOT, CR_LEG1_L, CR_LEG2_L, CR_ANKLE_L, CR_LEG1_R, CR_LEG2_R, CR_ANKLE_R, CR_WAIST, CR_N };
+static const char *const cr_names[CR_N] = {"Skl_Root", "Leg_1_L", "Leg_2_L", "Ankle_L", "Leg_1_R", "Leg_2_R", "Ankle_R", "Waist"};
+static struct { uint64_t actor, model, slot[CR_N]; uint32_t id[CR_N]; int64_t checked; float wrote[12]; } cr;
+static const double cr_thigh = 40.0, cr_knee = -80.0, cr_ankle = 40.0;   /* (degrees) */
+static void crouch_turned(const Xf *l, double deg, Xf *o) {   /* (a local turned about its own axis: L * R) */
+    const double a = deg / 57.29578, co = cos(a), si = sin(a);
+    double rm[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    rm[0][0] = co, rm[0][1] = -si, rm[1][0] = si, rm[1][1] = co;   /* (about its z) */
+    *o = *l;
+    for (int r = 0; r < 3; r++)
+        for (int k = 0; k < 3; k++) o->m[r][k] = l->m[r][0] * rm[0][k] + l->m[r][1] * rm[1][k] + l->m[r][2] * rm[2][k];
+}
+static void xf_point(const Xf *x, const double p[3], double o[3]) {
+    for (int r = 0; r < 3; r++) o[r] = x->m[r][0] * p[0] + x->m[r][1] * p[1] + x->m[r][2] * p[2] + x->m[r][3];
+}
+/* how far the bend lifts the left ankle toward the hips, upward in the model: the ankle's place through the thigh and the shin,
+   before and after, in Waist's parent (the hips), then turned by Waist and the hips */
+static double crouch_lift(Ctx *c) {
+    if (!cr.slot[CR_LEG1_L] || !cr.slot[CR_LEG2_L] || !cr.slot[CR_ANKLE_L] || !cr.slot[CR_WAIST]) return 0.0;
+    Xf l1, l2, an, w, root, t1, t2;
+    xf_load(c, cr.slot[CR_LEG1_L] + 0x20, &l1), xf_load(c, cr.slot[CR_LEG2_L] + 0x20, &l2);
+    xf_load(c, cr.slot[CR_ANKLE_L] + 0x20, &an), xf_load(c, cr.slot[CR_WAIST] + 0x20, &w), xf_load(c, cr.slot[CR_ROOT] + 0x20, &root);
+    crouch_turned(&l1, cr_thigh, &t1), crouch_turned(&l2, cr_knee, &t2);
+    const double at[3] = {an.m[0][3], an.m[1][3], an.m[2][3]};
+    double p[3], before[3], after[3], d[3], dw[3];
+    xf_point(&l2, at, p), xf_point(&l1, p, before);
+    xf_point(&t2, at, p), xf_point(&t1, p, after);
+    for (int r = 0; r < 3; r++) d[r] = after[r] - before[r];
+    for (int r = 0; r < 3; r++) dw[r] = w.m[r][0] * d[0] + w.m[r][1] * d[1] + w.m[r][2] * d[2];
+    return root.m[1][0] * dw[0] + root.m[1][1] * dw[1] + root.m[1][2] * dw[2];
+}
+static void shield_crouch(Ctx *c) {
+    if (!hos_shield_crouching()) return;
+    const uint64_t actor = vr_game_link_actor();
+    if (!actor || !plausible(actor, 0x330)) return;
+    const int64_t now = hos_now_ns();
+    if (actor != cr.actor || now - cr.checked > 500000000LL) {   /* (his model and bones, again now and then: a level frees them) */
+        const uint64_t model = vr_call(c, 0x80994de0ULL, actor, 0, 0, 0);
+        cr.checked = now;
+        if (model != cr.model || actor != cr.actor) {
+            memset(cr.slot, 0, sizeof cr.slot);
+            cr.actor = actor, cr.model = model;
+            for (int i = 0; model && i < CR_N; i++)
+                if (bone_id(c, model, cr_names[i], &cr.id[i])) cr.slot[i] = bone_slot(c, model, cr.id[i]);
+        }
+    }
+    if (!cr.model || !cr.slot[CR_ROOT]) return;
+    float now_root[12];
+    for (int i = 0; i < 12; i++) now_root[i] = ld_f(c, cr.slot[CR_ROOT] + 0x20 + (uint64_t)(i / 3) * 16 + (uint64_t)(i % 3) * 4);
+    if (!memcmp(now_root, cr.wrote, sizeof now_root)) return;   /* (this animation done already) */
+    static const double turn[CR_N] = {0, cr_thigh, cr_knee, cr_ankle, cr_thigh, cr_knee, cr_ankle, 0};
+    Xf l, o;
+    xf_load(c, cr.slot[CR_ROOT] + 0x20, &l);
+    l.m[1][3] -= crouch_lift(c);
+    bone_write(c, cr.model, cr.id[CR_ROOT], l.m);
+    for (int b = CR_LEG1_L; b <= CR_ANKLE_R; b++) {
+        if (!cr.slot[b]) continue;
+        xf_load(c, cr.slot[b] + 0x20, &l);
+        crouch_turned(&l, turn[b], &o);
+        bone_write(c, cr.model, cr.id[b], o.m);
+    }
+    for (int i = 0; i < 12; i++) cr.wrote[i] = ld_f(c, cr.slot[CR_ROOT] + 0x20 + (uint64_t)(i / 3) * 16 + (uint64_t)(i % 3) * 4);
+}
+
 void hos_oot_after_anim(Ctx *c) {
+    shield_crouch(c);
     /* (it follows every model's late bone pass, hundreds a frame: the cheapest checks first) */
     if (!ob.valid || !vr_first_person_now()) return;
     const MkwVkXr *x = rx_xr();

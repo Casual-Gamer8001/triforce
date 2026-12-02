@@ -14,9 +14,20 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 
 #include "../gpu/vk/oot_game_data.h"
 #include "../gpu/vk/vk_api.h"
+
+int rx_option(int id, int otherwise);
+int hos_ini_option(const char *key, int otherwise);
+/* ((Triforce) the R Stick Mode row: 1 C buttons (the right stick's left, right and down, items put and used as the D-pad's) */
+static int rstick_c(void) {
+    static int file = -1;
+    if (file < 0) file = hos_ini_option("rstick_mode", 0);
+    return rx_option(HOS_OPT_RSTICK_MODE, file) == 1;
+}
+int hos_rstick_c(void) { return rstick_c(); }   /* (host/oot_shield_button.c too) */
 
 const MkwVkRadialMenu *rx_radial_menu(void);   /* (rx_backend.c) */
 
@@ -340,7 +351,9 @@ void radial_menu_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
     if (!open) idle = 0;
     /* the pause menu's Items and Equipment pages, with an Assignable D-Pad: the D-pad's items show (radial_menu.h), and a D-pad
        press puts what the cursor is on there; the D-pad does not move the cursor meanwhile (the stick does). Its page is
-       forgotten once the game runs again */
+       forgotten once the game runs again. ((Triforce) With R Stick Mode C Buttons the C buttons' too: a flick of the right stick
+       left, right or down puts it on C-left, C-right or C-down (radial_menu.h's directions 4, 5, 6); the right stick is not
+       the game's there meanwhile (no turning of the item's picture)) */
     {
         int page = __atomic_load_n(&menu_page, __ATOMIC_ACQUIRE);
         if (!oot_paused()) __atomic_store_n(&menu_page, -1, __ATOMIC_RELEASE), page = -1;
@@ -358,6 +371,22 @@ void radial_menu_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
                     }
                 }
             *buttons &= ~(0xfull << 12);
+        }
+        if (page >= 0 && rstick_c()) {
+            static int flicked;   /* (the stick out past most of its way, until back near the middle) */
+            const double sx = stick[2] / 32767.0, sy = stick[3] / 32767.0, m = sx * sx + sy * sy;
+            if (m < 0.3 * 0.3) flicked = 0;
+            else if (!flicked && m > 0.7 * 0.7) {
+                flicked = 1;
+                const int d = fabs(sx) > fabs(sy) ? (sx < 0 ? 4 : 5) : (sy < 0 ? 6 : -1);   /* (up: no C button) */
+                char name[64];
+                float x, y;
+                if (d >= 0 && menu_slot_name(page, name, sizeof name)) {
+                    const int at = button_middle(__atomic_load_n(&menu_pane, __ATOMIC_ACQUIRE), &x, &y);
+                    w->dpad_put_item(d, name, at, x, y);
+                }
+            }
+            stick[2] = stick[3] = 0;
         }
     }
     /* in play, with an Assignable D-Pad, the D-pad is its items' (radial_menu.h), not the game's: a direction's press uses its
@@ -387,6 +416,35 @@ void radial_menu_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
             if (!held && use_reads > 9) use_dir = -1;
         }
     } else use_dir = -1;
+    /* ((Triforce) R Stick Mode C Buttons, in play (the D-pad's own: no menu, conversation or cutscene; swimming and on the horse
+       too), not in a VR session (its right stick turns the view): the right stick is not the game's; held left, right or down
+       its C button's item is used as a D-pad direction's is (radial_menu.h's 4, 5, 6: one put on ZR, ZR held while the stick
+       is, from 3 reads on, 9 at least; a gear worn, the ocarina played) */
+    static int c_dir = -1, c_reads, c_was = -1;
+    int vr_session_on(void), hos_shield_right_stick(int32_t out[2]);
+    if (rstick_c() && !open && !oot_paused() && !oot_event_playing() && oot_data_player(gw()) && !vr_session_on()) {
+        char st[48];
+        oot_link_state_at(st, 0x244);
+        const int scripted = !strncmp(st, "Demo", 4) || !strncmp(st, "Evt", 3);
+        /* (the Shield button's shield up: the game's right stick is its aim, made from the left stick; the player's own the
+           C buttons' still) */
+        int32_t own[2] = {stick[2], stick[3]};
+        const int shielding = hos_shield_right_stick(own);
+        const double sx = own[0] / 32767.0, sy = own[1] / 32767.0, m = sx * sx + sy * sy;
+        const int now_dir = scripted || m < 0.5 * 0.5 ? -1 : fabs(sx) > fabs(sy) ? (sx < 0 ? 4 : 5) : (sy < 0 ? 6 : -1);
+        if (!scripted && !shielding) stick[2] = stick[3] = 0;
+        if (now_dir >= 0 && now_dir != c_was && c_dir < 0) {   /* (a fresh push: its item) */
+            const char *member = NULL, *item = w->dpad_equip(now_dir), *gear = item ? NULL : w->dpad_gear(now_dir, &member);
+            if (gear) gear_put_on(c, member, gear);
+            else if (use_value(c, w, item)) c_dir = now_dir, c_reads = 0;
+        }
+        c_was = now_dir;
+        if (c_dir >= 0) {
+            const int held = now_dir == c_dir;
+            if (++c_reads > 3 && (held || c_reads <= 9)) *buttons |= 1ull << 9;
+            if (!held && c_reads > 9) c_dir = -1;
+        }
+    } else c_dir = -1, c_was = -1;
     if (pouch_sync > 0) {   /* (once the change is in the game data, or a second on) */
         char now[64] = "";
         oot_data_text(gw(), sync_key, now);
@@ -394,6 +452,10 @@ void radial_menu_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
     }
     if (game_dpad_bit >= 0 && !open && !oot_paused() && game_dpad_reads < 8) *buttons |= 1ull << game_dpad_bit, game_dpad_reads++;
     if (game_dpad_reads >= 8) game_dpad_bit = -1, game_dpad_reads = 0;
+    {   /* ((Triforce) the R Stick Mode's C buttons' Navi: while the HUD's own D-pad would show her with something to say */
+        int hos_navi_has_advice(void);
+        if (w->navi_advice) w->navi_advice(hos_navi_has_advice());
+    }
     int vr_prompts_scheme(void);   /* ((Triforce VR) vr_game.c: the hand controllers play now, not a gamepad */
     w->pad(buttons, stick, stick + 2, (open ? last_kind : 0) | (vr_prompts_scheme() ? 0x100 : 0));   /* (radial_menu.h RADIAL_MENU_HANDS) */
     /* a radial menu's slot used at its close, 12 reads on (once the game's sequence has closed the bar): the gear's worn, the

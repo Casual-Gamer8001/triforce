@@ -1459,6 +1459,38 @@ def patch_put_away(s):
     return s, sites
 
 
+# (Triforce) The Shield button's HUD (host/oot_shield_button.c): f_833dad80 sets up the HUD's D-pad for the player's status screen,
+# whose x19 (the caller's, 0x83416308) is that screen: its layout at +0x28, where the ZR item's panes are found by name.
+# f_80156ae0 sets an actor's transform (x0 the actor, x1 its new 3x4 by rows, the place at +0xc, +0x1c, +0x2c), its speed made
+# from the move: Link's kept where he was across the crouched stab (hos_oot_stab_hold), so it does not carry him forward.
+STAB_HEAD = "void f_80156ae0(Ctx *__restrict A64_NOESC c) {\n"
+STAB_CALL = "    hos_oot_stab_hold(c);   /* (nx2/oot_patches.py: the Shield button's crouched stab) */\n"
+# f_82ea25b0, the player camera's update, takes ZL held (Link's held buttons, [component 107 +0x50] bit 2) as its Z focus:
+# the host runs it with that bit on for the lock-on alone (ZL kept from the game: hos_oot_shield_camera).
+SHIELD_CAMERA_HEAD = "void f_82ea25b0(Ctx *__restrict A64_NOESC c) {\n"
+SHIELD_CAMERA_CALL = "    if (hos_oot_shield_camera(c)) return;   /* (nx2/oot_patches.py: the Shield button's camera) */\n"
+STATUS_HEAD = "void f_833dad80(Ctx *__restrict A64_NOESC c) {\n"
+STATUS_CALL = "    hos_oot_status_screen(c);   /* (nx2/oot_patches.py: the Shield button's HUD) */\n"
+
+
+def patch_status_screen(s):
+    """(s, the hooks in it, of 3 (the status screen's, the camera's, the crouched stab's): made now or before)"""
+    n = 0
+    for head, call, decl in ((STATUS_HEAD, STATUS_CALL, "extern void hos_oot_status_screen(Ctx *c);\n"),
+                             (SHIELD_CAMERA_HEAD, SHIELD_CAMERA_CALL, "extern int hos_oot_shield_camera(Ctx *c);\n"),
+                             (STAB_HEAD, STAB_CALL, "extern void hos_oot_stab_hold(Ctx *c);\n")):
+        if call in s:
+            n += 1
+            continue
+        if s.count(head) != 1:
+            continue
+        s = s.replace(head, head + call, 1)
+        if decl not in s:
+            s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + decl, 1)
+        n += 1
+    return s, n
+
+
 def patch_sprint(s):
     """The sprint button's two calls: (s, how many of the two are in s, made now or before). A function whose code differs
     (another game version) is left as it is."""
@@ -2399,6 +2431,7 @@ def apply(gen, *, protect_hearts=False, required=False):
     cloth_sites = cloth_solve_sites = 0   # (patch_cloth_time, patch_cloth_solve: the cloth's setup and its solve job)
     sprint_sites = 0  # (patch_sprint: its two calls)
     put_away_sites = 0  # (patch_put_away)
+    status_sites = 0  # (patch_status_screen)
     zstd_sites = 0   # (patch_host_zstd: its two calls, the supported build's alone)
     mod_size_sites = 0   # ((Triforce) patch_mod_sizes: its one call, the supported build's alone)
     heap_sites = [0, 0]   # (the GPU memory's sites, the CPU buffers': patch_heap_retry, the supported build only)
@@ -2674,6 +2707,11 @@ def apply(gen, *, protect_hearts=False, required=False):
         if prompt != out:
             print("oot_patches: the Sword button's put-away prompt in", os.path.basename(path))
         out = prompt
+        status, found = patch_status_screen(out)
+        status_sites += found
+        if status != out:
+            print("oot_patches: the Shield button's HUD in", os.path.basename(path))
+        out = status
         if protect_hearts:   # (found by address: the supported build's functions)
             zstd, found = patch_host_zstd(out)
             zstd_sites += found
@@ -2790,7 +2828,7 @@ def apply(gen, *, protect_hearts=False, required=False):
         print("oot_patches: WARNING: the throw's speed hook was found in %d places, not 1" % throw_sites)
     if protect_hearts and strafe_sites != len(STRAFE_HOOKS):
         print("oot_patches: WARNING: the strafe's hooks were found in %d places, not %d" % (strafe_sites, len(STRAFE_HOOKS)))
-    if protect_hearts and lock_sites != 1:   # ((Triforce VR) without it HOS_ZL_SPLIT=1 does nothing: ZL locks on as before)
+    if protect_hearts and lock_sites != 1:   # ((Triforce VR) without it the ZL split does nothing: ZL locks on as before)
         print("oot_patches: WARNING: the lock-on button's hook was found in %d places, not 1" % lock_sites)
     if protect_hearts and world_sites != 1:   # ((Triforce VR) without it right-handed play shows his animations unmirrored)
         print("oot_patches: WARNING: the world pass's hook was found in %d places, not 1" % world_sites)
@@ -2816,6 +2854,8 @@ def apply(gen, *, protect_hearts=False, required=False):
         print("oot_patches: WARNING: the sprint button's calls were found at %d of 2 places" % sprint_sites)
     if put_away_sites != len(PUT_AWAY_HOOKS):   # (without them the A prompt does not show Put Away)
         print("oot_patches: WARNING: the put-away prompt's hooks were found at %d of %d places" % (put_away_sites, len(PUT_AWAY_HOOKS)))
+    if status_sites != 3:   # (without them the ZR item's HUD shows, ZL turns no camera and the crouched stab steps forward)
+        print("oot_patches: WARNING: the Shield button's hooks were found at %d of 3 places" % status_sites)
     if protect_hearts and mod_size_sites != 1:   # (without it a mod's bigger model can crash the game: host/mods.c)
         print("oot_patches: WARNING: the resource size table's lookup was found at %d of 1 place" % mod_size_sites)
     if protect_hearts and tex_compact_sites != 1:   # (without it the compaction is neither counted nor paced: host/oot_tex_compact.c)

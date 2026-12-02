@@ -339,6 +339,12 @@ enum { HOS_OPT_STEADY_ROW = 430 };
    none. Where the render targets' pool is held to its size (host/nn_applet.c hos_rt_pool_pinned), host/nn_vi.c takes no 3D
    larger than this run has had at the menu's Apply; the menu says so (gpu/vk/vk_menu.cpp menu_option_set) */
 enum { HOS_OPT_RES_HELD = 431 };
+/* ((Triforce) HOS_OPT_SHIELD_BUTTON: the Shield button row (0 none, 1 ZR), host/oot_shield_button.c) */
+enum { HOS_OPT_SHIELD_BUTTON = 432 };
+/* ((Triforce) HOS_OPT_SHIELD_CROUCH: the Shield crouch row under it (0 off, 1 on): the shield alone crouches) */
+enum { HOS_OPT_SHIELD_CROUCH = 433 };
+/* ((Triforce) HOS_OPT_RSTICK_MODE: the R Stick Mode row (0 default, 1 C buttons: the N64's C buttons on the HUD's right) */
+enum { HOS_OPT_RSTICK_MODE = 434 };
 /* (Triforce) More rows of how the game plays (gpu/vk/vk_menu.cpp; 200 to 239 are theirs), each an option: what the row is
    set to, the game's own at its default. HOS_OPT_FOV: the System tab's Field of view row, percent of the game's own vertical
    angle in play, 50 to 150, 100 the game's own (host/oot_fov.c). HOS_OPT_TEXT_SIZE: its Text size row, 0 the game's own
@@ -691,6 +697,7 @@ typedef struct MkwVkRadialMenu {
     int (*dpad_mode)(void);
     const char *(*gear_member)(const char *name);
     const char *(*gear_equip)(int slot, const char **member);
+    void (*navi_advice)(int on);   /* ((Triforce) Navi has something to say: the R Stick Mode's C buttons show her (radial_menu.cpp) */
 } MkwVkRadialMenu;
 
 /* the DLL's one export: null when Vulkan is not usable (the executable then falls back to WebGPU) */

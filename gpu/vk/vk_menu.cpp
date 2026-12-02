@@ -1539,6 +1539,8 @@ const char* tx_menu_sounds(int v) { return v ? tx_percent(v) : "Off"; }   // (Tr
 const char* tx_sprint(int v) { return v == 1 ? "Left stick click" : v == 2 ? "B" : "Off"; }
 const char* tx_sprint_mode(int v) { return v ? "Hold" : "Toggle"; }
 const char* tx_sword_button(int v) { return v ? "B" : "Y"; }
+const char* tx_shield_button(int v) { return v ? "ZR" : "None"; }
+const char* tx_rstick_mode(int v) { return v ? "C Buttons" : "Default"; }
 // (hookshot) Menu size: how large the overlays are drawn (vk_ui.h unit); Auto is Large in fullscreen at 1080 lines and up while
 // a controller is the menu's input, else Medium
 bool pad_last = false;   // (a controller was the menu's last input: its buttons in the prompts)
@@ -2463,6 +2465,17 @@ Row rows[] = {
      "The button that draws and swings the sword. Y: the game's. B: B draws and swings it in play, and A puts away what "
      "Link holds once he stands still, when A has nothing else to do. In menus, conversations and cutscenes B is the "
      "game's. With Sprint button B, a press while Link moves sprints.", nullptr, false, true},
+    {TAB_CONTROLS, "Shield button", &opts.shield_button, 0, 1, 1, tx_shield_button,
+     "A button of the shield's own. None: the game's controls. ZR: in play ZR raises the shield without targeting (the right "
+     "stick aims it, the camera with it, back to the middle when let go), and ZL targets as ever; ZR no longer uses the item "
+     "on it, which the Assignable D-Pad and the radial menus still use, and the HUD's ZR item is hidden. In menus ZR is the "
+     "game's.", nullptr, false, true},
+    {TAB_CONTROLS, "Shield crouch", &opts.shield_crouch, 0, 1, 1, tx_onoff,
+     "With the Shield button ZR: Link crouches behind the shield raised without targeting, as on the N64.", nullptr, false,
+     true},
+    {TAB_CONTROLS, "R Stick Mode", &opts.rstick_mode, 0, 1, 1, tx_rstick_mode,
+     "Default: the right stick is the game's. C Buttons: the N64's four C buttons, shown at the HUD's right as the Assignable "
+     "D-Pad's items are at its left.", nullptr, false, true},
     {TAB_CONTROLS, "Right handed Link", &opts.right_handed, 0, 1, 1, tx_onoff,
      "Link holds his sword and what he uses in his right hand, his shield on his left arm: his moves are mirrored, his body "
      "is not.", nullptr, false, true},
@@ -3530,7 +3543,7 @@ bool row_shown(int i) {
            // scale with a walk key; Low latency where Reflex or Anti-Lag 2 runs)
            ((rows[i].value != &opts.hdr_white && rows[i].value != &opts.hdr_peak) || opts.hdr != 0) &&
            ((rows[i].value != &opts.wide_hud && rows[i].value != &opts.wide_menus) || (output_picture_of(opts.output_res, opts.ultrawide).w > output_picture_of(opts.output_res, opts.ultrawide).h * (16.0 / 9.0) * 1.01)) &&
-           (rows[i].value != &opts.sprint_mode || opts.sprint_button != 0) && (rows[i].value != &opts.walk_scale || opts.walk_key != 0) &&
+           (rows[i].value != &opts.sprint_mode || opts.sprint_button != 0) && (rows[i].value != &opts.shield_crouch || opts.shield_button != 0) && (rows[i].value != &opts.walk_scale || opts.walk_key != 0) &&
            (rows[i].value != &opts.mic_gain || opts.mic != 0) &&   // ((Triforce) the Microphone gain with a microphone chosen)
            // ((Triforce) HUD placement on a 16:9 or wider picture (host/hos_wide_ui.c leaves a narrower one), Custom's rows with it)
            ((rows[i].value != &opts.hud_placement && !hud_custom_row(rows[i].value)) ||
@@ -8492,13 +8505,74 @@ void draw_radial_dpad_at(ui::Ctx& c, ImVec2 mid, float size, float off, float u,
         if (d != fly_dir) wheel_count(c, count, max, ImVec2(p.x + size * 0.5f, p.y + size * 0.5f), size * 0.36f, true);
     }
 }
-/// page: 0 the HUD's place; the pause menu's Equipment page 1 (over the left of its Link), Items page 2 (the top left of its
-/// item's picture) or Collection page 3 (the top right of its item's picture), from the middle as the pause menu is (1280x720:
-/// 333,140, 800,145 and 480,127)
+/// page: 0 the HUD's place; the pause menu's Equipment page 1 (its top left), Items page 2 (the top left of its item's picture)
+/// or Collection page 3 (its left, under the hearts), from the middle as the pause menu is (1280x720: 117.5,173.5, the mask's
+/// slot's bottom point under it; 800,145; 62.5,198.5)
 void draw_radial_dpad(ui::Ctx& c, bool glyph, int page = 0) {
     const float u = c.h / 720.0f;
-    const ImVec2 mid = page == 1 ? ImVec2(c.w * 0.5f - 307 * u, 140 * u) : page == 3 ? ImVec2(c.w * 0.5f - 160 * u, 127 * u) : page == 2 ? ImVec2(c.w * 0.5f + 160 * u, 145 * u) : ImVec2(96 * u, 164 * u);
+    const ImVec2 mid = page == 1 ? ImVec2(c.w * 0.5f - 522.5f * u, 173.5f * u) : page == 3 ? ImVec2(c.w * 0.5f - 577.5f * u, 198.5f * u) : page == 2 ? ImVec2(c.w * 0.5f + 160 * u, 145 * u) : ImVec2(96 * u, 164 * u);
     draw_radial_dpad_at(c, mid, 40 * u, 40 * u, u, glyph);
+}
+
+/// (Triforce) The R Stick Mode's C buttons: the right stick's left, right and down (radial_menu.h's directions 4, 5, 6), each
+/// a ring with its direction's arrow in the Assignable D-Pad's own look, its item in it as the D-Pad's (its count, a put's
+/// flight to it). page: 0 the HUD's right, mirrored from the D-Pad's place (1280x720: their middle 96 from the right and 95
+/// down, a ring's top then level with the hearts' top); the pause menu's Equipment 1, Items 2, Collection 3 from the middle
+/// as the pause menu is (264.5,153.5: over the Lens's slot's bottom point, the three's middle level with the D-Pad's; then
+/// 1211.5,168.5, 479.5,99.5); each 40 from the middle, the directions not mirrored. With the Shield button None (the game's
+/// ZR item showing) the HUD's are around it, 98.5 from the right and 192.5 down. Navi above them on the HUD while she has
+/// something to say (radial_menu_navi_advice_now), as the N64's C-up: half an item's size, half an item lower than up's place
+void draw_c_buttons(ui::Ctx& c, int page = 0) {
+    static const float dx[3] = {-1, 1, 0}, dy[3] = {0, 0, 1};
+    const float u = c.h / 720.0f, off = 40 * u, r = 18 * u, th = std::max(1.5f, 2.4f * u), size = 40 * u;
+    const ImVec2 mid = page == 1 ? ImVec2(c.w * 0.5f - 375.5f * u, 153.5f * u) : page == 2 ? ImVec2(c.w * 0.5f + 571.5f * u, 168.5f * u)
+                     : page == 3 ? ImVec2(c.w * 0.5f - 160.5f * u, 99.5f * u)
+                     : opts.shield_button == 1 ? ImVec2(c.w - 96 * u, 95 * u) : ImVec2(c.w - 98.5f * u, 192.5f * u);
+    const ImU32 ink = ui::rgba(240, 240, 235), shade = ui::rgba(40, 40, 40, 160), edge = ui::rgba(0, 0, 0, 170);
+    int fly_dir = -1, fly_kind, fly_slot, fly_layout;
+    float fly_x, fly_y, fly_t;
+    if (!radial_menu_dpad_fly(&fly_dir, &fly_kind, &fly_slot, &fly_layout, &fly_x, &fly_y, &fly_t) || (fly_slot < 0 && !fly_layout)) fly_dir = -1;
+    if (page == 0 && radial_menu_navi_advice_now()) {   // (Navi, the HUD's own icon of her, as the D-Pad's up shows her; in play, while she has something to say)
+        RadialMenuTex nv{};
+        snprintf(nv.file, sizeof nv.file, "UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2.bntx.zs");
+        snprintf(nv.tex, sizeof nv.tex, "HUDNaviIcon_Body_00");
+        const float ns = size * 0.5f;
+        const ImVec2 np(mid.x, mid.y - off + size * 0.5f);
+        if (ImTextureData* t = wheel_icon(nv))
+            c.d->AddImage(t->GetTexRef(), ImVec2(np.x - ns * 0.5f, np.y - ns * 0.5f), ImVec2(np.x + ns * 0.5f, np.y + ns * 0.5f));
+    }
+    RadialMenuTex tex;
+    int count, max;
+    for (int d = 0; d < 3; d++) {
+        const ImVec2 p(mid.x + dx[d] * off, mid.y + dy[d] * off);
+        c.d->AddCircleFilled(p, r, shade, 32);
+        c.d->AddCircle(p, r + th * 0.5f, edge, 32, th * 1.8f);
+        c.d->AddCircle(p, r, ink, 32, th);
+        const int dir = 4 + d;
+        if (radial_menu_dpad_icon(dir, &tex, &count, &max)) {   // (its item over the ring, as the D-Pad's)
+            float sz = size;
+            ImVec2 at = p;
+            if (dir == fly_dir) {
+                const float units = std::max(3840.0f / c.w, 2160.0f / c.h);
+                float from_size = size * 1.6f;
+                const ImVec2 from = fly_slot >= 0 ? radial_slot_at(c, fly_kind, fly_slot, &from_size)
+                                                  : ImVec2(c.w * 0.5f + fly_x / units, c.h * 0.5f - fly_y / units);
+                const float e = 1 - (1 - fly_t) * (1 - fly_t) * (1 - fly_t);
+                at = ImVec2(from.x + (p.x - from.x) * e, from.y + (p.y - from.y) * e), sz = from_size + (size - from_size) * e;
+            }
+            if (ImTextureData* t = wheel_icon(tex))
+                c.d->AddImage(t->GetTexRef(), ImVec2(at.x - sz * 0.5f, at.y - sz * 0.5f), ImVec2(at.x + sz * 0.5f, at.y + sz * 0.5f));
+            if (dir != fly_dir) wheel_count(c, count, max, ImVec2(p.x + size * 0.5f, p.y + size * 0.5f), size * 0.36f, true);
+            continue;
+        }
+        // (none on it: the arrow in the ring's middle, pointing its way)
+        const float a = 7.0f * u, nx = -dy[d], ny = dx[d];
+        const ImVec2 tip(p.x + dx[d] * a, p.y + dy[d] * a), base(p.x - dx[d] * a * 0.6f, p.y - dy[d] * a * 0.6f);
+        const ImVec2 b1(base.x + nx * a * 0.75f, base.y + ny * a * 0.75f), b2(base.x - nx * a * 0.75f, base.y - ny * a * 0.75f);
+        c.d->AddTriangleFilled(ImVec2(tip.x + dx[d] * th, tip.y + dy[d] * th), ImVec2(b1.x + nx * th - dx[d] * th, b1.y + ny * th - dy[d] * th),
+                               ImVec2(b2.x - nx * th - dx[d] * th, b2.y - ny * th - dy[d] * th), edge);
+        c.d->AddTriangleFilled(tip, b1, b2, ink);
+    }
 }
 
 /// (Triforce) The game's own tab inside its Options screen: our header over the screen's own (the same picture), the tabs on
@@ -11637,6 +11711,7 @@ struct Showing {
     bool earned = false;   // ((Triforce, 11-23) an achievement's notice (draw_ach_notice), flat over the TV as the notice
     int wheel = 0, wheel_slot = -1, pause_page = -1;   // ((Triforce) a radial menu open and its slot; the pause menu's page (radial_menu.cpp)
     bool dpad = false;   // ((Triforce) the D-pad's items around the HUD's D-pad
+    bool cbtn = false;   // ((Triforce) the R Stick Mode's C buttons at the HUD's right (draw_c_buttons)
 };
 MkwVkBench overlay_bench;   // ((Triforce) benchmark mode: its panel over everything else)
 Showing showing_now() {
@@ -11653,6 +11728,7 @@ Showing showing_now() {
     perf_rect[2] = 0;   // ((Triforce VR) drawn again, or not this frame)
     s.wheel = s.open || s.start ? 0 : radial_menu_open(&s.wheel_slot);   // ((Triforce) a radial menu open: radial_menu.cpp)
     s.dpad = !s.open && !s.start && !s.wheel && radial_menu_dpad_hud();   // ((Triforce) the D-pad's items around the HUD's D-pad)
+    s.cbtn = !s.open && !s.start && !s.wheel && opts.rstick_mode == 1 && radial_menu_hud_play();   // ((Triforce) the C buttons)
     s.pause_page = s.open || s.start ? -1 : radial_menu_menu_page_now();   // ((Triforce) the pause menu's Equipment 1, Items 2 or Collection 3: the D-pad's items too)
     s.earned = !s.start && ach_notice >= 0 && prof_now() - ach_notice_at < kAchNoticeMs * 1000000;   // ((Triforce) an achievement's notice)
     return s;
@@ -11697,8 +11773,8 @@ void draw_overlays(uint32_t w, uint32_t h, const Showing& s, ImDrawList* under) 
         // VR's HUD panel (vk_imgui.h extra_list, vk_xr.cpp overlay_onto_hud))
         static ImDrawList* list = nullptr;
         ui::extra_list = nullptr;
-        const bool dpad = (s.dpad || s.wheel) && radial_menu_dpad_mode(), page = !dpad && s.pause_page > 0;
-        if (s.wheel || dpad || page) {
+        const bool dpad = (s.dpad || s.wheel) && radial_menu_dpad_mode(), page = !dpad && !s.cbtn && s.pause_page > 0;
+        if (s.wheel || dpad || page || s.cbtn) {
             if (!list) list = IM_NEW(ImDrawList)(ImGui::GetDrawListSharedData());
             list->_ResetForNewFrame();
             list->PushTexture(ImGui::GetIO().Fonts->TexRef);
@@ -11707,7 +11783,11 @@ void draw_overlays(uint32_t w, uint32_t h, const Showing& s, ImDrawList* under) 
             rc.d = list;
             if (s.wheel) draw_radial_menu(rc, s.wheel, s.wheel_slot);
             if (dpad) draw_radial_dpad(rc, true);   // (the D-pad drawn over the HUD's: crisp over the blur of a radial menu)
-            else if (page) draw_radial_dpad(rc, true, s.pause_page);
+            else if (page) {
+                if (radial_menu_dpad_mode()) draw_radial_dpad(rc, true, s.pause_page);
+                if (menu_rstick_c()) draw_c_buttons(rc, s.pause_page);
+            }
+            if (s.cbtn) draw_c_buttons(rc);
             ui::extra_list = list;
         }
     }
@@ -11760,7 +11840,7 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h) {
     const Showing s = tv_asked ? tv_showing : showing_now();
     tv_asked = false;
     if (!s.start) bugshot_record(cmd, index, w, h);   // (Triforce: a bug capture's picture of this frame, before anything is drawn over it)
-    if (!s.start && !s.fps && !s.open && !s.note && !s.game_tab && !s.mods_row && !s.bench_on && !s.earned && !s.wheel && !s.dpad && s.pause_page <= 0) {   // (nothing shows: no ImGui frame, no render pass)
+    if (!s.start && !s.fps && !s.open && !s.note && !s.game_tab && !s.mods_row && !s.bench_on && !s.earned && !s.wheel && !s.dpad && !s.cbtn && s.pause_page <= 0) {   // (nothing shows: no ImGui frame, no render pass)
         // (but a new window size or Menu size since the last bake: one frame with nothing drawn that bakes the menu's glyphs
         // and measures its page for the new size, so the next open has no hitch whatever was resized while nothing showed)
         if (prebake_needed(w, h) && ui::begin(w, h)) {
@@ -11928,8 +12008,12 @@ static int menu_rect_of(const float f[4], int r[4]) {
 int menu_perf_rect(int r[4]) { return menu_rect_of(mkwvk::perf_rect, r); }
 // (Triforce) the Controls tab's Radial menus row (radial_menu.cpp)
 int menu_radial_menus() { return mkwvk::opts.radial_menus; }
-// (Triforce) the Controls tab's Assignable D-Pad row (radial_menu.h): its own, with or without the radial menus
-int radial_menu_dpad_mode(void) { return std::clamp(mkwvk::opts.radial_dpad, 0, 2); }
+// (Triforce) the Controls tab's Assignable D-Pad row (radial_menu.h): its own, with or without the radial menus; with R Stick
+// Mode C Buttons any but Off is four slots (Navi is above the C buttons)
+int radial_menu_dpad_mode(void) {
+    const int mode = std::clamp(mkwvk::opts.radial_dpad, 0, 2);
+    return mode && mkwvk::opts.rstick_mode == 1 ? 2 : mode;
+}
 // (Triforce) the D-pad's items' file (radial_menu.cpp), beside the options file
 const char* menu_radial_dpad_path() {
     static const std::string path = [] {
@@ -11938,6 +12022,16 @@ const char* menu_radial_dpad_path() {
     }();
     return path.c_str();
 }
+
+// (Triforce) the C buttons' items' file (radial_menu.cpp), beside it; the R Stick Mode row's C Buttons
+const char* menu_radial_cbtn_path() {
+    static const std::string path = [] {
+        const std::string ini = mkwvk::ini_path();
+        return ini.substr(0, ini.find_last_of("\\/") + 1) + "triforce_radial_cbtn.txt";
+    }();
+    return path.c_str();
+}
+int menu_rstick_c() { return mkwvk::opts.rstick_mode == 1; }
 
 // (Triforce) the game's language now, as its message archives name it (romfs Mals/<region>.*), for the radial menus' names
 const char* menu_game_mals() {

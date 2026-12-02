@@ -58,6 +58,8 @@ static int setting(void) {
     return rx_option(HOS_OPT_SWORD_BUTTON, file) == 1;
 }
 
+int hos_sword_button_b(void) { return setting(); }   /* (host/oot_shield_button.c: the crouch's stab) */
+
 static int log_on(void) {
     static int on = -1;
     if (on < 0) on = getenv("HOS_SWORD_BUTTON_LOG") != NULL;

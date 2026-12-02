@@ -1638,6 +1638,9 @@ void item_remember() {
 // pad (vk_xr_pad); gamepad leaves the pad to the gamepad.
 struct Controls {
     enum { A = 0, B, X, Y, STICK_L, STICK_R, L, R, ZL, ZR, PLUS, MINUS, LEFT, UP, RIGHT, DOWN };
+    // ((Triforce VR) the ZL split's (host/vr_game.c vr_pad_read takes them off): its lock-on button, and Full Gesture playing
+    // with the split on, where ZL is the shield and the Z stance alone)
+    enum { LOCK_ON = 41, ZL_SPLIT = 42 };
     int dpad_bit = -1;
     uint64_t dpad_from = 0, dpad_until = 0;
     static constexpr uint64_t press_ns = 120000000ull, hold_ns = 1000000000ull;
@@ -2704,6 +2707,15 @@ struct Controls {
             }
             shielding = keep && !x.ocarina.load() && in_play;   // (no shield, ZL, in the menus)
             if (shielding) set_bit(ZL, true);
+            // ((Triforce VR) Full Gesture: the shield is the guard alone (the ZL split), its hand's trigger the lock-on while it is
+            // raised, that trigger no item bar meanwhile)
+            if (!simple) {
+                set_bit(ZL_SPLIT, true);
+                if (shielding) {
+                    bits &= ~(1ull << (shield ? R : L));
+                    if (trigger_on[shield]) set_bit(LOCK_ON, true);
+                }
+            }
             {   // ((Triforce VR) the shield's Z-target where no hand is free for the shield: the hand holding the bow, the slingshot
                 // or the hookshot turned on its side, past 35 degrees to either side, until back within 25
                 static bool tilt_z;
@@ -2721,7 +2733,7 @@ struct Controls {
                 const bool was = tilt_z;
                 tilt_z = hand >= 0 && in_play && !x.ocarina.load() && (tilt > 35.0f || (tilt_z && tilt > 25.0f));
                 if (tilt_z != was) rt_log("vr: hand tilt: Z-target %s", tilt_z ? "on" : "off");
-                if (tilt_z) set_bit(ZL, true);
+                if (tilt_z) set_bit(ZL, true), set_bit(LOCK_ON, !simple);   // (the split's lock-on too: this Z-target is one)
             }
         }
         const float swing_on = 0.01f * (float)cfg_int("VR_SWING_SPEED");   // metres a second

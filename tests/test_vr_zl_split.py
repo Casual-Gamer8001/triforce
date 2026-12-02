@@ -1,4 +1,5 @@
-"""(Triforce VR) The ZL split (HOS_ZL_SPLIT=1): ZL is Link's Z stance and shield alone, L the lock-on alone. The game takes
+"""(Triforce VR) The ZL split: ZL is Link's Z stance and shield alone, the lock-on button the lock-on alone (on with the Shield
+button ZR, host/oot_shield_button.c: ZR the shield, ZL the lock-on; and Full Gesture's hands, vr_pad_read). The game takes
 ZL twice: Link's pad reading puts it in his held buttons (bit 2 of [component 107 +0x50], which the stance follows) and in
 his lock-on component's flags (component 43, +0x1bc bit 3, the lock-on's button), from which that component's update
 f_80608d00 locks on. A hook at that update's head (nx2/oot_patches.py patch_lock_button, host/vr_game.c hos_oot_lock_button)
@@ -88,11 +89,10 @@ def main():
         raise SystemExit("a build without the hook is no longer warned about")
 
     vr = (ROOT / "host" / "vr_game.c").read_text(encoding="utf-8")
-    split = block(vr, "static int zl_split(void) {")
-    if 'getenv("HOS_ZL_SPLIT")' not in split or "__atomic_load_n(&g_zl_split, __ATOMIC_RELAXED)" not in split:
-        raise SystemExit("the split is no longer turned on by HOS_ZL_SPLIT or vr_game_zl_split")
+    if "static int zl_split(void) { return __atomic_load_n(&g_zl_split, __ATOMIC_RELAXED); }" not in vr:
+        raise SystemExit("the split is no longer turned on by vr_game_zl_split alone")
     hook = block(vr, "int hos_oot_lock_button(Ctx *c) {")
-    in_order(hook, ["if (!zl_split() || !c->x[0]) return 0;",
+    in_order(hook, ["if (inside || !zl_split() || !c->x[0]) return 0;",
                     "if (!comps || rd_ptr(comps + 0x158) != c->x[0]) return 0;",
                     "rd_ptr(comps + 107 * 8)", "rd_ptr(c107 + 0x50)",
                     "rd(c->x[0] + 0x1bc, &flags, 2)", "rd(c107 + 0x28, state, 8)",
@@ -102,18 +102,29 @@ def main():
                     "if (lock) want |= 8;",
                     "else if (buttons & 4 && !(state[1] >> 28 & 1)) want &= (uint16_t)~8;",
                     "if (want != flags) poke(c->x[0] + 0x1bc, &want, 2);"], "hos_oot_lock_button")
-    returns = re.findall(r"\breturn\b([^;]*);", hook)
-    if not returns or any(r.strip() != "0" for r in returns):
-        raise SystemExit("hos_oot_lock_button must always let the game's update go on (return 0): %r" % returns)
+    returns = [r.strip() for r in re.findall(r"\breturn\b([^;]*);", hook)]
+    if not returns or any(r not in ("0", "1") for r in returns) or returns.count("1") != 1:
+        raise SystemExit("hos_oot_lock_button lets the game's update go on (0), or runs it itself once (1): %r" % returns)
+    in_order(hook, ["const A64Fn update = a64_lookup(0x80608d00ULL);", "update(c);", "poke(comp + 0x38, none, sizeof none)",
+                    "return 1;"], "the shield alone's targets cleared after the game's update")
 
     hid = (ROOT / "host" / "nn_hid.c").read_text(encoding="utf-8")
-    in_order(hid, ["vr_pad_read(c, &buttons, stick);", "radial_menu_pad_read(c, &buttons, stick);",
-                   "vr_game_lock_button((int)(buttons >> B_L & 1));"], "nn_hid.c's pad read")
+    if "vr_game_lock_button" in hid:
+        raise SystemExit("nn_hid.c gives the lock-on button a pad's own button: L stays the game's")
+    in_order(hid, ["vr_pad_read(c, &buttons, stick);", "hos_oot_shield_pad(&buttons, stick);",
+                   "radial_menu_pad_read(c, &buttons, stick);"], "nn_hid.c's pad read")
+    shield = (ROOT / "host" / "oot_shield_button.c").read_text(encoding="utf-8")
+    in_order(shield, ["vr_game_zl_split(setting());", "vr_game_lock_button(setting() && (now & PAD_ZL));",
+                      "*buttons = (now & ~PAD_ZR) | PAD_ZL;"], "the Shield button's split")
+    pad = block(vr, "void vr_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {")
+    in_order(pad, ["vr_game_zl_split((*buttons & split) && !pad_last());", "vr_game_lock_button((*buttons & lock) != 0);",
+                   "*buttons &= ~(lock | split);"], "Full Gesture's split")
     head = (ROOT / "host" / "vr_game.h").read_text(encoding="utf-8")
     for decl in ("void vr_game_zl_split(int on);", "void vr_game_lock_button(int held);"):
         if decl not in head:
             raise SystemExit("host/vr_game.h no longer declares " + decl)
-    print("the lock-on button's hook goes in once at f_80608d00; with HOS_ZL_SPLIT=1 L sets the lock-on's bit, ZL alone clears it")
+    print("the lock-on button's hook goes in once at f_80608d00; with the split on the lock-on button sets the lock-on's bit, "
+          "ZL alone clears it; only the Shield button ZR and Full Gesture's hands turn it on")
 
 
 if __name__ == "__main__":

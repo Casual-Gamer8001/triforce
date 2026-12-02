@@ -532,9 +532,57 @@ void dpad_save() {   // (written whole beside it and put in its place; the calle
     }
     remove(fresh.c_str());
 }
+// ((Triforce) the R Stick Mode's C buttons, directions 4, 5, 6 (C-left, C-right, C-down): each age its own three, in a file of
+// their own beside the D-pad's; with no file yet the adult's C-down holds the bombs, as the N64's did; put and swapped among
+// themselves as the D-pad's directions are)
+std::mutex g_cbtn_mu;
+std::string g_cbtn[2][3];
+std::once_flag g_cbtn_read;
+void cbtn_load() {
+    std::call_once(g_cbtn_read, [] {
+        std::lock_guard<std::mutex> lk(g_cbtn_mu);
+        FILE *f = fopen(menu_radial_cbtn_path(), "rb");
+        if (!f) {
+            g_cbtn[1][2] = "Bomb";
+            return;
+        }
+        char line[128];
+        for (int n = 0; n < 6 && fgets(line, sizeof line, f); n++) {
+            line[strcspn(line, "\r\n")] = 0;
+            const char *k = key_of(line);
+            g_cbtn[n / 3][n % 3] = k ? k : "";
+        }
+        fclose(f);
+    });
+}
+void cbtn_save() {   // (the caller holds g_cbtn_mu)
+    const std::string path = menu_radial_cbtn_path(), fresh = path + ".new";
+    FILE *f = fopen(fresh.c_str(), "wb");
+    if (!f) return;
+    bool ok = true;
+    for (int n = 0; n < 6; n++) ok = fprintf(f, "%s\n", g_cbtn[n / 3][n % 3].empty() ? "-" : g_cbtn[n / 3][n % 3].c_str()) > 0 && ok;
+    if (fclose(f) == 0 && ok) {
+        remove(path.c_str());
+        if (rename(fresh.c_str(), path.c_str()) == 0) return;
+    }
+    remove(fresh.c_str());
+}
+bool cbtn_put(int c, const char *key) {
+    if (!menu_rstick_c()) return false;
+    cbtn_load();
+    const int age = radial_menu_child() ? 0 : 1;
+    std::lock_guard<std::mutex> lk(g_cbtn_mu);
+    std::string *set = g_cbtn[age];
+    for (int d = 0; key && d < 3; d++)
+        if (d != c && (set[d] == key || (arrow_key(key) && arrow_key(set[d].c_str())))) set[d] = set[c];
+    set[c] = key ? key : "";
+    cbtn_save();
+    return true;
+}
 // (an item on one direction of Link's age's alone: put where another direction had it, the two swap (what this one held goes
-// there); NULL empties the direction. None with the Assignable D-Pad off, nor on up with Navi there)
+// there); NULL empties the direction. None with the Assignable D-Pad off, nor on up with Navi there. 4..6 the C buttons')
 bool dpad_put(int dir, const char *key) {
+    if (dir >= 4) return cbtn_put(dir - 4, key);
     const int mode = radial_menu_dpad_mode();
     if (!mode || (mode == 1 && dir == 0)) return false;
     dpad_load();
@@ -548,6 +596,11 @@ bool dpad_put(int dir, const char *key) {
     return true;
 }
 std::string dpad_key(int dir) {
+    if (dir >= 4) {
+        cbtn_load();
+        std::lock_guard<std::mutex> lk(g_cbtn_mu);
+        return g_cbtn[radial_menu_child() ? 0 : 1][dir - 4];
+    }
     dpad_load();
     const int age = dpad_age();
     std::lock_guard<std::mutex> lk(g_dpad_mu);
@@ -779,13 +832,13 @@ void radial_menu_external_used(int kind, int slot) {
 // ---- the D-pad's items (radial_menu.h)
 
 const char *radial_menu_dpad_equip(int dir) {
-    if (dir < 0 || dir > 3) return NULL;
+    if (dir < 0 || dir > 6) return NULL;   // (4..6 the C buttons')
     const char *value, *icon, *label;
     return dpad_item(dir, &value, &icon, &label) == 1 ? value : NULL;
 }
 
 const char *radial_menu_dpad_gear(int dir, const char **member) {
-    if (dir < 0 || dir > 3) return NULL;
+    if (dir < 0 || dir > 6) return NULL;
     const Gear *g = gear_usable(kGearBase + gear_index(dpad_key(dir).c_str()));
     if (!g) return NULL;
     if (member) *member = g->member;
@@ -794,7 +847,7 @@ const char *radial_menu_dpad_gear(int dir, const char **member) {
 
 int radial_menu_dpad_icon(int dir, RadialMenuTex *out, int *count, int *max) {
     *count = *max = -1;
-    if (dir < 0 || dir > 3) return 0;
+    if (dir < 0 || dir > 6) return 0;   // (4..6 the C buttons')
     const char *value, *icon, *label;
     if (const int got = dpad_item(dir, &value, &icon, &label)) {
         icon_file(out, icon);
@@ -827,7 +880,10 @@ static bool in_play() {
 }
 
 int radial_menu_dpad_hud(void) {
-    if (!radial_menu_dpad_mode()) return 0;   // (the game's own D-pad)
+    return radial_menu_dpad_mode() && radial_menu_hud_play();   // (else the game's own D-pad)
+}
+
+int radial_menu_hud_play(void) {
     // (shown once play has gone on 0.5 s: not over a loading screen's end or a cutscene's)
     // (a radial menu's pause, to the game running again after it, is play's: the 2 s are not waited again)
     static uint64_t play_since;
@@ -848,10 +904,10 @@ namespace {
 std::atomic<int> g_menu_page{-1};
 }
 void radial_menu_menu_page(int page) { g_menu_page.store(page); }
-int radial_menu_menu_page_now(void) { return radial_menu_dpad_mode() ? g_menu_page.load() : -1; }
+int radial_menu_menu_page_now(void) { return radial_menu_dpad_mode() || menu_rstick_c() ? g_menu_page.load() : -1; }
 
 int radial_menu_dpad_put_item(int dir, const char *item, int from_layout, float x, float y) {
-    if (dir < 0 || dir > 3 || !item) return 0;
+    if (dir < 0 || dir > 6 || !item) return 0;   // (4..6 the C buttons')
     // (the page's item's name: a gear's, an item's (its value then), a bottle's place; Link's age's alone, and owned, as its
     // radial menu would show it, the other age's refused)
     const char *value = nullptr, *icon, *label;
@@ -872,6 +928,13 @@ int radial_menu_dpad_put_item(int dir, const char *item, int from_layout, float 
     return 1;
 }
 
+namespace {
+std::atomic<int> g_navi_advice{0};
+}
+// ((Triforce) Navi has something to say, as the game's own HUD would show her (host/radial_menu_game.c, at each pad read)
+void radial_menu_navi_advice(int on) { g_navi_advice.store(on != 0, std::memory_order_relaxed); }
+int radial_menu_navi_advice_now(void) { return g_navi_advice.load(std::memory_order_relaxed); }
+
 const char *radial_menu_gear_member(const char *name) {
     const int i = gear_index(name);
     return i < 0 ? NULL : kGear[i].member;
@@ -890,6 +953,7 @@ const MkwVkRadialMenu *radial_menu_table(void) {
     static const MkwVkRadialMenu t = {radial_menu_pad,  radial_menu_used,  radial_menu_equip,
                                       radial_menu_open, menu_radial_menus, radial_menu_dpad_equip,
                                       radial_menu_menu_page, radial_menu_dpad_put_item, radial_menu_dpad_gear,
-                                      radial_menu_dpad_mode, radial_menu_gear_member, radial_menu_gear_equip};
+                                      radial_menu_dpad_mode, radial_menu_gear_member, radial_menu_gear_equip, radial_menu_navi_advice
+};
     return &t;
 }
