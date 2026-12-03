@@ -112,6 +112,9 @@ static const char *files[SOUNDS] = {   /* (a role's is another's when the enviro
     /* ((Triforce) the N64 item menu's pages turned, as the pause menu turns its own */
     [HOS_MENU_SOUND_PAGE_LEFT] = "Sound/Resource/Stream/SE_Sys_PlusMenu_ScrollLeft00.bwav",
     [HOS_MENU_SOUND_PAGE_RIGHT] = "Sound/Resource/Stream/SE_Sys_PlusMenu_ScrollRight00.bwav",
+    /* ((Triforce) the N64 item menu opened and shut, as the pause menu opens and shuts */
+    [HOS_MENU_SOUND_OVERLAY_OPEN] = "Sound/Resource/Stream/SE_Sys_PlusMenu_Open00.bwav",
+    [HOS_MENU_SOUND_OVERLAY_CLOSE] = "Sound/Resource/Stream/SE_Sys_PlusMenu_Close00.bwav",
 };
 
 /* ((Triforce, 11-25) the seven roles above, each with the variable of the environment that names another sound for it, so

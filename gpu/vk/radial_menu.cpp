@@ -885,8 +885,10 @@ struct Menus {
     bool zl_was = false, zr_was = false;
     // ((Triforce) the N64 item menu: open, its cursor's cell (kept between opens), the stick's direction held and its next repeat
     int n64_open = 0, n64_cell = 0, n64_dir = -1, n64_flick = -1, n64_page = 0, n64_gcell = 0;   // (page 1 the Equipment's, its cursor n64_gcell)
-    bool n64_a_was = false, n64_eat = false;   // (A at the last read; its shoulder kept from the game after A used a cell, until let go)
-    int n64_by = 0;                              // (the shoulder it was opened with: 1 L, 2 R; the other swaps)
+    bool n64_a_was = false, n64_b_was = false, n64_l_was = false, n64_r_was = false;   // (each at the last read)
+    uint64_t n64_eat = 0;      // (the buttons that shut it, kept from the game until let go)
+    int n64_by = 0;            // (the shoulder it was opened with, 1 L, 2 R: held for the game while it is open, its bar paused)
+    uint64_t n64_pending = 0;  // (a shoulder's tap, until the game's bar opens for it)
     uint64_t n64_next = 0;
 };
 Menus &menus() {
@@ -979,25 +981,47 @@ int radial_menu_pad(uint64_t *buttons, int32_t left[2], int32_t right[2], int wa
         w.pad.reset(), w.n64_open = 0;
         return 0;
     }
-    if (overlay == 2) {   // ((Triforce) the N64 item menu: R's alone (L stays the game's); the stick moves the cursor a cell, again
-                          // after 0.35 s held, then every 0.12 s; A uses the cell and shuts it (an empty or gray one: nothing), R's
-                          // release shuts it; ZL goes to the Equipment page, ZR back; a D-pad press puts its item on that direction
+    if (overlay == 2) {   // ((Triforce) the N64 item menu: a tap of L or R opens it (the game's bar opened under it, paused, its
+                          // shoulder held for the game meanwhile) and B shuts it; L and R then step a cell's variants, back and on;
+                          // the stick moves the cursor a cell, again after 0.35 s held, then every 0.12 s; A uses the cell and shuts
+                          // it (an empty or gray one: nothing); ZL goes to the Equipment page, ZR back; a D-pad press puts its item on
+                          // that direction. Opened and shut with the pause menu's sounds
         w.pad.reset();
-        // (either shoulder opens it, the one held keeps it open; the other's press swaps the cell's variants)
-        const int by_bit = w.n64_by == 1 ? kL : kR, other_bit = w.n64_by == 1 ? kR : kL;
-        const bool held = w.n64_open ? (*buttons >> by_bit & 1) != 0 : want != 0, a = *buttons & 1, a_press = a && !w.n64_a_was;
-        w.n64_a_was = a;
-        if (w.n64_eat) {   // (A used a cell: its shoulder and that A kept from the game until it is let go, so the bar closes and stays shut)
-            if (!(*buttons >> by_bit & 1)) w.n64_eat = false;
-            else {
-                *buttons &= ~(1ull << by_bit | 1ull);
+        const bool a = *buttons & 1, b = *buttons >> 1 & 1, l = *buttons >> kL & 1, r = *buttons >> kR & 1;
+        const bool a_press = a && !w.n64_a_was, b_press = b && !w.n64_b_was, l_press = l && !w.n64_l_was, r_press = r && !w.n64_r_was;
+        w.n64_a_was = a, w.n64_b_was = b, w.n64_l_was = l, w.n64_r_was = r;
+        if (w.n64_eat) {
+            if (!(*buttons & w.n64_eat)) w.n64_eat = 0;
+            else *buttons &= ~w.n64_eat;
+        }
+        const auto shut = [&](uint64_t eat) {
+            w.n64_open = 0, w.closed_at = now, w.n64_eat = eat, w.n64_pending = 0;
+            radial_menu_nav_sound(8);
+            *buttons &= ~(eat | 1ull << kL | 1ull << kR);
+            left[0] = left[1] = right[0] = right[1] = 0;
+        };
+        const uint64_t hold = 1ull << (w.n64_by == 1 ? kL : kR);
+        if (!w.n64_open) {
+            w.dpad_was = 0, w.n64_flick = -1;
+            if (!w.n64_pending && (l_press || r_press)) w.n64_pending = now, w.n64_by = l_press ? 1 : 2;
+            if (!w.n64_pending) return 0;
+            if (want) {
+                w.n64_open = 1, w.n64_dir = -1, w.n64_pending = 0;
+                radial_menu_nav_sound(7);
+            } else if (now - w.n64_pending > 400000000ull) {   // (no bar came: not where it opens)
+                w.n64_pending = 0;
+                return 0;
+            } else {
+                *buttons = (*buttons & ~(1ull << kL | 1ull << kR)) | (1ull << (w.n64_by == 1 ? kL : kR));
                 return 0;
             }
         }
-        if (w.n64_open && !held) w.n64_open = 0, w.closed_at = now;   // (its shoulder let go: shut, nothing used)
-        if (!w.n64_open && held && w.allowed) w.n64_open = 1, w.n64_dir = -1, w.n64_by = want == RADIAL_MENU_GEAR ? 1 : 2;
-        if (!w.n64_open) {
-            w.dpad_was = 0, w.n64_flick = -1;
+        if (!want) {   // (the game's bar shut under it)
+            w.n64_open = 0, w.closed_at = now;
+            return 0;
+        }
+        if (b_press) {
+            shut(1ull << 1);
             return 0;
         }
         // (the page's cursor and its cells: the items' six by four, the Equipment's three by four; a cell's value (radial_menu_equip)
@@ -1007,16 +1031,14 @@ int radial_menu_pad(uint64_t *buttons, int32_t left[2], int32_t right[2], int wa
         const int cols = gear ? RADIAL_MENU_N64_GEAR_COLS : RADIAL_MENU_N64_COLS, rows = RADIAL_MENU_N64_ROWS;
         const auto value_of = [&](int cell) { return gear ? n64_gear_equip(cell) : n64_equip(cell); };
         const int used_slot = gear ? 100 + cur : cur;
-        if (w.n64_open && a_press && value_of(cur) && gear) {   // (A on the Equipment page: the gear put on, the menu kept open)
+        if (a_press && value_of(cur) && gear) {   // (A on the Equipment page: the gear put on, the menu kept open)
             w.used_kind = RADIAL_MENU_N64, w.used_slot = used_slot;
             g_put_sound.store(1, std::memory_order_release);   // (the equip sound, as a put on the D-pad)
             *buttons &= ~1ull;
-        } else if (w.n64_open && a_press && value_of(cur)) {   // (A: the cell used: an item put on ZR, an ocarina, a mask, the Lens
-                                                               // of Truth or boots used; the menu shut)
+        } else if (a_press && value_of(cur)) {   // (A: the cell used: an item put on ZR, an ocarina, a mask, the Lens of Truth or
+                                                 // boots used; the menu shut)
             w.used_kind = RADIAL_MENU_N64, w.used_slot = used_slot;
-            w.n64_open = 0, w.closed_at = now, w.n64_eat = true;
-            *buttons &= ~(1ull << (w.n64_by == 1 ? kL : kR) | 1ull);
-            left[0] = left[1] = right[0] = right[1] = 0;
+            shut(1ull);
             return 0;
         }
         // (with the R Stick Mode's C buttons the left stick alone moves the cursor and a flick of the right puts the item on C-left,
@@ -1043,13 +1065,8 @@ int radial_menu_pad(uint64_t *buttons, int32_t left[2], int32_t right[2], int wa
             const int c2 = std::clamp(col + (dir == 1) - (dir == 3), 0, cols - 1), r2 = std::clamp(row + (dir == 2) - (dir == 0), 0, rows - 1);
             if (r2 * cols + c2 != cur) cur = r2 * cols + c2, radial_menu_nav_sound(3);
         }
-        {   // (the other shoulder: the items' cell's variants swapped, turned about each other as the radial menu's)
-            static bool other_was;
-            const bool other = *buttons >> other_bit & 1;
-            if (!gear && other && !other_was)
-                if (const int st = n64_tap(cur, 1)) radial_menu_nav_sound(4), radial_menu_swapped(RADIAL_MENU_N64, cur, st == 1);
-            other_was = other;
-        }
+        if (!gear && (l_press || r_press))   // (L and R: the items' cell's variants stepped back and on, turned as the radial menu's)
+            if (const int st = n64_tap(cur, r_press ? 1 : -1)) radial_menu_nav_sound(4), radial_menu_swapped(RADIAL_MENU_N64, cur, st == 1);
         // (ZL on the items' page goes to the Equipment's, ZR back: the game's tab sounds)
         const bool zl = *buttons >> kZL & 1, zr = *buttons >> kZR & 1;
         if (!gear && zl && !w.zl_was) w.n64_page = 1, w.n64_dir = -1, radial_menu_nav_sound(5);
@@ -1063,11 +1080,11 @@ int radial_menu_pad(uint64_t *buttons, int32_t left[2], int32_t right[2], int wa
             if (!key_of(value)) put_refused(RADIAL_MENU_N64, used_slot);
             else if (dpad_put(d, key_of(value))) fly_start(d, RADIAL_MENU_N64, used_slot, false, 0, 0);
         }
-        *buttons &= 1ull << kL | 1ull << kR;
+        *buttons = hold;
         left[0] = left[1] = right[0] = right[1] = 0;
         return 1;
     }
-    w.n64_open = 0;
+    w.n64_open = 0, w.n64_pending = 0;
     const int held = want == RADIAL_MENU_GEAR ? 1 : want == RADIAL_MENU_ITEMS ? 2 : 0;
     // (the right stick picks for both: the left thumb stays on the D-pad, to put what it points at there)
     const float rx = right[0] / 32767.0f, ry = right[1] / 32767.0f, sticks[2][2] = {{rx, ry}, {rx, ry}};
@@ -1125,7 +1142,7 @@ int radial_menu_open(int *slot) {
 int radial_menu_n64_swap_button(void) {
     Menus &w = menus();
     std::lock_guard<std::mutex> lk(w.mu);
-    return !w.n64_open ? 0 : w.n64_by == 1 ? 2 : 1;
+    return w.n64_open ? 3 : 0;
 }
 int radial_menu_allowed(void) {
     Menus &w = menus();

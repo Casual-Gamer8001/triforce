@@ -2472,15 +2472,16 @@ Row rows[] = {
      "Link holds his sword and what he uses in his right hand, his shield on his left arm: his moves are mirrored, his body "
      "is not.", nullptr, false, true},
     {TAB_CONTROLS, "Ledge Jump", &opts.ledge_jump, 0, 1, 1, tx_ledge_jump,   // ((Triforce) host/oot_ledge_jump.c)
-     "Auto: running or rolling off a ledge jumps by itself, as on the N64; walking off slowly still drops. Off: the game's "
-     "own, only the Jump button jumps.", nullptr, false, true},
+     "Auto: running off a ledge jumps by itself, as on the N64; walking or rolling off still drops. Off: the game's own, "
+     "only the Jump button jumps.", nullptr, false, true},
     {TAB_CONTROLS, "Item menu overlay", &opts.radial_menus, 0, 2, 1, tx_item_overlay,   // ((Triforce) radial_menu.cpp, vk_xr.cpp)
      "What holding R (and L) opens in play. Item Bar: the game's own. Radial Menu: a radial menu of your items in place of "
      "the item bar, and holding L one of your swords, tunics and shields: point the right stick at a slot and let go of the "
      "button to use or wear it; flick the stick at a slot and back to switch between its variants; with the Dpad Assignable, "
-     "pressing a D-pad direction while pointing at a slot puts it on that direction. N64: holding R opens the N64's Select "
-     "Item page, every item in its place (A puts the item on ZR, or uses the ocarina, a mask, the Lens of Truth or boots, and "
-     "shuts it; ZL and ZR step a place's kinds; a D-pad press puts it on that direction; letting go of R shuts it). With the R Stick Mode's C Buttons the left stick moves the cursor and a flick of the right puts the "
+     "pressing a D-pad direction while pointing at a slot puts it on that direction. N64: a tap of L or R opens the N64's "
+     "Select Item page, every item in its place, until B shuts it (A puts the item on ZR, or uses the ocarina, a mask, the Lens "
+     "of Truth or boots, and shuts it; L and R step a place's kinds; ZL and ZR turn to the Equipment page and back; a D-pad "
+     "press puts it on that direction). With the R Stick Mode's C Buttons the left stick moves the cursor and a flick of the right puts the "
      "item on that C button; with Camera either stick moves it. L stays the game's.",
      nullptr, false, true},
     // (Triforce, after NX2navi's sprint button: host/oot_sprint.h)
@@ -8605,15 +8606,20 @@ static void n64_swap_prompt(ui::Ctx& c, const N64Geom& g) {
     if (!strong || !button) return;
     const float u = g.u, px = 24 * u;
     const bool hands = radial_menu_hands();
-    const char* icon = button == 1 ? (hands ? "\xEF\x9B\x80" : ui::kIconL) : (hands ? "\xEF\x9B\x81" : ui::kIconR);
-    const ImVec2 gs = c.f.glyph ? ui::size_of(c.f.glyph, 30 * u, icon) : ImVec2(0, 0), ts = ui::size_of(strong, px, "Swap");
-    const float w = gs.x + ts.x + 50 * u;
+    const char* icon_l = hands ? "\xEF\x9B\x80" : ui::kIconL;
+    const char* icon_r = hands ? "\xEF\x9B\x81" : ui::kIconR;
+    const ImVec2 gl = c.f.glyph ? ui::size_of(c.f.glyph, 30 * u, icon_l) : ImVec2(0, 0);
+    const ImVec2 gr = c.f.glyph ? ui::size_of(c.f.glyph, 30 * u, icon_r) : ImVec2(0, 0), ts = ui::size_of(strong, px, "Swap");
+    const float w = gl.x + gr.x + ts.x + 56 * u;
     const ImVec2 a(g.mid.x - w * 0.5f, g.B.y + 42 * u), b(g.mid.x + w * 0.5f, g.B.y + 80 * u);
     c.d->AddRectFilled(a, b, ui::rgba(92, 120, 166, 252), 6 * u);
     c.d->AddRect(a, b, ui::rgba(30, 44, 90, 255), 6 * u, 0, 2.5f * u);
     const float y = (a.y + b.y) * 0.5f;
     float x = a.x + 20 * u;
-    if (c.f.glyph) c.d->AddText(c.f.glyph, 30 * u, ImVec2(x, y - gs.y * 0.5f), ui::rgba(250, 250, 250, 255), icon), x += gs.x + 10 * u;
+    if (c.f.glyph) {
+        c.d->AddText(c.f.glyph, 30 * u, ImVec2(x, y - gl.y * 0.5f), ui::rgba(250, 250, 250, 255), icon_l), x += gl.x + 6 * u;
+        c.d->AddText(c.f.glyph, 30 * u, ImVec2(x, y - gr.y * 0.5f), ui::rgba(250, 250, 250, 255), icon_r), x += gr.x + 10 * u;
+    }
     c.d->AddText(strong, px, ImVec2(x, y - ts.y * 0.5f), ui::rgba(250, 250, 250, 255), "Swap");
 }
 /// a cell's icon and its other variant small in its corner; a swap turns the two about each other, half a circle, the one
@@ -8709,15 +8715,18 @@ void draw_n64_items(ui::Ctx& c, int picked) {
     int fly_dir, fly_kind = 0, fly_slot = -1, fly_layout;
     float fly_x, fly_y, fly_t;
     if (!radial_menu_dpad_fly(&fly_dir, &fly_kind, &fly_slot, &fly_layout, &fly_x, &fly_y, &fly_t) || fly_kind != RADIAL_MENU_N64) fly_slot = -1;
-    {   // (the strips: behind the five bottles, down the arrows and the spells)
+    {   // (the strips: behind the five bottles, down the arrows and the spells, and the bow's to the arrows)
         const ImU32 strip = ui::rgba(96, 156, 220, 255);
         const ImVec2 b0 = centre(0, 3), b4 = centre(4, 3);
-        d->AddRectFilled(ImVec2(b0.x - cw * 0.3f, b0.y - ch * 0.16f), ImVec2(b4.x + cw * 0.3f, b4.y + ch * 0.16f), strip, ch * 0.16f);
+        d->AddRectFilled(ImVec2(b0.x - cw * 0.3f, b0.y - ch * 0.2f), ImVec2(b4.x + cw * 0.3f, b4.y + ch * 0.2f), strip, ch * 0.2f);
         for (int col = 4; col <= 5; col++) {
             const ImVec2 t = centre(col, 0), bt = centre(col, 2);
             d->AddRectFilled(ImVec2(t.x - cw * 0.11f, t.y), ImVec2(t.x + cw * 0.11f, bt.y), strip, cw * 0.11f);
             d->AddCircleFilled(t, cw * 0.17f, strip, 20), d->AddCircleFilled(bt, cw * 0.17f, strip, 20);
         }
+        const ImVec2 bow = centre(3, 0), fire = centre(4, 0);
+        d->AddRectFilled(ImVec2(bow.x, bow.y - cw * 0.11f), ImVec2(fire.x, fire.y + cw * 0.11f), strip);
+        d->AddCircleFilled(bow, cw * 0.17f, strip, 20);
     }
     RadialMenuSlot s;
     // (the white frame on what is on a button the player has: the Assignable D-Pad's directions, the C buttons with the R Stick
@@ -9572,6 +9581,7 @@ static_assert(menu_sound::kOpen == HOS_MENU_SOUND_OPEN && menu_sound::kClose == 
               menu_sound::kItemEquip == HOS_MENU_SOUND_ITEM_EQUIP && menu_sound::kItemError == HOS_MENU_SOUND_ITEM_ERROR &&
               menu_sound::kRadialCursor == HOS_MENU_SOUND_RADIAL_CURSOR && menu_sound::kRadialSwap == HOS_MENU_SOUND_RADIAL_SWAP &&
               menu_sound::kPageLeft == HOS_MENU_SOUND_PAGE_LEFT && menu_sound::kPageRight == HOS_MENU_SOUND_PAGE_RIGHT &&
+              menu_sound::kOverlayOpen == HOS_MENU_SOUND_OVERLAY_OPEN && menu_sound::kOverlayClose == HOS_MENU_SOUND_OVERLAY_CLOSE &&
               menu_sound::kLast + 1 == HOS_MENU_SOUND_N,
               // ((Triforce) the fanfare and the system menu's two: the Mods screen's and entry's own, not the options')
               "menu_sound_events.h's sounds are vk_api.h's HOS_MENU_SOUND_*");
@@ -9651,6 +9661,7 @@ int menu_take_sound() {
     if (const int put = radial_menu_take_put_sound(); put && opts.menu_sounds > 0)
         return put == 2 ? HOS_MENU_SOUND_ITEM_ERROR : put == 3 ? HOS_MENU_SOUND_RADIAL_CURSOR : put == 4 ? HOS_MENU_SOUND_RADIAL_SWAP
                : put == 5 ? HOS_MENU_SOUND_PAGE_LEFT : put == 6 ? HOS_MENU_SOUND_PAGE_RIGHT   // ((Triforce) the N64 item menu's pages
+               : put == 7 ? HOS_MENU_SOUND_OVERLAY_OPEN : put == 8 ? HOS_MENU_SOUND_OVERLAY_CLOSE   // (and its opening, its shutting)
                                                                                     : HOS_MENU_SOUND_ITEM_EQUIP;
     return sound_queue.take(prof_now());
 }

@@ -113,9 +113,9 @@ def main():
     ids = re.findall(r"\bHOS_MENU_SOUND_\w+", re.sub(r"/\*.*?\*/", "", enum, flags=re.S))
     # ((Triforce) the radial menus' four after them: radial_menu.cpp)
     radial = ["HOS_MENU_SOUND_ITEM_EQUIP", "HOS_MENU_SOUND_ITEM_ERROR", "HOS_MENU_SOUND_RADIAL_CURSOR", "HOS_MENU_SOUND_RADIAL_SWAP",
-              "HOS_MENU_SOUND_PAGE_LEFT", "HOS_MENU_SOUND_PAGE_RIGHT"]
-    check(ids[-16:] == ["HOS_MENU_SOUND_" + r for r in ROLES] + radial + ["HOS_MENU_SOUND_N"] and ids[-17] == "HOS_MENU_SOUND_SYS_DECIDE" and
-          len(ids) == len(set(ids)) == 26, "vk_api.h: the seven sounds are not the last, after the system menu's decide: %s" % ids)
+              "HOS_MENU_SOUND_PAGE_LEFT", "HOS_MENU_SOUND_PAGE_RIGHT", "HOS_MENU_SOUND_OVERLAY_OPEN", "HOS_MENU_SOUND_OVERLAY_CLOSE"]
+    check(ids[-18:] == ["HOS_MENU_SOUND_" + r for r in ROLES] + radial + ["HOS_MENU_SOUND_N"] and ids[-19] == "HOS_MENU_SOUND_SYS_DECIDE" and
+          len(ids) == len(set(ids)) == 28, "vk_api.h: the seven sounds are not the last, after the system menu's decide: %s" % ids)
 
     # each with its own file, the system menu's, and the variable of its own name
     for r in ROLES:

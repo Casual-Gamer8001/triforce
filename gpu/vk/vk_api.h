@@ -220,6 +220,7 @@ enum { HOS_MENU_SOUND_OPEN = 1, HOS_MENU_SOUND_CLOSE, HOS_MENU_SOUND_CURSOR, HOS
        HOS_MENU_SOUND_ITEM_ERROR,   /* ((Triforce) a put on the D-pad refused: the pause menu's own */
        HOS_MENU_SOUND_RADIAL_CURSOR, HOS_MENU_SOUND_RADIAL_SWAP,   /* ((Triforce) a radial slot picked; ZR's variant step */
        HOS_MENU_SOUND_PAGE_LEFT, HOS_MENU_SOUND_PAGE_RIGHT,   /* ((Triforce) the N64 item menu's pages turned: the pause menu's */
+       HOS_MENU_SOUND_OVERLAY_OPEN, HOS_MENU_SOUND_OVERLAY_CLOSE,   /* ((Triforce) the N64 item menu opened, shut: the pause menu's */
        HOS_MENU_SOUND_N };
 /* (Triforce) The Mods entry under a game list's last button (host/oot_menu.c tells, gpu/vk/vk_menu.cpp draws it): the pause
    menu's System page and the title's list. Each frame such a list runs, option_set: HOS_OPT_MODS_X0 .. HOS_OPT_MODS_Y1 its
@@ -354,7 +355,7 @@ enum { HOS_OPT_RSTICK_MODE = 438 };
 /* ((Triforce) HOS_OPT_DPAD: the Dpad row (0 Default, the game's own; 1 Off, none drawn or pressed in play; 2 Assignable; 3
    Assignable+Navi) */
 enum { HOS_OPT_DPAD = 439 };
-/* ((Triforce) HOS_OPT_LEDGE_JUMP: the Ledge Jump row (0 Off, the game's own; 1 Auto: running or rolling off a ledge jumps,
+/* ((Triforce) HOS_OPT_LEDGE_JUMP: the Ledge Jump row (0 Off, the game's own; 1 Auto: running off a ledge jumps,
    host/oot_ledge_jump.c) */
 enum { HOS_OPT_LEDGE_JUMP = 440 };
 /* (Triforce) More rows of how the game plays (gpu/vk/vk_menu.cpp; 200 to 239 are theirs), each an option: what the row is

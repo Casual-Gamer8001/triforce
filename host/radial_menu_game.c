@@ -362,12 +362,13 @@ void radial_menu_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
     }
     static uint64_t was;
     static int idle;   /* (reads with neither L nor R held while the bar is taken as open: a close the sequence never made) */
+    static int menu_up;   /* (a menu open at the last read: the N64 item menu holds the bar's shoulder for the game itself) */
     const uint64_t pressed = *buttons & ~was;
     was = *buttons;
     if (pressed >> 6 & 1) last_kind = 1;
     else if (pressed >> 7 & 1) last_kind = 2;
     int open = __atomic_load_n(&bar_open, __ATOMIC_ACQUIRE);
-    if (open && !(*buttons >> 6 & 1) && !(*buttons >> 7 & 1) && ++idle > 30) __atomic_store_n(&bar_open, 0, __ATOMIC_RELEASE), open = 0;
+    if (open && !menu_up && !(*buttons >> 6 & 1) && !(*buttons >> 7 & 1) && ++idle > 30) __atomic_store_n(&bar_open, 0, __ATOMIC_RELEASE), open = 0;
     if (!open) idle = 0;
     /* the pause menu's Items and Equipment pages, with an Assignable D-Pad: the D-pad's items show (radial_menu.h), and a D-pad
        press puts what the cursor is on there; the D-pad does not move the cursor meanwhile (the stick does). Its page is
@@ -473,7 +474,7 @@ void radial_menu_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
     if (game_dpad_bit >= 0 && !open && !oot_paused() && game_dpad_reads < 8) *buttons |= 1ull << game_dpad_bit, game_dpad_reads++;
     if (game_dpad_reads >= 8) game_dpad_bit = -1, game_dpad_reads = 0;
     int vr_prompts_scheme(void);   /* ((Triforce VR) vr_game.c: the hand controllers play now, not a gamepad */
-    w->pad(buttons, stick, stick + 2, (open ? last_kind : 0) | (vr_prompts_scheme() ? 0x100 : 0));   /* (radial_menu.h RADIAL_MENU_HANDS) */
+    menu_up = w->pad(buttons, stick, stick + 2, (open ? last_kind : 0) | (vr_prompts_scheme() ? 0x100 : 0));   /* (radial_menu.h RADIAL_MENU_HANDS) */
     /* a radial menu's slot used at its close, 12 reads on (once the game's sequence has closed the bar): the gear's worn, the
        items' used */
     static int pending_kind, pending_slot = -1, pending_wait;

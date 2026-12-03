@@ -61,7 +61,7 @@ int menu_radial_menus(void);                  // the Item menu overlay row is Ra
 int menu_item_overlay(void);                  // the Item menu overlay row: 0 the game's item bar, 1 Radial Menu, 2 N64 (vk_menu.cpp)
 int radial_menu_n64_cell(int cell, RadialMenuSlot *out);   // the N64 item menu's cell: 1 when it holds something owned, and what it shows
 int radial_menu_n64_can_swap(int cell);                    // 1 when its swap would step the cell to another owned variant
-int radial_menu_n64_swap_button(void);                     // the shoulder that swaps while it is open: 1 L, 2 R (the other than opened it); 0 shut
+int radial_menu_n64_swap_button(void);                     // the shoulders that swap while it is open: 3, L and R both; 0 shut
 int radial_menu_n64_gear(int cell, RadialMenuSlot *out, int *worn);   // the Equipment page's cell: 1 owned, and whether it is worn
 int radial_menu_n64_upgrade(int i, RadialMenuTex *out);   // its upgrades' column (0 the seeds' or arrows' bag, 1 the bombs', 2 strength, 3 the scale): 1 shown
 int radial_menu_on_zr(const char *value);                  // 1 when the value is the item on ZR now (PlayerStatus.AssignableItem, Link's age's)

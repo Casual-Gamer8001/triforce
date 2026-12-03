@@ -40,7 +40,7 @@ constexpr int kSettingsNavigate = 11, kSettingsSelect = 12, kSettingsBack = 13, 
 constexpr int kSettingsOn = 18, kSettingsOff = 19;
 // ((Triforce) an item or a gear put on the D-pad, and a put refused: the radial menus' own, radial_menu_take_put_sound)
 constexpr int kItemEquip = 20, kItemError = 21, kRadialCursor = 22, kRadialSwap = 23, kPageLeft = 24, kPageRight = 25,
-              kLast = kPageRight;
+              kOverlayOpen = 26, kOverlayClose = 27, kLast = kOverlayClose;
 
 // (State::page: the tabs' rows, a page over them, and the restart question, whose two buttons L and R choose between)
 constexpr int kPageRows = 0, kPageAsk = 5;
