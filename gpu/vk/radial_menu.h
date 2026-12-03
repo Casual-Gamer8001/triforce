@@ -9,6 +9,10 @@ extern "C" {
 #endif
 
 enum { RADIAL_MENU_GEAR = 1, RADIAL_MENU_ITEMS = 2, RADIAL_MENU_ITEM_SLOTS = 16, RADIAL_MENU_GEAR_SLOTS = 9 };
+// ((Triforce) the N64 item menu (the Item menu overlay row's N64): radial_menu_open's kind, its slot a cell of six by four
+enum { RADIAL_MENU_N64 = 3, RADIAL_MENU_N64_COLS = 6, RADIAL_MENU_N64_ROWS = 4, RADIAL_MENU_N64_CELLS = 24 };
+// (its Equipment page: radial_menu_open's slot 100 + its cell, three by four: the swords, the shields, the tunics, the boots)
+enum { RADIAL_MENU_N64_GEAR_COLS = 3, RADIAL_MENU_N64_GEAR = 12 };
 // ((Triforce VR) with want: the hand controllers play now, not a gamepad (their grips' icons for ZL and ZR: radial_menu_hands)
 enum { RADIAL_MENU_HANDS = 0x100 };
 
@@ -54,6 +58,13 @@ int radial_menu_child(void);                            // Link is a child now (
 int radial_menu_pad(uint64_t *buttons, int32_t left[2], int32_t right[2], int want);
 int radial_menu_hands(void);                  // ((Triforce VR) the last pad read's RADIAL_MENU_HANDS: the grips' icons, not ZL and ZR
 int menu_radial_menus(void);                  // the Item menu overlay row is Radial Menu (vk_menu.cpp)
+int menu_item_overlay(void);                  // the Item menu overlay row: 0 the game's item bar, 1 Radial Menu, 2 N64 (vk_menu.cpp)
+int radial_menu_n64_cell(int cell, RadialMenuSlot *out);   // the N64 item menu's cell: 1 when it holds something owned, and what it shows
+int radial_menu_n64_can_swap(int cell);                    // 1 when its swap would step the cell to another owned variant
+int radial_menu_n64_swap_button(void);                     // the shoulder that swaps while it is open: 1 L, 2 R (the other than opened it); 0 shut
+int radial_menu_n64_gear(int cell, RadialMenuSlot *out, int *worn);   // the Equipment page's cell: 1 owned, and whether it is worn
+int radial_menu_n64_upgrade(int i, RadialMenuTex *out);   // its upgrades' column (0 the seeds' or arrows' bag, 1 the bombs', 2 strength, 3 the scale): 1 shown
+int radial_menu_on_zr(const char *value);                  // 1 when the value is the item on ZR now (PlayerStatus.AssignableItem, Link's age's)
 int radial_menu_used(int *kind, int *slot);   // a slot used at a radial menu's close (taken once): 1 with it
 int radial_menu_open(int *slot);              // the radial menu open now (RADIAL_MENU_GEAR, RADIAL_MENU_ITEMS; 0 none) and its slot picked
 int radial_menu_allowed(void);                // the last pad read allowed a radial menu to open

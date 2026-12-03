@@ -478,6 +478,7 @@ void radial_menu_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
         const char *member = NULL, *gear = pending_kind == 1 ? w->gear_equip(pending_slot, &member) : NULL;
         if (gear) gear_put_on(c, member, gear);
         else if (pending_kind == 2) use_value(c, w, w->equip(pending_slot));
+        else if (pending_kind == 3) use_value(c, w, w->equip(100 + pending_slot));   /* ((Triforce) the N64 item menu's cell */
         pending_slot = -1;
     }
 }

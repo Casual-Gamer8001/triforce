@@ -109,6 +109,9 @@ static const char *files[SOUNDS] = {   /* (a role's is another's when the enviro
     /* ((Triforce) the radial menus: a slot picked, as the game's own item bar; ZR stepping a slot's variants, a page turned */
     [HOS_MENU_SOUND_RADIAL_CURSOR] = "Sound/Resource/UI_Static.Product.111.bars.zs#SE_Sys_ShortCut_ItemSelect00",
     [HOS_MENU_SOUND_RADIAL_SWAP] = "Sound/Resource/Stream/SE_Sys_ItemMenu_WinScroll_Right.bwav",
+    /* ((Triforce) the N64 item menu's pages turned, as the pause menu turns its own */
+    [HOS_MENU_SOUND_PAGE_LEFT] = "Sound/Resource/Stream/SE_Sys_PlusMenu_ScrollLeft00.bwav",
+    [HOS_MENU_SOUND_PAGE_RIGHT] = "Sound/Resource/Stream/SE_Sys_PlusMenu_ScrollRight00.bwav",
 };
 
 /* ((Triforce, 11-25) the seven roles above, each with the variable of the environment that names another sound for it, so

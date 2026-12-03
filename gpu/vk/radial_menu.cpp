@@ -6,6 +6,7 @@
 // the next: the bomb kinds, the adult's arrows), the last one kept for each slot.
 #include <atomic>
 #include <chrono>
+#include <algorithm>
 #include <cmath>
 #include <mutex>
 #include <stdio.h>
@@ -386,7 +387,11 @@ int radial_menu_tap(int kind, int slot, int dir) {
     return next > cur ? 1 : 2;
 }
 
+static const char *n64_equip(int cell);   // ((Triforce) the N64 item menu's, below)
+static const char *n64_gear_equip(int cell);
 const char *radial_menu_equip(int slot) {
+    if (slot >= 200) return n64_gear_equip(slot - 200);   // ((Triforce) the N64 item menu's Equipment page's cells, 200 on)
+    if (slot >= 100) return n64_equip(slot - 100);   // ((Triforce) the N64 item menu's cells, 100 on)
     if (slot < 0 || slot >= RADIAL_MENU_ITEM_SLOTS) return NULL;
     int count, owned_idx[4], n_owned;
     const Var *vars = slot_vars(slot, &count);
@@ -582,17 +587,21 @@ bool cbtn_put(int c, const char *key) {
 // (an item on one direction of Link's age's alone: put where another direction had it, the two swap (what this one held goes
 // there); NULL empties the direction. None with the Assignable D-Pad off, nor on up with Navi there. 4..6 the C buttons')
 bool dpad_put(int dir, const char *key) {
-    if (dir >= 4) return cbtn_put(dir - 4, key);
+    // ((Triforce) the D-pad's and the C buttons' directions as one set, those turned on: an item put where another direction had
+    // it, D-pad or C, the two swap)
     const int mode = radial_menu_dpad_mode();
-    if (!mode || (mode == 1 && dir == 0)) return false;
-    dpad_load();
+    const bool c_on = menu_rstick_c() != 0;
+    const auto open_dir = [&](int d) { return d >= 4 ? c_on : mode && !(mode == 1 && d == 0); };
+    if (dir < 0 || dir > 6 || !open_dir(dir)) return false;
+    dpad_load(), cbtn_load();
     const int age = dpad_age();
-    std::lock_guard<std::mutex> lk(g_dpad_mu);
-    std::string *set = g_dpad[age];
-    for (int d = 0; key && d < 4; d++)
-        if (d != dir && (set[d] == key || (arrow_key(key) && arrow_key(set[d].c_str())))) set[d] = set[dir];
-    set[dir] = key ? key : "";
-    dpad_save();
+    std::scoped_lock lk(g_dpad_mu, g_cbtn_mu);
+    const auto at = [&](int d) -> std::string & { return d >= 4 ? g_cbtn[age][d - 4] : g_dpad[age][d]; };
+    const std::string was = at(dir);
+    for (int d = 0; key && d < 7; d++)
+        if (d != dir && open_dir(d) && (at(d) == key || (arrow_key(key) && arrow_key(at(d).c_str())))) at(d) = was;
+    at(dir) = key ? key : "";
+    dpad_save(), cbtn_save();
     return true;
 }
 std::string dpad_key(int dir) {
@@ -642,7 +651,220 @@ int dpad_item(int dir, const char **value, const char **icon, const char **label
     return 2;
 }
 constexpr int kDpadBit[4] = {13, 14, 15, 12};   // (the game's pad: Up, Right, Down, Left)
+
+// ---- ((Triforce) the N64 item menu (the Item menu overlay row's N64): the N64's Select Item page, its grid of six by four, each
+// cell one item (variants a ZL/ZR step goes through, the one chosen last kept), owned items of the other age gray; the last cell
+// the age's quest item, as the item radial menu's)
+struct N64Cell {
+    Var child[2], adult[2];
+};
+#define N1(v) {{{{v}}}, {{{v}}}}
+const N64Cell kN64[RADIAL_MENU_N64_CELLS] = {
+    N1("DekuStick"), {{{{"DekuNut"}}, {{"ScrubBusinessSeed"}}}, {{{"DekuNut"}}, {{"ScrubBusinessSeed"}}}}, N1("Bomb"), N1("Bow"),
+    N1("FireArrow"), N1("DinFire"),
+    N1("SlingShot"), {{{{"Item_Ocarina_Time", "Item_Ocarina_Fairy"}}}, {{{"Item_Ocarina_Time", "Item_Ocarina_Fairy"}}}},
+    N1("Bombchu"), {{{{"Longshot", "Hookshot"}}}, {{{"Longshot", "Hookshot"}}}}, N1("IceArrow"), N1("FaroreWind"),
+    N1("Boomerang"), N1("Armor_GlassTruth"), N1("MagicBean"), N1("Hammer"), N1("LightArrow"), N1("NayruLove"),
+    N1("BottleA"), N1("BottleB"), N1("BottleC"), N1("BottleD"), N1("BottleE"),
+    {{{{"ZeldaLetter", "AlarmCucco", "WeirdEgg"}}, {{MASKS}}},   // (the age's quest item, the mask held its other)
+     {{{"ClaimCheck", "EyeDrop", "EyeballFrog", "Prescription", "BrokenSword", "PoacherSaw", "OddPowder", "OddMushroom",
+        "CojiroCucco", "PocketCucco", "PocketEgg"}}, {{MASKS}}}},
+};
+#undef N1
+constexpr int kN64Quest = RADIAL_MENU_N64_CELLS - 1;
+std::atomic<int> g_n64mem[RADIAL_MENU_N64_CELLS];
+// (the cell's variants for an age, *n of them; the owned ones' indices and the one in use, -1 none owned)
+int n64_current(int cell, bool child, int owned_idx[2], int *n_owned) {
+    const Var *v = child ? kN64[cell].child : kN64[cell].adult;
+    const char *icon, *label;
+    *n_owned = 0;
+    for (int i = 0; i < 2 && v[i].alt[0]; i++)
+        if (variant(&v[i], &icon, &label)) owned_idx[(*n_owned)++] = i;
+    if (!*n_owned) return -1;
+    const int want = g_n64mem[cell].load();
+    for (int k = 0; k < *n_owned; k++)
+        if (owned_idx[k] == want) return k;
+    return 0;
+}
+// (the cell's value owned now and its icon and name; *gray: the other age's, not usable now. NULL nothing owned)
+const char *n64_value(int cell, const char **icon, const char **label, int *gray) {
+    if (cell < 0 || cell >= RADIAL_MENU_N64_CELLS) return nullptr;
+    const bool child = radial_menu_child() != 0;
+    int idx[2], n;
+    int cur = n64_current(cell, child, idx, &n);
+    *gray = 0;
+    if (cur >= 0) {
+        const char *v = variant(&(child ? kN64[cell].child : kN64[cell].adult)[idx[cur]], icon, label);
+        if (cell != kN64Quest && !in_age(v)) *gray = 1;
+        return v;
+    }
+    if (cell != kN64Quest) return nullptr;
+    cur = n64_current(cell, !child, idx, &n);   // (the other age's quest item, gray)
+    if (cur < 0) return nullptr;
+    *gray = 1;
+    return variant(&(child ? kN64[cell].adult : kN64[cell].child)[idx[cur]], icon, label);
+}
 }   // namespace
+
+int radial_menu_n64_cell(int cell, RadialMenuSlot *out) {
+    memset(out, 0, sizeof *out);
+    out->mini_selected = -1, out->count = out->max = -1;
+    for (int i = 0; i < 4; i++) out->mini_count[i] = out->mini_max[i] = -1;
+    const char *icon, *label;
+    int gray;
+    const char *value = n64_value(cell, &icon, &label, &gray);
+    if (!value) return 0;
+    out->label = item_name_text(icon, label);
+    const Item *it = item_of(value);
+    if (!gray && !(it && it->own == OWN_ARROW)) out->count = count_of(value, &out->max);   // (the arrows' count is the bow's alone)
+    icon_file(&out->main, icon), icon_file(&out->now, icon);
+    out->main.gray = out->now.gray = gray;
+    int idx[2], n;   // (the other variant a swap goes to, small in the cell's corner)
+    const bool child = radial_menu_child() != 0;
+    const int cur = gray ? -1 : n64_current(cell, child, idx, &n);
+    for (int k = 0; cur >= 0 && k < n && out->minis < 1; k++)
+        if (k != cur && variant(&(child ? kN64[cell].child : kN64[cell].adult)[idx[k]], &icon, &label)) icon_file(&out->mini[out->minis++], icon);
+    return 1;
+}
+int radial_menu_on_zr(const char *value) {
+    uint32_t h = 0;
+    return value && dbg_enum_get(radial_menu_child() ? "PlayerStatus.AssignableItem.Child" : "PlayerStatus.AssignableItem.Adult", &h) &&
+           h == dbg_name_hash(value);
+}
+int radial_menu_n64_can_swap(int cell) {
+    if (cell < 0 || cell >= RADIAL_MENU_N64_CELLS) return 0;
+    int idx[2], n;
+    return n64_current(cell, radial_menu_child() != 0, idx, &n) >= 0 && n >= 2;
+}
+static int n64_tap(int cell, int dir) {
+    int idx[2], n;
+    const int cur = n64_current(cell, radial_menu_child() != 0, idx, &n);
+    if (cur < 0 || n < 2) return 0;
+    const int next = (cur + (dir < 0 ? n - 1 : 1)) % n;
+    g_n64mem[cell].store(idx[next]);
+    return next > cur ? 1 : 2;
+}
+// (the cell's value usable now, NULL none)
+static const char *n64_equip(int cell) {
+    const char *icon, *label;
+    int gray;
+    const char *v = n64_value(cell, &icon, &label, &gray);
+    return v && !gray ? v : nullptr;
+}
+
+// ---- ((Triforce) the N64 item menu's Equipment page: the swords, the shields, the tunics and the boots in rows of three, the
+// one worn framed; the upgrades shown in a column beside them
+namespace {
+struct N64Gear {
+    const char *alt[3], *label, *member;
+    bool child, adult, always;   // (always: owned from the start, the Kokiri tunic and boots)
+};
+const N64Gear kN64Gear[RADIAL_MENU_N64_GEAR] = {
+    {{"Weapon_Sword_Kokiri"}, "Kokiri Sword", "EquipWeapon", true, false, false},
+    {{"Weapon_Sword_Master"}, "Master Sword", "EquipWeapon", false, true, false},
+    {{"Weapon_Sword_Biggoron", "Weapon_Sword_Giant", "Weapon_Sword_BrokenGiant"}, "Biggoron's Sword", "EquipWeapon", false, true, false},
+    {{"Weapon_Shield_Deku"}, "Deku Shield", "EquipShield", true, false, false},
+    {{"Weapon_Shield_Hylian"}, "Hylian Shield", "EquipShield", true, true, false},
+    {{"Weapon_Shield_Mirror"}, "Mirror Shield", "EquipShield", false, true, false},
+    {{"Armor_Adult_Normal"}, "Kokiri Tunic", "EquipArmor", true, true, true},
+    {{"Armor_Adult_Goron"}, "Goron Tunic", "EquipArmor", false, true, false},
+    {{"Armor_Adult_Zora"}, "Zora Tunic", "EquipArmor", false, true, false},
+    {{"Item_AgonyStone"}, "Stone of Agony", "", true, true, false},   // (shown on or off; switched on the game's own Equipment page)
+    {{"Armor_Adult_HeavyBoot"}, "Iron Boots", "EquipBoot", false, true, false},
+    {{"Armor_Adult_HoverBoot"}, "Hover Boots", "EquipBoot", false, true, false},
+};
+constexpr uint32_t kWornBoot = 0xa6719419u;   // (the boots' worn flag, host/radial_menu_game.c WORN_BOOT)
+// (the Stone of Agony switched on: its flag, by either name the game data has)
+bool agony_on() {
+    const uint64_t e = oot_data_entry(gw(), 0, 0x18, 0x58bda396u);   // (PlayerStatus.IsEquipAgonyStone, as saved)
+    uint8_t b = 0;
+    return e && oot_data_rd(gw(), e + 0x16, &b, 1) && (b & 1);
+}
+bool boots_worn() {
+    const uint64_t e = oot_data_entry(gw(), 0, 0x18, kWornBoot);
+    uint8_t b = 0;
+    return e && oot_data_rd(gw(), e + 0x16, &b, 1) && (b & 1);
+}
+// (the cell's gear owned, its icon; *wearable at Link's age; NULL none owned)
+const char *n64_gear_owned(int cell, int *wearable) {
+    const N64Gear &g = kN64Gear[cell];
+    *wearable = radial_menu_child() ? g.child : g.adult;
+    for (int i = 0; i < 3 && g.alt[i]; i++)
+        if (g.always || flag((std::string("IsGet.") + g.alt[i]).c_str())) return g.alt[i];
+    return nullptr;
+}
+bool n64_gear_worn(int cell) {
+    const N64Gear &g = kN64Gear[cell];
+    if (cell == 9) return agony_on();
+    if (cell == 6 && radial_menu_child())
+        return true;   // (the child's tunic, his alone)
+    char key[48], now[64] = "";
+    snprintf(key, sizeof key, "PlayerStatus.%s", g.member);
+    if (!oot_data_text(gw(), key, now)) return false;
+    for (int i = 0; i < 3 && g.alt[i]; i++)
+        if (!strcmp(now, g.alt[i])) return strcmp(g.member, "EquipBoot") || boots_worn();
+    return false;
+}
+// (the upgrades' column: the bags and the strength each age's largest got; the other age's gray when this age has none yet)
+const char *const kUpBullet[] = {"Item_BulletBag_Large", "Item_BulletBag_Medium", "Item_BulletBag_Small", nullptr};
+const char *const kUpQuiver[] = {"Item_Quiver_Large", "Item_Quiver_Medium", "Item_Quiver_Small", nullptr};
+const char *const kUpBomb[] = {"Item_BombBag_Large", "Item_BombBag_Medium", "Item_BombBag_Small", nullptr};
+const char *const kUpChildStr[] = {"Armor_Child_Gauntlet_Goron", nullptr};
+const char *const kUpAdultStr[] = {"Armor_Adult_Gauntlet_Gold", "Armor_Adult_Gauntlet_Silver", nullptr};
+const char *const kUpScale[] = {"Item_Scale_Gold", "Item_Scale_Silver", nullptr};
+const char *first_got(const char *const *list) {
+    for (int i = 0; list[i]; i++)
+        if (flag((std::string("IsGet.") + list[i]).c_str())) return list[i];
+    return nullptr;
+}
+}   // namespace
+
+int radial_menu_n64_gear(int cell, RadialMenuSlot *out, int *worn) {
+    memset(out, 0, sizeof *out);
+    out->mini_selected = -1, out->count = out->max = -1;
+    *worn = 0;
+    if (cell < 0 || cell >= RADIAL_MENU_N64_GEAR) return 0;
+    int wearable;
+    const char *name = n64_gear_owned(cell, &wearable);
+    if (!name) return 0;
+    out->label = item_name_text(name, kN64Gear[cell].label);
+    icon_file(&out->main, name), icon_file(&out->now, name);
+    out->main.gray = out->now.gray = !wearable;
+    *worn = n64_gear_worn(cell);
+    return 1;
+}
+int radial_menu_n64_upgrade(int i, RadialMenuTex *out) {
+    memset(out, 0, sizeof *out);
+    const bool child = radial_menu_child() != 0;
+    const char *got = nullptr;
+    int gray = 0;
+    switch (i) {
+    case 0:
+        got = child ? first_got(kUpBullet) : first_got(kUpQuiver);
+        if (!got && !child && (got = first_got(kUpBullet))) gray = 1;
+        break;
+    case 1: got = first_got(kUpBomb); break;
+    case 2:
+        got = child ? first_got(kUpChildStr) : first_got(kUpAdultStr);
+        if (!got && !child && (got = first_got(kUpChildStr))) gray = 1;
+        break;
+    case 3: got = first_got(kUpScale); break;
+    }
+    if (!got) return 0;
+    icon_file(out, got);
+    out->gray = gray;
+    return 1;
+}
+// (the gear cell's value to put on: the gear (boots worn: taken off); NULL none)
+static const char *n64_gear_equip(int cell) {
+    if (cell < 0 || cell >= RADIAL_MENU_N64_GEAR) return nullptr;
+    int wearable;
+    const char *name = n64_gear_owned(cell, &wearable);
+    if (!name || !wearable) return nullptr;
+    if (cell == 6 && radial_menu_child()) return nullptr;   // (the child's tunic: nothing to change)
+    if (cell == 9) return nullptr;   // (the Stone of Agony: shown, switched on the game's own Equipment page)
+    return name;   // (boots worn: taken off, as the game's page does)
+}
 
 // ---- the radial menus' state: the gamepad's (radial_menu_pad, the game's pad thread) and another input's (radial_menu_external)
 
@@ -661,6 +883,11 @@ struct Menus {
     uint64_t closed_at = 0;
     uint64_t dpad_was = 0;   // (the D-pad held at the last read while a radial menu was open)
     bool zl_was = false, zr_was = false;
+    // ((Triforce) the N64 item menu: open, its cursor's cell (kept between opens), the stick's direction held and its next repeat
+    int n64_open = 0, n64_cell = 0, n64_dir = -1, n64_flick = -1, n64_page = 0, n64_gcell = 0;   // (page 1 the Equipment's, its cursor n64_gcell)
+    bool n64_a_was = false, n64_eat = false;   // (A at the last read; its shoulder kept from the game after A used a cell, until let go)
+    int n64_by = 0;                              // (the shoulder it was opened with: 1 L, 2 R; the other swaps)
+    uint64_t n64_next = 0;
 };
 Menus &menus() {
     static Menus w;
@@ -746,11 +973,101 @@ int radial_menu_pad(uint64_t *buttons, int32_t left[2], int32_t right[2], int wa
     const uint64_t now = radial_now_ns();
     std::lock_guard<std::mutex> lk(w.mu);
     w.allowed = want != 0;
-    if ((w.ext_open && now - w.ext_at < 250000000ull) || !menu_radial_menus()) {   // (another input's radial menu open, or the row off: the gamepad's stays shut)
-        if (w.pad.open) w.closed_at = now;
-        w.pad.reset();
+    const int overlay = menu_item_overlay();
+    if ((w.ext_open && now - w.ext_at < 250000000ull) || (overlay != 1 && overlay != 2)) {   // (another input's radial menu open, or the row neither: the gamepad's stays shut)
+        if (w.pad.open || w.n64_open) w.closed_at = now;
+        w.pad.reset(), w.n64_open = 0;
         return 0;
     }
+    if (overlay == 2) {   // ((Triforce) the N64 item menu: R's alone (L stays the game's); the stick moves the cursor a cell, again
+                          // after 0.35 s held, then every 0.12 s; A uses the cell and shuts it (an empty or gray one: nothing), R's
+                          // release shuts it; ZL goes to the Equipment page, ZR back; a D-pad press puts its item on that direction
+        w.pad.reset();
+        // (either shoulder opens it, the one held keeps it open; the other's press swaps the cell's variants)
+        const int by_bit = w.n64_by == 1 ? kL : kR, other_bit = w.n64_by == 1 ? kR : kL;
+        const bool held = w.n64_open ? (*buttons >> by_bit & 1) != 0 : want != 0, a = *buttons & 1, a_press = a && !w.n64_a_was;
+        w.n64_a_was = a;
+        if (w.n64_eat) {   // (A used a cell: its shoulder and that A kept from the game until it is let go, so the bar closes and stays shut)
+            if (!(*buttons >> by_bit & 1)) w.n64_eat = false;
+            else {
+                *buttons &= ~(1ull << by_bit | 1ull);
+                return 0;
+            }
+        }
+        if (w.n64_open && !held) w.n64_open = 0, w.closed_at = now;   // (its shoulder let go: shut, nothing used)
+        if (!w.n64_open && held && w.allowed) w.n64_open = 1, w.n64_dir = -1, w.n64_by = want == RADIAL_MENU_GEAR ? 1 : 2;
+        if (!w.n64_open) {
+            w.dpad_was = 0, w.n64_flick = -1;
+            return 0;
+        }
+        // (the page's cursor and its cells: the items' six by four, the Equipment's three by four; a cell's value (radial_menu_equip)
+        // and what is used: 100 + the item cell, 200 + the gear cell)
+        const bool gear = w.n64_page == 1;
+        int &cur = gear ? w.n64_gcell : w.n64_cell;
+        const int cols = gear ? RADIAL_MENU_N64_GEAR_COLS : RADIAL_MENU_N64_COLS, rows = RADIAL_MENU_N64_ROWS;
+        const auto value_of = [&](int cell) { return gear ? n64_gear_equip(cell) : n64_equip(cell); };
+        const int used_slot = gear ? 100 + cur : cur;
+        if (w.n64_open && a_press && value_of(cur) && gear) {   // (A on the Equipment page: the gear put on, the menu kept open)
+            w.used_kind = RADIAL_MENU_N64, w.used_slot = used_slot;
+            g_put_sound.store(1, std::memory_order_release);   // (the equip sound, as a put on the D-pad)
+            *buttons &= ~1ull;
+        } else if (w.n64_open && a_press && value_of(cur)) {   // (A: the cell used: an item put on ZR, an ocarina, a mask, the Lens
+                                                               // of Truth or boots used; the menu shut)
+            w.used_kind = RADIAL_MENU_N64, w.used_slot = used_slot;
+            w.n64_open = 0, w.closed_at = now, w.n64_eat = true;
+            *buttons &= ~(1ull << (w.n64_by == 1 ? kL : kR) | 1ull);
+            left[0] = left[1] = right[0] = right[1] = 0;
+            return 0;
+        }
+        // (with the R Stick Mode's C buttons the left stick alone moves the cursor and a flick of the right puts the item on C-left,
+        // C-right or C-down; with the camera's either stick moves it)
+        const bool cmode = menu_rstick_c() != 0;
+        const float lx = left[0] / 32767.0f, ly = left[1] / 32767.0f, rx = right[0] / 32767.0f, ry = right[1] / 32767.0f;
+        if (cmode) {
+            const int flick = rx < -0.6f ? 4 : rx > 0.6f ? 5 : ry < -0.6f ? 6 : rx * rx + ry * ry < 0.16f ? -1 : w.n64_flick;
+            if (flick >= 4 && flick != w.n64_flick) {
+                const char *value = value_of(cur);
+                if (!key_of(value)) put_refused(RADIAL_MENU_N64, used_slot);
+                else if (dpad_put(flick, key_of(value))) fly_start(flick, RADIAL_MENU_N64, used_slot, false, 0, 0);
+            }
+            w.n64_flick = flick;
+        }
+        const bool use_r = !cmode && rx * rx + ry * ry > lx * lx + ly * ly;
+        const float sx = use_r ? rx : lx, sy = use_r ? ry : ly;
+        int dir = -1;   // (0 up, 1 right, 2 down, 3 left: the stronger axis past half)
+        if (sx * sx + sy * sy > 0.25f) dir = std::fabs(sx) > std::fabs(sy) ? (sx > 0 ? 1 : 3) : (sy > 0 ? 0 : 2);
+        if (dir < 0) w.n64_dir = -1;
+        else if (dir != w.n64_dir || now >= w.n64_next) {
+            w.n64_next = now + (dir != w.n64_dir ? 350000000ull : 120000000ull), w.n64_dir = dir;
+            const int col = cur % cols, row = cur / cols;
+            const int c2 = std::clamp(col + (dir == 1) - (dir == 3), 0, cols - 1), r2 = std::clamp(row + (dir == 2) - (dir == 0), 0, rows - 1);
+            if (r2 * cols + c2 != cur) cur = r2 * cols + c2, radial_menu_nav_sound(3);
+        }
+        {   // (the other shoulder: the items' cell's variants swapped, turned about each other as the radial menu's)
+            static bool other_was;
+            const bool other = *buttons >> other_bit & 1;
+            if (!gear && other && !other_was)
+                if (const int st = n64_tap(cur, 1)) radial_menu_nav_sound(4), radial_menu_swapped(RADIAL_MENU_N64, cur, st == 1);
+            other_was = other;
+        }
+        // (ZL on the items' page goes to the Equipment's, ZR back: the game's tab sounds)
+        const bool zl = *buttons >> kZL & 1, zr = *buttons >> kZR & 1;
+        if (!gear && zl && !w.zl_was) w.n64_page = 1, w.n64_dir = -1, radial_menu_nav_sound(5);
+        else if (gear && zr && !w.zr_was) w.n64_page = 0, w.n64_dir = -1, radial_menu_nav_sound(6);
+        w.zl_was = zl, w.zr_was = zr;
+        const uint64_t dpad = *buttons & (0xfull << 12), pressed = dpad & ~w.dpad_was;
+        w.dpad_was = dpad;
+        for (int d = 0; d < 4; d++) {
+            if (!(pressed >> kDpadBit[d] & 1)) continue;
+            const char *value = value_of(cur);
+            if (!key_of(value)) put_refused(RADIAL_MENU_N64, used_slot);
+            else if (dpad_put(d, key_of(value))) fly_start(d, RADIAL_MENU_N64, used_slot, false, 0, 0);
+        }
+        *buttons &= 1ull << kL | 1ull << kR;
+        left[0] = left[1] = right[0] = right[1] = 0;
+        return 1;
+    }
+    w.n64_open = 0;
     const int held = want == RADIAL_MENU_GEAR ? 1 : want == RADIAL_MENU_ITEMS ? 2 : 0;
     // (the right stick picks for both: the left thumb stays on the D-pad, to put what it points at there)
     const float rx = right[0] / 32767.0f, ry = right[1] / 32767.0f, sticks[2][2] = {{rx, ry}, {rx, ry}};
@@ -800,10 +1117,16 @@ int radial_menu_open(int *slot) {
     Menus &w = menus();
     std::lock_guard<std::mutex> lk(w.mu);
     if (w.ext_open && radial_now_ns() - w.ext_at < 250000000ull) return *slot = w.ext_slot, w.ext_open;
+    if (w.n64_open) return *slot = w.n64_page == 1 ? 100 + w.n64_gcell : w.n64_cell, RADIAL_MENU_N64;   // (the Equipment page's, 100 on)
     *slot = w.pad.slot;
     return w.pad.open;
 }
 
+int radial_menu_n64_swap_button(void) {
+    Menus &w = menus();
+    std::lock_guard<std::mutex> lk(w.mu);
+    return !w.n64_open ? 0 : w.n64_by == 1 ? 2 : 1;
+}
 int radial_menu_allowed(void) {
     Menus &w = menus();
     std::lock_guard<std::mutex> lk(w.mu);
@@ -951,7 +1274,7 @@ const char *radial_menu_gear_equip(int slot, const char **member) {
 // the game's side's table (vk_api.h MkwVkRadialMenu)
 const MkwVkRadialMenu *radial_menu_table(void) {
     static const MkwVkRadialMenu t = {radial_menu_pad,  radial_menu_used,  radial_menu_equip,
-                                      radial_menu_open, menu_radial_menus, radial_menu_dpad_equip,
+                                      radial_menu_open, menu_item_overlay, radial_menu_dpad_equip,
                                       radial_menu_menu_page, radial_menu_dpad_put_item, radial_menu_dpad_gear,
                                       radial_menu_dpad_mode, radial_menu_gear_member, radial_menu_gear_equip, radial_menu_navi_advice
 };
