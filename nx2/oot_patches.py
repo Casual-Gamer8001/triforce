@@ -273,9 +273,8 @@ def patch_lock_button(source):
 
 
 # (Triforce) the Ledge Jump row (host/oot_ledge_jump.c): Link's AI's child switch, f_8076cf90 (x0 the node, w1 the child), where
-# a fall is asked for; the Jump check, f_8081b690 (w1 bit 0 forces it), for a roll's
-LEDGE_HOOKS = (("void f_8076cf90(Ctx *__restrict A64_NOESC c) {\n", "hos_oot_ledge_jump"),
-               ("void f_8081b690(Ctx *__restrict A64_NOESC c) {\n", "hos_oot_ledge_jump_check"))
+# a fall is asked for
+LEDGE_HOOKS = (("void f_8076cf90(Ctx *__restrict A64_NOESC c) {\n", "hos_oot_ledge_jump"),)
 
 
 def patch_ledge_jump(source):
@@ -2512,7 +2511,7 @@ def apply(gen, *, protect_hearts=False, required=False):
     ocarina_keys_sites = 0   # ((Triforce) patch_ocarina_keys: f_833db570
     strafe_sites = 0   # ((Triforce VR) patch_strafe: f_80819d40, f_80818f30
     lock_sites = 0   # ((Triforce VR) patch_lock_button: f_80608d00
-    ledge_sites = 0   # ((Triforce) patch_ledge_jump: f_8076cf90, f_8081b690
+    ledge_sites = 0   # ((Triforce) patch_ledge_jump: f_8076cf90
     world_sites = 0   # ((Triforce VR) patch_world_pass: the mirrored animation's hook, in f_81501400
     anim_sites = 0   # ((Triforce VR) patch_after_anim: the late bone pass's calls with the arms' hook, 5 in the supported build)
     shadow_res_sites = shadow_fit_sites = 0   # ((Triforce) 11-24: patch_shadow_res, patch_shadow_fit: the sun's cascades)
