@@ -446,6 +446,7 @@ const Gear kGear[] = {
     {"Armor_Child_Mask_Goron", "EquipHeadArmor", true, true},  {"Armor_Child_Mask_Zora", "EquipHeadArmor", true, true},
     {"Armor_Child_Mask_Gerudo", "EquipHeadArmor", true, true}, {"Armor_Child_Mask_Truth", "EquipHeadArmor", true, true},
     {"Armor_Child_Mask_Amiibo0", "EquipHeadArmor", true, true}, {"Armor_Child_Mask_Amiibo1", "EquipHeadArmor", true, true},
+    {"Item_AgonyStone", "IsActiveAgonyStone", true, true},   // (not a member to put a name in: switched, host/radial_menu_game.c agony_switch)
 };
 constexpr int kGearBase = 100, kGearN = (int)(sizeof kGear / sizeof *kGear);
 // (owned, and Link's age can wear it)
@@ -769,16 +770,18 @@ const N64Gear kN64Gear[RADIAL_MENU_N64_GEAR] = {
     {{"Armor_Adult_Normal"}, "Kokiri Tunic", "EquipArmor", true, true, true},
     {{"Armor_Adult_Goron"}, "Goron Tunic", "EquipArmor", false, true, false},
     {{"Armor_Adult_Zora"}, "Zora Tunic", "EquipArmor", false, true, false},
-    {{"Item_AgonyStone"}, "Stone of Agony", "", true, true, false},   // (shown on or off; switched on the game's own Equipment page)
+    {{"Item_AgonyStone"}, "Stone of Agony", "IsActiveAgonyStone", true, true, false},   // (switched on and off: host/radial_menu_game.c agony_switch)
     {{"Armor_Adult_HeavyBoot"}, "Iron Boots", "EquipBoot", false, true, false},
     {{"Armor_Adult_HoverBoot"}, "Hover Boots", "EquipBoot", false, true, false},
 };
 constexpr uint32_t kWornBoot = 0xa6719419u;   // (the boots' worn flag, host/radial_menu_game.c WORN_BOOT)
-// (the Stone of Agony switched on: its flag, by either name the game data has)
+// (the Stone of Agony (the Echo Gem in some of the game's text) switched on: got (PlayerStatus.IsEquipAgonyStone, set when it
+// is got) and on (PlayerStatus.IsActiveAgonyStone, what the game's own Equipment page switches), as the game reads it for Link
+// (f_80a98d40: IsEquipAgonyStone, then IsActiveAgonyStone)
 bool agony_on() {
-    const uint64_t e = oot_data_entry(gw(), 0, 0x18, 0x58bda396u);   // (PlayerStatus.IsEquipAgonyStone, as saved)
-    uint8_t b = 0;
-    return e && oot_data_rd(gw(), e + 0x16, &b, 1) && (b & 1);
+    uint8_t got = 0, on = 0;
+    const uint64_t g = oot_data_entry(gw(), 0, 0x18, 0x58bda396u), a = oot_data_entry(gw(), 0, 0x18, 0x71426924u);
+    return g && a && oot_data_rd(gw(), g + 0x16, &got, 1) && oot_data_rd(gw(), a + 0x16, &on, 1) && (got & 1) && (on & 1);
 }
 bool boots_worn() {
     const uint64_t e = oot_data_entry(gw(), 0, 0x18, kWornBoot);
@@ -855,14 +858,13 @@ int radial_menu_n64_upgrade(int i, RadialMenuTex *out) {
     out->gray = gray;
     return 1;
 }
-// (the gear cell's value to put on: the gear (boots worn: taken off); NULL none)
+// (the gear cell's value to put on: the gear (boots worn: taken off; the Stone of Agony: switched on or off); NULL none)
 static const char *n64_gear_equip(int cell) {
     if (cell < 0 || cell >= RADIAL_MENU_N64_GEAR) return nullptr;
     int wearable;
     const char *name = n64_gear_owned(cell, &wearable);
     if (!name || !wearable) return nullptr;
     if (cell == 6 && radial_menu_child()) return nullptr;   // (the child's tunic: nothing to change)
-    if (cell == 9) return nullptr;   // (the Stone of Agony: shown, switched on the game's own Equipment page)
     return name;   // (boots worn: taken off, as the game's page does)
 }
 

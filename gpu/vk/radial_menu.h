@@ -11,7 +11,8 @@ extern "C" {
 enum { RADIAL_MENU_GEAR = 1, RADIAL_MENU_ITEMS = 2, RADIAL_MENU_ITEM_SLOTS = 16, RADIAL_MENU_GEAR_SLOTS = 9 };
 // ((Triforce) the N64 item menu (the Item menu overlay row's N64): radial_menu_open's kind, its slot a cell of six by four
 enum { RADIAL_MENU_N64 = 3, RADIAL_MENU_N64_COLS = 6, RADIAL_MENU_N64_ROWS = 4, RADIAL_MENU_N64_CELLS = 24 };
-// (its Equipment page: radial_menu_open's slot 100 + its cell, three by four: the swords, the shields, the tunics, the boots)
+// (its Equipment page: radial_menu_open's slot 100 + its cell, three by four: the swords, the shields, the tunics, the Stone of
+// Agony and the boots; A puts a gear on, takes boots off, switches the Stone of Agony on or off)
 enum { RADIAL_MENU_N64_GEAR_COLS = 3, RADIAL_MENU_N64_GEAR = 12 };
 // ((Triforce VR) with want: the hand controllers play now, not a gamepad (their grips' icons for ZL and ZR: radial_menu_hands)
 enum { RADIAL_MENU_HANDS = 0x100 };
@@ -112,8 +113,9 @@ int radial_menu_shake(int kind, int slot, float *t);
 // A ZL/ZR swap's turn of the slot's icons: 1 while it lasts, *t how far along (0..1), *id the swap's own (a new one each),
 // *cw clockwise (to a later variant; to an earlier one: counter-clockwise)
 int radial_menu_swap_anim(int kind, int slot, float *t, uint64_t *id, int *cw);
-// A gear on the direction (from the Equipment page: a sword, a shield, a tunic, boots): its name and its PlayerStatus member
-// ("EquipWeapon"), NULL when none or not wearable now (not owned, or not at Link's age)
+// A gear on the direction (from the Equipment page: a sword, a shield, a tunic, boots, the Stone of Agony): its name and its
+// PlayerStatus member ("EquipWeapon"; the Stone of Agony's "IsActiveAgonyStone": switched on or off, not put on), NULL when
+// none or not wearable now (not owned, or not at Link's age)
 const char *radial_menu_dpad_gear(int dir, const char **member);
 
 #ifdef __cplusplus

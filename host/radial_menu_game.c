@@ -131,6 +131,9 @@ static void pouch_take_equipment(Ctx *c) {
    setter for a Bool (f_806a2b20: the manager, the value, the hash), as host/hos_main.c oot_gd_set does */
 #define WORN_BOOT 0xa6719419u
 #define WORN_HEAD 0xc27c80fbu
+#define AGONY_EQUIP 0x58bda396u    /* (PlayerStatus.IsEquipAgonyStone: set when the stone is got) */
+#define AGONY_ACTIVE 0x71426924u   /* (PlayerStatus.IsActiveAgonyStone: on or off) */
+#define AGONY_MEMBER "IsActiveAgonyStone"   /* (radial_menu.cpp kGear's member for the Stone of Agony: agony_switch) */
 static int worn_flag(uint32_t hash) {
     const uint64_t e = oot_data_entry(gw(), 0, 0x18, hash);
     uint8_t b = 0;
@@ -149,7 +152,12 @@ static void worn_set(Ctx *c, uint32_t hash, int on) {
 
 /* a gear on the D-pad put on (radial_menu.h radial_menu_dpad_gear): the boots, a mask or the Lens of Truth already on are
    taken off (their flag cleared, the piece kept, as the game's own D-pad does) */
+static void agony_switch(Ctx *c);
 static void gear_put_on(Ctx *c, const char *member, const char *gear) {
+    if (!strcmp(member, AGONY_MEMBER)) {   /* (the Stone of Agony: switched, not put on) */
+        agony_switch(c);
+        return;
+    }
     char key[48], now[64] = "";
     snprintf(key, sizeof key, "PlayerStatus.%s", member);
     oot_data_text(gw(), key, now);
@@ -160,6 +168,29 @@ static void gear_put_on(Ctx *c, const char *member, const char *gear) {
     if (worn) worn_set(c, worn, !on);
     snprintf(sync_key, sizeof sync_key, "%s", key), snprintf(sync_value, sizeof sync_value, "%s", gear);
     pouch_sync = 60;
+}
+
+/* ((Triforce) The Stone of Agony (the Echo Gem in some of the game's text), from the N64 item menu's Equipment page or a D-pad
+   direction (radial_menu.cpp kGear: its member AGONY_MEMBER), switched as the game's own Equipment page switches it (its A on
+   the stone's pane, f_833da470 +0x330): PlayerStatus.IsActiveAgonyStone read, then f_833c77f0 (the pouch, the state wanted, the
+   address of a pointer to its name). On: the pouch equips it (f_80a9acd0, mode 3: IsEquipAgonyStone and IsActiveAgonyStone
+   set, as when it is got); off: it unequips it (f_833c6a40: IsActiveAgonyStone cleared, IsEquipAgonyStone kept). Link reads
+   both (f_80a98d40), and so does the menu's cell (radial_menu.cpp agony_on): switched from what it shows. The name and its
+   pointer go below the stack */
+static void agony_switch(Ctx *c) {
+    A64Fn set = a64_lookup(0x833c77f0ULL);
+    const uint64_t slot = rd_ptr(0x84c9e0d0ULL), pouch = slot ? rd_ptr(slot) : 0;
+    if (!set || !pouch) return;
+    static const char name[] = "Item_AgonyStone";
+    const int on = !(worn_flag(AGONY_EQUIP) && worn_flag(AGONY_ACTIVE));
+    const Ctx saved = *c;
+    c->x[31] = (c->x[31] - 0x100) & ~0xfULL;
+    const uint64_t ref = c->x[31] + 0x80, text = ref + 0x10;
+    for (size_t i = 0; i < sizeof name; i++) recomp_store8(c, text + i, (uint8_t)name[i]);
+    recomp_store64(c, ref, text);
+    c->x[0] = pouch, c->x[1] = (uint64_t)on, c->x[2] = ref;
+    set(c);
+    *c = saved;
 }
 
 /* the sequence's item bar: its screen opened (hos_radial_screen) and not closed since; the radial menu its L or R asked for
