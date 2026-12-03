@@ -428,9 +428,16 @@ void hos_oot_shield_pad(uint64_t *buttons, int32_t stick[4]) {
         }
         stab = stab_until != 0;
     }
-    if (zl_mine && !zr_kept) {   /* (the lock-on alone: no stance; the strafe while the stick moves him) */
+    if (zl_mine && !zr_kept) {   /* (the lock-on alone: no stance; the strafe while the stick moves him aside or back. Ahead, the
+                                    game's forward sector (22.5 degrees each way), he runs straight ahead as without it, at the
+                                    stick's whole tilt: full speed, off ledges) */
         *buttons &= ~PAD_ZL, lock = 1;
-        if ((int64_t)stick[0] * stick[0] + (int64_t)stick[1] * stick[1] > (int64_t)6000 * 6000) vr_game_strafe();
+        const int64_t x = stick[0], y = stick[1];
+        const int ahead = y > 0 && (x < 0 ? -x : x) * 1000 < y * 414;
+        if (ahead) {
+            const int64_t m = (int64_t)sqrt((double)(x * x + y * y));
+            stick[0] = 0, stick[1] = (int32_t)(m > 32767 ? 32767 : m);
+        } else if (x * x + y * y > (int64_t)6000 * 6000) vr_game_strafe();
     }
     if (crouch) {   /* (crouched: no jump, X or B with the game's Swap Jump Controls; not B where it is the Sword button's stab) */
         extern volatile int hos_oot_jump_swapped;
