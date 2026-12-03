@@ -1,5 +1,5 @@
 # StaticMsg/GuideKeyIcon.msbt
-# Under each label: your text under [VR] (Full Gesture) and [VR2] (Simplified); empty or <game> keeps the game's.
+# Under each label: your text under [VR] (Full Gesture) and [VR2] (Standard); empty or <game> keeps the game's.
 # RS_Shake: no hint set of the game shows it; in VR it is the two hands' swing (vr_build.py HINT_KEY "Swing2"): two swing icons.
 # LeftDownRight: no hint set shows it either; in VR the trigger then the swing ("Trigger_Swing"): the boomerang's throw.
 

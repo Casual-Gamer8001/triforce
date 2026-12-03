@@ -26,7 +26,7 @@
    sets up its D-pad (f_833dad80 from 0x83416308, nx2/oot_patches.py patch_status_screen: x19 the screen, x0 the D-pad), has
    its panes found by name (f_8045e1e0, the screen's layout at +0x28: status_panes, or HOS_STATUS_HIDE=name,name...), and
    bit 0 of each pane's flags (+168, its visibility) is cleared while the row is ZR, put back once it is not. Its D-pad's
-   N_NaviInvalidIcon_00 (Navi with nothing to say) is found too, for the R Stick Mode's C buttons' Navi: hos_navi_has_advice.
+   Its N_Navi_00 (Navi's icon, flashing while she has something to say) is moved to the C buttons' up with the R Stick Mode's.
    HOS_SHIELD_BUTTON_LOG (set): each press kept, in the log. */
 #include "hos.h"
 #include "../gpu/vk/vk_api.h"
@@ -67,9 +67,10 @@ static const char *const status_panes[] = {"Pa_SelectItem_00", "N_SubItem_00", "
 static volatile uint64_t g_screen, g_layout, g_dpad;
 static uint64_t g_pane[MAX_PANES];
 static int g_panes, g_hid[MAX_PANES];
-static uint64_t g_navi_invalid;   /* (Pa_GuideCross_00/N_NaviInvalidIcon_00: shown while Navi has nothing to say) */
 static uint64_t g_cross;          /* (Pa_GuideCross_00: the game's D-pad, hidden with the Dpad row Off) */
 static uint64_t g_agony;          /* (Pa_AgonyStone_00: the Stone of Agony's icon below it, raised into its place then) */
+static uint64_t g_navi_node;      /* (Pa_GuideCross_00/N_Navi_00: Navi's icon, moved to the C buttons' up with the R Stick Mode's) */
+static float g_navi_at[2];
 static float g_agony_at[2];       /* (its place as the layout made it: +0x6c, +0x70) */
 static int g_cross_hid;
 int hos_dpad_off(void);           /* host/radial_menu_game.c */
@@ -114,35 +115,38 @@ static void status_apply(void) {
     __atomic_store_n(&busy, 0, __ATOMIC_RELEASE);
 }
 
-/* Navi has something to say: the HUD's D-pad's pane for her having nothing not shown (bit 0 of its flags), in the screen it was
-   found in; 1 when it cannot be told (she shows, as before) */
-int hos_navi_has_advice(void) {
-    const uint64_t screen = g_screen, pane = g_navi_invalid;
-    if (!screen || !pane || ld64(screen + 0x28) != g_layout || ld64(screen + 0x330) != g_dpad || !readable(pane + 168, 4)) return 1;
-    const int advice = !(*(const uint32_t *)GP(pane + 168) & 1);
-    static int was = -1;
-    if (advice != was && getenv("HOS_SHIELD_BUTTON_LOG")) hos_log("shield button: Navi %s", advice ? "has something to say" : "has nothing");
-    was = advice;
-    return advice;
-}
-
-/* the Stone of Agony's icon, on the game's thread each frame (host/oot_sword_button.c's A action hook): raised into the D-pad's
-   place while the Dpad row is Off, back where the layout put it otherwise, through the pane's own setter (f_8022a3e0: x0 the
-   pane, s0 and s1 its place; it marks the layout to be made again) */
-void hos_oot_agony_place(Ctx *c) {
-    const uint64_t screen = g_screen, pane = g_agony;
-    if (!screen || !pane || ld64(screen + 0x28) != g_layout || ld64(screen + 0x330) != g_dpad || !readable(pane + 0x6c, 8)) return;
-    static const float up = 312.5f;   /* (the D-pad's room, in the pane's units) */
-    const float want = g_agony_at[1] + (hos_dpad_off() ? up : 0.0f), *now_at = (const float *)GP(pane + 0x6c);
-    if (now_at[1] == want && now_at[0] == g_agony_at[0]) return;
+static void pane_place(Ctx *c, uint64_t pane, float x, float y) {   /* (f_8022a3e0: the pane's own setter, its layout made again) */
+    const float *now_at = (const float *)GP(pane + 0x6c);
+    if (now_at[0] == x && now_at[1] == y) return;
     const A64Fn set = a64_lookup(0x8022a3e0ULL);
     if (!set) return;
     const Ctx saved = *c;
     c->x[0] = pane, c->x[30] = 0;
-    memcpy(&c->vreg[0][0], &g_agony_at[0], 4), memcpy(&c->vreg[1][0], &want, 4);
+    memcpy(&c->vreg[0][0], &x, 4), memcpy(&c->vreg[1][0], &y, 4);
     memset(&c->vreg[2][0], 0, 4);
     set(c);
     *c = saved;
+}
+int hos_rstick_c(void);   /* host/radial_menu_game.c */
+int hos_dpad_navi(void);
+/* on the game's thread each frame (host/oot_sword_button.c's A action hook): Navi's icon at the C buttons' up with the R Stick
+   Mode's (the move in the layout's units, from the D-pad's right), back where the layout put it otherwise; the Stone of Agony's
+   icon raised into the D-pad's place while the Dpad row is Off, back otherwise */
+void hos_oot_agony_place(Ctx *c) {
+    const uint64_t screen = g_screen;
+    if (!screen || ld64(screen + 0x28) != g_layout || ld64(screen + 0x330) != g_dpad) return;
+    if (g_navi_node && readable(g_navi_node + 0x6c, 8)) {
+        /* (the C buttons' up over the ZR item's place with the Shield button ZR; under the ZR item otherwise, the C buttons there
+           127.5 lower and 2.5 further left at 720p: 3 of the layout's units to a pixel) */
+        /* (the Assignable+Navi D-pad's up: from its right, about 35 left and 45 up at 720p) */
+        const int zr = setting(), cbtn = hos_rstick_c(), up = !cbtn && hos_dpad_navi();
+        const float dx = cbtn ? (zr ? 3156.0f : 3148.5f) : up ? -106.0f : 0.0f, dy = cbtn ? (zr ? 354.0f : -28.5f) : up ? 136.0f : 0.0f;
+        pane_place(c, g_navi_node, g_navi_at[0] + dx, g_navi_at[1] + dy);
+    }
+    if (g_agony && readable(g_agony + 0x6c, 8)) {
+        static const float up = 312.5f;   /* (the D-pad's room, in the pane's units) */
+        pane_place(c, g_agony, g_agony_at[0], g_agony_at[1] + (hos_dpad_off() ? up : 0.0f));
+    }
 }
 
 /* f_833dad80's head, the HUD's D-pad set up: from the status screen's setup, its panes of the ZR item found */
@@ -172,18 +176,6 @@ void hos_oot_status_screen(Ctx *c) {
         if (getenv("HOS_SHIELD_BUTTON_LOG")) hos_log("shield button: the status screen's %s: pane %#llx", name, (unsigned long long)pane);
         if (pane) g_pane[g_panes] = pane, g_hid[g_panes] = 0, g_panes++;
     }
-    {   /* (the D-pad's Navi with nothing to say, a pane of its part) */
-        static const char name[] = "Pa_GuideCross_00/N_NaviInvalidIcon_00";
-        const Ctx saved = *c;
-        c->x[31] = (c->x[31] - 0x100) & ~0xfULL;
-        const uint64_t at = c->x[31] + 0x80;
-        for (size_t i = 0; i < sizeof name; i++) recomp_store8(c, at + i, (uint8_t)name[i]);
-        c->x[0] = layout, c->x[1] = at;
-        find(c);
-        g_navi_invalid = c->x[0];
-        *c = saved;
-        if (getenv("HOS_SHIELD_BUTTON_LOG")) hos_log("shield button: the HUD's Navi-has-nothing pane %#llx", (unsigned long long)g_navi_invalid);
-    }
     {   /* (the Stone of Agony's icon, for the Dpad row's Off: its place kept) */
         static const char name[] = "Pa_AgonyStone_00";
         const Ctx saved = *c;
@@ -197,6 +189,20 @@ void hos_oot_status_screen(Ctx *c) {
         *c = saved;
         if (getenv("HOS_SHIELD_BUTTON_LOG"))
             hos_log("shield button: the HUD's Stone of Agony pane %#llx at %.1f %.1f", (unsigned long long)g_agony, g_agony_at[0], g_agony_at[1]);
+    }
+    {   /* (Navi's icon, for the R Stick Mode's C buttons: its place kept) */
+        static const char name[] = "Pa_GuideCross_00/N_Navi_00";
+        const Ctx saved = *c;
+        c->x[31] = (c->x[31] - 0x100) & ~0xfULL;
+        const uint64_t at = c->x[31] + 0x80;
+        for (size_t i = 0; i < sizeof name; i++) recomp_store8(c, at + i, (uint8_t)name[i]);
+        c->x[0] = layout, c->x[1] = at;
+        find(c);
+        g_navi_node = readable(c->x[0] + 0x6c, 8) ? c->x[0] : 0;
+        if (g_navi_node) memcpy(g_navi_at, GP(g_navi_node + 0x6c), sizeof g_navi_at);
+        *c = saved;
+        if (getenv("HOS_SHIELD_BUTTON_LOG"))
+            hos_log("shield button: the HUD's Navi icon %#llx at %.1f %.1f", (unsigned long long)g_navi_node, g_navi_at[0], g_navi_at[1]);
     }
     {   /* (the game's D-pad itself, for the Dpad row's Off) */
         static const char name[] = "Pa_GuideCross_00";

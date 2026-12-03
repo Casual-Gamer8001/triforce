@@ -8728,6 +8728,7 @@ void draw_radial_dpad_at(ui::Ctx& c, ImVec2 mid, float size, float off, float u,
     int count, max;
     for (int d = 0; d < 4; d++) {
         const ImVec2 p(mid.x + dx[d] * off, mid.y + dy[d] * off);
+        if (d == 0 && navi && radial_menu_hud_play()) continue;   // ((Triforce) in play the game's own Navi is moved here (host/oot_shield_button.c)
         if (d == 0 && navi) {   // (the HUD's own Navi, as the game's D-pad showed her)
             RadialMenuTex nv{};
             snprintf(nv.file, sizeof nv.file, "UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2.bntx.zs");
@@ -8768,27 +8769,18 @@ void draw_radial_dpad(ui::Ctx& c, bool glyph, int page = 0) {
 /// down, a ring's top then level with the hearts' top); the pause menu's Equipment 1, Items 2, Collection 3 from the middle
 /// as the pause menu is (264.5,153.5: over the Lens's slot's bottom point, the three's middle level with the D-Pad's; then
 /// 1211.5,168.5, 479.5,99.5); each 40 from the middle, the directions not mirrored. With the Shield button None (the game's
-/// ZR item showing) the HUD's are around it, 98.5 from the right and 192.5 down. Navi above them on the HUD while she has
-/// something to say (radial_menu_navi_advice_now), as the N64's C-up: half an item's size, half an item lower than up's place
+/// ZR item showing) the HUD's are under it, 98.5 from the right and 222.5 down. C-up is the game's own Navi, moved there
+/// (host/oot_shield_button.c hos_oot_agony_place)
 void draw_c_buttons(ui::Ctx& c, int page = 0) {
     static const float dx[3] = {-1, 1, 0}, dy[3] = {0, 0, 1};
     const float u = c.h / 720.0f, off = 40 * u, r = 18 * u, th = std::max(1.5f, 2.4f * u), size = 40 * u;
     const ImVec2 mid = page == 1 ? ImVec2(c.w * 0.5f - 375.5f * u, 153.5f * u) : page == 2 ? ImVec2(c.w * 0.5f + 571.5f * u, 168.5f * u)
                      : page == 3 ? ImVec2(c.w * 0.5f - 160.5f * u, 99.5f * u)
-                     : opts.shield_button == 1 ? ImVec2(c.w - 96 * u, 95 * u) : ImVec2(c.w - 98.5f * u, 192.5f * u);
+                     : opts.shield_button == 1 ? ImVec2(c.w - 96 * u, 95 * u) : ImVec2(c.w - 98.5f * u, 222.5f * u);   // ((Triforce) under the ZR item, a gap between)
     const ImU32 ink = ui::rgba(240, 240, 235), shade = ui::rgba(40, 40, 40, 160), edge = ui::rgba(0, 0, 0, 170);
     int fly_dir = -1, fly_kind, fly_slot, fly_layout;
     float fly_x, fly_y, fly_t;
     if (!radial_menu_dpad_fly(&fly_dir, &fly_kind, &fly_slot, &fly_layout, &fly_x, &fly_y, &fly_t) || (fly_slot < 0 && !fly_layout)) fly_dir = -1;
-    if (page == 0 && radial_menu_navi_advice_now()) {   // (Navi, the HUD's own icon of her, as the D-Pad's up shows her; in play, while she has something to say)
-        RadialMenuTex nv{};
-        snprintf(nv.file, sizeof nv.file, "UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2.bntx.zs");
-        snprintf(nv.tex, sizeof nv.tex, "HUDNaviIcon_Body_00");
-        const float ns = size * 0.5f;
-        const ImVec2 np(mid.x, mid.y - off + size * 0.5f - r);   // ((Triforce) half a C button higher)
-        if (ImTextureData* t = wheel_icon(nv))
-            c.d->AddImage(t->GetTexRef(), ImVec2(np.x - ns * 0.5f, np.y - ns * 0.5f), ImVec2(np.x + ns * 0.5f, np.y + ns * 0.5f));
-    }
     RadialMenuTex tex;
     int count, max;
     for (int d = 0; d < 3; d++) {

@@ -1,5 +1,5 @@
 # LayoutMsg/PlusMenu_00.msbt
-# Under each label: your text under [VR] (Full Gesture) and [VR2] (Simplified); empty or <game> keeps the game's.
+# Under each label: your text under [VR] (Full Gesture) and [VR2] (Standard); empty or <game> keeps the game's.
 # Button icons: [A] [B] [X] [Y] [L] [R] [ZL] [ZR] [Plus] [Minus] [LS] [RS] [Up] [Down] [Left] [Right] ...
 # Keep the {..} tags you want (colours, pauses, a new box {0.4:}); see README.txt.
 
@@ -8,7 +8,7 @@
 [U+F6CC]
 
 [VR2]
-[U+F6C0]
+[U+F6C2]
 
 
 === Pa_System_00-Pa_SystemController_00-Pa_BtnZL_00-T_GuideL_00 ===
@@ -32,7 +32,7 @@ Target: Shield to Chest
 [U+F6C0]
 
 [VR2]
-[U+F6CA]
+[U+F6C0]
 
 
 === Pa_System_00-Pa_SystemController_00-Pa_BtnL_00-T_GuideL_00 ===
@@ -40,7 +40,7 @@ Target: Shield to Chest
 
 
 [VR2]
-Sprint (Toggle)
+<game>
 
 
 === Pa_System_00-Pa_SystemController_00-Pa_BtnR_00-T_IconR_00 ===
@@ -88,15 +88,15 @@ Open Map (Hold)
 [U+F6C2]
 
 [VR2]
-[U+F6CC]
+[U+F6C8]
 
 
 === Jump ===
 [VR]
-Draw: Grips Behind Head
+Draw: Grip Behind Shoulder
 
 [VR2]
-Shield to Chest
+<game>
 
 
 === Pa_System_00-Pa_SystemController_00-Pa_BtnY_00-T_IconR_00 ===
@@ -117,7 +117,7 @@ Jump (Press)
 
 === Pa_System_00-Pa_SystemController_00-Pa_BtnZR_00-T_GuideR_00 ===
 [VR]
-Item: Reach Back & Pull
+Item: Grip Low Behind Back
 
 [VR2]
 <game>
@@ -128,7 +128,7 @@ Item: Reach Back & Pull
 
 
 [VR2]
-Item Panel (Hold)
+<game>
 
 
 === Pa_System_00-Pa_SystemController_00-Pa_BtnPlus_00-T_IconR_00 ===
@@ -160,7 +160,7 @@ Attack: Swing or Y
 [U+F6CC]
 
 [VR2]
-[U+F6C1]
+
 
 
 === Pa_System_00-Pa_SystemController_00-Pa_BtnUp_00-T_GuideL_00 ===
@@ -168,7 +168,7 @@ Attack: Swing or Y
 Mask: Grip Head, Lens: Nod
 
 [VR2]
-RT + Up: Accessory
+
 
 
 === Pa_System_00-Pa_SystemController_00-Pa_BtnLeft_00-T_IconL_00 ===
@@ -176,7 +176,7 @@ RT + Up: Accessory
 [U+F6CC]
 
 [VR2]
-[U+F6C1]
+
 
 
 === Pa_System_00-Pa_SystemController_00-Pa_BtnLeft_00-T_GuideL_00 ===
@@ -184,7 +184,7 @@ RT + Up: Accessory
 Ocarina: Hands at Mouth
 
 [VR2]
-RT + Left: Ocarina
+
 
 
 === Pa_System_00-Pa_SystemController_00-Pa_BtnRight_00-T_IconL_00 ===
@@ -192,7 +192,7 @@ RT + Left: Ocarina
 [U+F6CC]
 
 [VR2]
-[U+F6C1]
+
 
 
 === Pa_System_00-Pa_SystemController_00-Pa_BtnRight_00-T_GuideL_00 ===
@@ -200,7 +200,7 @@ RT + Left: Ocarina
 Navi: Hands Cover Ears
 
 [VR2]
-RT + Right: Navi
+
 
 
 === Pa_System_00-Pa_SystemController_00-Pa_BtnDown_00-T_IconL_00 ===
@@ -208,7 +208,7 @@ RT + Right: Navi
 [U+F6CC]
 
 [VR2]
-[U+F6C1]
+
 
 
 === Pa_System_00-Pa_SystemController_00-Pa_BtnDown_00-T_GuideL_00 ===
@@ -216,6 +216,6 @@ RT + Right: Navi
 Boots: Shake Arms Up
 
 [VR2]
-RT + Down: Boots
+
 
 

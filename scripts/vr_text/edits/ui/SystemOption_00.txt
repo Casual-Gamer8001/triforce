@@ -1,5 +1,5 @@
 # LayoutMsg/SystemOption_00.msbt
-# Under each label: your text under [VR] (Full Gesture) and [VR2] (Simplified); empty or <game> keeps the game's.
+# Under each label: your text under [VR] (Full Gesture) and [VR2] (Standard); empty or <game> keeps the game's.
 
 === LockOnType_Caption ===
 [VR]

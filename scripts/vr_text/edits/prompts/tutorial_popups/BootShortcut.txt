@@ -1,16 +1,16 @@
 # Tutorial pop-up: BootShortcut (LayoutMsg/ActionGuide_00)
 # Title_ is the heading, Msg_ its line, Guide_..._00/_01/_02 the words beside each step's button icon.
 # The icon beside a step is chosen by the game's code (not a text): write the one you want under [VR icon].
-# [VR2] / [VR2 icon]: the Simplified controls' (empty: [VR] / [VR icon] there too).
+# [VR2] / [VR2 icon]: the Standard controls' (empty: [VR] / [VR icon] there too).
 
 === Guide_BootShortcut_00 ===
 [VR icon] -
 [VR]
 Shake Both Arms Up
 
-[VR2 icon] R_Trigger
+[VR2 icon] 
 [VR2]
-Hold + Down
+
 
 
 === Msg_BootShortcut ===
@@ -18,6 +18,6 @@ Hold + Down
 Shake both arms upward to equip or unequip boots.
 
 [VR2]
-<game>
+
 
 

@@ -17,13 +17,13 @@ SCHEMES = ["gesture", "simplified"]
 # per Switch button (HOS_SW_*: A B X Y LS RS L R ZL ZR Plus Minus Left Up Right Down), the VR control's icon. Full Gesture: Y the
 # sword's swing, X (jump) a stick's press, the triggers the item bars (L, R), the grip the item button (ZR), the Menu the
 # menus (Plus: a tap, Minus: a hold), ZL the left grip (as it is out of play: the menus, the ocarina's songbook; the Z lock's
-# own hints show its gesture), the d-pad gestures (no button: none). Simplified: the left trigger the Z
-# lock, the right trigger the item panel (its d-pad with the left stick), the right grip the item button
+# own hints show its gesture), the d-pad gestures (no button: none). Standard ("simplified"): a gamepad's layout, the buttons
+# as they are labelled, Y the sword's swing, the triggers L and R, the grips ZL and ZR, the d-pad gestures (none)
 MAP = {
     "gesture": ["a", "b", "rs_push", "swing", "ls_push", "rs_push", "lt", "rt", "lg", "rg", "menu", "menu",
                 "blank", "blank", "blank", "blank"],
-    "simplified": ["a", "b", "rs_push", "swing", "ls_push", "rs_push", "blank", "rt", "lt", "rg", "menu", "menu",
-                   "rt", "rt", "rt", "rt"],
+    "simplified": ["a", "b", "x", "swing", "ls_push", "rs_push", "lt", "rt", "lg", "rg", "menu", "menu",
+                   "blank", "blank", "blank", "blank"],
 }
 # the game's own glyph for the face buttons, the stick presses and the blank (a full-width empty icon)
 GAME = {"a": 0xE040, "b": 0xE041, "x": 0xE042, "y": 0xE043, "ls_push": 0xE056, "rs_push": 0xE057, "blank": 0xE04D}

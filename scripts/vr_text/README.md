@@ -1,7 +1,7 @@
 # VR's texts and prompts
 
 The texts VR players see in place of the game's: the tutorial pop-ups, the HUD's control hints (their words and icons),
-the pause menu's controls page and item captions, one version per VR Control Scheme (Full Gesture and Simplified).
+the pause menu's controls page and item captions, one version per VR Control Scheme (Full Gesture and Standard).
 
 `edits/` holds the team's wording alone. The game's own text is never in it: everything that needs the game's text is
 made on each player's PC from their own game, as the button prompts are (`nx2/make_game.py` runs `vr_build.py` after
@@ -29,7 +29,7 @@ and `vr_text.py save` takes it back into `edits/` without it, for when reading t
 
 ## How to write
 
-Write yours under `[VR]` (Full Gesture) and `[VR2]` (Simplified):
+Write yours under `[VR]` (Full Gesture) and `[VR2]` (Standard):
 
 - An empty `[VR]` keeps the game's text. An empty `[VR2]` takes the `[VR]` one. `<game>` keeps the game's own for that
   scheme (`save` writes it for a text that is the game's word for word).

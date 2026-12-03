@@ -28,6 +28,14 @@ static int rstick_c(void) {
     return rx_option(HOS_OPT_RSTICK_MODE, file) == 1;
 }
 int hos_rstick_c(void) { return rstick_c(); }   /* (host/oot_shield_button.c too) */
+/* ((Triforce) the Dpad row's Assignable+Navi: up Navi's, the game's own Navi moved there (host/oot_shield_button.c) */
+int hos_dpad_navi(void) {
+    static int file = -1;
+    if (file < 0) file = hos_ini_option("dpad", 0);
+    return rx_option(HOS_OPT_DPAD, file) == 3;
+}
+/* ((Triforce) the game's own Navi (its D-pad's right) kept, moved where she shows: C-up, or the Assignable+Navi D-pad's up */
+static int navi_kept(void) { return rstick_c() || hos_dpad_navi(); }
 /* ((Triforce) the Dpad row's Off: no D-pad in play, neither the game's nor the Assignable one, none drawn, none pressed */
 int hos_dpad_off(void) {
     static int file = -1;
@@ -218,6 +226,7 @@ static void dpad_icons_off(Ctx *c) {
     A64Fn reset = a64_lookup(0x802f0fe0ULL);
     if (!hud || !reset) return;
     for (int i = 0; i < 4; i++) {
+        if (dpad_icon_at[i] == 88 && navi_kept()) continue;   /* (Navi's, the game's right: kept, moved to C-up or the D-pad's up) */
         const uint64_t anim = rd_ptr(hud + dpad_icon_at[i]);
         if (!anim) continue;
         const Ctx saved = *c;
@@ -234,7 +243,7 @@ int hos_radial_dpad_icon(Ctx *c, uint64_t anim) {
     const uint64_t hud = __atomic_load_n(&dpad_hud, __ATOMIC_ACQUIRE);
     if (!hud || !anim) return 0;
     int mine = 0;
-    for (int i = 0; i < 4 && !mine; i++) mine = rd_ptr(hud + at[i]) == anim;
+    for (int i = 0; i < 4 && !mine; i++) mine = !(at[i] == 88 && navi_kept()) && rd_ptr(hud + at[i]) == anim;   /* (Navi's kept) */
     if (!mine) return 0;
     const MkwVkRadialMenu *w = rx_radial_menu();
     const int on = w && w->dpad_mode();   /* (with an Assignable D-Pad: the game's own D-pad otherwise) */
@@ -463,10 +472,6 @@ void radial_menu_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
     }
     if (game_dpad_bit >= 0 && !open && !oot_paused() && game_dpad_reads < 8) *buttons |= 1ull << game_dpad_bit, game_dpad_reads++;
     if (game_dpad_reads >= 8) game_dpad_bit = -1, game_dpad_reads = 0;
-    {   /* ((Triforce) the R Stick Mode's C buttons' Navi: while the HUD's own D-pad would show her with something to say */
-        int hos_navi_has_advice(void);
-        if (w->navi_advice) w->navi_advice(hos_navi_has_advice());
-    }
     int vr_prompts_scheme(void);   /* ((Triforce VR) vr_game.c: the hand controllers play now, not a gamepad */
     w->pad(buttons, stick, stick + 2, (open ? last_kind : 0) | (vr_prompts_scheme() ? 0x100 : 0));   /* (radial_menu.h RADIAL_MENU_HANDS) */
     /* a radial menu's slot used at its close, 12 reads on (once the game's sequence has closed the bar): the gear's worn, the
