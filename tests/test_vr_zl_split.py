@@ -107,6 +107,8 @@ def main():
         raise SystemExit("hos_oot_lock_button lets the game's update go on (0), or runs it itself once (1): %r" % returns)
     in_order(hook, ["const A64Fn update = a64_lookup(0x80608d00ULL);", "update(c);", "poke(comp + 0x38, none, sizeof none)",
                     "return 1;"], "the shield alone's targets cleared after the game's update")
+    in_order(hook, ["update(c);", "rd(comp + 0x78, &count, 4)", "poke(entry, &head, 8)", "poke(comp + 0x88, &head, 8);",
+                    "poke(comp + 0x78, &zero, 4)"], "the shield alone's target entries given back before their count is cleared")
 
     hid = (ROOT / "host" / "nn_hid.c").read_text(encoding="utf-8")
     if "vr_game_lock_button" in hid:

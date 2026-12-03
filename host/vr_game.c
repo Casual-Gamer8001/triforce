@@ -1221,6 +1221,21 @@ int hos_oot_lock_button(Ctx *c) {
     inside = 1;
     update(c);
     inside = 0;
+    /* (the frame's target entries given back to the update's free list first, as its own next update gives them back before
+       it gathers again (f_80608d00 +0x5e8: each of the +0x78 entries of +0x80's list put at the head of +0x88's, an entry's
+       first word the next): with their count cleared while they were still taken they were lost for good, the guard held at
+       a target used up all 64 in about a second, and the gather then wrote through the empty list's null head
+       (f_80609ac0 +0x198), a crash) */
+    int32_t count = 0;
+    const uint64_t list = rd_ptr(comp + 0x80);
+    uint64_t head = rd_ptr(comp + 0x88);
+    if (list && rd(comp + 0x78, &count, 4))
+        for (int32_t k = 0; k < count && k < 64; k++) {
+            const uint64_t entry = rd_ptr(list + 8 * (uint64_t)k);
+            if (!entry || !poke(entry, &head, 8)) break;
+            head = entry;
+        }
+    poke(comp + 0x88, &head, 8);
     static const int32_t none[11] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
     const uint32_t zero = 0;
     poke(comp + 0x38, none, sizeof none), poke(comp + 0x78, &zero, 4), poke(comp + 0xc8, &zero, 4);

@@ -251,10 +251,11 @@ int hos_oot_shield_camera(Ctx *c) {
    f_804c8a60, as the put-away test asks it), and the put-away test and that selector read ZL as let go (hos_oot_sheathe_zl): the stance draws
    nothing, the shield the guard drew is put away, as the game puts it away, once ZR is let go with ZL still held, and a ZL
    pressed while that put away is under way does not undo it. The stance itself, its lock-on and its moves (LockOnMove's
-   circling), ask none of this. An attack's press meanwhile (Y, or B with the Sword button's B) leaves the test its own until
-   ZL's next press. HOS_ZLT_MODE=none: both the game's own throughout (as the stance draws). HOS_DRAW_LOG (set): the answers
-   changed here, and each caller given one, in the log ---- */
-static volatile int g_lock_attack;   /* (an attack's press with the lock-on alone held: the test its own until ZL's next) */
+   circling), ask none of this. An attack's press meanwhile (the sword's button: Y, or B with the Sword button's B, whose Y
+   then does nothing) leaves the test and those ZL reads the game's own until ZL's next press. HOS_ZLT_MODE=none: both the
+   game's own throughout (as the stance draws). HOS_DRAW_LOG (set): the answers changed here, and each caller given one, in
+   the log ---- */
+static volatile int g_lock_attack;   /* (an attack's press with the lock-on alone held: the test and ZL's reads the game's until ZL's next) */
 static int zlt_on(void) {
     static int on = -1;
     if (on < 0) {
@@ -330,9 +331,9 @@ int hos_oot_weapons_test(Ctx *c) {
 /* the two reads of Link's held ZL that keep the shield alone out (his component 107 and what was read; zl: ZL's bit in it): the
    put-away test's (f_804c8260, his held buttons, bit 2) and the shield child's selector's after it passed (f_82b62000:
    f_80993500(c107, 2), bit 0 of its result), which switches to the put-away only with ZL let go (or B pressed). ZL as let go
-   for them while the lock-on alone holds it */
+   for them while the lock-on alone holds it, until an attack's press (then the game's own, as the weapons-out test is) */
 uint64_t hos_oot_sheathe_zl(uint64_t c107, uint64_t held, uint64_t zl) {
-    if (!zlt_on() || !g_lock_alone || c107 != vr_game_link_c107()) return held;
+    if (!zlt_on() || !g_lock_alone || g_lock_attack || c107 != vr_game_link_c107()) return held;
     static int was;
     if (!!(held & zl) != was) {
         was = !!(held & zl);
@@ -433,7 +434,7 @@ void hos_oot_shield_pad(uint64_t *buttons, int32_t stick[4]) {
     if (now & ~last & PAD_ZL) zl_mine = vr_game_free_play(), g_lock_attack = 0;
     if (!(now & PAD_ZR)) zr_kept = 0;
     if (!(now & PAD_ZL)) zl_mine = 0;
-    if (fresh & (PAD_Y | (hos_sword_button_b() ? PAD_B : 0))) {   /* (an attack: the selector its own) */
+    if (fresh & (hos_sword_button_b() ? PAD_B : PAD_Y)) {   /* (an attack: the sword's button, the selector its own) */
         if (zl_mine) g_lock_attack = 1;
         else g_lock_until = 0;
     }
