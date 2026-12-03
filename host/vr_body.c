@@ -2238,10 +2238,13 @@ static SRWLOCK cr_lock = SRWLOCK_INIT;
 /* the pose (degrees; [0] the left leg, kneeling behind, [1] the right, ahead under the shield; mirrored with Right handed Link):
    each bone bent about its z (thigh, knee, ankle); the thigh then turned out about its y and twisted about x, its length; the
    calf and the foot twisted about x, then about y. The hips go cr_raise higher than the front foot's bend asks */
-static const double cr_flex[2][3] = {{10, -75, 30}, {80, -90, 10}};
+static const double cr_flex[2][3] = {{10, -75, 30}, {80, -90, 0}};
 static const double cr_thigh_out[2] = {20, 0}, cr_thigh_twist[2] = {-40, 0};
 static const double cr_twist[2][3] = {{0, -50, -35}, {0, 0, 0}}, cr_side[2][3] = {{0, 0, -5}, {0, 0, 0}};
-static const double cr_raise = 0.15;   /* (metres) */
+static const double cr_raise[2] = {0.15, 0.05};   /* (metres; adult, child) */
+int oot_childhood(void);
+static const double cr_front_thigh = 60, cr_front_knee[2] = {-60, -70};   /* (the right leg posed; adult, child; the hips still set by cr_flex's) */
+static const double cr_back_thigh[2] = {20, 10};   /* (the left thigh's bend; adult, child) */
 static void xf_rot(const Xf *l, double deg, int axis, Xf *o) {   /* (a local turned about its own axis: L * R) */
     const double a = deg / 57.29578, co = cos(a), si = sin(a);
     double rm[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
@@ -2251,9 +2254,9 @@ static void xf_rot(const Xf *l, double deg, int axis, Xf *o) {   /* (a local tur
     for (int r = 0; r < 3; r++)
         for (int k = 0; k < 3; k++) o->m[r][k] = l->m[r][0] * rm[0][k] + l->m[r][1] * rm[1][k] + l->m[r][2] * rm[2][k];
 }
-static void crouch_bone(const Xf *l, int leg, int joint, Xf *o) {   /* (joint 0 thigh, 1 knee, 2 ankle) */
+static void crouch_bone(const Xf *l, int leg, int joint, double flex, Xf *o) {   /* (joint 0 thigh, 1 knee, 2 ankle) */
     Xf t, u;
-    xf_rot(l, cr_flex[leg][joint], 2, &t);
+    xf_rot(l, flex, 2, &t);
     if (joint == 0) xf_rot(&t, cr_thigh_out[leg], 1, &u), xf_rot(&u, cr_thigh_twist[leg], 0, o);
     else xf_rot(&t, cr_twist[leg][joint], 0, &u), xf_rot(&u, cr_side[leg][joint], 1, o);
 }
@@ -2264,7 +2267,7 @@ static void xf_point(const Xf *x, const double p[3], double o[3]) {
    before and after, in Waist's parent (the hips), then turned by Waist and the hips */
 static double crouch_lift(const Xf *l1, const Xf *l2, const Xf *an, const Xf *w, const Xf *root, int leg) {
     Xf t1, t2;
-    crouch_bone(l1, leg, 0, &t1), crouch_bone(l2, leg, 1, &t2);
+    crouch_bone(l1, leg, 0, cr_flex[leg][0], &t1), crouch_bone(l2, leg, 1, cr_flex[leg][1], &t2);
     const double at[3] = {an->m[0][3], an->m[1][3], an->m[2][3]};
     double p[3], before[3], after[3], d[3], dw[3];
     xf_point(l2, at, p), xf_point(l1, p, before);
@@ -2311,13 +2314,15 @@ static void shield_crouch(Ctx *c) {
     }
     if (any) {
         Xf w, o;
+        const int child = oot_childhood() ? 1 : 0;
         xf_load(c, cr.slot[CR_WAIST] + 0x20, &w);
         o = cr.base[CR_ROOT];
         /* (the front foot, the right, kept down; the hips cr_raise above that) */
-        o.m[1][3] -= crouch_lift(&cr.base[CR_LEG1_R], &cr.base[CR_LEG2_R], &cr.base[CR_ANKLE_R], &w, &cr.base[CR_ROOT], 1) - cr_raise;
+        o.m[1][3] -= crouch_lift(&cr.base[CR_LEG1_R], &cr.base[CR_LEG2_R], &cr.base[CR_ANKLE_R], &w, &cr.base[CR_ROOT], 1) - cr_raise[child];
         bone_write(c, cr.model, cr.id[CR_ROOT], o.m);
         for (int b = CR_LEG1_L; b <= CR_ANKLE_R; b++) {
-            crouch_bone(&cr.base[b], b >= CR_LEG1_R, (b - CR_LEG1_L) % 3, &o);
+            const int leg = b >= CR_LEG1_R, joint = (b - CR_LEG1_L) % 3;
+            crouch_bone(&cr.base[b], leg, joint, b == CR_LEG1_L ? cr_back_thigh[child] : b == CR_LEG1_R ? cr_front_thigh : b == CR_LEG2_R ? cr_front_knee[child] : cr_flex[leg][joint], &o);
             bone_write(c, cr.model, cr.id[b], o.m);
         }
         for (int b = CR_ROOT; b <= CR_ANKLE_R; b++) cr_read(c, b, cr.written[b]);
