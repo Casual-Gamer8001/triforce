@@ -224,6 +224,7 @@ struct Options {
     int wide_hud = 0;        // (Triforce) with Ultrawide: 0 the HUD in the middle 16:9, 1 its corner pieces at the screen's edges (host/oot_wide_hud.c)
     int sprint_button = 0;   // (Triforce) the sprint button: 0 off, 1 the left stick's click, 2 B (host/oot_sprint.h)
     int right_handed = 0;    // (Triforce) Link right-handed: his animation mirrored, what he holds in the other hand (host/vr_body.c)
+    int ledge_jump = 0;      // (Triforce) 0 Off (the game's own), 1 Auto: running or rolling off a ledge jumps (host/oot_ledge_jump.c)
     int sprint_mode = 0;     // 0 toggle (a press starts it, the next ends it), 1 hold
     int sword_button = 0;    // (Triforce) the sword's button: 0 Y, the game's; 1 B (host/oot_sword_button.c)
     int shield_button = 0;   // (Triforce) the shield's button: 0 none, 1 ZR (host/oot_shield_button.c)

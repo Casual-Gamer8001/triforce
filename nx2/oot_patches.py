@@ -272,6 +272,29 @@ def patch_lock_button(source):
     return source, 1
 
 
+# (Triforce) the Ledge Jump row (host/oot_ledge_jump.c): Link's AI's child switch, f_8076cf90 (x0 the node, w1 the child), where
+# a fall is asked for; the Jump check, f_8081b690 (w1 bit 0 forces it), for a roll's
+LEDGE_HOOKS = (("void f_8076cf90(Ctx *__restrict A64_NOESC c) {\n", "hos_oot_ledge_jump"),
+               ("void f_8081b690(Ctx *__restrict A64_NOESC c) {\n", "hos_oot_ledge_jump_check"))
+
+
+def patch_ledge_jump(source):
+    """(source, the hooks in it: made here or before)"""
+    sites = 0
+    for head, fn in LEDGE_HOOKS:
+        call = "    if (%s(c)) return;\n" % fn
+        if head + call in source:
+            sites += 1
+            continue
+        if source.count(head) != 1:
+            continue
+        source = source.replace(head, head + call, 1)
+        if "extern int %s(Ctx *c);" % fn not in source:
+            source = source.replace('#include "a64.h"\n', '#include "a64.h"\nextern int %s(Ctx *c);\n' % fn, 1)
+        sites += 1
+    return source, sites
+
+
 # (Triforce VR) a body's velocities set, f_817d0200 (the physics world in x0, the body's id x1, the linear velocity at x2):
 # what Link throws is launched from 0x804f6698, its speed there made the hands' (host/vr_game.c hos_vr_throw_velocity)
 THROW_HEAD = "void f_817d0200(Ctx *__restrict A64_NOESC c) {\n"
@@ -2489,6 +2512,7 @@ def apply(gen, *, protect_hearts=False, required=False):
     ocarina_keys_sites = 0   # ((Triforce) patch_ocarina_keys: f_833db570
     strafe_sites = 0   # ((Triforce VR) patch_strafe: f_80819d40, f_80818f30
     lock_sites = 0   # ((Triforce VR) patch_lock_button: f_80608d00
+    ledge_sites = 0   # ((Triforce) patch_ledge_jump: f_8076cf90, f_8081b690
     world_sites = 0   # ((Triforce VR) patch_world_pass: the mirrored animation's hook, in f_81501400
     anim_sites = 0   # ((Triforce VR) patch_after_anim: the late bone pass's calls with the arms' hook, 5 in the supported build)
     shadow_res_sites = shadow_fit_sites = 0   # ((Triforce) 11-24: patch_shadow_res, patch_shadow_fit: the sun's cascades)
@@ -2614,6 +2638,10 @@ def apply(gen, *, protect_hearts=False, required=False):
             if n:
                 lock_sites += n
                 print("oot_patches: the lock-on button's hook (the ZL split) in %s" % os.path.basename(path))
+            out, n = patch_ledge_jump(out)
+            if n:
+                ledge_sites += n
+                print("oot_patches: %d of the Ledge Jump's hooks in %s" % (n, os.path.basename(path)))
             out, n = patch_throw_velocity(out)
             if n:
                 throw_sites += n
@@ -2877,6 +2905,8 @@ def apply(gen, *, protect_hearts=False, required=False):
         print("oot_patches: WARNING: the throw's speed hook was found in %d places, not 1" % throw_sites)
     if protect_hearts and strafe_sites != len(STRAFE_HOOKS):
         print("oot_patches: WARNING: the strafe's hooks were found in %d places, not %d" % (strafe_sites, len(STRAFE_HOOKS)))
+    if protect_hearts and ledge_sites != len(LEDGE_HOOKS):   # ((Triforce) without them the Ledge Jump row does nothing)
+        print("oot_patches: WARNING: the Ledge Jump's hooks were found in %d places, not %d" % (ledge_sites, len(LEDGE_HOOKS)))
     if protect_hearts and lock_sites != 1:   # ((Triforce VR) without it the ZL split does nothing: ZL locks on as before)
         print("oot_patches: WARNING: the lock-on button's hook was found in %d places, not 1" % lock_sites)
     if protect_hearts and world_sites != 1:   # ((Triforce VR) without it right-handed play shows his animations unmirrored)

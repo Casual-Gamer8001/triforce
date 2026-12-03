@@ -354,6 +354,9 @@ enum { HOS_OPT_RSTICK_MODE = 438 };
 /* ((Triforce) HOS_OPT_DPAD: the Dpad row (0 Default, the game's own; 1 Off, none drawn or pressed in play; 2 Assignable; 3
    Assignable+Navi) */
 enum { HOS_OPT_DPAD = 439 };
+/* ((Triforce) HOS_OPT_LEDGE_JUMP: the Ledge Jump row (0 Off, the game's own; 1 Auto: running or rolling off a ledge jumps,
+   host/oot_ledge_jump.c) */
+enum { HOS_OPT_LEDGE_JUMP = 440 };
 /* (Triforce) More rows of how the game plays (gpu/vk/vk_menu.cpp; 200 to 239 are theirs), each an option: what the row is
    set to, the game's own at its default. HOS_OPT_FOV: the System tab's Field of view row, percent of the game's own vertical
    angle in play, 50 to 150, 100 the game's own (host/oot_fov.c). HOS_OPT_TEXT_SIZE: its Text size row, 0 the game's own

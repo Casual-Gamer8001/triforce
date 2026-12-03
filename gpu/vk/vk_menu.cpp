@@ -291,6 +291,7 @@ const char* tx_cm(int v) { return tx_unit(v, "%d cm"); }
 const char* tx_cm_signed(int v) { return tx_unit(v, "%+d cm"); }
 const char* tx_cm_s(int v) { return tx_unit(v, "%d cm/s"); }
 // ((Triforce) the Dpad row: Off none, Assignable its four directions your own, Assignable+Navi up kept Navi's with three)
+const char* tx_ledge_jump(int v) { return v ? "Auto" : "Off"; }
 const char* tx_radial_dpad(int v) { return v == 1 ? "Off" : v == 2 ? "Assignable" : v == 3 ? "Assignable+Navi" : "Default"; }
 const char* tx_dlssg(int v) { return v == 1 ? "2x" : v == 2 ? "3x" : v == 3 ? "4x" : "Off"; }
 /// (what runs in this session, or why not: vk_dlssg.cpp. Variant 0 stands for the longest line, for the menu's height)
@@ -2470,6 +2471,9 @@ Row rows[] = {
     {TAB_CONTROLS, "Right handed Link", &opts.right_handed, 0, 1, 1, tx_onoff,
      "Link holds his sword and what he uses in his right hand, his shield on his left arm: his moves are mirrored, his body "
      "is not.", nullptr, false, true},
+    {TAB_CONTROLS, "Ledge Jump", &opts.ledge_jump, 0, 1, 1, tx_ledge_jump,   // ((Triforce) host/oot_ledge_jump.c)
+     "Auto: running or rolling off a ledge jumps by itself, as on the N64; walking off slowly still drops. Off: the game's "
+     "own, only the Jump button jumps.", nullptr, false, true},
     {TAB_CONTROLS, "Item menu overlay", &opts.radial_menus, 0, 2, 1, tx_item_overlay,   // ((Triforce) radial_menu.cpp, vk_xr.cpp)
      "What holding R (and L) opens in play. Item Bar: the game's own. Radial Menu: a radial menu of your items in place of "
      "the item bar, and holding L one of your swords, tunics and shields: point the right stick at a slot and let go of the "
