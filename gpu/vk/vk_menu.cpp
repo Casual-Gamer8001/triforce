@@ -276,7 +276,8 @@ const char* tx_flat3d_screen(int v) {
 }
 const char* tx_vr_stereo(int v) { return v == 2 ? "Accurate" : v == 1 ? "Balanced" : "Performant"; }
 const char* tx_vr_body(int v) { return v ? "Shown" : "Hidden"; }
-const char* tx_vr_scheme(int v) { return v ? "Simplified" : "Full Gesture"; }
+const char* tx_vr_scheme(int v) { return v ? "Full Gesture" : "Standard"; }
+const char* tx_enabled(int v) { return v ? "Disabled" : "Enabled"; }
 const char* tx_unit(int v, const char* fmt) {
     static char b[24];
     snprintf(b, sizeof b, fmt, v);
@@ -286,8 +287,8 @@ const char* tx_degrees(int v) { return tx_unit(v, "%d degrees"); }
 const char* tx_cm(int v) { return tx_unit(v, "%d cm"); }
 const char* tx_cm_signed(int v) { return tx_unit(v, "%+d cm"); }
 const char* tx_cm_s(int v) { return tx_unit(v, "%d cm/s"); }
-// ((Triforce) the Assignable D-Pad: up keeps Navi with three slots)
-const char* tx_radial_dpad(int v) { return v == 1 ? "3-Slot + Navi" : v == 2 ? "4-Slot" : "Off"; }
+// ((Triforce) the Dpad row: Off none, Assignable its four directions your own, Assignable+Navi up kept Navi's with three)
+const char* tx_radial_dpad(int v) { return v == 1 ? "Off" : v == 2 ? "Assignable" : v == 3 ? "Assignable+Navi" : "Default"; }
 const char* tx_dlssg(int v) { return v == 1 ? "2x" : v == 2 ? "3x" : v == 3 ? "4x" : "Off"; }
 /// (what runs in this session, or why not: vk_dlssg.cpp. Variant 0 stands for the longest line, for the menu's height)
 const char* hn_dlssg(int v, int variant) {
@@ -1540,7 +1541,8 @@ const char* tx_sprint(int v) { return v == 1 ? "Left stick click" : v == 2 ? "B"
 const char* tx_sprint_mode(int v) { return v ? "Hold" : "Toggle"; }
 const char* tx_sword_button(int v) { return v ? "B" : "Y"; }
 const char* tx_shield_button(int v) { return v ? "ZR" : "None"; }
-const char* tx_rstick_mode(int v) { return v ? "C Buttons" : "Default"; }
+const char* tx_rstick_mode(int v) { return v ? "C Buttons" : "Camera"; }
+const char* tx_item_overlay(int v) { return v == 1 ? "Radial Menu" : v == 2 ? "VR Item Bar" : "Item Bar"; }
 // (hookshot) Menu size: how large the overlays are drawn (vk_ui.h unit); Auto is Large in fullscreen at 1080 lines and up while
 // a controller is the menu's input, else Medium
 bool pad_last = false;   // (a controller was the menu's last input: its buttons in the prompts)
@@ -2453,6 +2455,21 @@ Row rows[] = {
      "A DualSense that RenHDrum plays also taps its speaker and kicks back on L2 and R2 while you hold them, from the "
      "game's vibration, with deeper heavy hits. Off: its fine haptics alone.", nullptr, false, true},
     MENU_HEADING(TAB_CONTROLS, "Gameplay"),
+    // (Triforce: nx2/oot_patches.py patch_camera_centering, host/mouse_native.c hos_disable_camera_centering; taken at once)
+    {TAB_CONTROLS, "Camera centering", &opts.camera_centering, 0, 1, 1, tx_onoff,
+     "Whether the camera turns by itself the way Link moves. Off: it stays where you put it, which suits the mouse; the "
+     "game's own recentring still works.", nullptr, false, true},
+    {TAB_CONTROLS, "Right handed Link", &opts.right_handed, 0, 1, 1, tx_onoff,
+     "Link holds his sword and what he uses in his right hand, his shield on his left arm: his moves are mirrored, his body "
+     "is not.", nullptr, false, true},
+    {TAB_CONTROLS, "Item menu overlay", &opts.radial_menus, 0, 2, 1, tx_item_overlay,   // ((Triforce) radial_menu.cpp, vk_xr.cpp)
+     "What holding R (and L) opens in play. Item Bar: the game's own. Radial Menu: a radial menu of your items in place of "
+     "the item bar, and holding L one of your swords, tunics and shields: point the right stick at a slot and let go of the "
+     "button to use or wear it; flick the stick at a slot and back to switch between its variants; with the Dpad Assignable, "
+     "pressing a D-pad direction while pointing at a slot puts it on that direction. VR Item Bar: in VR, holding the right "
+     "trigger opens rows of your items over the item box (the right stick picks, Y sorts by the last chosen, B backs out, "
+     "let go to choose); off VR the game's item bar.",
+     nullptr, false, true},
     // (Triforce, after NX2navi's sprint button: host/oot_sprint.h)
     {TAB_CONTROLS, "Sprint button", &opts.sprint_button, 0, 2, 1, tx_sprint,
      "Link sprints from a button press, without rolling first. Left stick click: the game has no other use for it. B: "
@@ -2468,31 +2485,19 @@ Row rows[] = {
     {TAB_CONTROLS, "Shield button", &opts.shield_button, 0, 1, 1, tx_shield_button,
      "A button of the shield's own. None: the game's controls. ZR: in play ZR raises the shield without targeting (the right "
      "stick aims it, the camera with it, back to the middle when let go), and ZL targets as ever; ZR no longer uses the item "
-     "on it, which the Assignable D-Pad and the radial menus still use, and the HUD's ZR item is hidden. In menus ZR is the "
+     "on it, which the Dpad's assigned items and the radial menus still use, and the HUD's ZR item is hidden. In menus ZR is the "
      "game's.", nullptr, false, true},
     {TAB_CONTROLS, "Shield crouch", &opts.shield_crouch, 0, 1, 1, tx_onoff,
      "With the Shield button ZR: Link crouches behind the shield raised without targeting, as on the N64.", nullptr, false,
      true},
     {TAB_CONTROLS, "R Stick Mode", &opts.rstick_mode, 0, 1, 1, tx_rstick_mode,
-     "Default: the right stick is the game's. C Buttons: the N64's four C buttons, shown at the HUD's right as the Assignable "
-     "D-Pad's items are at its left.", nullptr, false, true},
-    {TAB_CONTROLS, "Right handed Link", &opts.right_handed, 0, 1, 1, tx_onoff,
-     "Link holds his sword and what he uses in his right hand, his shield on his left arm: his moves are mirrored, his body "
-     "is not.", nullptr, false, true},
-    // (Triforce: nx2/oot_patches.py patch_camera_centering, host/mouse_native.c hos_disable_camera_centering; taken at once)
-    {TAB_CONTROLS, "Camera centering", &opts.camera_centering, 0, 1, 1, tx_onoff,
-     "Whether the camera turns by itself the way Link moves. Off: it stays where you put it, which suits the mouse; the "
-     "game's own recentring still works.", nullptr, false, true},
-    {TAB_CONTROLS, "Assignable D-Pad", &opts.radial_dpad, 0, 2, 1, tx_radial_dpad,   // ((Triforce) radial_menu.cpp)
-     "Puts your own items and gear on the D-pad, in place of what the game keeps there: press a D-pad direction on the "
-     "pause menu's Items or Equipment page, or in a radial menu, to put what is pointed at on that direction. Off keeps "
-     "the game's own D-pad.",
-     nullptr, false, true},
-    {TAB_CONTROLS, "Radial menus", &opts.radial_menus, 0, 1, 1, tx_onoff,   // ((Triforce) radial_menu.cpp)
-     "In play, holding R opens a radial menu of your items in place of the item bar, and holding L one of your swords, "
-     "tunics and shields. Point the right stick at a slot and let go of the button to use or wear it; flick the stick at a "
-     "slot and back to switch between its variants. With an Assignable D-Pad, pressing a D-pad direction while pointing at "
-     "a slot puts it on that direction.",
+     "Camera: the right stick is the game's, the camera's. C Buttons: the N64's four C buttons, shown at the HUD's right as the "
+     "Dpad's assigned items are at its left.", nullptr, false, true},
+    {TAB_CONTROLS, "Dpad", &opts.radial_dpad, 0, 3, 1, tx_radial_dpad,   // ((Triforce) radial_menu.cpp)
+     "Assignable puts your own items and gear on the D-pad, in place of what the game keeps there: press a D-pad direction "
+     "on the pause menu's Items or Equipment page, or in a radial menu, to put what is pointed at on that direction. "
+     "Assignable+Navi keeps up for Navi, three directions your own. Default keeps the game's own D-pad. Off: no D-pad in "
+     "play at all, none shown and none pressed; in menus it still moves.",
      nullptr, false, true},
     {TAB_MOTION, "Motion controls", &opts.gyro, 0, 1, 1, tx_gyro,
      "Aims and looks with the controller's gyroscope where the game uses motion, as on the Switch: Switch Pro controllers "
@@ -2547,12 +2552,17 @@ Row rows[] = {
      "Aiming with the controller's gyroscope: on or off, its sensitivity and its inverts."},
     // ((Triforce VR) the VR Controls page: Link's body, then the hand controllers' swings and pointing
     {TAB_VRPAGE, "Control Scheme", &opts.vr_scheme, 0, 1, 1, tx_vr_scheme,
-     "How the hand controllers play. Full Gesture: Link's moves from your own: draw from behind your head, swing to slash, "
-     "raise the shield, pull back the bow, point to aim. Simplified: fewer gestures. In play the right trigger holds the item "
-     "panel over the item box (the right stick picks, let go to choose; the left stick presses the D-pad meanwhile), and "
-     "the right grip uses the item chosen, as a pad's item button, whatever it is (a swing does too). The left trigger "
-     "locks on (Z); the left Y button is the sword's button; the shield is raised only with the sword in his hand.", nullptr, false, true, -1,
-     false, "vr_scheme"},
+     "How the hand controllers play. Standard: the controls of a gamepad, with motion aiming and sword play: the grips are ZL "
+     "and ZR, the triggers L and R, the buttons where the controllers have them; the left stick's click sprints, the right "
+     "stick's jumps. A grip behind your shoulder draws the sword in that hand, one low behind your back raises the shield "
+     "while held. Full Gesture: Link's moves from your own: draw from behind your shoulder, pull items from low behind your "
+     "back, grip in the open to raise the shield, swing to slash, pull back the bow, point to aim.", nullptr, false, true, -1,
+     false, "vr_control_scheme"},
+    {TAB_VRPAGE, "DPad Gestures", &opts.vr_dpad_gestures, 0, 1, 1, tx_enabled,
+     "Standard: the hands' gestures for the D-pad's items: the ocarina held at your mouth, Navi from beside your head, the "
+     "boots with both hands raised, a mask from a grip on top of your head (off: a grip before your face drawn away), the "
+     "Lens of Truth by nodding, a mask off by shaking your head. Disabled: none of them.", nullptr, false, true, -1, false,
+     "vr_dpad_gestures"},
     MENU_HEADING(TAB_VRPAGE, "Camera"),
     {TAB_VRPAGE, "Turn Speed", &opts.vr_turn_speed, 1, 50, 1, tx_tenths,
      "How fast the right stick's left and right turn you: around Link in Immersive, Smooth turning in Full Dive. 1.0: as "
@@ -3543,7 +3553,8 @@ bool row_shown(int i) {
            // scale with a walk key; Low latency where Reflex or Anti-Lag 2 runs)
            ((rows[i].value != &opts.hdr_white && rows[i].value != &opts.hdr_peak) || opts.hdr != 0) &&
            ((rows[i].value != &opts.wide_hud && rows[i].value != &opts.wide_menus) || (output_picture_of(opts.output_res, opts.ultrawide).w > output_picture_of(opts.output_res, opts.ultrawide).h * (16.0 / 9.0) * 1.01)) &&
-           (rows[i].value != &opts.sprint_mode || opts.sprint_button != 0) && (rows[i].value != &opts.shield_crouch || opts.shield_button != 0) && (rows[i].value != &opts.walk_scale || opts.walk_key != 0) &&
+           (rows[i].value != &opts.sprint_mode || opts.sprint_button != 0) && (rows[i].value != &opts.shield_crouch || opts.shield_button != 0) &&
+           (rows[i].value != &opts.vr_dpad_gestures || opts.vr_scheme == 0) && (rows[i].value != &opts.walk_scale || opts.walk_key != 0) &&
            (rows[i].value != &opts.mic_gain || opts.mic != 0) &&   // ((Triforce) the Microphone gain with a microphone chosen)
            // ((Triforce) HUD placement on a 16:9 or wider picture (host/hos_wide_ui.c leaves a narrower one), Custom's rows with it)
            ((rows[i].value != &opts.hud_placement && !hud_custom_row(rows[i].value)) ||
@@ -3664,7 +3675,7 @@ const VrKey vr_keys[] = {
     {"VR_CHARGE_REACH", &opts.vr_charge_reach, nullptr},
     {"VR_HUD_SIZE", &opts.vr_hud_size, nullptr},
     {"VR_BODY", &opts.vr_body, "hidden|arms"},
-    {"VR_SCHEME", &opts.vr_scheme, "gesture|simplified"},
+    {"VR_SCHEME", &opts.vr_scheme, "standard|gesture"},
     {"VR_ARM_REACH", &opts.vr_arm_reach, nullptr},
 };
 const char* ini_key(const Row& r) {
@@ -3707,7 +3718,6 @@ const char* ini_key(const Row& r) {
     for (const auto& k : kept)
         if (r.value && !strcmp(r.name, k[0])) return k[1];
     if (r.value == &opts.resolution) return "resolution";
-    if (!strcmp(r.name, "Assignable D-Pad")) return "assignable_dpad";   // ((Triforce) not the name's "assignable_d-pad")
     if (r.value == &opts.fps_cap) return "frame_rate_cap";   // (host/nn_vi.c reads it at the start)
     if (r.value == &opts.dlss) return "dlss";   // (as opts.dlss and RX_VK_DLSS)
     // ((Triforce) NX2navi's key, not the name cut at 31 letters; vk_replay.cpp tail_wanted reads it at the start)
@@ -8537,7 +8547,7 @@ void draw_c_buttons(ui::Ctx& c, int page = 0) {
         snprintf(nv.file, sizeof nv.file, "UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2.bntx.zs");
         snprintf(nv.tex, sizeof nv.tex, "HUDNaviIcon_Body_00");
         const float ns = size * 0.5f;
-        const ImVec2 np(mid.x, mid.y - off + size * 0.5f);
+        const ImVec2 np(mid.x, mid.y - off + size * 0.5f - r);   // ((Triforce) half a C button higher)
         if (ImTextureData* t = wheel_icon(nv))
             c.d->AddImage(t->GetTexRef(), ImVec2(np.x - ns * 0.5f, np.y - ns * 0.5f), ImVec2(np.x + ns * 0.5f, np.y + ns * 0.5f));
     }
@@ -8774,6 +8784,9 @@ void menu_init() {
         int version = 0;
         int old_dynres = -1;   // (the row before Resolution: 0, the full scale, is its 100%; 1 is Auto)
         merged_rows::Before7 before7;   // ((Triforce) the keys a file before options_version 7 had for rows that are gone)
+        int old_dpad = -1, old_scheme = -1, old_radial = -1;   // ((Triforce) 12-02: assignable_dpad (1 Navi, 2 four), vr_scheme (0 Full
+                                                               // Gesture, 1 Simplified), radial_menus (0 off, 1 on))
+        bool new_dpad = false, new_scheme = false, new_overlay = false;
         while (fgets(line, sizeof line, f)) {
             ini_merge::add_line(ini_base, line);   // ((Triforce, handoff §9) the file as the game read it: save's base)
             char* eq = strchr(line, '=');
@@ -8785,6 +8798,11 @@ void menu_init() {
                 *r.value = r.value == &opts.output_res ? output_choice(v) : std::min(std::max(v, r.lo), r.hi);
             }
             has_resolution |= !strcmp(line, "resolution");
+            if (!strcmp(line, "assignable_dpad")) old_dpad = atoi(eq + 1);
+            if (!strcmp(line, "vr_scheme")) old_scheme = atoi(eq + 1);
+            if (!strcmp(line, "radial_menus")) old_radial = atoi(eq + 1);
+            new_overlay |= !strcmp(line, "item_menu_overlay");
+            new_dpad |= !strcmp(line, "dpad"), new_scheme |= !strcmp(line, "vr_control_scheme");
             v2 |= !strcmp(line, "options_version");
             if (!strcmp(line, "options_version")) version = atoi(eq + 1);
             if (!strcmp(line, "dynamic_resolution")) old_dynres = atoi(eq + 1);
@@ -8798,6 +8816,9 @@ void menu_init() {
             if (!strcmp(line, "fullscreen_screen_name")) fs_screen_want = fs_key(mic_key(eq + 1));   // ((Triforce) 11-24: the Fullscreen screen, by its name)
         }
         fclose(f);
+        if (!new_dpad && old_dpad > 0) opts.radial_dpad = old_dpad == 1 ? 3 : 2;   // ((Triforce) 12-02: the rows' new orders)
+        if (!new_scheme && old_scheme >= 0) opts.vr_scheme = old_scheme == 1 ? 0 : 1;
+        if (!new_overlay && old_radial >= 0) opts.radial_menus = old_radial ? 1 : 0;
         if (!fs_screen_want.empty()) {   // ((Triforce) 11-24) the Fullscreen screen found by its name and size where it is now; gone: Automatic
             opts.fs_screen = 0;
             for (size_t i = 0; i < fs_screen_labels.size(); i++)
@@ -11962,12 +11983,19 @@ extern "C" int vk_xr_two_hands(void);
 extern "C" const char* vk_xr_cfg(const char* key) {
     static thread_local char b[24];
     // ((Triforce VR) the hand controllers always play, with motion; a gamepad alongside them as a pad (no rows for these now).
-    // Control Scheme's Simplified (1): Full Gesture with fewer gestures (vk_xr.cpp, vr_game.c: VR_CONTROLS "simplified")
-    if (!strcmp(key, "VR_CONTROLS")) return mkwvk::opts.vr_scheme == 1 ? "simplified" : "meta";
+    // Control Scheme's Standard (0): a gamepad's controls with motion aiming and sword play (vk_xr.cpp, vr_game.c: VR_CONTROLS
+    // "simplified"); Full Gesture (1): "meta"
+    if (!strcmp(key, "VR_CONTROLS")) return mkwvk::opts.vr_scheme == 0 ? "simplified" : "meta";
     // ((Triforce VR) motion play (the pointed aim, vr_game.c): both schemes'
     if (!strcmp(key, "VR_PLAY")) return "motion";
     // ((Triforce VR) the sword hand before a draw chooses one: Controls' Right handed Link (no VR row for it now)
     if (!strcmp(key, "VR_HANDEDNESS")) return mkwvk::opts.right_handed ? "right" : "left";
+    // ((Triforce VR) Standard's shield: the Shield button row's ZR takes it as ZR (host/oot_shield_button.c), else ZL alone
+    if (!strcmp(key, "SHIELD_BUTTON")) return mkwvk::opts.shield_button == 1 ? "zr" : "none";
+    // ((Triforce VR) Standard's DPad Gestures row (vk_xr.cpp; Full Gesture has them always)
+    if (!strcmp(key, "VR_DPAD_GESTURES")) return mkwvk::opts.vr_dpad_gestures ? "off" : "on";
+    // ((Triforce VR) the Item menu overlay row's VR Item Bar: the right trigger holds the item panel (vk_xr.cpp, vr_game.c)
+    if (!strcmp(key, "ITEM_OVERLAY")) return mkwvk::opts.radial_menus == 2 ? "vr" : mkwvk::opts.radial_menus == 1 ? "radial" : "bar";
     if (!strcmp(key, "VR_MIRROR")) {   // ((Triforce VR) Link mirrored for what the hands last did, "" before: vk_xr.cpp)
         const int v = vk_xr_live_mirror();
         return v < 0 ? "" : v ? "on" : "off";
@@ -12007,11 +12035,12 @@ static int menu_rect_of(const float f[4], int r[4]) {
 }
 int menu_perf_rect(int r[4]) { return menu_rect_of(mkwvk::perf_rect, r); }
 // (Triforce) the Controls tab's Radial menus row (radial_menu.cpp)
-int menu_radial_menus() { return mkwvk::opts.radial_menus; }
-// (Triforce) the Controls tab's Assignable D-Pad row (radial_menu.h): its own, with or without the radial menus; with R Stick
-// Mode C Buttons any but Off is four slots (Navi is above the C buttons)
+int menu_radial_menus() { return mkwvk::opts.radial_menus == 1; }   // (the Item menu overlay row's Radial Menu)
+// (Triforce) the Controls tab's Dpad row (radial_menu.h: 1 three slots and Navi, 2 four slots; the row's 2 Assignable, 3
+// Assignable+Navi; 0 Default and 1 Off none of ours): its own, with or without the radial menus; with R Stick Mode C
+// Buttons either Assignable is four slots (Navi is above the C buttons)
 int radial_menu_dpad_mode(void) {
-    const int mode = std::clamp(mkwvk::opts.radial_dpad, 0, 2);
+    const int row = std::clamp(mkwvk::opts.radial_dpad, 0, 3), mode = row == 2 ? 2 : row == 3 ? 1 : 0;
     return mode && mkwvk::opts.rstick_mode == 1 ? 2 : mode;
 }
 // (Triforce) the D-pad's items' file (radial_menu.cpp), beside the options file

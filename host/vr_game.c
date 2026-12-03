@@ -860,7 +860,8 @@ static void vr_tick(Ctx *c, const MkwVkXr *x) {
     /* ((Triforce VR) aiming counts as play whatever camera the aim has: the hookshot's trigger is its aim, not an item bar) */
     const int play = (camera || link_aims()) && !oot_event_playing() && state[0] && strncmp(state, "Demo", 4);
     x->in_play(play && !oot_paused());
-    if (!strcmp(cfg_value("VR_CONTROLS"), "simplified") && x->item_menu) item_panel(c, x, x->holds_time && x->holds_time() == 2);
+    /* ((Triforce VR) the Item menu overlay row's VR Item Bar, either scheme) */
+    if (!strcmp(cfg_value("ITEM_OVERLAY"), "vr") && x->item_menu) item_panel(c, x, x->holds_time && x->holds_time() == 2);
 }
 
 // first person: the left stick outside RUN_CONE strafes through the game's own strafe test (hos_oot_strafe_yes)
@@ -1084,10 +1085,13 @@ void vr_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
     if (!rx_option(1, 0) && x->pad(buttons, stick, stick + 2)) g_hands_at = now_ns();   /* the hand controllers, as the pad (the Insert menu's own while it is open) */
     {   /* ((Triforce VR) the ZL split (hos_oot_lock_button): Full Gesture's hands always have it on, their lock-on button with it
            (vk_xr.cpp bits 41 and 42, taken off here); a gamepad used after them has the game's own ZL again */
-        const uint64_t lock = 1ull << 41, split = 1ull << 42;
+        const uint64_t lock = 1ull << 41, split = 1ull << 42, jump = 1ull << 43;
         vr_game_zl_split((*buttons & split) && !pad_last());
         vr_game_lock_button((*buttons & lock) != 0);
-        *buttons &= ~(lock | split);
+        /* ((Triforce VR) Standard's right stick click (bit 43): the game's jump, X, or B with its Swap Jump Controls */
+        extern volatile int hos_oot_jump_swapped;
+        if (*buttons & jump) *buttons |= hos_oot_jump_swapped > 0 ? 1ull << 1 : 1ull << 2;
+        *buttons &= ~(lock | split | jump);
     }
     g_vr_dpad = *buttons & ~before & (0xfull << 12);   /* ((Triforce VR) the D-pad the hands' gestures press: the game's own */
     ocarina_notes(buttons, stick);
@@ -1112,7 +1116,7 @@ void vr_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
             }
         } else want = -1;
     }
-    const int wheel = !strcmp(cfg_value("VR_CONTROLS"), "simplified") && x->holds_time && x->holds_time() == 2;   // (the item panel's pick)
+    const int wheel = !strcmp(cfg_value("ITEM_OVERLAY"), "vr") && x->holds_time && x->holds_time() == 2;   // (the item panel's pick)
     if (!rx_option(1, 0) && !wheel) vr_pad(buttons, &stick[0], &stick[1]), vr_turn(&stick[2]);   /* (not while the Insert menu is open) */
     if (!rx_option(1, 0) && now_ns() - __atomic_load_n(&stick_aim_at, __ATOMIC_ACQUIRE) < 150000000ull) {
         stick[2] = stick_aim[0], stick[3] = stick_aim[1];   /* ((Triforce VR) the pointed aim's stick: steer_aim */

@@ -2215,10 +2215,10 @@ static void fingers_pose(Ctx *c, const MkwVkXr *x, int mirrored) {
 }
 
 /* ---- ((Triforce) the Shield crouch (host/oot_shield_button.c hos_shield_crouching: the Shield button ZR's shield alone, the
-   Shield crouch row on, not the game's own CrouchGuard): Link's legs bent (Leg_1 the thigh, Leg_2 the shin, Ankle), each turned
-   about its own z (the thigh 40 degrees, the knee -80, the ankle 40, a child's as an adult's, both legs alike), and his hips
-   (Skl_Root) lowered by as much as the bend lifts the left ankle toward them (through Waist and the hips' own turn), so his feet
-   stay down. Made at the start of his skeleton's world pass (hos_oot_world_pass: the last of his locals before his worlds,
+   Shield crouch row on, not the game's own CrouchGuard): the N64's crouch, the right leg ahead under the shield and the left
+   kneeling behind (cr_flex and the turns below; Leg_1 the thigh, Leg_2 the shin, Ankle; a child's as an adult's), and his hips
+   (Skl_Root) lowered by as much as the bend lifts the right ankle toward them (through Waist and the hips' own turn), less
+   cr_raise, so his front foot stays down. Made at the start of his skeleton's world pass (hos_oot_world_pass: the last of his locals before his worlds,
    whatever passes posed them before), under a lock its other ranges wait for; each bone's own last write kept: one no longer
    as written was posed again, and is the crouch's new base (the hips' lowering from the base legs), so a pass that posed some
    of his bones again neither keeps the crouch from them nor bends them twice ---- */
@@ -2235,23 +2235,36 @@ static struct {
     Xf base[CR_N];             /* (each bone's local as last posed by the game) */
 } cr;
 static SRWLOCK cr_lock = SRWLOCK_INIT;
-static const double cr_thigh = 40.0, cr_knee = -80.0, cr_ankle = 40.0;   /* (degrees) */
-static void crouch_turned(const Xf *l, double deg, Xf *o) {   /* (a local turned about its own z: L * R) */
+/* the pose (degrees; [0] the left leg, kneeling behind, [1] the right, ahead under the shield; mirrored with Right handed Link):
+   each bone bent about its z (thigh, knee, ankle); the thigh then turned out about its y and twisted about x, its length; the
+   calf and the foot twisted about x, then about y. The hips go cr_raise higher than the front foot's bend asks */
+static const double cr_flex[2][3] = {{10, -75, 30}, {80, -90, 10}};
+static const double cr_thigh_out[2] = {20, 0}, cr_thigh_twist[2] = {-40, 0};
+static const double cr_twist[2][3] = {{0, -50, -35}, {0, 0, 0}}, cr_side[2][3] = {{0, 0, -5}, {0, 0, 0}};
+static const double cr_raise = 0.15;   /* (metres) */
+static void xf_rot(const Xf *l, double deg, int axis, Xf *o) {   /* (a local turned about its own axis: L * R) */
     const double a = deg / 57.29578, co = cos(a), si = sin(a);
     double rm[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
-    rm[0][0] = co, rm[0][1] = -si, rm[1][0] = si, rm[1][1] = co;
+    const int i = (axis + 1) % 3, j = (axis + 2) % 3;
+    rm[i][i] = co, rm[i][j] = -si, rm[j][i] = si, rm[j][j] = co;
     *o = *l;
     for (int r = 0; r < 3; r++)
         for (int k = 0; k < 3; k++) o->m[r][k] = l->m[r][0] * rm[0][k] + l->m[r][1] * rm[1][k] + l->m[r][2] * rm[2][k];
 }
+static void crouch_bone(const Xf *l, int leg, int joint, Xf *o) {   /* (joint 0 thigh, 1 knee, 2 ankle) */
+    Xf t, u;
+    xf_rot(l, cr_flex[leg][joint], 2, &t);
+    if (joint == 0) xf_rot(&t, cr_thigh_out[leg], 1, &u), xf_rot(&u, cr_thigh_twist[leg], 0, o);
+    else xf_rot(&t, cr_twist[leg][joint], 0, &u), xf_rot(&u, cr_side[leg][joint], 1, o);
+}
 static void xf_point(const Xf *x, const double p[3], double o[3]) {
     for (int r = 0; r < 3; r++) o[r] = x->m[r][0] * p[0] + x->m[r][1] * p[1] + x->m[r][2] * p[2] + x->m[r][3];
 }
-/* how far the bend lifts the left ankle toward the hips, upward in the model: the ankle's place through the thigh and the shin,
+/* how far the bend lifts a leg's ankle toward the hips, upward in the model: the ankle's place through the thigh and the shin,
    before and after, in Waist's parent (the hips), then turned by Waist and the hips */
-static double crouch_lift(const Xf *l1, const Xf *l2, const Xf *an, const Xf *w, const Xf *root) {
+static double crouch_lift(const Xf *l1, const Xf *l2, const Xf *an, const Xf *w, const Xf *root, int leg) {
     Xf t1, t2;
-    crouch_turned(l1, cr_thigh, &t1), crouch_turned(l2, cr_knee, &t2);
+    crouch_bone(l1, leg, 0, &t1), crouch_bone(l2, leg, 1, &t2);
     const double at[3] = {an->m[0][3], an->m[1][3], an->m[2][3]};
     double p[3], before[3], after[3], d[3], dw[3];
     xf_point(l2, at, p), xf_point(l1, p, before);
@@ -2297,14 +2310,14 @@ static void shield_crouch(Ctx *c) {
         if (!cr.have || memcmp(now_l, cr.written[b], sizeof now_l)) xf_load(c, cr.slot[b] + 0x20, &cr.base[b]), any = 1;
     }
     if (any) {
-        static const double turn[CR_N] = {0, cr_thigh, cr_knee, cr_ankle, cr_thigh, cr_knee, cr_ankle, 0};
         Xf w, o;
         xf_load(c, cr.slot[CR_WAIST] + 0x20, &w);
         o = cr.base[CR_ROOT];
-        o.m[1][3] -= crouch_lift(&cr.base[CR_LEG1_L], &cr.base[CR_LEG2_L], &cr.base[CR_ANKLE_L], &w, &cr.base[CR_ROOT]);
+        /* (the front foot, the right, kept down; the hips cr_raise above that) */
+        o.m[1][3] -= crouch_lift(&cr.base[CR_LEG1_R], &cr.base[CR_LEG2_R], &cr.base[CR_ANKLE_R], &w, &cr.base[CR_ROOT], 1) - cr_raise;
         bone_write(c, cr.model, cr.id[CR_ROOT], o.m);
         for (int b = CR_LEG1_L; b <= CR_ANKLE_R; b++) {
-            crouch_turned(&cr.base[b], turn[b], &o);
+            crouch_bone(&cr.base[b], b >= CR_LEG1_R, (b - CR_LEG1_L) % 3, &o);
             bone_write(c, cr.model, cr.id[b], o.m);
         }
         for (int b = CR_ROOT; b <= CR_ANKLE_R; b++) cr_read(c, b, cr.written[b]);

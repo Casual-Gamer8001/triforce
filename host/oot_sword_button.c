@@ -96,6 +96,8 @@ static int put_away_ready(void) { return put_away_ready_at(vr_game_link_c107());
 
 /* f_80223b70, Link's A action chosen: run, then none while the put-away is ready is PutIn */
 int hos_oot_put_away_action(Ctx *c) {
+    void hos_oot_agony_place(Ctx *c);   /* (host/oot_shield_button.c: the Stone of Agony's icon with the Dpad row Off) */
+    hos_oot_agony_place(c);
     static __thread int inside;
     if (inside || !setting()) return g_prompt = 0;
     const uint64_t c107 = c->x[0];

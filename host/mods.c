@@ -315,7 +315,7 @@ static void mods_scan(void) {
 
 /* ((Triforce VR) VR's texts and HUD hints: vr_text/<scheme>/romfs beside the game, laid out as a mod's romfs (the text tools'
    vr_build.py writes them, one folder per Control Scheme: gesture, simplified; all/ is every mode's, all_text_scan). With VR on (the options file's vr=1) the
-   Control Scheme's (vr_scheme: 0 Full Gesture, 1 Simplified) are put over the mods' own; with VR off, none: the game's texts.
+   Control Scheme's (vr_control_scheme: 0 Standard, 1 Full Gesture) are put over the mods' own; with VR off, none: the game's texts.
    The game reads its texts once, at its start, as it takes VR's switch: either changed, at the next start */
 static void vr_text_scan(void) {
     int hos_ini_option(const char *key, int otherwise);
@@ -324,7 +324,9 @@ static void vr_text_scan(void) {
     char *slash = (char *)last_sep(root);
     if (!slash) return;
     if (!hos_ini_option("vr", 0)) return;
-    const char *scheme = hos_ini_option("vr_scheme", 0) == 1 ? "simplified" : "gesture";
+    int v = hos_ini_option("vr_control_scheme", -1);   /* (0 Standard, 1 Full Gesture; before 12-02 vr_scheme: 0 Full Gesture, 1 Simplified) */
+    if (v < 0) v = hos_ini_option("vr_scheme", 0) == 1 ? 0 : 1;
+    const char *scheme = v == 0 ? "simplified" : "gesture";
     snprintf(slash + 1, sizeof root - (size_t)(slash + 1 - root), "vr_text\\%s\\romfs", scheme);
     if (GetFileAttributesA(root) == INVALID_FILE_ATTRIBUTES) return;
     hos_log("mods: VR's texts (%s): %d RomFS files", scheme, index_romfs(root, "", 0));

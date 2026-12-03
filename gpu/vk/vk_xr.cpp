@@ -1641,6 +1641,16 @@ struct Controls {
     // ((Triforce VR) the ZL split's (host/vr_game.c vr_pad_read takes them off): its lock-on button, and Full Gesture playing
     // with the split on, where ZL is the shield and the Z stance alone)
     enum { LOCK_ON = 41, ZL_SPLIT = 42 };
+    // ((Triforce VR) Standard's right stick click: the game's jump, X or B with its Swap Jump Controls (vr_pad_read))
+    enum { JUMP = 43 };
+    // ((Triforce VR) Standard: each grip's start, kept until let go: 0 in the open (ZL, ZR), 1 behind the shoulder (the sword's
+    // draw), 2 low behind the back (the shield, raised while held); -1 not held. std_drawn: that shoulder grip has drawn
+    int std_zone[2] = {-1, -1};
+    bool std_drawn[2] = {false, false};
+    int std_shield = -1;
+    // ((Triforce VR) Full Gesture: each grip begun in the open (not behind, not on the head or before the face for a mask): the
+    // shield's, raised in that hand while held)
+    bool fg_open[2] = {false, false};
     int dpad_bit = -1;
     uint64_t dpad_from = 0, dpad_until = 0;
     static constexpr uint64_t press_ns = 120000000ull, hold_ns = 1000000000ull;
@@ -1693,13 +1703,12 @@ struct Controls {
     int hand_n[2]{};
     uint64_t pose_since[2]{};   // the ocarina's and Navi's poses: held since (0 not held)
     uint64_t dpad_gesture_at = 0;
-    // ((Triforce VR) the grips' draws: both squeezed behind the head or back (behind_on behind the eyes) with one hand at least
-    // draw_gap higher arms the sword and shield, the higher hand the sword's; with both still squeezed, the sword's hand brought
-    // ahead of the eyes (ahead_on) draws them (Y), and either let go after puts them away (B). One squeezed behind arms the
-    // item; brought ahead still squeezed takes it out (ZR, a press), let go after puts it away (B). The bow, the hookshot,
-    // the boomerang and the slingshot out: the other hand's grip held is the aim (ZR held), let go the shot. A grip let go
-    // before its hand came ahead does nothing)
-    static constexpr float ahead_on = 0.05f, draw_gap = 0.10f;
+    // ((Triforce VR) the grips' draws: one squeezed behind the shoulder (behind_on behind the eyes, no lower than shoulder_drop
+    // under them) arms the sword and shield, the sword in that hand; brought ahead of the eyes (ahead_on) still squeezed draws
+    // them (Y), let go after puts them away (B). One squeezed low behind the back arms the item; brought ahead still squeezed
+    // takes it out (ZR, a press), let go after puts it away (B). The bow, the hookshot, the boomerang and the slingshot out:
+    // the other hand's grip held is the aim (ZR held), let go the shot. A grip let go before its hand came ahead does nothing)
+    static constexpr float ahead_on = 0.05f;
     bool draw_arm = false, drawn_by_grips = false;
     // (hook_hand: kept while the hookshot is out; pull_hand: the last item pull's, kept after its grip is let go)
     int draw_sword = -1, item_arm = -1, item_hand = -1, hook_hand = -1, pull_hand = -1;
@@ -1993,6 +2002,9 @@ struct Controls {
         uint64_t bits = 0;
         const auto set_bit = [&](int bit, bool down) { bits |= down ? 1ull << bit : 0; };
         const bool simple = strcmp(cfg_value("VR_CONTROLS"), "simplified") == 0;
+        // ((Triforce VR) the D-pad's gestures (the ocarina, Navi, the boots, masks, the Lens of Truth): Full Gesture's always,
+        // Standard's with its DPad Gestures row Enabled
+        const bool gestures = !simple || strcmp(cfg_value("VR_DPAD_GESTURES"), "off") != 0;
         const bool click_l = on(session, click, hand[0]), click_r = on(session, click, hand[1]);
         bool click_x = click_l || click_r;
         const bool stick_menu = x.psvr2 || index_pad;   // (no Menu button the game can read: both sticks clicked are the Menu)
@@ -2041,15 +2053,11 @@ struct Controls {
                 rt_log("vr: Right handed Link %s: the sword hand follows it again", right ? "on" : "off");
             }
             last_right = right;
-            // ((Triforce VR) Simplified: the sword hand is always the option's (its shield the other), never one Full Gesture's
-            // draws or shield chose before the switch)
-            if (strcmp(cfg_value("VR_CONTROLS"), "simplified") == 0 && g_live_sword.load() >= 0 && g_live_sword.load() != right) {
-                g_live_sword.store(-1), g_live_mirror.store(-1), shield_alone = false;
-                rt_log("vr: Simplified: the sword hand follows Right handed Link again");
-            }
         }
-        if (simple && trigger_on[1] && !triggered_before[1] && in_play) wheel = true;
-        if (!simple || !trigger_on[1]) wheel = false;
+        // ((Triforce VR) the Item menu overlay row's VR Item Bar, either scheme: the right trigger holds the item panel, not R
+        const bool vr_bar = strcmp(cfg_value("ITEM_OVERLAY"), "vr") == 0;
+        if (vr_bar && trigger_on[1] && !triggered_before[1] && in_play) wheel = true;
+        if (!vr_bar || !trigger_on[1]) wheel = false;
         {   // the item panel: B backs out (no change), Y changes its order
             const bool back = on(session, b, XR_NULL_PATH), sort = on(session, yb, XR_NULL_PATH);
             if (wheel && back && !back_down) wheel = false, eat_back = true, x.item_pick.store(-1), rt_log("vr: the item panel: Back");
@@ -2057,7 +2065,7 @@ struct Controls {
             if (!back) eat_back = false;
             back_down = back, sort_down = sort;
         }
-        const bool chosen = simple && x.wheel_live.load(std::memory_order_relaxed) && !wheel && x.item_pick.load() >= 0;   // (shut, not by Back)
+        const bool chosen = vr_bar && x.wheel_live.load(std::memory_order_relaxed) && !wheel && x.item_pick.load() >= 0;   // (shut, not by Back)
         if (chosen) {
             std::lock_guard<std::mutex> lk(x.item_mu);
             const int p = x.item_pick.load();
@@ -2065,7 +2073,7 @@ struct Controls {
         }
         if (x.wheel_live.load(std::memory_order_relaxed) && !wheel) item_remember();
         x.wheel_live.store(wheel, std::memory_order_relaxed);
-        pad_grip = simple && wheel;
+        pad_grip = vr_bar && wheel;
         if (!in_play) {
             // menus, pauses and events (and this menu over play): a pad's buttons as labelled, the triggers L and R, the grips
             // ZL and ZR, each stick's click its own
@@ -2075,18 +2083,20 @@ struct Controls {
             set_bit(L, trigger_on[0]), set_bit(R, trigger_on[1] && !wheel);
             set_bit(ZL, squeeze_on[0]), set_bit(ZR, squeeze_on[1]);
         } else {
-            // play: either stick's click jumps (X); Full Gesture: Y mirrors B
+            // play: Full Gesture: either stick's click jumps (X), Y mirrors B. ((Triforce VR) Standard: a pad's buttons where the
+            // controllers have them; the right click alone jumps (JUMP: X, or B with the game's Swap Jump Controls), the left is
+            // the pad's left stick click, the sprint's (host/oot_sprint.c takes it as Sprint button Left stick click, whatever
+            // that row says, while VR plays Standard)
             set_bit(A, on(session, a, XR_NULL_PATH));
             set_bit(B, on(session, b, XR_NULL_PATH) || (on(session, yb, XR_NULL_PATH) && !simple));
-            set_bit(Y, on(session, yb, XR_NULL_PATH) && simple);   // (Simplified: the left Y is the sword's button)
-            // ((Triforce VR) Simplified: the right click alone jumps; the left is the pad's left stick click, the sprint's toggle
-            // (host/oot_sprint.c takes it as Sprint button Left stick click, Toggle, while VR plays Simplified)
-            set_bit(X, (click_x && (!simple || click_r)) || on(session, xb, XR_NULL_PATH));
+            set_bit(Y, on(session, yb, XR_NULL_PATH) && simple);
+            set_bit(X, (click_x && !simple) || on(session, xb, XR_NULL_PATH));
+            set_bit(JUMP, simple && click_x && click_r);
             set_bit(STICK_L, simple && click_x && click_l);
             // the triggers L and R: the game's item bars; ((Triforce VR) the Biggoron's Sword out: not the other hand's, which the
             // sword hand's controller presses by accident on the close two-handed grip)
             const int no_trig = x.weapon_out.load() && x.two_handed_sword.load() ? 1 - sword_hand_now() : -1;
-            set_bit(L, trigger_on[0] && !simple && no_trig != 0), set_bit(R, trigger_on[1] && !simple && no_trig != 1);   // (simple: ZL and ZR)
+            set_bit(L, trigger_on[0] && no_trig != 0), set_bit(R, trigger_on[1] && no_trig != 1 && !vr_bar);   // (VR Item Bar: the panel's)
         }
         // the Menu (Index and PSVR2: both sticks clicked): a tap is Plus for a moment at its release, a second's hold Minus for a moment then
         if (on(session, menu, XR_NULL_PATH) || (stick_menu && combo_latch)) {
@@ -2188,7 +2198,7 @@ struct Controls {
             }
             x.hands_at = now;
         };
-        if (in_play) {   // ((Triforce VR) the head's nods: the Lens of Truth on and off, while it is the head's item
+        if (in_play && gestures) {   // ((Triforce VR) the head's nods: the Lens of Truth on and off, while it is the head's item
             const int i = head_n++ & 3;
             head_y[i] = head[1], head_t[i] = now;
             if (head_n >= 4) {
@@ -2212,7 +2222,7 @@ struct Controls {
             }
         } else head_n = 0;
         head_on = (x.head_worn.load() & 4) != 0;
-        if (in_play) {   // ((Triforce VR) the head shaken "no": the mask off, while one is worn)
+        if (in_play && gestures) {   // ((Triforce VR) the head shaken "no": the mask off, while one is worn)
             const int i = yaw_n++ & 3;
             head_yaw[i] = std::atan2(fx, -fz), yaw_t[i] = now;
             if (yaw_n >= 4) {
@@ -2282,7 +2292,7 @@ struct Controls {
             const bool playing = x.ocarina.load();
             if (playing && !ocarina_was) ocarina_by_pose = ocarina_pose_at && now - ocarina_pose_at < 3000000000ull;
             ocarina_was = playing;
-            if (playing && !simple && ocarina_by_pose) {   // out of the pose a moment: B ends it (the game's ocarina is not "in play": no gate)
+            if (playing && gestures && ocarina_by_pose) {   // out of the pose a moment: B ends it (the game's ocarina is not "in play": no gate)
                 if (still) ocarina_off_since = 0;
                 else if (!ocarina_off_since) ocarina_off_since = now;
                 else if (ocarina_off_since != 1 && now - ocarina_off_since > 300000000ull)
@@ -2292,7 +2302,7 @@ struct Controls {
         pose_since[0] = at_face ? (pose_since[0] ? pose_since[0] : now) : 0;
         pose_since[1] = beside ? (pose_since[1] ? pose_since[1] : now) : 0;
         if (x.carrying.load() || bomb_held) pose_since[0] = pose_since[1] = 0;   // ((Triforce VR) his hands are full: none of these
-        else if (in_play && !simple && !x.ocarina.load() && now - dpad_gesture_at >= dpad_refractory_ns) {
+        else if (in_play && gestures && !x.ocarina.load() && now - dpad_gesture_at >= dpad_refractory_ns) {
             int bit = -1;
             (void)wave;   // ((Triforce VR) the mask: the grips on and before the head now, below)
             // ((Triforce VR) the hands apart (30 cm or more): a two-handed grip's raise, such as the Biggoron's jump slash, is not it)
@@ -2365,57 +2375,95 @@ struct Controls {
             g_draw_on.store(drawing);
             return drawing;
         };
+        // masks: a grip on top of the head puts it on; squeezed before the face and drawn up, off (both schemes' grips)
+        const auto mask_grips = [&](const bool sq[2], const bool fresh[2]) {
+            for (int h = 0; h < 2; h++) {
+                if (!pose_ok[h] || !sq[h]) {
+                    mask_pull[h] = false;
+                    continue;
+                }
+                if (fresh[h] && up[h] > 0.08f && std::fabs(side[h]) < 0.15f && std::fabs(fwd[h]) < 0.15f) {
+                    // ((Triforce VR) a mask only, not on already: the Lens of Truth is the nod's)
+                    // (a mask in the member, or the Lens of Truth there with a mask worn before it: that mask back, +8)
+                    const int hw = x.head_worn.load();
+                    // ((Triforce VR) a mask in the member, or one known to him (+8) with the Lens of Truth or nothing there)
+                    if (((hw & 3) == 1 || ((hw & 3) != 1 && (hw & 8))) && !((hw & 3) == 1 && head_on))
+                        x.head_request.store(1), head_on = true, rt_trace("vr: grips: mask on");
+                    else rt_trace("vr: grips: a grip on the head: no mask to put on (the head's item %d%s)", hw & 3,
+                                head_on ? ", one on already" : "");
+                } else if (fresh[h] && up[h] > 0.0f && std::fabs(side[h]) < 0.25f && std::fabs(fwd[h]) < 0.25f) {
+                    rt_trace("vr: grips: a grip near the head's top, not on it (up %.2f, side %.2f, ahead %.2f m)", up[h], side[h], fwd[h]);
+                } else if (fresh[h] && fwd[h] > 0.04f && fwd[h] < 0.25f && up[h] > -0.20f && up[h] < 0.05f && std::fabs(side[h]) < 0.12f) {
+                    mask_pull[h] = true, std::memcpy(mask_from[h], poses[h].p, sizeof mask_from[h]);
+                } else if (mask_pull[h]) {
+                    float d2 = 0;
+                    for (int c = 0; c < 3; c++) d2 += (poses[h].p[c] - mask_from[h][c]) * (poses[h].p[c] - mask_from[h][c]);
+                    if (d2 > mask_away * mask_away) {
+                        mask_pull[h] = false;
+                        if ((x.head_worn.load() & 3) && head_on)   // ((Triforce VR) the mask or the Lens of Truth, while on)
+                            x.head_request.store(3), head_on = false,
+                            rt_trace("vr: grips: %s off", (x.head_worn.load() & 3) == 2 ? "the Lens of Truth" : "mask");
+                    }
+                }
+            }
+        };
         if (in_play && simple) {
+            // ((Triforce VR) Standard: the grips as a pad's ZL and ZR, but one begun behind: behind the shoulder the sword's
+            // draw in that hand (carried ahead), low behind the back the shield in that hand, raised while held
             grip_zr[0] = grip_zr[1] = false;
             const bool sq[2] = {play_sq[0], play_sq[1]};
             const bool fresh[2] = {sq[0] && !squeezed_before[0], sq[1] && !squeezed_before[1]};
-            pull_hand = simple_pick == 1 ? simple_hold : -1;   // (the item chosen's hand, out or not yet)
-            if (simple_model && (on(session, b, XR_NULL_PATH) || on(session, yb, XR_NULL_PATH)))
-                simple_model = false, rt_log("vr: item: %s put away (B)", simple_item);
-            if (held_item[0] && simple_hold >= 0 && strcmp(held_item, item_seen)) {   // the item out: in the hand that chose it
+            const bool weapon = x.weapon_out.load();
+            const int item_hand_opt = strcmp(cfg_value("VR_HANDEDNESS"), "right") == 0 ? 1 : 0;
+            for (int h = 0; h < 2; h++) {
+                if (fresh[h]) {
+                    std_zone[h] = !pose_ok[h] || back_any[h] <= behind_on ? 0 : poses[h].p[1] > head[1] - shoulder_drop ? 1 : 2;
+                    // ((Triforce VR) on top of the head or before the face: a mask's grip (DPad Gestures), no ZL or ZR
+                    const bool on_head = up[h] > 0.0f && std::fabs(side[h]) < 0.25f && std::fabs(fwd[h]) < 0.25f;
+                    const bool face = fwd[h] > 0.04f && fwd[h] < 0.25f && up[h] > -0.20f && up[h] < 0.05f && std::fabs(side[h]) < 0.12f;
+                    if (gestures && std_zone[h] == 0 && pose_ok[h] && (on_head || face)) std_zone[h] = 3;
+                }
+                if (!sq[h]) std_zone[h] = -1;
+                if (std_zone[h] != 1) std_drawn[h] = false;
+                if (std_zone[h] == 1 && !std_drawn[h] && pose_ok[h] && back_any[h] < -ahead_on) {
+                    std_drawn[h] = true;
+                    if (!weapon && !held_item[0]) {
+                        g_live_sword.store(h), g_live_mirror.store(h);   // (the sword: mirrored in the right hand)
+                        draw_bit = Y, draw_at = now, draw_until = now + press_ns;
+                        y_down = 0, charging = false, queued = false;
+                        rt_trace("vr: Standard: the sword drawn in the %s hand", h ? "right" : "left");
+                    }
+                }
+            }
+            if (gestures) mask_grips(sq, fresh);
+            const int shield_was = std_shield;
+            std_shield = std_zone[0] == 2 ? 0 : std_zone[1] == 2 ? 1 : -1;
+            if (std_shield >= 0 && std_shield != shield_was) {
+                g_live_sword.store(1 - std_shield), g_live_mirror.store(std_shield == 0 ? 1 : 0);
+                rt_trace("vr: Standard: the shield raised in the %s hand", std_shield ? "right" : "left");
+            }
+            // (an item: in the hand Right handed Link holds it in, that hand pointing it; the right grip uses it, as a pad's ZR)
+            simple_pick = held_item[0] ? 1 : -1, simple_hold = item_hand_opt, simple_model = false;
+            pull_hand = held_item[0] ? item_hand_opt : -1;
+            if (held_item[0] && strcmp(held_item, item_seen)) {
                 snprintf(item_seen, sizeof item_seen, "%s", held_item);
-                g_live_mirror.store(item_mirrored_right(held_item) ? simple_hold : 1 - simple_hold);
-                rt_log("vr: item: %s in the %s hand: %s", held_item, simple_hold ? "right" : "left", g_live_mirror.load() ? "mirrored" : "as made");
+                g_live_mirror.store(item_mirrored_right(held_item) ? item_hand_opt : 1 - item_hand_opt);
+                rt_log("vr: item: %s in the %s hand: %s", held_item, item_hand_opt ? "right" : "left", g_live_mirror.load() ? "mirrored" : "as made");
             }
             if (!held_item[0] && item_seen[0]) {   // (put away: back to the sword's hand)
                 item_seen[0] = 0;
                 if (g_live_sword.load() >= 0) g_live_mirror.store(g_live_sword.load());
             }
-            // ((Triforce VR) both ways: the other hand's draw on the string (aimed along it), or the item's hand alone, pointed
-            // (vk_xr_pointer), its grip held and let go)
-            const bool drawing = bow_step(sq, fresh);
             const auto ranged = [](const char *it) {
                 return strstr(it, "Bow") || strstr(it, "SlingShot") || strstr(it, "Slingshot") || strstr(it, "Pachinko") ||
                        strstr(it, "Hookshot") || strstr(it, "Longshot") || strstr(it, "Boomerang");
             };
-            // ((Triforce VR) an item out that no panel chose this session (on the button from the save, or put there by the game):
-            // taken as chosen, in the hand Right handed Link holds items in, so it is pointed from the first draw
-            if (simple_pick != 1 && held_item[0]) {
-                simple_pick = 1, simple_hold = strcmp(cfg_value("VR_HANDEDNESS"), "right") == 0 ? 1 : 0, simple_model = false;
-                snprintf(simple_item, sizeof simple_item, "%s", held_item);
-                pull_hand = simple_hold, keep_grip = sq[0] ? 0 : sq[1] ? 1 : -1;
-                rt_log("vr: item: %s out with no pick: taken as chosen, in the %s hand", held_item, simple_hold ? "right" : "left");
-            }
-            // (the item button, as a pad's: the right grip; an aimed item's, the grip of the hand holding it, which points it)
-            int fire = simple_pick == 1 && simple_hold >= 0 && (ranged(simple_item) || ranged(held_item)) ? simple_hold : 1;
-            if (keep_grip >= 0) {   // (the grip that took it out stays its button while held, so the draw is not cut off)
-                if (sq[keep_grip]) fire = keep_grip;
-                else keep_grip = -1;
-            }
-            bool right_zr = sq[fire];
-            if (fresh[fire] && simple_pick == 1 && ranged(simple_item) && !ranged(held_item))
-                grip_tap_at = now, rt_trace("vr: grips: %s taken out by the %s grip (ZR tapped, then held)", simple_item, fire ? "right" : "left");
-            if (grip_tap_at) {   // (its tap, then nothing a moment, then the grip as it is: the aim, and let go the shot)
-                const uint64_t t = now - grip_tap_at;
-                right_zr = t < press_ns;
-                if (t >= press_ns + grip_gap_ns || (!sq[fire] && t >= press_ns)) grip_tap_at = 0, right_zr = sq[fire] && t >= press_ns + grip_gap_ns;
-            }
-            const bool zr = drawing || right_zr;
-            // (let go: the shot, the aim held where it was just before, as Full Gesture's (vk_xr_pointer))
-            if (simple_zr_was && !zr && ranged(held_item)) g_shot_at.store(now);
-            if (zr != simple_zr_was) rt_log("vr: Simplified: ZR %s at %llu ms", zr ? "down" : "up", (unsigned long long)(now / 1000000ull));
+            const bool zl = std_zone[0] == 0, zr = std_zone[1] == 0;
+            if (simple_zr_was && !zr && ranged(held_item)) g_shot_at.store(now);   // (let go: the shot, the aim held as it was)
             simple_zr_was = zr;
-            set_bit(ZL, trigger_on[0]), set_bit(ZR, zr);
+            set_bit(ZL, zl), set_bit(ZR, zr);
+            set_bit(ZL_SPLIT, true);   // (the shield its own: ZL with the lock-on is the left grip's Z-target, ZL alone the guard)
+            if (zl) set_bit(LOCK_ON, true);
             g_item_hand.store(pull_hand);
         } else if (in_play && !x.ocarina.load()) {
             const bool sq[2] = {play_sq[0], play_sq[1]};
@@ -2426,12 +2474,13 @@ struct Controls {
                 if (weapon) weapon_seen_at = now;
                 if (weapon != was_weapon) rt_trace("vr: weapon out: %s", weapon ? "yes" : "no"), was_weapon = weapon;
             }
-            // both: the sword and shield
-            if (!draw_arm && pose_ok[0] && pose_ok[1] && sq[0] && sq[1] && (fresh[0] || fresh[1]) && back_any[0] > behind_on &&
-                back_any[1] > behind_on && std::fabs(poses[0].p[1] - poses[1].p[1]) > draw_gap) {
-                draw_arm = true, draw_sword = poses[1].p[1] > poses[0].p[1] ? 1 : 0, item_arm = -1;
-                rt_trace("vr: grips: sword and shield armed, the sword in the %s hand", draw_sword ? "right" : "left");
-            }
+            // the sword and shield: ((Triforce VR) one grip begun behind the shoulder (behind the eyes, no lower than shoulder_drop
+            // under them), the sword in that hand, the shield the other's
+            for (int h = 0; h < 2 && !draw_arm; h++)
+                if (pose_ok[h] && sq[h] && fresh[h] && back_any[h] > behind_on && poses[h].p[1] > head[1] - shoulder_drop) {
+                    draw_arm = true, draw_sword = h, item_arm = -1;
+                    rt_trace("vr: grips: sword and shield armed, the sword in the %s hand", draw_sword ? "right" : "left");
+                }
             // ((Triforce VR) the Biggoron's Sword equipped: both grips held, the sword hand alone behind the shoulder (Link draws it
             // with one hand and takes it in both on the way); the other hand anywhere)
             if (!draw_arm && (x.two_handed_sword.load() || fishing) && pose_ok[0] && pose_ok[1] && sq[0] && sq[1] && (fresh[0] || fresh[1]) &&
@@ -2441,7 +2490,7 @@ struct Controls {
                 draw_sword = both_back ? (poses[1].p[1] > poses[0].p[1] ? 1 : 0) : back_any[1] > behind_on ? 1 : 0;
                 rt_trace("vr: grips: the Biggoron's Sword armed, in the %s hand", draw_sword ? "right" : "left");
             }
-            if (draw_arm && (!sq[0] || !sq[1])) draw_arm = false;
+            if (draw_arm && !sq[draw_sword]) draw_arm = false;
             if (draw_arm && pose_ok[draw_sword] && back_any[draw_sword] < -ahead_on) {
                 draw_arm = false;
                 if (fishing) {   // ((Triforce VR) the rod: in the hand drawn with, nothing pressed (the game holds it already)
@@ -2454,9 +2503,9 @@ struct Controls {
                     rt_trace("vr: grips: sword and shield drawn, the sword in the %s hand", draw_sword ? "right" : "left");
                 }
             }
-            if (drawn_by_grips && !draw_arm && (!sq[0] || !sq[1])) sword_release_at = now, drawn_by_grips = false;
+            if (drawn_by_grips && !draw_arm && !sq[draw_sword]) sword_release_at = now, drawn_by_grips = false;
             if (sword_release_at) {
-                if (sq[0] && sq[1]) sword_release_at = 0;   // (gripped again: kept out)
+                if (sq[draw_sword]) sword_release_at = 0;   // (gripped again: kept out)
                 else if (weapon && now - sword_sent_at >= resend_ns)
                     draw_bit = B, draw_until = now + press_ns, sword_sent_at = now, rt_trace("vr: grips: let go: sword and shield put away");
                 if (now - sword_release_at > release_wait_ns || (!weapon && sword_sent_at)) sword_release_at = 0, sword_sent_at = 0;
@@ -2464,7 +2513,8 @@ struct Controls {
             // one: an item. ((Triforce VR) One at a time: the hand that pulled it out owns it until it is put away for good
             // (pull_hand); the other hand pulls nothing meanwhile)
             for (int h = 0; h < 2 && !draw_arm; h++)
-                if (item_arm < 0 && item_hand < 0 && pull_hand < 0 && fresh[h] && !sq[1 - h] && pose_ok[h] && back_any[h] > behind_on)
+                if (item_arm < 0 && item_hand < 0 && pull_hand < 0 && fresh[h] && !sq[1 - h] && pose_ok[h] && back_any[h] > behind_on &&
+                    poses[h].p[1] <= head[1] - shoulder_drop)   // ((Triforce VR) low behind the back: the shoulder's is the sword's)
                     item_arm = h;
             if (draw_arm) item_arm = -1;
             if (item_arm >= 0) {
@@ -2527,35 +2577,7 @@ struct Controls {
             }
             // ((Triforce VR) an item put away for good: the hand it was in is kept (the next draw or pull chooses again))
             if (gone && item_seen[0]) item_seen[0] = 0;
-            for (int h = 0; h < 2; h++) {   // masks: a grip on top of the head puts it on; squeezed before the face and drawn up, off
-                if (!pose_ok[h] || !sq[h]) {
-                    mask_pull[h] = false;
-                    continue;
-                }
-                if (fresh[h] && up[h] > 0.08f && std::fabs(side[h]) < 0.15f && std::fabs(fwd[h]) < 0.15f) {
-                    // ((Triforce VR) a mask only, not on already: the Lens of Truth is the nod's)
-                    // (a mask in the member, or the Lens of Truth there with a mask worn before it: that mask back, +8)
-                    const int hw = x.head_worn.load();
-                    // ((Triforce VR) a mask in the member, or one known to him (+8) with the Lens of Truth or nothing there)
-                    if (((hw & 3) == 1 || ((hw & 3) != 1 && (hw & 8))) && !((hw & 3) == 1 && head_on))
-                        x.head_request.store(1), head_on = true, rt_trace("vr: grips: mask on");
-                    else rt_trace("vr: grips: a grip on the head: no mask to put on (the head's item %d%s)", hw & 3,
-                                head_on ? ", one on already" : "");
-                } else if (fresh[h] && up[h] > 0.0f && std::fabs(side[h]) < 0.25f && std::fabs(fwd[h]) < 0.25f) {
-                    rt_trace("vr: grips: a grip near the head's top, not on it (up %.2f, side %.2f, ahead %.2f m)", up[h], side[h], fwd[h]);
-                } else if (fresh[h] && fwd[h] > 0.04f && fwd[h] < 0.25f && up[h] > -0.20f && up[h] < 0.05f && std::fabs(side[h]) < 0.12f) {
-                    mask_pull[h] = true, std::memcpy(mask_from[h], poses[h].p, sizeof mask_from[h]);
-                } else if (mask_pull[h]) {
-                    float d2 = 0;
-                    for (int c = 0; c < 3; c++) d2 += (poses[h].p[c] - mask_from[h][c]) * (poses[h].p[c] - mask_from[h][c]);
-                    if (d2 > mask_away * mask_away) {
-                        mask_pull[h] = false;
-                        if ((x.head_worn.load() & 3) && head_on)   // ((Triforce VR) the mask or the Lens of Truth, while on)
-                            x.head_request.store(3), head_on = false,
-                            rt_trace("vr: grips: %s off", (x.head_worn.load() & 3) == 2 ? "the Lens of Truth" : "mask");
-                    }
-                }
-            }
+            mask_grips(sq, fresh);
             const bool drawing = bow_step(sq, fresh);
             // ((Triforce VR) the hookshot and the boomerang: their own hand's trigger is the aim (ZR held), and that trigger is
             // not its item bar (L or R) while one is out. The hookshot: let go, the shot. The boomerang: let go with the hand
@@ -2678,8 +2700,21 @@ struct Controls {
             int shield = biggoron_out ? sword_hand_now() : 1 - sword_hand_now();
             biggoron_guard = biggoron_out;
             bool keep = false;
+            for (int h = 0; h < 2; h++) {   // ((Triforce VR) Full Gesture: where each grip began
+                if (!play_sq[h]) fg_open[h] = false;
+                else if (!squeezed_before[h]) {
+                    const bool on_head = up[h] > 0.0f && std::fabs(side[h]) < 0.25f && std::fabs(fwd[h]) < 0.25f;
+                    const bool face = fwd[h] > 0.04f && fwd[h] < 0.25f && up[h] > -0.20f && up[h] < 0.05f && std::fabs(side[h]) < 0.12f;
+                    fg_open[h] = pose_ok[h] && back_any[h] <= behind_on && !on_head && !face;
+                }
+            }
+            const bool open_shield = !simple && !held_item[0] && !biggoron_out;   // (an item in hand, the Biggoron's: the raise's pose)
             // (the sword out: its other hand's shield; ((Triforce VR) the shield raised alone stays only while its grip is held. weapon_out is any item out too: Simplified raises it with the sword alone)
-            if (simple ? x.weapon_out.load() == 2 && !held_item[0] : x.weapon_out.load())
+            if (simple) {   // ((Triforce VR) Standard: the shield raised while a grip begun low behind the back is held
+                if (std_shield >= 0) keep = true, shield = std_shield;
+            } else if (open_shield && x.weapon_out.load())   // ((Triforce VR) the sword out: its other hand's grip in the open
+                keep = fg_open[shield];
+            else if (x.weapon_out.load())
                 keep = raised(shield, shielding) && (!shield_alone || squeeze_on[shield]);
             if (biggoron_guard && keep && !shielding) {   // ((Triforce VR) the guard begins only from a hand held fairly still, not
                                                           // within 0.4 s of a swing: a swing passes through the guard's pose)
@@ -2689,7 +2724,7 @@ struct Controls {
             else if (!simple) {   // (Simplified: none; the shield comes out with the sword)
                 // ((Triforce VR) no sword out: either hand's raise with its grip held is Link's lock with the shield alone, the shield
                 // in that hand: the left mirrors him (the sword then the right's), the right does not; the last one kept while held)
-                if (shielding && play_sq[shield] && raised(shield, true)) keep = true;
+                if (shielding && play_sq[shield] && (open_shield ? fg_open[shield] : raised(shield, true))) keep = true;
                 // ((Triforce VR) not while the sword is being drawn, nor until 1.5 s after a weapon was last out: the hands of
                 // a sword and shield already out never swap)
                 const bool settled = !draw_arm && !drawn_by_grips && !sword_release_at && now - weapon_seen_at > 1500000000ULL &&
@@ -2697,7 +2732,7 @@ struct Controls {
                 for (int hd = 0; hd < 2 && !keep && settled; hd++)
                     // ((Triforce VR) not a hand that holds an item or owns its trigger: a boomerang aimed up before the face is
                     // no shield)
-                    if (play_sq[hd] && raised(hd, false) && hd != pull_hand && hd != hook_hand) {
+                    if (play_sq[hd] && (open_shield ? fg_open[hd] : raised(hd, false)) && hd != pull_hand && hd != hook_hand) {
                         keep = shield_alone = true, shield = hd;
                         if (g_live_sword.load() != 1 - hd || g_live_mirror.load() != (hd == 0 ? 1 : 0)) {
                             g_live_sword.store(1 - hd), g_live_mirror.store(hd == 0 ? 1 : 0);
@@ -2706,7 +2741,8 @@ struct Controls {
                     }
             }
             shielding = keep && !x.ocarina.load() && in_play;   // (no shield, ZL, in the menus)
-            if (shielding) set_bit(ZL, true);
+            // ((Triforce VR) Standard with the Shield button ZR: its shield is ZR, as the right grip's (host/oot_shield_button.c)
+            if (shielding) set_bit(simple && !strcmp(cfg_value("SHIELD_BUTTON"), "zr") ? ZR : ZL, true);
             // ((Triforce VR) Full Gesture: the shield is the guard alone (the ZL split), its hand's trigger the lock-on while it is
             // raised, that trigger no item bar meanwhile)
             if (!simple) {

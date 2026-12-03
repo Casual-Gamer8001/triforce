@@ -114,12 +114,13 @@ def main():
     in_order(hid, ["vr_pad_read(c, &buttons, stick);", "hos_oot_shield_pad(&buttons, stick);",
                    "radial_menu_pad_read(c, &buttons, stick);"], "nn_hid.c's pad read")
     shield = (ROOT / "host" / "oot_shield_button.c").read_text(encoding="utf-8")
-    in_order(shield, ["if (vr_session_on() || !setting()) {", "vr_game_zl_split(0), vr_game_lock_button(0);",
+    in_order(shield, ["const int vr_own = vr_session_on() && !vr_simplified_sprint();", "if (vr_own || !setting()) {",
+                      "vr_game_zl_split(0), vr_game_lock_button(0);",
                       "vr_game_zl_split(1);", "vr_game_lock_button((now & PAD_ZL) != 0);",
                       "*buttons = (now & ~PAD_ZR) | PAD_ZL;"], "the Shield button's split")
     pad = block(vr, "void vr_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {")
     in_order(pad, ["vr_game_zl_split((*buttons & split) && !pad_last());", "vr_game_lock_button((*buttons & lock) != 0);",
-                   "*buttons &= ~(lock | split);"], "Full Gesture's split")
+                   "*buttons &= ~(lock | split | jump);"], "Full Gesture's split")
     head = (ROOT / "host" / "vr_game.h").read_text(encoding="utf-8")
     for decl in ("void vr_game_zl_split(int on);", "void vr_game_lock_button(int held);"):
         if decl not in head:

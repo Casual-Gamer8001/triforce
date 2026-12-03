@@ -68,6 +68,11 @@ static volatile uint64_t g_screen, g_layout, g_dpad;
 static uint64_t g_pane[MAX_PANES];
 static int g_panes, g_hid[MAX_PANES];
 static uint64_t g_navi_invalid;   /* (Pa_GuideCross_00/N_NaviInvalidIcon_00: shown while Navi has nothing to say) */
+static uint64_t g_cross;          /* (Pa_GuideCross_00: the game's D-pad, hidden with the Dpad row Off) */
+static uint64_t g_agony;          /* (Pa_AgonyStone_00: the Stone of Agony's icon below it, raised into its place then) */
+static float g_agony_at[2];       /* (its place as the layout made it: +0x6c, +0x70) */
+static int g_cross_hid;
+int hos_dpad_off(void);           /* host/radial_menu_game.c */
 static volatile int g_stab_hold;   /* (a crouched stab: Link kept at g_stab_at, its x and z) */
 static float g_stab_at[3];
 static volatile int g_guard_alone, g_lock_alone;   /* ZR's shield held without ZL: no move, no camera turn; ZL without ZR */
@@ -92,7 +97,7 @@ static void status_apply(void) {
     static volatile int busy;
     if (__atomic_exchange_n(&busy, 1, __ATOMIC_ACQUIRE)) return;
     const uint64_t screen = g_screen;
-    const int hide = setting() && !vr_session_on();
+    const int hide = setting();   /* (in VR too: the R Stick Mode's C buttons take the box's place) */
     if (screen && ld64(screen + 0x28) == g_layout && ld64(screen + 0x330) == g_dpad)
         for (int i = 0; i < g_panes; i++) {
             if (!readable(g_pane[i] + 168, 4)) continue;
@@ -100,6 +105,12 @@ static void status_apply(void) {
             if (hide && (*flags & 1)) *flags &= ~1u, g_hid[i] = 1;
             else if (!hide && g_hid[i]) *flags |= 1u, g_hid[i] = 0;
         }
+    if (screen && ld64(screen + 0x28) == g_layout && ld64(screen + 0x330) == g_dpad && readable(g_cross + 168, 4)) {
+        uint32_t *flags = (uint32_t *)GP(g_cross + 168);
+        const int off = hos_dpad_off();
+        if (off && (*flags & 1)) *flags &= ~1u, g_cross_hid = 1;
+        else if (!off && g_cross_hid) *flags |= 1u, g_cross_hid = 0;
+    }
     __atomic_store_n(&busy, 0, __ATOMIC_RELEASE);
 }
 
@@ -113,6 +124,25 @@ int hos_navi_has_advice(void) {
     if (advice != was && getenv("HOS_SHIELD_BUTTON_LOG")) hos_log("shield button: Navi %s", advice ? "has something to say" : "has nothing");
     was = advice;
     return advice;
+}
+
+/* the Stone of Agony's icon, on the game's thread each frame (host/oot_sword_button.c's A action hook): raised into the D-pad's
+   place while the Dpad row is Off, back where the layout put it otherwise, through the pane's own setter (f_8022a3e0: x0 the
+   pane, s0 and s1 its place; it marks the layout to be made again) */
+void hos_oot_agony_place(Ctx *c) {
+    const uint64_t screen = g_screen, pane = g_agony;
+    if (!screen || !pane || ld64(screen + 0x28) != g_layout || ld64(screen + 0x330) != g_dpad || !readable(pane + 0x6c, 8)) return;
+    static const float up = 312.5f;   /* (the D-pad's room, in the pane's units) */
+    const float want = g_agony_at[1] + (hos_dpad_off() ? up : 0.0f), *now_at = (const float *)GP(pane + 0x6c);
+    if (now_at[1] == want && now_at[0] == g_agony_at[0]) return;
+    const A64Fn set = a64_lookup(0x8022a3e0ULL);
+    if (!set) return;
+    const Ctx saved = *c;
+    c->x[0] = pane, c->x[30] = 0;
+    memcpy(&c->vreg[0][0], &g_agony_at[0], 4), memcpy(&c->vreg[1][0], &want, 4);
+    memset(&c->vreg[2][0], 0, 4);
+    set(c);
+    *c = saved;
 }
 
 /* f_833dad80's head, the HUD's D-pad set up: from the status screen's setup, its panes of the ZR item found */
@@ -153,6 +183,32 @@ void hos_oot_status_screen(Ctx *c) {
         g_navi_invalid = c->x[0];
         *c = saved;
         if (getenv("HOS_SHIELD_BUTTON_LOG")) hos_log("shield button: the HUD's Navi-has-nothing pane %#llx", (unsigned long long)g_navi_invalid);
+    }
+    {   /* (the Stone of Agony's icon, for the Dpad row's Off: its place kept) */
+        static const char name[] = "Pa_AgonyStone_00";
+        const Ctx saved = *c;
+        c->x[31] = (c->x[31] - 0x100) & ~0xfULL;
+        const uint64_t at = c->x[31] + 0x80;
+        for (size_t i = 0; i < sizeof name; i++) recomp_store8(c, at + i, (uint8_t)name[i]);
+        c->x[0] = layout, c->x[1] = at;
+        find(c);
+        g_agony = readable(c->x[0] + 0x6c, 8) ? c->x[0] : 0;
+        if (g_agony) memcpy(g_agony_at, GP(g_agony + 0x6c), sizeof g_agony_at);
+        *c = saved;
+        if (getenv("HOS_SHIELD_BUTTON_LOG"))
+            hos_log("shield button: the HUD's Stone of Agony pane %#llx at %.1f %.1f", (unsigned long long)g_agony, g_agony_at[0], g_agony_at[1]);
+    }
+    {   /* (the game's D-pad itself, for the Dpad row's Off) */
+        static const char name[] = "Pa_GuideCross_00";
+        const Ctx saved = *c;
+        c->x[31] = (c->x[31] - 0x100) & ~0xfULL;
+        const uint64_t at = c->x[31] + 0x80;
+        for (size_t i = 0; i < sizeof name; i++) recomp_store8(c, at + i, (uint8_t)name[i]);
+        c->x[0] = layout, c->x[1] = at;
+        find(c);
+        g_cross = c->x[0], g_cross_hid = 0;
+        *c = saved;
+        if (getenv("HOS_SHIELD_BUTTON_LOG")) hos_log("shield button: the HUD's D-pad pane %#llx", (unsigned long long)g_cross);
     }
     g_layout = layout, g_dpad = c->x[0], g_screen = screen;
     status_apply();
@@ -310,7 +366,9 @@ void hos_oot_shield_pad(uint64_t *buttons, int32_t stick[4]) {
        pass, the camera's and the stab's hooks would otherwise see them cleared on the way) */
     int guard = 0, lock = 0, crouch = 0, stab = 0;
     status_apply();
-    if (vr_session_on() || !setting()) {   /* (in a VR session the hands' split: vr_pad_read) */
+    int vr_simplified_sprint(void);   /* (host/vr_game.c: VR plays Standard, a pad's controls: this row honoured) */
+    const int vr_own = vr_session_on() && !vr_simplified_sprint();
+    if (vr_own || !setting()) {   /* (in a VR session Full Gesture's split: vr_pad_read) */
         if (!vr_session_on()) vr_game_zl_split(0), vr_game_lock_button(0);
         zr_kept = 0, last = now, g_own_right_set = 0, g_aim_on = 0;
         g_guard_alone = g_lock_alone = g_crouch = g_stab_hold = 0;
@@ -326,9 +384,10 @@ void hos_oot_shield_pad(uint64_t *buttons, int32_t stick[4]) {
     if (!(now & PAD_ZR)) zr_kept = 0;
     if (!(now & PAD_ZL)) zl_mine = 0;
     last = now;
-    if (zr_kept) *buttons = (now & ~PAD_ZR) | PAD_ZL;   /* (the guard: ZL, the split keeping it from the lock-on) */
+    const int play = vr_game_free_play();   /* (a menu opened with ZR held: the stick and the buttons the menu's) */
+    if (zr_kept && play) *buttons = (now & ~PAD_ZR) | PAD_ZL;   /* (the guard: ZL, the split keeping it from the lock-on) */
     const int32_t left[2] = {stick[0], stick[1]};
-    if (zr_kept && !(now & PAD_ZL)) stick[0] = stick[1] = 0, guard = 1;
+    if (zr_kept && play && !(now & PAD_ZL)) stick[0] = stick[1] = 0, guard = 1;
     if (zl_mine && !hos_rstick_c()) stick[2] = stick[3] = 0;   /* (ZL held: the right stick turns neither the shield nor the camera) */
     g_own_right[0] = stick[2], g_own_right[1] = stick[3], g_own_right_set = guard && hos_rstick_c();
     if (guard) {   /* (the shield's stick: the left with the C buttons, else the right) */
@@ -366,6 +425,11 @@ void hos_oot_shield_pad(uint64_t *buttons, int32_t stick[4]) {
     if (zl_mine && !zr_kept) {   /* (the lock-on alone: no stance; the strafe while the stick moves him) */
         *buttons &= ~PAD_ZL, lock = 1;
         if ((int64_t)stick[0] * stick[0] + (int64_t)stick[1] * stick[1] > (int64_t)6000 * 6000) vr_game_strafe();
+    }
+    if (crouch) {   /* (crouched: no jump, X or B with the game's Swap Jump Controls; not B where it is the Sword button's stab) */
+        extern volatile int hos_oot_jump_swapped;
+        const int swapped = hos_oot_jump_swapped > 0;
+        if (!(swapped && hos_sword_button_b())) *buttons &= ~(swapped ? PAD_B : 1ull << 2);
     }
     g_guard_alone = guard, g_lock_alone = lock, g_crouch = crouch, g_stab_hold = stab;
 }

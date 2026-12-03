@@ -28,6 +28,12 @@ static int rstick_c(void) {
     return rx_option(HOS_OPT_RSTICK_MODE, file) == 1;
 }
 int hos_rstick_c(void) { return rstick_c(); }   /* (host/oot_shield_button.c too) */
+/* ((Triforce) the Dpad row's Off: no D-pad in play, neither the game's nor the Assignable one, none drawn, none pressed */
+int hos_dpad_off(void) {
+    static int file = -1;
+    if (file < 0) file = hos_ini_option("dpad", 0);
+    return rx_option(HOS_OPT_DPAD, file) == 1;
+}
 
 const MkwVkRadialMenu *rx_radial_menu(void);   /* (rx_backend.c) */
 
@@ -339,6 +345,11 @@ void radial_menu_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
         static int mode_was;
         if (mode && !mode_was && !oot_paused()) dpad_icons_off(c);
         if (!oot_paused()) mode_was = mode;
+    }
+    if (hos_dpad_off() && oot_data_player(gw()) && !oot_paused()) {   /* (Dpad Off: the directions kept from the game in play, but
+                                                                         the hand controllers' gestures' own, a mask's) */
+        uint64_t vr_pad_dpad(void);
+        *buttons &= ~(0xfull << 12 & ~vr_pad_dpad());
     }
     static uint64_t was;
     static int idle;   /* (reads with neither L nor R held while the bar is taken as open: a close the sequence never made) */

@@ -53,7 +53,7 @@ int radial_menu_child(void);                            // Link is a child now (
 // sequence keeps the bar open and the game paused): no stick or other button. 1 while one is open.
 int radial_menu_pad(uint64_t *buttons, int32_t left[2], int32_t right[2], int want);
 int radial_menu_hands(void);                  // ((Triforce VR) the last pad read's RADIAL_MENU_HANDS: the grips' icons, not ZL and ZR
-int menu_radial_menus(void);                  // the Radial menus row is on (vk_menu.cpp)
+int menu_radial_menus(void);                  // the Item menu overlay row is Radial Menu (vk_menu.cpp)
 int radial_menu_used(int *kind, int *slot);   // a slot used at a radial menu's close (taken once): 1 with it
 int radial_menu_open(int *slot);              // the radial menu open now (RADIAL_MENU_GEAR, RADIAL_MENU_ITEMS; 0 none) and its slot picked
 int radial_menu_allowed(void);                // the last pad read allowed a radial menu to open

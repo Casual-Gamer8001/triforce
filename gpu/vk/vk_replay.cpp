@@ -11035,6 +11035,7 @@ void fill_replay_table(MkwVkRenderer& t) {
         if (id == HOS_OPT_SHIELD_BUTTON) return opts.shield_button;
         if (id == HOS_OPT_SHIELD_CROUCH) return opts.shield_crouch;
         if (id == HOS_OPT_RSTICK_MODE) return opts.rstick_mode;
+        if (id == HOS_OPT_DPAD) return opts.radial_dpad;
         if (id == HOS_OPT_RIGHT_HANDED) return opts.right_handed != 0;
         if (id == HOS_OPT_DISPLAY_CAP) return fps_cap::of_display(display_refresh_mhz());   // (Monitor's rate: host/nn_vi.c fps_max)
         // ((Triforce) the HUD position and Menu sides rows as they are now: host/hos_wide_ui.c, each present)
