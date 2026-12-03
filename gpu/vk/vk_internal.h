@@ -466,6 +466,12 @@ void late_fix_flush_locked();
 void vk_late_queue_stats(int64_t* waits, int64_t* wait_ns, int64_t* timeouts);
 uint64_t memory_late_fix_pending();
 void memory_late_fix_apply(uint64_t done);
+/// ((Triforce, 11-29, the performance session) RX_VK_LATE_PART (the lab knob latepart): whether the late pages' fixes wait for
+/// the part that wrote their pages back last, not their value; that part over the pending fixes (its number on the recordings'
+/// timeline; 0: one of them not known, so the value); and the waits made so (vk_replay.cpp late_fix_part_wait)
+bool memory_late_part_on();
+uint64_t memory_late_fix_part();
+void vk_late_part_stats(int64_t* waits, int64_t* wait_ns, int64_t* unknown);
 void memory_note_event_word(uint64_t gpu);   // ((Triforce, 11-26) RX_VK_LATE_EVENTS: a GPU-signalled event word's page (vk_memory.cpp)
 /// ((Triforce, wp20) of this thread's last vk_timeline_wait, the part after the writer's recording was done (ns): wb_rec_wait.h)
 int64_t vk_timeline_wait_held_last();

@@ -15,8 +15,9 @@ struct Options {
     int tail_early = 1;   // (Triforce) Start next frame early (Debug tab, on by default since options_version 6): 1 the game's frame wait ends before its frame's upscaler and interface run on
                           // the GPU (gpu/vk/vk_replay.cpp the early tail, tail_early.h; RX_VK_TAIL_EARLY over it); read at the start
                           // (tail_early=, NX2navi's key)
-    int threaded_rendering = 0;   // ((Triforce) Threaded rendering, Debug tab: 0 Off (the default: as before), 1 On, 2 Auto (by the
-                                  // physical cores); threaded_rendering.h, vk_main.cpp threaded_choice; RX_VK_THREADED over it; read at the start
+    int threaded_rendering = 2;   // ((Triforce) Threaded rendering, Debug tab: 0 Off (as before), 1 On, 2 Auto (by the physical
+                                  // cores; the default since options_version 11, menu_init); threaded_rendering.h, vk_main.cpp
+                                  // threaded_choice; RX_VK_THREADED over it; read at the start
     int hdr = 0;          // (hookshot) HDR10 out (vk_framegen.cpp framegen_hdr): 0 off, 1 the SDR picture expanded, 2 the game's own (native) HDR; when the display has it (the swapchain made again at once)
     int hdr_white = 200;  // HDR paper white, nits (the picture's white)
     int colour_vision = 0;   // ((Triforce) 11-24) Colour vision correction: 0 Off, 1 Protan, 2 Deutan, 3 Tritan; taken at each
@@ -158,6 +159,8 @@ struct Options {
                           // (host/oot_autoload.c: read once, when the title's list first shows)
     int autosave = 1;     // (Triforce) Autosave: 1 the game's own; 0 its autosaves of going from one area to another are skipped
                           // (host/oot_autosave.c, nx2/oot_patches.py)
+    int amiibo_unlimited = 0;   // (Triforce) Unlimited amiibo uses: 0 the game's own, a figure gives its reward once a day; 1 its
+                                // once-a-day check always answers "not used today" (host/oot_amiibo_uses.c, nx2/oot_patches.py)
     int mute_background = 0;   // (Triforce) Mute in background: 1 no sound while another window has the focus (host/nn_audio.c master_volume)
     int ocarina_stick = 0;   // (Triforce) Ocarina style: 1 N64, the right stick and A play the notes (host/vr_game.c ocarina_notes)
     int mic_gain = 100;   // (Triforce) Microphone gain: the ocarina's microphone, percent of what it gives, 25 to 400 (host/nn_audio_in.c, host/mic_gain.h)
@@ -297,6 +300,9 @@ bool resolution_full();
 /// ((Triforce, 11-26) the Frame pacing row's Steady frame rate now, opts.steady_fps (host/pace_steady.h PACE_STEADY_*): the host
 /// reads it each frame, HOS_OPT_STEADY_ROW, so the row's Steady changes at once
 int menu_steady_row();
+/// ((Triforce, 11-30) 1 while the ReShade comparison asked inside the pause menu's Options waits for the game's menus to close,
+/// HOS_OPT_COMPARE_PLAY (host/nn_hid.c compare_to_play taps their Back), else 0
+int menu_compare_play();
 /// Whether RenoDX's shaders run in this session: the RenoDX HDR row as it was at the start, or RX_VK_RENODX
 bool renodx_chosen();
 /// (Triforce) opts.replay_threads as the file had it at the start, and the threads a value of that row stands for: 0 none,

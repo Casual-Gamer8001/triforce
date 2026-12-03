@@ -31,12 +31,13 @@ def main():
     if "readback_recorded_wait(v, host->gpu_guest(gpu), size, &ok)" not in inv or "wait_recorded(v, UINT64_MAX, ok)" not in rrw:
         raise SystemExit("invalidate's readback wait no longer goes through wait_recorded: update this test")
     # ((Triforce, 11-27) RX_VK_RB_REC_END: the readback's wait by its own rule, readback_rec_wait, flushes the same way)
-    rb = body(replay, "bool readback_rec_wait(uint64_t v, uint64_t guest, uint64_t size, int* ok) {")
+    rb = body(replay, "bool readback_rec_wait(uint64_t v, uint64_t guest, uint64_t size, int* ok, bool range) {")
     rw = rb[rb.index("int rec_wait(uint64_t seq) {"):]
     flush = rw.find("queue_flush_for(")
     if "vkWaitSemaphores(" not in rw or flush < 0 or flush > rw.index("vkWaitSemaphores("):
         raise SystemExit("readback_rec_wait waits without sending the held batch: a batched recording's signal never comes")
-    if "readback_rec_wait(v, guest, size, ok)" not in rrw:
+    # ((11-29) and the read-only ranges' wait at their part, RX_VK_RB_REC_END=3, the same function)
+    if "readback_rec_wait(v, guest, size, ok, false)" not in rrw or "readback_rec_wait(v, guest, size, ok, true)" not in rrw:
         raise SystemExit("invalidate's readback wait no longer goes through readback_rec_wait: update this test")
     print("PASS: wait_recorded and readback_rec_wait send the held batch before they wait")
 

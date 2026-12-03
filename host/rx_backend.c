@@ -447,7 +447,7 @@ int rx_async_replay(void) {
             on = atoi(e) != 0;
         } else if (vk && vk->option) {
             /* ((Triforce) unset: the renderer's answer, resolved once (HOS_OPT_RENDER_THREAD: the Debug tab's Threaded rendering
-               row or RX_VK_THREADED, gpu/vk/threaded_rendering.h; off by default, so 0 as before) */
+               row or RX_VK_THREADED, gpu/vk/threaded_rendering.h; Auto by default, Off 0 as before) */
             on = vk->option(HOS_OPT_RENDER_THREAD) > 0;
         } else {
             /* (asked before the renderer runs: hos_reserved_cpus at its device's pick. RX_VK_THREADED=1 or on says it already;
@@ -784,6 +784,19 @@ int rx_guest_release(uint64_t lo, uint64_t hi, int (*release)(uint64_t lo, uint6
     const int r = fn(lo, hi, release);
     if (away) hos_vcore_back();
     return r == 1 ? 1 : 0;
+}
+/* ((Triforce, 12-01) The ranges of guest memory whose Vulkan imports were freed since the last ask (the back end's
+   mkwvk_freed_ranges, found by name): hos_mem.c hos_mem_zero_give_back looks there for pages to give back. The count, 0 when
+   there is no such back end */
+int rx_freed_ranges(uint64_t (*out)[2], int max) {
+    if (!vk || max <= 0) return 0;
+    static int (*volatile fn)(uint64_t (*)[2], int);
+    static volatile int looked;
+    if (!looked) {
+        fn = (int (*)(uint64_t (*)[2], int))(void *)GetProcAddress(vk_module, "mkwvk_freed_ranges");
+        looked = 1;
+    }
+    return fn ? fn(out, max) : 0;
 }
 /* (Triforce) The census's second line (mkw_glue.c census_main): the Vulkan back end's big holders of memory, as text (its
    mkwvk_memory_holders, found by name). Its length, 0 when there is none */

@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 
 #include "vk_loader.h"
@@ -26,9 +27,15 @@ void seen_now() { seen_global = st::global, seen_multipliers = st::multipliers, 
 }  // namespace
 
 void sim_turf_init(const std::string& options_ini) {
-    const size_t slash = options_ini.find_last_of("\\/");
-    st::config_file = (slash == std::string::npos ? std::string{} : options_ini.substr(0, slash + 1)) + "sim_turf_settings.ini";
-    st::load_config();
+    // ((Triforce, 11-30) the page is closed (vk_menu.cpp: no row opens it) and its file, sim_turf_settings.ini, is neither read
+    // nor written: a player's saved area edits are left on disk but not applied, so every area has the game's own turf and the
+    // renderer's own turf lists stay off (sim_turf_edited false; the 11-29 GPU hang). RX_VK_SIM_TURF_PAGE=1: as before (lab)
+    const char* e = getenv("RX_VK_SIM_TURF_PAGE");
+    if (e && e[0] == '1') {
+        const size_t slash = options_ini.find_last_of("\\/");
+        st::config_file = (slash == std::string::npos ? std::string{} : options_ini.substr(0, slash + 1)) + "sim_turf_settings.ini";
+        st::load_config();
+    }
     seen_now();
 }
 

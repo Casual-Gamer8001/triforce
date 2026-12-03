@@ -57,6 +57,7 @@
 #include "table_stream.h"    // ((Triforce, 11-22, SYNC-04) the page table's changes streamed into 64 KiB transfers, RX_VK_TABLE_STREAM)
 #include "range_walk.h"      // ((Triforce, 11-22, MEM-42) a loop's pages asked of a sorted range list by a forward cursor, RX_VK_RANGE_WALK)
 #include "piece_idle.h"      // ((Triforce, 11-22, MEM-26's first step) what the mirrors' pieces hold that no game pool covers: counted
+#include "ram_census.h"      // ((Triforce, 12-01) what the GPU does with the imported memory, RX_VK_RAM_CENSUS=1
 #include "late_inline.h"     // ((Triforce, 11-22, MEM-80) the late pages' partial rule alone, RX_VK_LATE_INLINE
 #include "retired_give_back.h"   // ((Triforce, 11-22, MEM-21) a retired pool's import given back after a wait, RX_VK_KEEP_RETIRED=wait
 #include "msync_pass.h"      // ((Triforce, 11-21, MEM-48) a mirror sync's pages from the captures in one compute dispatch
@@ -114,6 +115,8 @@ struct Pool {
     uint64_t up_value = 0;
     uint8_t up_kinds = 0;
     uint64_t last_value = 0;     // (the newest submission that bound it: its mirror is in use until that one is done)
+    uint64_t bound_value = 0;    // ((Triforce, 12-01) the newest submission a BUFFER binding reached it in: not a texture's upload
+                                 //  (gpu_buffer), which stamps last_value alone. 0: never bound so far (imports_idle_give_back)
     uint64_t imported_value = 0; // (Triforce: the recording being made when this import went into the table: imports_give_back)
     uint64_t direct_write_epoch = 0;   // (the part that last wrote it in guest memory, before it had a mirror)
     uint64_t retired_value = 0;  // (retired: the submission that may still use it)
@@ -199,6 +202,17 @@ struct GuestPool {
 std::vector<GuestPool> guest_pools;   // by lo, from the host
 std::atomic<uint64_t> guest_pools_gen{1};   // (bumped when that table is replaced: a span cached without the lock goes stale)
 std::map<uint64_t, Pool> imported;    // by lo, made on first use
+// ((Triforce, 12-01) the ranges whose imports' memory was freed, for the host's give-back of the zero pages in them
+// (host/hos_mem.c hos_mem_zero_give_back, through mkwvk_freed_ranges below). An import commits its whole range and reads every
+// page of it first (import_pool), and those pages stayed committed after it went: in the 12-01 lab runs the game's window held
+// 9.3-9.8 GB committed where the game had been handed ~5.0-5.2 GB. freed_mu alone; at most 65,536 ranges waiting)
+std::mutex freed_mu;
+std::vector<std::pair<uint64_t, uint64_t>> freed_ranges;
+void freed_note(uint64_t lo, uint64_t hi) {
+    if (hi <= lo || hi > (1ull << 40)) return;
+    std::lock_guard lk(freed_mu);
+    if (freed_ranges.size() < 65536) freed_ranges.push_back({lo, hi});
+}
 Pool* last_pool = nullptr;            // (the last pool_of hit: draws in a row bind buffers of the same pools)
 extern Pool* pool_cache[4096];
 void retire_pool(std::map<uint64_t, Pool>::iterator it);
@@ -3672,6 +3686,11 @@ std::atomic<uint64_t> wb_batch_now{0};
 std::map<uint64_t, uint64_t> wb_batch_seq;   // batch -> its part's number on the recordings' timeline
 std::vector<WbRun> wb_runs_recent;          // (wb_pages_mu held)
 uint64_t wb_runs_lost = 0;                  // (the ranges of submissions up to this value were dropped unseen)
+// ((Triforce, 11-29, the performance session) a write-back queued in this part covers a page the CPU reads back (rb_watch, below):
+// the part may end sooner (vk_replay.cpp part_min_now: RX_VK_PART_RB, the lab knob partrb), so that its copy reaches the reader
+// sooner. Set at the written binding that queues it (the mirrors' writebacks), cleared at the part's end (memory_end_submission)
+std::atomic<bool> part_rb_write{false};
+bool rb_watched(uint64_t lo, uint64_t hi);
 void wb_pages_note(uint64_t guest_lo, uint64_t guest_hi, uint64_t value) {
     static const bool off = getenv("RX_VK_NO_READBACK_WAIT") != nullptr;
     if (off || !value || guest_hi <= guest_lo) return;
@@ -4499,7 +4518,41 @@ struct LateFix {
     VmaAllocation alloc = nullptr;
     size_t nbytes = 0;
     std::vector<std::pair<uint32_t, uint32_t>> slots;    // (slot, guest page), by slot
+    uint64_t part = 0;   // ((Triforce, 11-29) RX_VK_LATE_PART: the part that wrote the pages back last (late_pages_part); 0 not known
 };
+/// ((Triforce, 11-29, the performance session) RX_VK_LATE_PART=1, or the lab knob latepart: a late fix waits for the part that
+/// wrote its pages back last (vk_replay.cpp late_fix_part_wait), not for its value. Off unset
+bool memory_late_part_on() {
+    static const bool env = [] {
+        const char* e = getenv("RX_VK_LATE_PART");
+        const bool on = e && *e && atoi(e) != 0;
+        if (on) logf("vk: the late pages' fixes wait for the part that wrote their pages back last (RX_VK_LATE_PART=1; unset: their value)");
+        return on;
+    }();
+    return env || lab_ab::on("latepart");
+}
+/// ((Triforce, 11-29) The part (its number on the recordings' timeline) after which every write-back still in flight over the
+/// fix's pages is done: the newest part among the recent runs past done that cover one of them. 0 when one is not known (its
+/// part not submitted, or the list was cut while it was on the GPU) or none is found: the fix waits for its value, as before.
+/// One pass over the runs, the pages sorted (wb_pages_mu: taken here; the take's pools_mu held, the order of its other takes)
+uint64_t late_pages_part(const std::vector<std::pair<uint32_t, uint32_t>>& slots, uint64_t done) {
+    static thread_local std::vector<uint32_t> pages;
+    pages.clear();
+    for (const auto& s : slots) pages.push_back(s.second);
+    std::sort(pages.begin(), pages.end());
+    std::lock_guard lk(wb_pages_mu);
+    if (wb_runs_lost > done) return 0;
+    uint64_t part = 0;
+    for (const WbRun& r : wb_runs_recent) {
+        if (r.value <= done || r.hi <= r.lo) continue;
+        const auto it = std::lower_bound(pages.begin(), pages.end(), (uint32_t)(r.lo >> kPageShift));
+        if (it == pages.end() || (uint64_t)*it > (r.hi - 1) >> kPageShift) continue;
+        const auto b = wb_batch_seq.find(r.batch);
+        if (b == wb_batch_seq.end()) return 0;
+        part = std::max(part, b->second);
+    }
+    return part;
+}
 std::mutex late_fix_mu;
 std::deque<LateFix> late_fixes;              // (late_fix_mu; in take order, values rising)
 std::atomic<uint64_t> late_fix_top{0};       // (the highest value a pending fix waits for; 0: none)
@@ -4524,6 +4577,16 @@ bool late_fix_slot_pending(WriteGen gen, uint32_t slot, uint64_t* value) {
     return false;
 }
 uint64_t memory_late_fix_pending() { return late_fix_top.load(std::memory_order_acquire); }
+/// ((Triforce, 11-29) RX_VK_LATE_PART: the newest of the pending fixes' parts; 0 when one of them is not known
+uint64_t memory_late_fix_part() {
+    std::lock_guard lk(late_fix_mu);
+    uint64_t part = 0;
+    for (const LateFix& f : late_fixes) {
+        if (!f.part) return 0;
+        part = std::max(part, f.part);
+    }
+    return part;
+}
 /// the pending fixes whose value done has reached: their late pages copied again from guest memory into their slots (as the take
 /// did after its wait). The queue's lock held (vk_replay.cpp), before anything goes to the queue
 void memory_late_fix_apply(uint64_t done) {
@@ -5264,6 +5327,7 @@ bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed
             f.value = lq_value, f.gen = g, f.map = (uint8_t*)c->map, f.alloc = c->alloc, f.nbytes = c->nbytes;
             f.slots = std::move(lq_slots);
             std::sort(f.slots.begin(), f.slots.end());
+            if (memory_late_part_on()) f.part = late_pages_part(f.slots, vk_timeline_completed());   // ((11-29) RX_VK_LATE_PART)
             std::lock_guard fl(late_fix_mu);
             late_fixes.push_back(std::move(f));
             late_fix_top.store(late_fixes.back().value, std::memory_order_release);
@@ -5349,6 +5413,11 @@ bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed
                      (long long)st_lq_deferred.exchange(0), (long long)st_lq_tex.exchange(0), (long long)st_lq_unsent.exchange(0),
                      (long long)st_lq_full.exchange(0), (long long)st_lq_reads.exchange(0), (long long)st_lq_applied.exchange(0),
                      (long long)qw, qns / 1e6 / 600, (long long)qto);
+                int64_t pw, pns, pun;   // ((Triforce, 11-29) RX_VK_LATE_PART's waits at the pages' part, and the fixes whose part was not known
+                vk_late_part_stats(&pw, &pns, &pun);
+                if (pw || pun)
+                    logf("vk: RX_VK_LATE_PART (600 takes): %lld queue waits at the part that wrote the late pages back (%.3f ms a take), "
+                         "%lld at their value, the part not known", (long long)pw, pns / 1e6 / 600, (long long)pun);
             }
             st_tk_all = st_tk_stamp = st_tk_copy = st_tk_late = st_tk_lock = 0, st_tk_late_n = 0;
             st_late_needed = st_late_skipped = st_late_same = st_late_part = 0;
@@ -5516,6 +5585,7 @@ void bg_drain() {
             destroy_import_buffer(p.buffer);
             vkFreeMemory(dev.device, p.memory, nullptr);
             for (VkDeviceMemory m : p.pieces) vkFreeMemory(dev.device, m, nullptr);
+            freed_note(p.lo, p.hi);   // ((Triforce, 12-01) the host's zero give-back; an import over it refuses it)
             continue;
         }
         bool overlap = false;   // (amd-fix: a chunk imported ahead that an import made since covers in part: the pools stay disjoint)
@@ -5540,6 +5610,7 @@ void bg_drain() {
             destroy_import_buffer(p.buffer);
             vkFreeMemory(dev.device, p.memory, nullptr);
             for (VkDeviceMemory m : p.pieces) vkFreeMemory(dev.device, m, nullptr);
+            freed_note(p.lo, p.hi);   // ((Triforce, 12-01) the host's zero give-back)
             continue;
         }
         if (imp != imported.end()) retire_pool(imp);
@@ -5896,7 +5967,8 @@ Pool* pool_lookup(uint64_t guest, uint64_t size) {
         for (uint64_t k : overlapped) {   // (the pools it took in)
             auto o = imported.find(k);
             if (o != imported.end())   // (their mirrors' contents come with them)
-                p.gpu_only |= o->second.gpu_only, p.gpu_written |= o->second.gpu_written, retire_pool(o);
+                p.gpu_only |= o->second.gpu_only, p.gpu_written |= o->second.gpu_written,
+                p.bound_value = std::max(p.bound_value, o->second.bound_value), retire_pool(o);   // ((Triforce, 12-01) bound_value too)
         }
         p.imported_value = mem_rec_value;
         imp = imported.emplace(p.lo, p).first;
@@ -6855,6 +6927,28 @@ std::atomic<uint64_t> rb_collections{0};
 std::atomic<bool> rb_watch_any{false};
 constexpr uint64_t kRbCpuRecent = 4096;   // (collections, a few seconds of play: a page the CPU stopped writing goes back)
 constexpr uint64_t kRbWatchMax = 0x10000;   // (the largest range watched: results, not textures)
+// ((Triforce, 11-29) the watched pages' bounds for wb_pages_note's question without the lock, and the question: does
+// [lo, hi) cover a read-back page (wb_pages_mu held there; rb_cpu_mu is still a leaf: nothing is taken under it)
+std::atomic<uint32_t> rb_watch_lo_a{~0u}, rb_watch_hi_a{0};
+bool rb_watched(uint64_t lo, uint64_t hi) {
+    if (hi <= lo || !rb_watch_any.load(std::memory_order_relaxed)) return false;
+    const uint64_t p0 = lo >> kPageShift, p1 = (hi - 1) >> kPageShift;
+    if (p1 < rb_watch_lo_a.load(std::memory_order_relaxed) || p0 > rb_watch_hi_a.load(std::memory_order_relaxed)) return false;
+    std::lock_guard lk(rb_cpu_mu);
+    if (p1 - p0 < rb_watch.size()) {
+        for (uint64_t p = p0; p <= p1; p++)
+            if (rb_watch.count((uint32_t)p)) return true;
+        return false;
+    }
+    for (const auto& [p, at] : rb_watch)
+        if (p >= p0 && p <= p1) return true;
+    return false;
+}
+/// The written binding's write-back [lo, hi) queued in this part: part_rb_write once it covers a read-back page. Its branches
+/// here, not in the binding: the renderer's play profile matches the binding by a hash of its control flow (a call keeps it)
+void rb_write_note(uint64_t lo, uint64_t hi) {
+    if (!part_rb_write.load(std::memory_order_relaxed) && rb_watched(lo, hi)) part_rb_write.store(true, std::memory_order_relaxed);
+}
 }
 void memory_rb_watch(uint64_t guest, uint64_t size) {
     if (!size || size > kRbWatchMax) return;
@@ -6874,6 +6968,7 @@ void memory_rb_watch(uint64_t guest, uint64_t size) {
     if (rb_watch.size() > 4096 || rb_ranges_seen.size() > 16384) {   // (a safety net: a game that reads back very many ranges starts over)
         rb_watch.clear(), rb_watch_lo = ~0u, rb_watch_hi = 0, rb_ranges_seen.clear();
     }
+    rb_watch_lo_a.store(rb_watch_lo, std::memory_order_relaxed), rb_watch_hi_a.store(rb_watch_hi, std::memory_order_relaxed);
     rb_watch_any.store(!rb_watch.empty(), std::memory_order_relaxed);
 }
 /// A collection's pages, the ones the CPU wrote since the one before: the read-back pages among them noted
@@ -7501,6 +7596,66 @@ static void bind_span_report() {   // (every 600 submissions)
     l_hits = h, l_misses = m, l_fills = f;
 }
 
+// ((Triforce, 12-01) the RAM census, RX_VK_RAM_CENSUS=1 (ram_census.h): every import and what the GPU did with its pages, into
+// triforce_ram_census.txt beside the exe, and one log line of the totals over the imports' union. The memory line's thread)
+void ram_census_report() {
+    if (!ram_census::on()) return;
+    struct Imp { uint64_t lo, hi; uint8_t mstate; bool mpieces, retired, gpu_only; };
+    std::vector<Imp> imps;
+    {
+        std::lock_guard lk(pools_mu);
+        imps.reserve(imported.size());
+        for (const auto& [lo, p] : imported)
+            imps.push_back({p.lo, p.hi, (uint8_t)p.mstate, p.mpieces, p.retired_value != 0, p.gpu_only});
+    }
+    static int n_report = 0;
+    n_report++;
+    char exe[MAX_PATH];
+    const DWORD n = game_module_path(exe, MAX_PATH);
+    std::string dir(exe, n);
+    const std::string path = dir.substr(0, dir.find_last_of("\/") + 1) + "triforce_ram_census.txt";
+    FILE* out = fopen(path.c_str(), "w");
+    auto mb = [](uint64_t b) { return (double)b / (1 << 20); };
+    if (out)
+        fprintf(out, "# RAM census %d (RX_VK_RAM_CENSUS): one import a line, MB: lo hi total narrow wide_only tex_only target_only "
+                     "tex_and_wide written none mirror(0 none 1 wanted 2 on 3 refused) pieces retired gpu_only\n", n_report);
+    for (const Imp& i : imps) {
+        ram_census::Count c;
+        ram_census::count(i.lo, i.hi, &c);
+        if (out)
+            fprintf(out, "%#llx %#llx %.1f %.1f %.1f %.1f %.1f %.1f %.1f %.1f %d %d %d %d\n", (unsigned long long)i.lo,
+                    (unsigned long long)i.hi, mb(c.total), mb(c.narrow), mb(c.wide_only), mb(c.tex_only), mb(c.target_only),
+                    mb(c.tex_and_wide), mb(c.written), mb(c.none), i.mstate, i.mpieces, i.retired, i.gpu_only);
+    }
+    // (the totals over the union: imports may overlap)
+    std::vector<std::pair<uint64_t, uint64_t>> u;
+    for (const Imp& i : imps) u.push_back({i.lo, i.hi});
+    std::sort(u.begin(), u.end());
+    std::vector<std::pair<uint64_t, uint64_t>> m;
+    for (const auto& r : u)
+        if (!m.empty() && r.first <= m.back().second) m.back().second = std::max(m.back().second, r.second);
+        else m.push_back(r);
+    ram_census::Count t;
+    for (const auto& r : m) ram_census::count(r.first, r.second, &t);
+    // (and every page a texture or a binding reached, imported or not)
+    uint64_t all[ram_census::kKinds] = {};
+    for (int k = 0; k < ram_census::kKinds; k++) {
+        const auto* b = ram_census::maps().bits[k].get();
+        for (uint64_t w = 0; w < ram_census::kWords; w++) all[k] += (uint64_t)std::popcount(b[w].load(std::memory_order_relaxed));
+    }
+    char line[640];
+    snprintf(line, sizeof line,
+             "vk: RAM census %d: %zu imports, %.0f MB in their union (%zu runs): a narrow binding reached %.0f, only wide ones %.0f, "
+             "textures' storage alone %.0f, render targets' alone %.0f, textures' that only a wide binding reached %.0f, nothing %.0f; "
+             "GPU-written %.0f. Every page reached, imported or not (MB): narrow bindings %llu, wide %llu, written %llu, "
+             "textures %llu, targets %llu",
+             n_report, imps.size(), mb(t.total), m.size(), mb(t.narrow), mb(t.wide_only), mb(t.tex_only), mb(t.target_only),
+             mb(t.tex_and_wide), mb(t.none), mb(t.written), (unsigned long long)(all[0] >> 4), (unsigned long long)(all[1] >> 4),
+             (unsigned long long)(all[2] >> 4), (unsigned long long)(all[3] >> 4), (unsigned long long)(all[4] >> 4));
+    logf("%s", line);
+    if (out) fprintf(out, "# %s\n", line), fclose(out);
+}
+
 BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
     if (written) texture_gpu_wrote(gpu, size), st_binds_written.fetch_add(1, std::memory_order_relaxed);
     // ((Triforce, 11-27) not again for RX_VK_BIND_SPAN=check's whole way of a span's hit: the outer call noted it)
@@ -7514,6 +7669,7 @@ BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
         guest = host->gpu_guest(gpu);
     }
     if (deferred_late_n.load(std::memory_order_relaxed)) late_deferred_bound(guest, size);   // (Triforce: a page put off, bound now)
+    if (ram_census::on()) ram_census::bind(guest, size, written);   // ((Triforce, 12-01) the RAM census, ram_census.h)
     if (written && trace_on() && trace_range(guest & ~4095ull))   // ((Triforce, 11-26, diagnostics) the writer's binding
         logf("vk: trace write bind %#llx +%#llx: recording %llu, segment %llu, recordings submitted %llu, at %.3f ms", (unsigned long long)guest,
              (unsigned long long)size, (unsigned long long)mem_rec_value, (unsigned long long)texture_segment(),
@@ -7572,6 +7728,7 @@ BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
         Pool* p = tl.p;
         const uint64_t off = guest - p->lo;
         if (p->last_value < mem_rec_value) p->last_value = mem_rec_value;
+        if (p->bound_value < mem_rec_value) p->bound_value = mem_rec_value;   // ((Triforce, 12-01) imports_idle_give_back)
         __atomic_fetch_add(&p->binds, 1u, __ATOMIC_RELAXED);
         if (mirror_heat_on()) __atomic_fetch_add(&p->heat, Pool::heat_of(size), __ATOMIC_RELAXED);   // ((Triforce) mirrors_by_heat)
         if (mirror_use_on()) mirror_use_note(p, off, size);
@@ -7624,6 +7781,7 @@ BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
     if (!p) return {};
     tl = {p, pools_gen.load(std::memory_order_relaxed)};
     if (p->last_value < mem_rec_value) p->last_value = mem_rec_value;
+    if (p->bound_value < mem_rec_value) p->bound_value = mem_rec_value;   // ((Triforce, 12-01) imports_idle_give_back)
     __atomic_fetch_add(&p->binds, 1u, __ATOMIC_RELAXED);
     if (mirror_heat_on()) __atomic_fetch_add(&p->heat, Pool::heat_of(size), __ATOMIC_RELAXED);   // ((Triforce) mirrors_by_heat)
     const uint64_t off = guest - p->lo;
@@ -7734,6 +7892,7 @@ BufferRef gpu_buffer_bind(uint64_t gpu, uint64_t size, bool written) {
             } else {
                 writebacks.push_back({p, off, wb_end, tl_event_write, early_wb_segment(p->lo + off, p->lo + wb_end, tl_event_write)});
             }
+            rb_write_note(p->lo + off, p->lo + wb_end);   // ((Triforce, 11-29) a read-back page's write-back in this part, above
         }
         rb_hazard_locked(p->lo + off, p->lo + std::min(off + size, p->hi - p->lo));   // (memory_rb_refresh)
         const uint64_t np = (p->hi - p->lo + 4095) >> 12;
@@ -7917,6 +8076,7 @@ void reap_mirrors() {   // (pools_mu held)
         destroy_import_buffer(dead_imports.front().buffer);
         vkFreeMemory(dev.device, dead_imports.front().memory, nullptr);
         for (VkDeviceMemory m : dead_imports.front().pieces) vkFreeMemory(dev.device, m, nullptr);
+        freed_note(dead_imports.front().lo, dead_imports.front().hi);   // ((Triforce, 12-01) the host's zero give-back)
         st_retired_imports_freed++, st_retired_import_bytes_freed += dead_imports.front().bytes;
         dead_import_bytes -= std::min(dead_import_bytes, dead_imports.front().bytes);   // ((Triforce, 11-22, MEM-21))
         dead_imports.pop_front();
@@ -8408,14 +8568,77 @@ int64_t st_imports_evicted = 0;
 uint64_t st_import_bytes_evicted = 0;
 constexpr uint64_t kImportIdle = 600;
 
+// ---- ((Triforce, 12-01) imports given back when idle, whatever the RAM: RX_VK_IMPORT_IDLE (on; =0 off). An import is the game's
+// memory locked in RAM by the driver: Windows can neither trim it nor page it out. The RAM census of 12-01 (ram_census.h, his
+// save, walking): 5,712 MB imported, of which the GPU's buffer bindings reached 690 MB; texture storage alone 1,285 MB (read
+// once, at the texture's upload: the GPU unswizzle's gpu_buffer), nothing at all 3,737 MB (whole pools imported for a texture
+// and ranges imported ahead from earlier runs). The rule above gives imports back only past 85% of the system heap's budget
+// (about half the PC's RAM): on a 16 GB PC some 6 GB stay locked while the PC pages everything else. Here, every 16
+// submissions, an import without a mirror that is done on the GPU goes back
+//   - never reached by a buffer binding (bound_value 0: a texture's storage, a range imported ahead), once nothing has used it
+//     for RX_VK_IMPORT_IDLE_UNBOUND submissions (2400, ~3-4 s of play at ~8 recordings a frame);
+//   - bound, once no binding has reached it for RX_VK_IMPORT_IDLE_BOUND submissions (21600, ~30 s).
+// It is imported again at its next use, as one the rule above gave back. (Caveat, the same as above: shaders reaching a pool only
+// through the page table are not seen; such a pool reads zeros until it is bound again) ----
+int64_t st_idle_given = 0;
+uint64_t st_idle_given_bytes = 0, st_idle_given_unbound = 0;
+void imports_idle_give_back() {   // (pools_mu held)
+    static const bool on = !(getenv("RX_VK_IMPORT_IDLE") && atoi(getenv("RX_VK_IMPORT_IDLE")) == 0);
+    static const uint64_t idle_unbound = getenv("RX_VK_IMPORT_IDLE_UNBOUND") ? (uint64_t)std::max(1, atoi(getenv("RX_VK_IMPORT_IDLE_UNBOUND"))) : 2400;
+    static const uint64_t idle_bound = getenv("RX_VK_IMPORT_IDLE_BOUND") ? (uint64_t)std::max(1, atoi(getenv("RX_VK_IMPORT_IDLE_BOUND"))) : 21600;
+    static uint64_t calls = 0;
+    if (!on || ++calls % 16) return;
+    static bool told = false;
+    if (!told) {
+        told = true;
+        logf("vk: imports given back when idle: never bound past %llu submissions, bound past %llu (RX_VK_IMPORT_IDLE=0: off)",
+             (unsigned long long)idle_unbound, (unsigned long long)idle_bound);
+    }
+    int n = 0, unbound = 0;
+    uint64_t freed = 0;
+    for (auto it = imported.begin(); it != imported.end();) {
+        Pool& p = it->second;
+        const bool no_mirror = p.mstate == Pool::MIRROR_NONE || p.mstate == Pool::MIRROR_REFUSED;
+        const uint64_t used = std::max(p.last_value, p.imported_value);
+        const bool idle = p.bound_value ? mem_rec_value > std::max(used, p.bound_value) + idle_bound
+                                        : mem_rec_value > used + idle_unbound;
+        if (!no_mirror || p.last_value > mem_completed || !idle || n >= 64) {
+            ++it;
+            continue;
+        }
+        const auto next = std::next(it);
+        lazy_settle(p.lo, p.hi, wb_lazy::BY_GIVEUP);
+        guest_pages_set(p.lo, p.hi, 0);
+        p.retired_value = mem_rec_value;   // (freed once this recording is done: imports_give_back)
+        freed += p.hi - p.lo;
+        unbound += !p.bound_value;
+        n++;
+        evicted_pools.push_back(imported.extract(it));
+        it = next;
+    }
+    if (!n) return;
+    pools_gen++;
+    last_pool = nullptr;
+    std::fill(std::begin(pool_cache), std::end(pool_cache), nullptr);
+    if (mirror_on()) publish_cap_ranges();
+    st_idle_given += n, st_idle_given_bytes += freed, st_idle_given_unbound += unbound;
+    static int logged;
+    if (logged++ < 40 || logged % 64 == 0)
+        logf("vk: %d idle imports given back (%llu MB, %d never bound); %lld (%llu MB, %llu never bound) in all, %zu imported now",
+             n, (unsigned long long)(freed >> 20), unbound, (long long)st_idle_given, (unsigned long long)(st_idle_given_bytes >> 20),
+             (unsigned long long)st_idle_given_unbound, imported.size());
+}
+
 void imports_give_back() {   // (pools_mu held)
     while (!evicted_pools.empty() && evicted_pools.front().mapped().retired_value <= mem_completed) {
         Pool& p = evicted_pools.front().mapped();
         destroy_import_buffer(p.buffer);
         vkFreeMemory(dev.device, p.memory, nullptr);
         for (VkDeviceMemory m : p.pieces) vkFreeMemory(dev.device, m, nullptr);   // (a pool imported as several dma-bufs)
+        freed_note(p.lo, p.hi);   // ((Triforce, 12-01) the host's zero give-back)
         evicted_pools.pop_front();
     }
+    imports_idle_give_back();   // ((Triforce, 12-01) whatever the RAM, above)
     // (hookshot) Off by default on Windows, as giving retired imports back is (RX_VK_KEEP_RETIRED, retired_imports_give_back:
     // device losses on Intel Arc and AMD right after imports went back): RX_VK_IMPORT_HIGH=85 turns it on there
     // (Triforce, 2026-11-11) On by default on Windows too where the memory handling is on (memory_trial_on: NVIDIA cards, which
@@ -9609,6 +9832,7 @@ void msync_pass_report() {
 
 void memory_end_submission(VkCommandBuffer cmd) {
     std::lock_guard lk(pools_mu);
+    part_rb_write.store(false, std::memory_order_relaxed);   // ((Triforce, 11-29) the next part's own, rb_write_note
     wb_batch_now.fetch_add(1, std::memory_order_relaxed);   // ((Triforce, 11-28) this part's batch of write-backs: WbRun.batch
     {   // (every 600 submissions: how the mirror syncs' dirty pages were read)
         static int64_t n, l_live, l_cap;
@@ -10123,6 +10347,35 @@ bool sample_parts(mem_parts::Parts* p, LineCost* c) {
 void memory_parts_line() {
     static const bool on = !(getenv("RX_VK_MEM_PARTS") && atoi(getenv("RX_VK_MEM_PARTS")) == 0);
     if (!on) return;
+#ifdef _WIN32
+    {   // ((Triforce, 12-01, lab only) RX_VK_TEST_TRIM_AT=<s>[,<s>...]: the process's working set emptied once at each of those seconds
+        // of the run (K32EmptyWorkingSet), so that the lines after it show what play brings back in: the floor a PC short of RAM
+        // must hold. What the driver locks (imports) cannot leave: the line's working set never goes below it)
+        static const char* at = getenv("RX_VK_TEST_TRIM_AT");
+        static const auto t0 = std::chrono::steady_clock::now();
+        static int done = 0;
+        if (at) {
+            const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            int k = 0;
+            for (const char* c = at; *c;) {
+                const double want = atof(c);
+                if (k == done && sec >= want) {
+                    uint64_t ws0 = 0, pv = 0, ws1 = 0;
+                    memory_process(&ws0, &pv);
+                    K32EmptyWorkingSet(GetCurrentProcess());
+                    memory_process(&ws1, &pv);
+                    logf("vk: lab: the working set emptied at %.0f s (RX_VK_TEST_TRIM_AT): %llu -> %llu MB", sec,
+                         (unsigned long long)(ws0 >> 20), (unsigned long long)(ws1 >> 20));
+                    done++;
+                    break;
+                }
+                k++;
+                while (*c && *c != ',') c++;
+                if (*c == ',') c++;
+            }
+        }
+    }
+#endif
     const auto t0 = std::chrono::steady_clock::now();
     mem_parts::Parts p;
     LineCost c;
@@ -10164,6 +10417,7 @@ void memory_line_ask() {
                 }
                 try {
                     memory_parts_line();
+                    ram_census_report();   // ((Triforce, 12-01) RX_VK_RAM_CENSUS only)
                 } catch (const std::exception& e) {
                     logf("vk: the memory line failed: %s", e.what());
                 }
@@ -10291,6 +10545,28 @@ void memory_ram_watch(uint64_t presents) {
 /// can take the pages between the question and the decommit ("decommitted pages under an import faulted the device"; the owner's
 /// test11 and test12, tests/test_bg_import_held.py). -1: held, not given back; else release's answer (1 given back, 0 refused: a
 /// page handed out again meanwhile). tests/test_guest_release.py
+/// ((Triforce, 12-01) The freed ranges waiting (freed_note), joined where they touch, at most max of them into out; the rest wait
+/// for the next ask. The count given
+int freed_take(uint64_t (*out)[2], int max) {
+    std::vector<std::pair<uint64_t, uint64_t>> all;
+    {
+        std::lock_guard lk(freed_mu);
+        all.swap(freed_ranges);
+    }
+    if (all.empty() || max <= 0) return 0;
+    std::sort(all.begin(), all.end());
+    std::vector<std::pair<uint64_t, uint64_t>> m;
+    for (const auto& r : all)
+        if (!m.empty() && r.first <= m.back().second) m.back().second = std::max(m.back().second, r.second);
+        else m.push_back(r);
+    int n = 0;
+    for (; n < (int)m.size() && n < max; n++) out[n][0] = m[n].first, out[n][1] = m[n].second;
+    if (n < (int)m.size()) {
+        std::lock_guard lk(freed_mu);
+        freed_ranges.insert(freed_ranges.end(), m.begin() + n, m.end());
+    }
+    return n;
+}
 int guest_release_unimported(uint64_t lo, uint64_t hi, int (*release)(uint64_t, uint64_t)) {
     std::lock_guard lk(pools_mu);
     auto it = imported.lower_bound(hi);   // (pools by lo: those starting below hi, the last ones checked first)
@@ -10384,6 +10660,16 @@ __attribute__((visibility("default")))
 int mkwvk_guest_release(uint64_t lo, uint64_t hi, int (*release)(uint64_t, uint64_t)) {
     return release && hi > lo ? mkwvk::guest_release_unimported(lo, hi, release) : 0;
 }
+// ((Triforce, 12-01) host/rx_backend.c's rx_freed_ranges, found by name: the ranges whose imports were freed (freed_take)
+extern "C"
+#ifdef _WIN32
+__declspec(dllexport)
+#else
+__attribute__((visibility("default")))
+#endif
+int mkwvk_freed_ranges(uint64_t (*out)[2], int max) {
+    return out ? mkwvk::freed_take(out, max) : 0;
+}
 extern "C"
 #ifdef _WIN32
 __declspec(dllexport)
@@ -10428,6 +10714,8 @@ void memory_part_submitted(uint64_t seq) {
     wb_batch_seq[wb_batch_now.load(std::memory_order_relaxed)] = seq;
     while (wb_batch_seq.size() > 8192) wb_batch_seq.erase(wb_batch_seq.begin());
 }
+/// ((Triforce, 11-29) whether a write-back queued in the part being recorded covers a page the CPU reads back (rb_write_note)
+bool memory_part_rb_write() { return part_rb_write.load(std::memory_order_relaxed); }
 /// ((Triforce, 11-28) The part (its number on the recordings' timeline) whose write-back last covered any of [guest, guest + size)
 /// among submission value's, 0 when none is known (the range not written back under value yet, or its part not submitted)
 uint64_t memory_wb_part_seq(uint64_t guest, uint64_t size, uint64_t value) {

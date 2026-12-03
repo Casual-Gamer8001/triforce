@@ -119,6 +119,12 @@ def main():
     m = re.search(r"void auto_row_set\(const int\* value\) \{(.*?)\n\}", menu, re.S)
     if not m or "opts.auto_pc = 0;" not in m.group(1):
         raise SystemExit("FAIL: auto_row_set no longer turns Auto Off on a hand change")
+    # ((11-30) the hardware read asks DLSS's and FSR 4's libraries first: before their probe both answer OK, and Auto chose
+    # AMD FSR 4 on an RX 580 (rainbow noise))
+    h = re.search(r"auto_settings::Hardware auto_hardware\(\) \{(.*?)\n\}", menu, re.S)
+    if not h or not (0 <= h.group(1).find("dlss_probe();") < h.group(1).find("hw.dlss_runs")) or \
+            not (0 <= h.group(1).find("fsr4_probe();") < h.group(1).find("hw.fsr4_runs")):
+        raise SystemExit("FAIL: auto_hardware reads whether DLSS and FSR 4 run before their libraries were asked")
     with tempfile.TemporaryDirectory(prefix="auto-settings-") as tmp:
         src = Path(tmp) / "t.cpp"
         src.write_text(C, encoding="utf-8")

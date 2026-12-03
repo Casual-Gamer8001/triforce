@@ -21,6 +21,11 @@
     <InternalsVisibleTo Include="Triforce.LogicTests" />
   </ItemGroup>
 
+  <!-- (11-29) the game's files (Core): the Character page's colours read and repack a few of them -->
+  <ItemGroup>
+    <ProjectReference Include="..\Core\Triforce.Core.csproj" />
+  </ItemGroup>
+
   <!-- BuildInfo.Version as a const, written from TriforceVersion before each compile -->
   <Target Name="TriforceVersionFile" BeforeTargets="CoreCompile">
     <PropertyGroup>

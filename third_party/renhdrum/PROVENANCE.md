@@ -25,7 +25,8 @@ upstream-root: RenHDrum-0.5.0
 **How it reaches the game.** (Triforce) `py -3 -I scripts/renhdrum.py build` compiles it by hand into `renhdrum.dll`
 (ignored by git) for x86_64-pc-windows-gnullvm, with a pinned Rust and the llvm-mingw the game is built with (its clang
 compiles libopus too), and the `cc` crate downloaded by the SHA-256 `Cargo.lock` gives it; the same source gives the same
-bytes. Triforce's release scripts do not build it yet. When it is in this folder, `nx2/build.py` copies it beside the
+bytes. The releases build it (since 11-29): `setup/pack_tools.ps1` into the tools zip's `third_party/renhdrum/`,
+`scripts/linux/appimage.sh` (`--target linux`, `renhdrum.so`) into the AppImage's. When it is in this folder, `nx2/build.py` copies it beside the
 game. `host/rumble_renhdrum.c` loads it (`renhdrum.dll`, `renhdrum.so` on Linux) from the game's own folder by full path;
 without it, or with a file that will not load, every controller keeps its motors or its own HD rumble, as before, and the
 log and the Controls tab's Vibration row say why.

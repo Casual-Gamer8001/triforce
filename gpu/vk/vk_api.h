@@ -340,15 +340,20 @@ enum { HOS_OPT_STEADY_ROW = 430 };
    none. Where the render targets' pool is held to its size (host/nn_applet.c hos_rt_pool_pinned), host/nn_vi.c takes no 3D
    larger than this run has had at the menu's Apply; the menu says so (gpu/vk/vk_menu.cpp menu_option_set) */
 enum { HOS_OPT_RES_HELD = 431 };
+/* ((Triforce, 11-30) HOS_OPT_COMPARE_PLAY: the ReShade comparison asked for inside the pause menu's Options. option: 1 while the
+   menu waits for the game's menus to close (host/nn_hid.c compare_to_play taps their Back), else 0; option_set by the host: 2
+   in play (the comparison opens over the game), 3 the menus did not close (it opens where it is). gpu/vk/vk_menu.cpp. No new
+   function: MKWVK_API_VERSION stays */
+enum { HOS_OPT_COMPARE_PLAY = 432 };
 /* ((Triforce) HOS_OPT_SHIELD_BUTTON: the Shield button row (0 none, 1 ZR), host/oot_shield_button.c) */
-enum { HOS_OPT_SHIELD_BUTTON = 432 };
+enum { HOS_OPT_SHIELD_BUTTON = 436 };
 /* ((Triforce) HOS_OPT_SHIELD_CROUCH: the Shield crouch row under it (0 off, 1 on): the shield alone crouches) */
-enum { HOS_OPT_SHIELD_CROUCH = 433 };
+enum { HOS_OPT_SHIELD_CROUCH = 437 };
 /* ((Triforce) HOS_OPT_RSTICK_MODE: the R Stick Mode row (0 default, 1 C buttons: the N64's C buttons on the HUD's right) */
-enum { HOS_OPT_RSTICK_MODE = 434 };
+enum { HOS_OPT_RSTICK_MODE = 438 };
 /* ((Triforce) HOS_OPT_DPAD: the Dpad row (0 Default, the game's own; 1 Off, none drawn or pressed in play; 2 Assignable; 3
    Assignable+Navi) */
-enum { HOS_OPT_DPAD = 435 };
+enum { HOS_OPT_DPAD = 439 };
 /* (Triforce) More rows of how the game plays (gpu/vk/vk_menu.cpp; 200 to 239 are theirs), each an option: what the row is
    set to, the game's own at its default. HOS_OPT_FOV: the System tab's Field of view row, percent of the game's own vertical
    angle in play, 50 to 150, 100 the game's own (host/oot_fov.c). HOS_OPT_TEXT_SIZE: its Text size row, 0 the game's own
@@ -364,10 +369,12 @@ enum { HOS_OPT_DPAD = 435 };
    0 Auto, 1 Stereo, 2 5.1, 3 Mono: the layout is read from the file at the start (host/nn_audio.c au_menu_output), only
    Mono is asked for here, at each block mixed (audio_mono). HOS_OPT_MUTE_BACKGROUND: its Mute in background row, 1 no
    sound while another window has the focus (host/nn_audio.c master_volume). HOS_OPT_MIC_GAIN: its Microphone gain row,
-   percent of what the microphone gives, 25 to 400, 100 its own (host/nn_audio_in.c pump, host/mic_gain.h) */
+   percent of what the microphone gives, 25 to 400, 100 its own (host/nn_audio_in.c pump, host/mic_gain.h).
+   HOS_OPT_AMIIBO_UNLIMITED: the System tab's Unlimited amiibo uses row (its NFC group), 0 the game's own (a figure gives its
+   reward once a day), 1 a figure can be scanned again at once, any number of times (host/oot_amiibo_uses.c) */
 enum { HOS_OPT_FOV = 200, HOS_OPT_TEXT_SIZE, HOS_OPT_CAMERA_CENTERING, HOS_OPT_DAMAGE_TAKEN, HOS_OPT_SKIP_OPENING,
        HOS_OPT_SKIP_TITLE, HOS_OPT_AUTOSAVE, HOS_OPT_CHEAT_SPEED, HOS_OPT_AUDIO_OUTPUT, HOS_OPT_MUTE_BACKGROUND,
-       HOS_OPT_MIC_GAIN, HOS_OPT_OCARINA_STICK };
+       HOS_OPT_MIC_GAIN, HOS_OPT_AMIIBO_UNLIMITED, HOS_OPT_OCARINA_STICK };
 /* ((Triforce) HOS_OPT_OCARINA_STICK: the Controls tab's Ocarina style row, 1 N64: the right stick and A play the ocarina's notes
    (host/vr_game.c ocarina_notes), on the screen and in VR alike */
 /* ((Triforce) 11-24) A bug capture's settings changed from the defaults (host/bug_capture.c, capture.txt; 286 to 289 the bug
