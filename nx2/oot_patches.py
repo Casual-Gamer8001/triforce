@@ -1487,24 +1487,45 @@ SHIELD_AIM_CALL = "    if (hos_oot_shield_aim(c)) return;   /* (nx2/oot_patches.
 # call alone, so the mirrored animation turns the shield the aim's way (hos_oot_stance_mirror)
 STANCE_MIRROR_HEAD = "void f_80c225d0(Ctx *__restrict A64_NOESC c) {\n"
 STANCE_MIRROR_CALL = "    if (hos_oot_stance_mirror(c)) return;   /* (nx2/oot_patches.py: Right handed Link's shield aim) */\n"
-# f_804c7270 (x0 its node), the upper body's selector, which the Z stance starts with the weapons out: not run while the lock-on
-# alone is held, so it is the game's Z stance and lock-on with nothing drawn (hos_oot_upper_select)
-UPPER_SELECT_HEAD = "void f_804c7270(Ctx *__restrict A64_NOESC c) {\n"
-UPPER_SELECT_CALL = "    if (hos_oot_upper_select(c)) return;   /* (nx2/oot_patches.py: the Shield button's lock-on alone) */\n"
+# f_804c60d0 (x0 Link's actor), the weapons-out test: the upper body's selector (f_804c7270) draws the weapons while it passes,
+# and its weapons-out child keeps them out while it does. With the lock-on alone it answers Link 0 unless a weapon is out already
+# (hos_oot_weapons_test), so the Z stance draws nothing and the shield the guard drew is put away when ZR is let go
+WEAPONS_TEST_HEAD = "void f_804c60d0(Ctx *__restrict A64_NOESC c) {\n"
+WEAPONS_TEST_CALL = "    if (hos_oot_weapons_test(c)) return;   /* (nx2/oot_patches.py: the Shield button's lock-on alone) */\n"
+WEAPONS_TEST_DECL = "extern int hos_oot_weapons_test(Ctx *c);\n"
+HEAD_HOOK = re.compile(r"    if \(hos_\w+\(c\)\) return;   /\* \(nx2/oot_patches\.py: [^\n]*\*/\n")   # (a hook at a function's head)
+# f_804c8260 (x0 Link's actor, x24 his component 107), the selector's test for putting the weapons away, holds off the shield
+# alone's while ZL is held (his held buttons, [component 107 +0x50] bit 2, read at +0x12c): that read is given to the host
+# (hos_oot_sheathe_zl), which has ZL let go while the lock-on alone holds it, so the shield the guard drew is put away once ZR
+# is let go, ZL still held. Matched up to the test's condition: its branch goes back (to 0x804c8348), so the lift's goto there
+# has its poll (nx2/poll.py). A function whose code differs (another game version) is left as it is
+SHEATHE_HEAD = "void f_804c8260(Ctx *__restrict A64_NOESC c) {\n"
+SHEATHE_OLD = ("    c->x[8]=recomp_load64(c,c->x[24] + 80);\n"
+               "    c->x[8]=recomp_load8(c,c->x[8] + 0);\n"
+               "if (((c->x[8] >> 2) & 1)) {")
+SHEATHE_NEW = ("    c->x[8]=recomp_load64(c,c->x[24] + 80);\n"
+               "    c->x[8]=hos_oot_sheathe_zl(c->x[24],recomp_load8(c,c->x[8] + 0),4);   /* (nx2/oot_patches.py: the Shield button's lock-on alone) */\n"
+               "if (((c->x[8] >> 2) & 1)) {")
+SHEATHE_DECL = "extern uint64_t hos_oot_sheathe_zl(uint64_t c107, uint64_t held, uint64_t zl);\n"
+# f_82b62000 (x21 Link's component 107), the shield child's selector: with the put-away test passed it switches to the put-away
+# only with ZL let go (f_80993500(c107, 2), its call returning to 0x82b620fc, Link's held bit 2) or B pressed. That read is given
+# to the host too (hos_oot_sheathe_zl), so the shield goes when ZR is let go with ZL still held
+SHEATHE2_HEAD = "void f_82b62000(Ctx *__restrict A64_NOESC c) {\n"
+SHEATHE2_OLD = "c->x[30] = 0x82b620fcULL; f_80993500(c);\n"
+SHEATHE2_NEW = (SHEATHE2_OLD + "    c->x[0]=hos_oot_sheathe_zl(c->x[21],c->x[0],1);   /* (nx2/oot_patches.py: the Shield button's lock-on alone) */\n")
 STATUS_HEAD = "void f_833dad80(Ctx *__restrict A64_NOESC c) {\n"
 STATUS_CALL = "    hos_oot_status_screen(c);   /* (nx2/oot_patches.py: the Shield button's HUD) */\n"
 
 
 def patch_status_screen(s):
-    """(s, the hooks in it, of 6 (the status screen's, the camera's, the crouched stab's, the shield's aim, its mirror, the upper
-    body's selector's): made now or before)"""
+    """(s, the hooks in it, of 8 (the status screen's, the camera's, the crouched stab's, the shield's aim, its mirror, the upper
+    body's weapons-out test, the two reads of ZL that keep the shield alone out): made now or before)"""
     n = 0
     for head, call, decl in ((STATUS_HEAD, STATUS_CALL, "extern void hos_oot_status_screen(Ctx *c);\n"),
                              (SHIELD_CAMERA_HEAD, SHIELD_CAMERA_CALL, "extern int hos_oot_shield_camera(Ctx *c);\n"),
                              (STAB_HEAD, STAB_CALL, "extern void hos_oot_stab_hold(Ctx *c);\n"),
                              (SHIELD_AIM_HEAD, SHIELD_AIM_CALL, "extern int hos_oot_shield_aim(Ctx *c);\n"),
-                             (STANCE_MIRROR_HEAD, STANCE_MIRROR_CALL, "extern int hos_oot_stance_mirror(Ctx *c);\n"),
-                             (UPPER_SELECT_HEAD, UPPER_SELECT_CALL, "extern int hos_oot_upper_select(Ctx *c);\n")):
+                             (STANCE_MIRROR_HEAD, STANCE_MIRROR_CALL, "extern int hos_oot_stance_mirror(Ctx *c);\n")):
         if call in s:
             n += 1
             continue
@@ -1514,6 +1535,32 @@ def patch_status_screen(s):
         if decl not in s:
             s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + decl, 1)
         n += 1
+    if WEAPONS_TEST_CALL in s:   # (the weapons-out test's: after the hooks its head has already, the put-away prompt's)
+        n += 1
+    elif s.count(WEAPONS_TEST_HEAD) == 1:
+        at = s.find(WEAPONS_TEST_HEAD) + len(WEAPONS_TEST_HEAD)
+        while True:
+            m = HEAD_HOOK.match(s, at)
+            if not m:
+                break
+            at = m.end()
+        s = s[:at] + WEAPONS_TEST_CALL + s[at:]
+        if WEAPONS_TEST_DECL not in s:
+            s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + WEAPONS_TEST_DECL, 1)
+        n += 1
+    for head_text, old, new in ((SHEATHE_HEAD, SHEATHE_OLD, SHEATHE_NEW), (SHEATHE2_HEAD, SHEATHE2_OLD, SHEATHE2_NEW)):
+        at = _function(s, head_text)   # (the reads of ZL that keep the shield alone out, in their bodies)
+        if at is None:
+            continue
+        head, end = at
+        body = s[head:end]
+        if body.count(new) == 1:
+            n += 1
+        elif body.count(old) == 1:
+            s = s[:head] + body.replace(old, new) + s[end:]
+            if SHEATHE_DECL not in s:
+                s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + SHEATHE_DECL, 1)
+            n += 1
     return s, n
 
 
@@ -2880,8 +2927,8 @@ def apply(gen, *, protect_hearts=False, required=False):
         print("oot_patches: WARNING: the sprint button's calls were found at %d of 2 places" % sprint_sites)
     if put_away_sites != len(PUT_AWAY_HOOKS):   # (without them the A prompt does not show Put Away)
         print("oot_patches: WARNING: the put-away prompt's hooks were found at %d of %d places" % (put_away_sites, len(PUT_AWAY_HOOKS)))
-    if status_sites != 6:   # (without them the ZR item's HUD shows, ZL turns no camera, the crouched stab steps forward and the shield aims as the game's)
-        print("oot_patches: WARNING: the Shield button's hooks were found at %d of 6 places" % status_sites)
+    if status_sites != 8:   # (without them the ZR item's HUD shows, ZL turns no camera, the crouched stab steps forward, the shield aims as the game's and the lock-on alone draws the weapons)
+        print("oot_patches: WARNING: the Shield button's hooks were found at %d of 8 places" % status_sites)
     if protect_hearts and mod_size_sites != 1:   # (without it a mod's bigger model can crash the game: host/mods.c)
         print("oot_patches: WARNING: the resource size table's lookup was found at %d of 1 place" % mod_size_sites)
     if protect_hearts and tex_compact_sites != 1:   # (without it the compaction is neither counted nor paced: host/oot_tex_compact.c)

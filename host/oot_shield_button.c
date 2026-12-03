@@ -5,9 +5,9 @@
    the game's. In a VR session ZR is the hand controllers' item button: left as it is.
    ZR is the shield instead: the ZL split on (host/vr_game.c hos_oot_lock_button), ZR held in free play is the game's ZL
    for Link's guard and Z stance, nothing locked on. ZL is the lock-on button alone, as the N64's Z: the game's own ZL, its
-   Z stance and lock-on, his upper body's selector (f_804c7270, x0 its node, Link's actor at [[node +8] +8] +0x1f0) not run
-   meanwhile (hos_oot_upper_select): the stance starts it, and with none of its tests passing it takes its first child, the
-   weapons out; so no shield and no sword come out; ZR and ZL together are the game's ZL. In a VR session
+   Z stance and lock-on, without the weapons the stance draws (his upper body's weapons-out test answered 0 meanwhile, and the
+   shield the guard drew put away when ZR is let go with ZL held: hos_oot_weapons_test, hos_oot_sheathe_zl, "the lock-on
+   alone's upper body" below); ZR and ZL together are the game's ZL. In a VR session
    the split is Full Gesture's hands' own, whatever this row (host/vr_game.c vr_pad_read). The shield alone (ZR without ZL)
    holds Link where he stands, as the N64's R did (the left stick none); while ZL is held the right stick is kept from the game
    (no aim, no camera turn). The shield alone's aim follows where its stick points (the right; the left with the R Stick
@@ -44,6 +44,7 @@ int vr_session_on(void);
 #define PAD_Y (1ull << 3)
 #define PAD_ZL (1ull << 8)
 #define STAB_NS 600000000ull
+#define LOCK_GRACE_NS 300000000ull   /* (the lock-on alone's hold on the upper body past ZL's release) */
 int hos_sword_button_b(void);   /* host/oot_sword_button.c */
 #define PAD_ZR (1ull << 9)
 void vr_game_zl_split(int on);   /* host/vr_game.c */
@@ -71,6 +72,7 @@ static uint64_t g_navi_invalid;   /* (Pa_GuideCross_00/N_NaviInvalidIcon_00: sho
 static volatile int g_stab_hold;   /* (a crouched stab: Link kept at g_stab_at, its x and z) */
 static float g_stab_at[3];
 static volatile int g_guard_alone, g_lock_alone;   /* ZR's shield held without ZL: no move, no camera turn; ZL without ZR */
+static volatile uint64_t g_lock_until;   /* (the lock-on alone's hold on the upper body's selector, past ZL's release: lock_alone_upper) */
 int64_t hos_now_ns(void);
 
 /* the row: the menu's once the renderer answers, the options file's before, the test switch over both */
@@ -234,13 +236,109 @@ int hos_oot_shield_camera(Ctx *c) {
     return 1;
 }
 
-/* f_804c7270, the upper body's selector (x0 its node), not run with the lock-on alone: no child picked, none changed */
-int hos_oot_upper_select(Ctx *c) {
-    if (!g_lock_alone) return 0;
-    const uint64_t up = ld64(c->x[0] + 8), owner = up ? ld64(up + 8) : 0;
-    if (!owner || ld64(owner + 0x1f0) != vr_game_link_actor()) return 0;
+/* ---- the lock-on alone's upper body. The Z stance's upper body is the selector f_804c7270's (x0 its node, Link's actor at
+   [[node +8] +8] +0x1f0): each update it asks its tests in turn and switches to the first passing one's child (none passing:
+   case 0x20, his upper body with nothing drawn). f_804c60d0 (x0 Link's actor) is the weapons-out test, case 0x21: it passes in
+   the stance at an enemy and with nothing targeted (not at a friendly one), in the guard, and at an attack's press; its child
+   draws the sword and shield (WeaponEquipOnUpper), keeps them out while the test passes, asked again by its own checks
+   (f_82b62000's, f_80b09090's ...), and puts them away (ExecutePlayerSheathed's WeaponEquipOffUpper) once it does not; a put
+   away under way is undone while it passes again. f_804c8260 is the put-away test (case 0x22, after it): with the shield alone
+   out (the guard's draw: equipment slot 4 drawn, none of 0, 1 and 3) it holds off while ZL is held (Link's held buttons,
+   [component 107 +0x50] bit 2), and the shield child's selector (f_82b62000) switches to the put-away only with ZL let go
+   (or B pressed). With the lock-on alone (ZL without the Shield button's ZR, and for LOCK_GRACE_NS past its
+   release: the pad's release reaches the lock-on a frame before the game's stance ends, and that frame's pick drew the
+   weapons) the weapons-out test answers Link's every caller 0 unless a weapon is out already (slot 0, the sword, 1 or 3 drawn:
+   f_804c8a60, as the put-away test asks it), and the put-away test and that selector read ZL as let go (hos_oot_sheathe_zl): the stance draws
+   nothing, the shield the guard drew is put away, as the game puts it away, once ZR is let go with ZL still held, and a ZL
+   pressed while that put away is under way does not undo it. The stance itself, its lock-on and its moves (LockOnMove's
+   circling), ask none of this. An attack's press meanwhile (Y, or B with the Sword button's B) leaves the test its own until
+   ZL's next press. HOS_ZLT_MODE=none: both the game's own throughout (as the stance draws). HOS_DRAW_LOG (set): the answers
+   changed here, and each caller given one, in the log ---- */
+static volatile int g_lock_attack;   /* (an attack's press with the lock-on alone held: the test its own until ZL's next) */
+static int zlt_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("HOS_ZLT_MODE");
+        on = !e || strcmp(e, "none");
+    }
+    return on;
+}
+static int lock_alone_upper(void) { return g_lock_alone || (uint64_t)hos_now_ns() < g_lock_until; }
+static int draw_log(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("HOS_DRAW_LOG") != NULL;
+    return on;
+}
+static void zlt_log(const char *what) {   /* (each change once: the selector asks every update) */
+    static char last[96];
+    if (!draw_log() || !strcmp(what, last)) return;
+    snprintf(last, sizeof last, "%s", what);
+    char st[48] = "";
+    const uint64_t c107 = vr_game_link_c107();
+    if (c107 && readable(c107 + 0x244, 47)) memcpy(st, GP(c107 + 0x244), 47), st[47] = 0;
+    hos_log("lock-on alone: %s (in %s)", what, st);
+}
+/* a weapon out: equipment slot 0 (the sword), 1 or 3 drawn, as the game's put-away test asks f_804c8a60 (x0 the equipment
+   component, w1 the slot); 1 when it cannot be asked (the game's own answer then stands) */
+static int weapon_out(Ctx *c, uint64_t equip) {
+    const A64Fn drawn = a64_lookup(0x804c8a60ULL);
+    if (!drawn || !equip) return 1;
+    static const int slots[3] = {0, 1, 3};
+    int out = 0;
+    const Ctx saved = *c;
+    for (int i = 0; i < 3 && !out; i++) {
+        c->x[0] = equip, c->x[1] = (uint64_t)slots[i];
+        drawn(c);
+        out = (int)(c->x[0] & 1);
+        *c = saved;
+    }
+    return out;
+}
+
+/* f_804c60d0's head, the weapons-out test, as Link's upper body asks it (its selector, and the weapons-out child's own checks,
+   which put them away when it reads 0): 0 with the lock-on alone and no weapon out */
+int hos_oot_weapons_test(Ctx *c) {
+    static __thread int inside;
+    if (inside || !zlt_on() || !lock_alone_upper() || g_lock_attack) return 0;
+    const uint64_t actor = c->x[0], lr = c->x[30];
+    if (!actor || actor != vr_game_link_actor()) return 0;
+    const A64Fn fn = a64_lookup(0x804c60d0ULL);
+    const uint64_t comps = ld64(actor + 0x270), equip = comps ? ld64(comps + 0x200) : 0;
+    if (!fn || !equip) return 0;
+    inside = 1;
+    fn(c);
+    inside = 0;
+    if (!(c->x[0] & 1)) {
+        zlt_log("the weapons-out test 0, as the game has it");
+        return 1;
+    }
+    if (weapon_out(c, equip)) {
+        zlt_log("the weapons-out test 1, a weapon out already");
+        return 1;
+    }
     c->x[0] = 0;
+    zlt_log("the weapons-out test made 0 (no weapon out)");
+    if (draw_log()) {   /* (each caller once) */
+        static uint64_t told[16];
+        int k = 0;
+        while (k < 16 && told[k] && told[k] != lr) k++;
+        if (k < 16 && !told[k]) told[k] = lr, hos_log("lock-on alone: the weapons-out test made 0 for lr %#llx", (unsigned long long)lr);
+    }
     return 1;
+}
+
+/* the two reads of Link's held ZL that keep the shield alone out (his component 107 and what was read; zl: ZL's bit in it): the
+   put-away test's (f_804c8260, his held buttons, bit 2) and the shield child's selector's after it passed (f_82b62000:
+   f_80993500(c107, 2), bit 0 of its result), which switches to the put-away only with ZL let go (or B pressed). ZL as let go
+   for them while the lock-on alone holds it */
+uint64_t hos_oot_sheathe_zl(uint64_t c107, uint64_t held, uint64_t zl) {
+    if (!zlt_on() || !g_lock_alone || c107 != vr_game_link_c107()) return held;
+    static int was;
+    if (!!(held & zl) != was) {
+        was = !!(held & zl);
+        if (was && getenv("HOS_SHIELD_BUTTON_LOG")) hos_log("shield button: the lock-on alone's ZL let go for the put-away (bit %#llx)", (unsigned long long)zl);
+    }
+    return held & ~zl;
 }
 
 /* the shield alone's aim, where its stick points (the right stick; the left with the R Stick Mode's C buttons, Link standing, the
@@ -323,6 +421,7 @@ void hos_oot_shield_pad(uint64_t *buttons, int32_t stick[4]) {
         if (!vr_session_on()) vr_game_zl_split(0), vr_game_lock_button(0);
         zr_kept = 0, last = now, g_own_right_set = 0, g_aim_on = 0;
         g_guard_alone = g_lock_alone = g_crouch = g_stab_hold = 0;
+        g_lock_until = 0, g_lock_attack = 0;
         return;
     }
     vr_game_zl_split(1);
@@ -331,9 +430,13 @@ void hos_oot_shield_pad(uint64_t *buttons, int32_t stick[4]) {
         zr_kept = vr_game_free_play();
         if (zr_kept && getenv("HOS_SHIELD_BUTTON_LOG")) hos_log("shield button: ZR kept from the items");
     }
-    if (now & ~last & PAD_ZL) zl_mine = vr_game_free_play();
+    if (now & ~last & PAD_ZL) zl_mine = vr_game_free_play(), g_lock_attack = 0;
     if (!(now & PAD_ZR)) zr_kept = 0;
     if (!(now & PAD_ZL)) zl_mine = 0;
+    if (fresh & (PAD_Y | (hos_sword_button_b() ? PAD_B : 0))) {   /* (an attack: the selector its own) */
+        if (zl_mine) g_lock_attack = 1;
+        else g_lock_until = 0;
+    }
     last = now;
     if (zr_kept) *buttons = (now & ~PAD_ZR) | PAD_ZL;   /* (the guard: ZL, the split keeping it from the lock-on) */
     const int32_t left[2] = {stick[0], stick[1]};
@@ -372,6 +475,8 @@ void hos_oot_shield_pad(uint64_t *buttons, int32_t stick[4]) {
         }
         stab = stab_until != 0;
     }
-    if (zl_mine && !zr_kept) lock = 1;   /* (the lock-on alone: the game's ZL, its weapon draw without it: hos_oot_draw_test) */
+    if (zl_mine && !zr_kept) lock = 1;   /* (the lock-on alone: the game's ZL, its weapon draw without it: hos_oot_weapons_test) */
+    if (lock) g_lock_until = (uint64_t)hos_now_ns() + LOCK_GRACE_NS;
+    else if (zr_kept) g_lock_until = 0;   /* (the shield asked for: the selector its own at once) */
     g_guard_alone = guard, g_lock_alone = lock, g_crouch = crouch, g_stab_hold = stab;
 }
