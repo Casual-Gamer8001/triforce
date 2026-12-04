@@ -3592,7 +3592,8 @@ bool row_shown(int i) {
            (rows[i].value != &opts.sprint_mode || opts.sprint_button != 0) && (rows[i].value != &opts.shield_crouch || opts.shield_button != 0) &&
            (rows[i].value != &opts.vr_dpad_gestures || opts.vr_scheme == 0) && (rows[i].value != &opts.walk_scale || opts.walk_key != 0) &&
            (rows[i].value != &opts.mic_gain || opts.mic != 0) &&   // ((Triforce) the Microphone gain with a microphone chosen)
-           ((rows[i].value != &opts.rstick_mode && rows[i].value != &opts.radial_dpad) || !vk_xr_head_active()) &&
+           (rows[i].value != &opts.rstick_mode || !vk_xr_head_active()) &&
+           (rows[i].value != &opts.radial_dpad || !vk_xr_head_active() || vk_xr_pad_buttons()) &&
            (rows[i].value != &opts.aim_view || menu_rstick_c()) &&   // ((Triforce) with the C buttons alone   // ((Triforce) the C buttons and the Dpad row not in a headset (menu_rstick_c, radial_menu_dpad_mode, host hos_dpad_off)
            // ((Triforce) HUD placement on a 16:9 or wider picture (host/hos_wide_ui.c leaves a narrower one), Custom's rows with it)
            ((rows[i].value != &opts.hud_placement && !hud_custom_row(rows[i].value)) ||
@@ -12168,6 +12169,7 @@ void draw_overlays(uint32_t w, uint32_t h, const Showing& s, ImDrawList* under) 
             }
             if (s.cbtn || (s.wheel == RADIAL_MENU_N64 && menu_rstick_c())) draw_c_buttons(rc);   // ((Triforce) the N64 item menu's flights to C)
             ui::extra_list = list;
+            ui::extra_set_at = (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
         }
     }
     if (s.bench_on) {   // ((Triforce) benchmark mode's panel, in the overlay's own fonts, over the rest
@@ -12399,7 +12401,7 @@ int menu_item_overlay() { return std::clamp(mkwvk::opts.radial_menus, 0, 2); }  
 // Assignable+Navi; 0 Default and 1 Off none of ours): its own, with or without the radial menus; with R Stick Mode C
 // Buttons either Assignable is four slots (Navi is above the C buttons); never in a headset (the game's own)
 int radial_menu_dpad_mode(void) {
-    if (vk_xr_head_active()) return 0;
+    if (vk_xr_head_active() && !vk_xr_pad_buttons()) return 0;   // ((Triforce VR) the Steam Frame's controllers have a D-pad
     const int row = std::clamp(mkwvk::opts.radial_dpad, 0, 3), mode = row == 2 ? 2 : row == 3 ? 1 : 0;
     return mode && mkwvk::opts.rstick_mode == 1 ? 2 : mode;
 }

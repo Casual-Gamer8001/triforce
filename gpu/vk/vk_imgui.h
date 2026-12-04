@@ -74,6 +74,9 @@ void idle();
 /// ((Triforce) the radial menus and the D-pad's items: a list of their own (vk_menu.cpp draw_overlays sets it each frame, null
 /// when it has nothing), drawn over the window after ImGui's lists by record, record_rest, and onto VR's HUD panel by record_onto
 extern ImDrawList* extra_list;
+/// ((Triforce VR) when it was last set (steady clock, ns): draw_overlays runs only while something draws, so a list not set
+/// again for a few frames is a menu closed since (extra_drawn), not one still open
+extern uint64_t extra_set_at;
 /// ...that list over an image (TRANSFER_DST_OPTIMAL before and after, a colour attachment, a view of it in draw_format) of
 /// w x h, the window's rect (x, y, sw, sh) stretched over it: VR's HUD panel (gpu/vk/vk_xr.cpp overlay_onto_hud)
 void record_onto(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w, uint32_t h, float x, float y, float sw, float sh);

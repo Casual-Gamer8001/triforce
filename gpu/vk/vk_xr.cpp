@@ -1643,6 +1643,9 @@ struct Controls {
     enum { LOCK_ON = 41, ZL_SPLIT = 42 };
     // ((Triforce VR) Standard's right stick click: the game's jump, X or B with its Swap Jump Controls (vr_pad_read))
     enum { JUMP = 43 };
+    // ((Triforce VR) the B the gestures press (a grip let go: put away; the ocarina's end): the game's own B, not the Sword
+    // button's (host/oot_sword_button.c, through vr_pad_read)
+    enum { GAME_B = 44, GAME_A = 45 };   // (GAME_A: a bomb's or a Bombchu's drop, its grip let go: the game's own A)
     // ((Triforce VR) Standard: each grip's start, kept until let go: 0 in the open (ZL, ZR), 1 behind the shoulder (the sword's
     // draw), 2 low behind the back (the shield, raised while held); -1 not held. std_drawn: that shoulder grip has drawn
     int std_zone[2] = {-1, -1};
@@ -1799,6 +1802,8 @@ struct Controls {
     static constexpr float shield_on = 0.79f, shield_off = 1.05f, shield_reach = 0.70f;   // radians, radians, metres
     static constexpr float shield_on_simple = 0.44f;   // (Simplified) the raise's narrower turn, radians
     bool shielding = false;
+    int shield_held = -1;   // ((Triforce VR) the hand holding the shield (its trigger the lock-on), -1 none: as last made
+    int alone_hand = -1;    // ((Triforce VR) Full Gesture: the hand whose open grip brought the shield out alone, -1 none
     uint64_t draw_at = 0, draw_until = 0;
     uint64_t weapon_seen_at = 0;   // ((Triforce VR) the last moment a weapon was out)
     int draw_bit = -1;
@@ -2056,7 +2061,7 @@ struct Controls {
         }
         // ((Triforce VR) the Item menu overlay row's VR Item Bar, either scheme: the right trigger holds the item panel, not R
         const bool vr_bar = strcmp(cfg_value("ITEM_OVERLAY"), "vr") == 0;
-        if (vr_bar && trigger_on[1] && !triggered_before[1] && in_play) wheel = true;
+        if (vr_bar && trigger_on[1] && !triggered_before[1] && in_play && shield_held != 1) wheel = true;   // (not the shield hand's)
         if (!vr_bar || !trigger_on[1]) wheel = false;
         {   // the item panel: B backs out (no change), Y changes its order
             const bool back = on(session, b, XR_NULL_PATH), sort = on(session, yb, XR_NULL_PATH);
@@ -2090,9 +2095,10 @@ struct Controls {
             set_bit(A, on(session, a, XR_NULL_PATH));
             set_bit(B, on(session, b, XR_NULL_PATH) || (on(session, yb, XR_NULL_PATH) && !simple));
             set_bit(Y, on(session, yb, XR_NULL_PATH) && simple);
-            set_bit(X, (click_x && !simple) || on(session, xb, XR_NULL_PATH));
+            // ((Triforce VR) both schemes: the left click the sprint's (STICK_L), the right the jump (Full Gesture's X)
+            set_bit(X, (click_x && click_r && !simple) || on(session, xb, XR_NULL_PATH));
             set_bit(JUMP, simple && click_x && click_r);
-            set_bit(STICK_L, simple && click_x && click_l);
+            set_bit(STICK_L, click_x && click_l);
             // the triggers L and R: the game's item bars; ((Triforce VR) the Biggoron's Sword out: not the other hand's, which the
             // sword hand's controller presses by accident on the close two-handed grip)
             const int no_trig = x.weapon_out.load() && x.two_handed_sword.load() ? 1 - sword_hand_now() : -1;
@@ -2710,10 +2716,12 @@ struct Controls {
             }
             const bool open_shield = !simple && !held_item[0] && !biggoron_out;   // (an item in hand, the Biggoron's: the raise's pose)
             // (the sword out: its other hand's shield; ((Triforce VR) the shield raised alone stays only while its grip is held. weapon_out is any item out too: Simplified raises it with the sword alone)
-            if (simple) {   // ((Triforce VR) Standard: the shield raised while a grip begun low behind the back is held
-                if (std_shield >= 0) keep = true, shield = std_shield;
+            // ((Triforce VR) both schemes: the shield held is guarded with only when raised, its face turned inward before its
+            // own side's eye (raised): the arm down holds it, its hand's trigger the lock-on (below)
+            if (simple) {   // ((Triforce VR) Standard: the shield in the hand whose grip began low behind the back, while held
+                if (std_shield >= 0) shield = std_shield, keep = raised(shield, shielding);
             } else if (open_shield && x.weapon_out.load())   // ((Triforce VR) the sword out: its other hand's grip in the open
-                keep = fg_open[shield];
+                keep = fg_open[shield] && raised(shield, shielding);
             else if (x.weapon_out.load())
                 keep = raised(shield, shielding) && (!shield_alone || squeeze_on[shield]);
             if (biggoron_guard && keep && !shielding) {   // ((Triforce VR) the guard begins only from a hand held fairly still, not
@@ -2724,7 +2732,7 @@ struct Controls {
             else if (!simple) {   // (Simplified: none; the shield comes out with the sword)
                 // ((Triforce VR) no sword out: either hand's raise with its grip held is Link's lock with the shield alone, the shield
                 // in that hand: the left mirrors him (the sword then the right's), the right does not; the last one kept while held)
-                if (shielding && play_sq[shield] && (open_shield ? fg_open[shield] : raised(shield, true))) keep = true;
+                if (shielding && play_sq[shield] && (!open_shield || fg_open[shield]) && raised(shield, true)) keep = true;
                 // ((Triforce VR) not while the sword is being drawn, nor until 1.5 s after a weapon was last out: the hands of
                 // a sword and shield already out never swap)
                 const bool settled = !draw_arm && !drawn_by_grips && !sword_release_at && now - weapon_seen_at > 1500000000ULL &&
@@ -2732,7 +2740,7 @@ struct Controls {
                 for (int hd = 0; hd < 2 && !keep && settled; hd++)
                     // ((Triforce VR) not a hand that holds an item or owns its trigger: a boomerang aimed up before the face is
                     // no shield)
-                    if (play_sq[hd] && (open_shield ? fg_open[hd] : raised(hd, false)) && hd != pull_hand && hd != hook_hand) {
+                    if (play_sq[hd] && (!open_shield || fg_open[hd]) && raised(hd, false) && hd != pull_hand && hd != hook_hand) {
                         keep = shield_alone = true, shield = hd;
                         if (g_live_sword.load() != 1 - hd || g_live_mirror.load() != (hd == 0 ? 1 : 0)) {
                             g_live_sword.store(1 - hd), g_live_mirror.store(hd == 0 ? 1 : 0);
@@ -2741,15 +2749,53 @@ struct Controls {
                     }
             }
             shielding = keep && !x.ocarina.load() && in_play;   // (no shield, ZL, in the menus)
-            // ((Triforce VR) Standard with the Shield button ZR: its shield is ZR, as the right grip's (host/oot_shield_button.c)
-            if (shielding) set_bit(simple && !strcmp(cfg_value("SHIELD_BUTTON"), "zr") ? ZR : ZL, true);
-            // ((Triforce VR) Full Gesture: the shield is the guard alone (the ZL split), its hand's trigger the lock-on while it is
-            // raised, that trigger no item bar meanwhile)
-            if (!simple) {
-                set_bit(ZL_SPLIT, true);
-                if (shielding) {
-                    bits &= ~(1ull << (shield ? R : L));
-                    if (trigger_on[shield]) set_bit(LOCK_ON, true);
+            // ((Triforce VR) both schemes, the ZL split: the shield raised is the guard with the lock-on (ZL and LOCK_ON: Link
+            // Z-targets what is there behind it); the hand holding the shield, raised or not, has its trigger as the lock-on alone
+            // (Link locks on and walks freely), that trigger no item bar meanwhile. The hand that holds it: Standard's low-back
+            // grip; Full Gesture's the sword's other hand while the sword is out, else the shield raised alone)
+            set_bit(ZL_SPLIT, true);
+            if (shielding) set_bit(ZL, true), set_bit(LOCK_ON, true);
+            // ((Triforce VR) Full Gesture: a grip in the open with nothing drawn and nothing in the other hand brings the shield out
+            // alone in that hand (ZL without the lock-on: the guard, Link free to move, nothing locked on), kept while that grip is
+            // held, until the sword is seen in hand or an item is out
+            if (simple || !in_play || x.ocarina.load() || held_item[0] || x.weapon_out.load() == 2 || alone_hand < 0 ||
+                !play_sq[alone_hand] || !fg_open[alone_hand])
+                alone_hand = -1;
+            if (alone_hand < 0 && !simple && in_play && !x.ocarina.load() && !held_item[0] && !x.weapon_out.load())
+                for (int hd = 0; hd < 2 && alone_hand < 0; hd++)
+                    if (play_sq[hd] && squeezed_before[hd] == false && fg_open[hd] && hd != pull_hand && hd != hook_hand && !play_sq[1 - hd]) {
+                        alone_hand = hd;
+                        if (g_live_sword.load() != 1 - hd || g_live_mirror.load() != (hd == 0 ? 1 : 0)) {
+                            g_live_sword.store(1 - hd), g_live_mirror.store(hd == 0 ? 1 : 0);
+                            rt_log("vr: the shield out alone in the %s hand: %s", hd ? "right" : "left", hd == 0 ? "mirrored" : "as made");
+                        }
+                    }
+            if (alone_hand >= 0) set_bit(ZL, true);
+            // ((Triforce VR) both schemes: with nothing in his hands there is no offhand, either trigger the game's item bar (L, R);
+            // with anything (the sword and shield, an item, the bow, the slingshot, the Biggoron's Sword) the hand not holding
+            // it is the offhand, its trigger the Z-target, gripped or not, wherever it is (the shield alone: its own hand)
+            int holder = -1;
+            if (in_play && !x.ocarina.load()) {
+                if (alone_hand >= 0) holder = alone_hand;
+                else if (simple && std_shield >= 0) holder = std_shield;
+                else if (held_item[0]) {
+                    const int main = hook_hand >= 0 ? hook_hand : pull_hand >= 0 ? pull_hand : item_hand >= 0 ? item_hand
+                                   : simple && simple_hold >= 0 ? simple_hold : sword_hand_now();
+                    holder = main == 0 || main == 1 ? 1 - main : -1;
+                } else if (x.weapon_out.load()) {
+                    const int sw = sword_hand_now();
+                    holder = shielding ? shield : sw == 0 || sw == 1 ? 1 - sw : -1;
+                }
+            }
+            shield_held = holder;
+            if (holder >= 0) {   // (its trigger: ZL's Z-target as with the split on a pad, the stance and the lock-on: he circles what is locked)
+                bits &= ~(1ull << (holder ? R : L));
+                if (trigger_on[holder]) {
+                    set_bit(ZL, true), set_bit(LOCK_ON, true);
+                    // ((Triforce VR) the bow and the slingshot ready: the game's own ZL (the split off), its lock-on gates closed
+                    // to the split's lock-on button then
+                    if (strstr(held_item, "Bow") || strstr(held_item, "SlingShot") || strstr(held_item, "Slingshot") || strstr(held_item, "Pachinko"))
+                        bits &= ~(1ull << ZL_SPLIT);
                 }
             }
             {   // ((Triforce VR) the shield's Z-target where no hand is free for the shield: the hand holding the bow, the slingshot
@@ -2997,6 +3043,8 @@ struct Controls {
             g_two_hands.store(hammer || stick ? (pull_hand >= 0 ? pull_hand : by_mirror) : shield_alone ? 2 : -1);
         }
         if (now < draw_until) set_bit(draw_bit, true);
+        if ((now < draw_until && draw_bit == B) || (now < b_until && (in_play || x.ocarina.load()))) set_bit(GAME_B, true);
+        if (now < a_until && in_play) set_bit(GAME_A, true);
         if (ocarina && !simple) y_down = 0, charging = false, queued = false;   // no sword meanwhile (the notes: the buttons as
                                                                                  // labelled, or N64's, host/vr_game.c ocarina_notes)
         if (pad_grip && !ocarina) {   // the left stick past 0.6 holds the D-pad its way until back under 0.4

@@ -109,7 +109,7 @@ static void status_apply(void) {
     static volatile int busy;
     if (__atomic_exchange_n(&busy, 1, __ATOMIC_ACQUIRE)) return;
     const uint64_t screen = g_screen;
-    const int hide = setting();   /* (in VR too: the R Stick Mode's C buttons take the box's place) */
+    const int hide = setting() && !vr_session_on();   /* (not in a VR session: the shield is a hand's there, ZR the items') */
     if (screen && ld64(screen + 0x28) == g_layout && ld64(screen + 0x330) == g_dpad)
         for (int i = 0; i < g_panes; i++) {
             if (!readable(g_pane[i] + 168, 4)) continue;
@@ -409,8 +409,9 @@ void hos_oot_shield_pad(uint64_t *buttons, int32_t stick[4]) {
        pass, the camera's and the stab's hooks would otherwise see them cleared on the way) */
     int guard = 0, lock = 0, crouch = 0, stab = 0;
     status_apply();
-    int vr_simplified_sprint(void);   /* (host/vr_game.c: VR plays Standard, a pad's controls: this row honoured) */
-    const int vr_own = vr_session_on() && !vr_simplified_sprint();
+    /* ((Triforce VR) never in a VR session: both schemes have the shield in a hand, its trigger the lock-on (vk_xr.cpp), no
+       crouch, Link free to move) */
+    const int vr_own = vr_session_on();
     if (vr_own || !setting()) {   /* (in a VR session Full Gesture's split: vr_pad_read) */
         if (!vr_session_on()) vr_game_zl_split(0), vr_game_lock_button(0);
         zr_kept = 0, last = now, g_own_right_set = 0, g_aim_on = 0;

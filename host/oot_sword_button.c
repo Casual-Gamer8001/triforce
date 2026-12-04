@@ -49,6 +49,13 @@ static int readable(uint64_t a, uint64_t n) {
 /* the row: the menu's once the renderer answers, the options file's before, the test switch over both */
 static int setting(void) {
     static int env = -2, file = -1;
+    /* ((Triforce VR) never in Full Gesture (its hands swing the sword); Standard always B (a hand controller's two face buttons
+       are the other's twins), but on the Steam Frame's controllers, a gamepad's four on the right: the row honoured there */
+    int vr_simplified_sprint(void), vr_session_pad_buttons(void);
+    if (vr_session_on()) {
+        if (!vr_simplified_sprint()) return 0;
+        if (!vr_session_pad_buttons()) return 1;
+    }
     if (env == -2) {
         const char *e = getenv("HOS_SWORD_BUTTON");
         env = !e ? -1 : !strcmp(e, "b") ? 1 : 0;
@@ -196,14 +203,16 @@ void hos_oot_sword_pad(uint64_t *buttons) {
         b_mine = a_mine = y_kept = 0, last = now;
         return;
     }
+    int vr_game_b_raw(void);   /* ((Triforce VR) a gesture's B (a grip let go: put away): the game's own, never the sword's */
     if (now & ~last & PAD_B) {
         char st[48];
         link_state(st);
-        b_mine = vr_game_free_play() && !no_swing(st);
+        b_mine = vr_game_free_play() && !no_swing(st) && !vr_game_b_raw();
         if (log_on()) hos_log("sword button: B %s (Link's state %s)", b_mine ? "as Y" : "left to the game", st[0] ? st : "-");
     }
     if (now & ~last & PAD_A) {
-        a_mine = !(now & PAD_B) && vr_game_free_play() && put_away_ready();
+        int vr_game_a_raw(void);
+        a_mine = !(now & PAD_B) && vr_game_free_play() && put_away_ready() && !vr_game_a_raw();
         if (log_on() && a_mine) hos_log("sword button: A puts away (B)");
     }
     if (now & ~last & PAD_Y) y_kept = !vr_session_on() && vr_game_free_play();

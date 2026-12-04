@@ -1,3 +1,4 @@
+#include <chrono>
 // (hookshot) Dear ImGui (third_party/imgui) over the window's image (vk_imgui.h): at the window's size, after the game's picture,
 // its scaling and frame generation, in present_image. The overlays are drawn with ImGui's draw lists (vk_menu.cpp, vk_ui.h);
 // ImGui takes no input of its own: the menu keeps its keys, gamepad and mouse (vk_menu.cpp menu_tick).
@@ -909,7 +910,11 @@ void render_over(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t 
 } // namespace
 
 ImDrawList* extra_list = nullptr;
-bool extra_drawn() { return extra_list && extra_list->CmdBuffer.Size && extra_list->VtxBuffer.Size; }
+uint64_t extra_set_at = 0;
+bool extra_drawn() {
+    const uint64_t now = (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    return extra_list && extra_list->CmdBuffer.Size && extra_list->VtxBuffer.Size && now - extra_set_at < 150000000ull;
+}
 void record_onto(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w, uint32_t h, float x, float y, float sw, float sh) {
     if (!extra_drawn() || !image || !view || !(sw > 0) || !(sh > 0)) return;
     ImDrawData d;

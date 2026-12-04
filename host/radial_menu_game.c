@@ -21,7 +21,14 @@
 
 int rx_option(int id, int otherwise);
 int hos_ini_option(const char *key, int otherwise);
-int vr_session_on(void);
+int vr_session_on(void), vr_session_pad_buttons(void);
+/* ((Triforce VR) the Dpad row's own D-pad in play: not in a VR session, but for controllers with a D-pad (the Steam Frame's) */
+static int dpad_rows_on(void) { return !vr_session_on() || vr_session_pad_buttons(); }
+/* ((Triforce VR) Full Gesture (a Steam Frame's D-pad): a direction's item put on ZR, not used: the hands' gesture uses it */
+static int fg_dpad_assign_only(void) {
+    int vr_simplified_sprint(void);
+    return vr_session_on() && !vr_simplified_sprint();
+}
 /* ((Triforce) the R Stick Mode row: 1 C buttons (the right stick's left, right and down, items put and used as the D-pad's) */
 static int rstick_c(void) {   /* (never in a headset's session) */
     static int file = -1;
@@ -34,16 +41,16 @@ int hos_rstick_c(void) { return rstick_c(); }   /* (host/oot_shield_button.c too
 int hos_dpad_navi(void) {
     static int file = -1;
     if (file < 0) file = hos_ini_option("dpad", 0);
-    return rx_option(HOS_OPT_DPAD, file) == 3 && !vr_session_on();
+    return rx_option(HOS_OPT_DPAD, file) == 3 && dpad_rows_on();
 }
 /* ((Triforce) the game's own Navi (its D-pad's right) kept, moved where she shows: C-up, or the Assignable+Navi D-pad's up */
 static int navi_kept(void) { return rstick_c() || hos_dpad_navi(); }
 /* ((Triforce) the Dpad row's Off: no D-pad in play, neither the game's nor the Assignable one, none drawn, none pressed; never
-   in a VR headset (the game's own, Navi's on it) */
+   in a VR headset but the Steam Frame's (the game's own, Navi's on it) */
 int hos_dpad_off(void) {
     static int file = -1;
     if (file < 0) file = hos_ini_option("dpad", 0);
-    return rx_option(HOS_OPT_DPAD, file) == 1 && !vr_session_on();
+    return rx_option(HOS_OPT_DPAD, file) == 1 && dpad_rows_on();
 }
 
 const MkwVkRadialMenu *rx_radial_menu(void);   /* (rx_backend.c) */
@@ -474,7 +481,10 @@ void radial_menu_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
                     if (!aims_value(item)) break;
                 }
                 if (gear) gear_put_on(c, member, gear);
-                else if (use_value(c, w, item)) use_dir = d, use_reads = 0;
+                else if (fg_dpad_assign_only()) {   /* ((Triforce VR) Full Gesture: put on ZR alone, its use the hands' gesture */
+                    if (item && strncmp(item, "Item_Ocarina_", 13) && !w->gear_member(item))
+                        oot_enum_set(c, oot_childhood() ? "PlayerStatus.AssignableItem.Child" : "PlayerStatus.AssignableItem.Adult", item);
+                } else if (use_value(c, w, item)) use_dir = d, use_reads = 0;
                 break;
             }
         const int held = use_dir >= 0 && (mine >> item_bits[use_dir] & 1);

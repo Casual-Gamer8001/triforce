@@ -414,6 +414,11 @@ void vr_rumble(int side, float strength) {
     x->rumble(side, (float)fmin(1.0, pow(fmin(1.0, strength), power) * percent / 100.0));
 }
 /* ((Triforce VR) nn_hid.c: a VR session in focus, so the gamepad counts beside the hand controllers with the window behind */
+/* ((Triforce VR) a VR session whose controllers have a pad's buttons (the Steam Frame's): the D-pad rows honoured there */
+int vr_session_pad_buttons(void) {
+    const MkwVkXr *x = xr();
+    return x && x->pad_buttons && x->pad_buttons();
+}
 int vr_session_on(void) {
     const MkwVkXr *x = xr();
     return x && x->active && x->active() && x->head_active && x->head_active();
@@ -937,6 +942,18 @@ static void vr_turn(int32_t *rx) {
         return;
     }
     if (!turn_on) turn_w = atan2(base_s, base_c), turn_on = 1;
+    {   /* ((Triforce VR) locked on (his lock-on component, 43, its +0x108 2 or 3): the turn follows the way he faces, which the
+           game keeps on what he is locked on to, so he circles it and the view with him; the head still looks around */
+        const uint64_t actor = player(), comps = actor ? rd_ptr(actor + 0x270) : 0, c43 = comps ? rd_ptr(comps + 43 * 8) : 0;
+        int32_t lock = 0;
+        float rot[3];
+        if (c43 && rd(c43 + 0x108, &lock, 4) && (lock == 2 || lock == 3) && rd(actor + 0x328, rot, sizeof rot)) {
+            const double want = atan2(rot[2], rot[0]);
+            turn_w = wrap_pi(turn_w + wrap_pi(want - turn_w) * (1.0 - exp(-8.0 * dt)));
+            *rx = 0;
+            return;
+        }
+    }
     if (!strcmp(cfg_value("VR_TURN"), "snap")) {   /* ((Triforce VR) Snap: one turn a push, again once the stick is back near the middle */
         static int armed = 1;
         const int push = abs(*rx);
@@ -1097,6 +1114,9 @@ static void ocarina_notes(uint64_t *buttons, int32_t stick[4]) {
         *buttons |= 1ull << (abs(sx) > abs(sy) ? (sx < 0 ? HOS_SW_Y : HOS_SW_A) : (sy > 0 ? HOS_SW_X : HOS_SW_R));
     stick[2] = stick[3] = 0;
 }
+static volatile int g_game_b, g_game_a;
+int vr_game_b_raw(void) { return g_game_b; }   /* ((Triforce VR) host/oot_sword_button.c: B as the game's own */
+int vr_game_a_raw(void) { return g_game_a; }   /* ((Triforce VR) and A (a bomb's drop) */
 void vr_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
     const MkwVkXr *x = xr();
     /* (no session, VR off or no headset: nothing of VR's here, which runs on every pad read the game makes) */
@@ -1107,6 +1127,7 @@ void vr_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
         if (u != pad_uses) pad_uses = u, g_pad_at = now_ns();
     }
     if (!x || !x->active || !x->active()) {   /* (the ZL split there: the Shield button row's, host/oot_shield_button.c) */
+        g_game_b = g_game_a = 0;
         ocarina_notes(buttons, stick);
         return;
     }
@@ -1114,13 +1135,15 @@ void vr_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
     if (!rx_option(1, 0) && x->pad(buttons, stick, stick + 2)) g_hands_at = now_ns();   /* the hand controllers, as the pad (the Insert menu's own while it is open) */
     {   /* ((Triforce VR) the ZL split (hos_oot_lock_button): Full Gesture's hands always have it on, their lock-on button with it
            (vk_xr.cpp bits 41 and 42, taken off here); a gamepad used after them has the game's own ZL again */
-        const uint64_t lock = 1ull << 41, split = 1ull << 42, jump = 1ull << 43;
+        const uint64_t lock = 1ull << 41, split = 1ull << 42, jump = 1ull << 43, game_b = 1ull << 44, game_a = 1ull << 45;
+        g_game_b = (*buttons & game_b) != 0;   /* ((Triforce VR) a gesture's B or A: the game's own (vr_game_b_raw, vr_game_a_raw) */
+        g_game_a = (*buttons & game_a) != 0;
         vr_game_zl_split((*buttons & split) && !pad_last());
         vr_game_lock_button((*buttons & lock) != 0);
         /* ((Triforce VR) Standard's right stick click (bit 43): the game's jump, X, or B with its Swap Jump Controls */
         extern volatile int hos_oot_jump_swapped;
         if (*buttons & jump) *buttons |= hos_oot_jump_swapped > 0 ? 1ull << 1 : 1ull << 2;
-        *buttons &= ~(lock | split | jump);
+        *buttons &= ~(lock | split | jump | game_b | game_a);
     }
     g_vr_dpad = *buttons & ~before & (0xfull << 12);   /* ((Triforce VR) the D-pad the hands' gestures press: the game's own */
     ocarina_notes(buttons, stick);
@@ -1342,10 +1365,15 @@ static void turn_link(const double ahead[3]) {
         fp_at = now_ns();
         return;
     }
-    {   /* ((Triforce VR) not while he attacks: the game ends a combo when he is turned, and the head's every small turn did) */
+    {   /* ((Triforce VR) not while he attacks: the game ends a combo when he is turned, and the head's every small turn did;
+           ((Triforce VR) nor in the Z stance (LockOn...): the game faces him to what he is locked on to, so he circles it) */
         char st[48];
         oot_link_state_at(st, 0x244);
         if (!strncmp(st, "Cut", 3) || !strcmp(st, "ChargeWait") || !strncmp(st, "ChargeAttack", 12)) return;
+        if (!strncmp(st, "LockOn", 6)) {
+            fp_at = now_ns();
+            return;
+        }
     }
     const int straight = now_ns() - run_at < 100000000ull;   /* running straight ahead: that way */
     const float s = (float)(straight ? run_s : head_s), co = (float)(straight ? run_c : head_c);
