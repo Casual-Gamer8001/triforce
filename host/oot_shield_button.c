@@ -80,7 +80,6 @@ static int g_panes, g_hid[MAX_PANES];
 static uint64_t g_cross;          /* (Pa_GuideCross_00: the game's D-pad, hidden with the Dpad row Off) */
 static uint64_t g_agony;          /* (Pa_AgonyStone_00: the Stone of Agony's icon below it, raised into its place then) */
 static uint64_t g_navi_node;      /* (Pa_GuideCross_00/N_Navi_00: Navi's icon, moved to the C buttons' up with the R Stick Mode's) */
-static uint64_t g_navi_invalid;   /* (Pa_GuideCross_00/N_NaviInvalidIcon_00: shown while Navi has nothing to say) */
 static float g_navi_at[2];
 static float g_agony_at[2];       /* (its place as the layout made it: +0x6c, +0x70) */
 static int g_cross_hid;
@@ -217,17 +216,6 @@ void hos_oot_status_screen(Ctx *c) {
         if (getenv("HOS_SHIELD_BUTTON_LOG"))
             hos_log("shield button: the HUD's Navi icon %#llx at %.1f %.1f", (unsigned long long)g_navi_node, g_navi_at[0], g_navi_at[1]);
     }
-    {   /* (Navi with nothing to say, a pane of the D-pad's: hos_navi_has_advice) */
-        static const char name[] = "Pa_GuideCross_00/N_NaviInvalidIcon_00";
-        const Ctx saved = *c;
-        c->x[31] = (c->x[31] - 0x100) & ~0xfULL;
-        const uint64_t at = c->x[31] + 0x80;
-        for (size_t i = 0; i < sizeof name; i++) recomp_store8(c, at + i, (uint8_t)name[i]);
-        c->x[0] = layout, c->x[1] = at;
-        find(c);
-        g_navi_invalid = c->x[0];
-        *c = saved;
-    }
     {   /* (the game's D-pad itself, for the Dpad row's Off) */
         static const char name[] = "Pa_GuideCross_00";
         const Ctx saved = *c;
@@ -246,12 +234,12 @@ void hos_oot_status_screen(Ctx *c) {
 
 int hos_shield_button_zr(void) { return setting(); }
 
-/* Navi has something to say: the HUD's pane for her having nothing not shown (bit 0 of its flags), in the screen it was found in
-   (the R Stick Mode's C buttons keep her icon's animation, so it follows her); 1 when it cannot be told */
+/* Navi has something to say: her glow on the HUD's Navi icon (N_Navi_00, +0x334: 1 while she glows, 0 not), in the screen it was
+   found in; 1 when it cannot be told */
 int hos_navi_has_advice(void) {
-    const uint64_t screen = g_screen, pane = g_navi_invalid;
-    if (!screen || !pane || ld64(screen + 0x28) != g_layout || ld64(screen + 0x330) != g_dpad || !readable(pane + 168, 4)) return 1;
-    return !(*(const uint32_t *)GP(pane + 168) & 1);
+    const uint64_t screen = g_screen, pane = g_navi_node;
+    if (!screen || !pane || ld64(screen + 0x28) != g_layout || ld64(screen + 0x330) != g_dpad || !readable(pane + 0x334, 4)) return 1;
+    return *(const float *)GP(pane + 0x334) > 0.5f;
 }
 
 /* f_80c225d0, Link's stance and camera update (x0 his component 107), which makes his shield's animation's left and right from
@@ -409,12 +397,15 @@ int hos_oot_shield_aim(Ctx *c) {
 }
 
 /* The controller as the game is about to read it (host/nn_hid.c npad_states), before the radial menus' */
+static volatile int g_zl_held;   /* (ZL held at the last read, before the lock-on's split takes it: hos_shield_zl_held) */
+int hos_shield_zl_held(void) { return g_zl_held; }
 void hos_oot_shield_pad(uint64_t *buttons, int32_t stick[4]) {
     static uint64_t last;
     static int zr_kept, zl_mine;   /* (ZR's press the shield's; ZL's the lock-on's alone) */
     static uint64_t stab_until;
     int hos_rstick_c(void);   /* (host/radial_menu_game.c: R Stick Mode C Buttons) */
     const uint64_t now = *buttons, fresh = now & ~last;
+    g_zl_held = (now & PAD_ZL) != 0;
     /* (this read's flags, made here and each stored once at the end: the pad is read on several workers a frame, and the bone
        pass, the camera's and the stab's hooks would otherwise see them cleared on the way) */
     int guard = 0, lock = 0, crouch = 0, stab = 0;

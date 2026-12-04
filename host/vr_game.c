@@ -385,6 +385,7 @@ static int link_aims(void) {
     oot_link_state_at(upper, 0x34c);
     return !strncmp(upper, "Bow", 3) || !strncmp(upper, "Hookshot", 8);
 }
+int vr_game_aim_pose(void) { return link_aims(); }
 
 
 static volatile int g_hand_out;
@@ -438,22 +439,44 @@ static int sword_in_hand;      /* (Triforce VR) a sword's attack, or its draw ju
    Hookshot..., FaceBattleBoomerang), a bottle's use, a swing; out until half a second without, or at once when he puts it
    away (WeaponEquipOff). The item button with a hand item on it puts that item in his hand, the sword's button followed by a
    sword's attack the sword again; aiming puts the item aimed. A bottle's model shows what it holds now (its BottleItem enum). */
-static int hand_item(char out[96]) {
-    out[0] = 0;
-    char names[512] = " ";
+/* all of component 107's names, one after another, each with a space before and after */
+static void link_names(char names[512]) {
+    names[0] = ' ', names[1] = 0;
     const uint64_t actor = player(), components = actor ? rd_ptr(actor + 0x270) : 0;
     const uint64_t c107 = components ? rd_ptr(components + 107 * 8) : 0;
     char b[0x300];
-    if (c107 && rd(c107 + 0x200, b, sizeof b)) {   /* all of component 107's names, one after another */
+    if (c107 && rd(c107 + 0x200, b, sizeof b)) {
         size_t len = 1;
         for (int o = 0; o < 0x300; o++) {
             if (b[o] < 'A' || b[o] > 'Z' || (o && b[o - 1])) continue;
             int n = 0;
             while (o + n < 0x300 && b[o + n] > 32 && b[o + n] < 127) n++;
-            if (n >= 4 && o + n < 0x300 && !b[o + n] && len + n + 2 < sizeof names)
+            if (n >= 4 && o + n < 0x300 && !b[o + n] && len + n + 2 < 512)
                 memcpy(names + len, b + o, n), len += n, names[len++] = ' ', names[len] = 0;
         }
     }
+}
+/* the aiming names (the bow's and slingshot's, the hookshot's, the boomerang's), with an item on his button */
+static int names_aim(const char *names, int item) {
+    return (strstr(names, " BowReLoadUpper ") || strstr(names, " BowChargeUpper ") || strstr(names, " BowShootUpper ") ||
+            strstr(names, " HoldItem") || strstr(names, " Hookshot") || strstr(names, " FaceBattleBoomerang ")) && item;
+}
+/* ((Triforce) Link aims a ranged item now (as hand_item's g_aiming, without a VR session): host/radial_menu_game.c */
+int vr_game_aim_mode(void) {
+    char names[512];
+    link_names(names);
+    uint32_t item = 0;
+    oot_data_enum(gw(), oot_childhood() ? "PlayerStatus.AssignableItem.Child" : "PlayerStatus.AssignableItem.Adult", &item);
+    static const char *const ranged[] = {"SlingShot", "Bow", "Hookshot", "Longshot", "Boomerang"};
+    int is = 0;
+    for (size_t i = 0; i < sizeof ranged / sizeof *ranged; i++) is |= item == oot_data_hash(ranged[i]);
+    return names_aim(names, is);
+}
+static int hand_item(char out[96]) {
+    out[0] = 0;
+    char names[512];
+    link_names(names);
+    const uint64_t actor = player();
     const int child = oot_childhood();
     uint32_t item = 0;
     oot_data_enum(gw(), child ? "PlayerStatus.AssignableItem.Child" : "PlayerStatus.AssignableItem.Adult", &item);
@@ -508,9 +531,7 @@ static int hand_item(char out[96]) {
        further, such as the bow at a trigger pressed by accident); not the hammer's, the Deku Stick's or a bottle's swing) */
     if (held && held[1] && strstr(names, " Cut") && !strstr(names, "Hammer") && !strstr(held, "Hammer") && !strstr(held, "DekuStick"))
         held = NULL;
-    const int aiming = (strstr(names, " BowReLoadUpper ") || strstr(names, " BowChargeUpper ") ||
-                        strstr(names, " BowShootUpper ") || strstr(names, " HoldItem") || strstr(names, " Hookshot") ||
-                        strstr(names, " FaceBattleBoomerang ")) && now_item;
+    const int aiming = names_aim(names, now_item != NULL);
     if (aiming) held = now_item;
     g_aiming = aiming;
     /* ((Triforce VR) the fishing pond's rod: a state of his own, not an item on a button. His states' names tell it */
@@ -1495,6 +1516,7 @@ int vr_game_flat_fp_yaw(double *yaw_deg, double *view0_deg, unsigned *begun) {
     *yaw_deg = g_fp_yaw_deg, *view0_deg = g_fp_view0_deg, *begun = g_fp_begun;
     return 1;
 }
+static void hold_link_yaw(uint64_t actor, double yaw);
 static void flat_fp_camera(Ctx *c) {
     static int started;
     static double yaw, pitch;
@@ -1518,6 +1540,7 @@ static void flat_fp_camera(Ctx *c) {
     const double lx = g_fp_look[0] / 32767.0, ly = g_fp_look[1] / 32767.0;
     if (fabs(lx) > 0.15) yaw = wrap_pi(yaw - lx * 2.1 * dt);   /* (some 120 degrees a second at the stick's edge) */
     if (fabs(ly) > 0.15) pitch = fmax(-1.2, fmin(1.2, pitch + ly * 1.6 * dt));
+    else pitch -= copysign(fmin(2.62 * dt, fabs(pitch) * (1 - exp(-6.0 * dt))), pitch);   /* (let go: back level, half the shield aim's) */
     const double fx = sin(yaw), fz = cos(yaw), cp = cos(pitch);
     const int child = oot_childhood();
     const double up = child ? 0.97 : 1.43, ahead = child ? 0.12 : 0.16;   /* (the eyes, as first person's in VR) */
@@ -1532,6 +1555,12 @@ static void flat_fp_camera(Ctx *c) {
     g_fp_yaw_deg = yaw * 180 / M_PI;
     if (oot_paused()) return;
     hide_link(actor);
+    hold_link_yaw(actor, yaw);
+}
+/* Link turned to yaw (radians, atan2 of x, z): his facing, its yaws in component 107 (+0x102c, +0x18c4, +0x18c8), his actor's
+   rotation and his physics record's */
+static void hold_link_yaw(uint64_t actor, double yaw) {
+    const double fx = sin(yaw), fz = cos(yaw);
     if (face_link(actor, (float)fx, (float)fz)) {
         const uint64_t comps = rd_ptr(actor + 0x270), c107 = comps ? rd_ptr(comps + 107 * 8) : 0;
         const float y = (float)yaw;
@@ -1549,9 +1578,43 @@ static void flat_fp_camera(Ctx *c) {
         }
     }
 }
+static volatile int g_hold_facing;   /* (host/radial_menu_game.c: the C buttons' aim with ZL) */
+void vr_game_hold_facing(int on) { g_hold_facing = on; }
+/* (the C buttons' aim with ZL: his facing held from ZL's press, so the stick's sideways strafes; at the pad's read and the
+   camera's update both) */
+void vr_game_hold_facing_now(void) {
+    static int held;
+    static double held_yaw;
+    const uint64_t actor = g_hold_facing && !oot_paused() ? player() : 0;
+    float rot[3];
+    if (!actor || !rd(actor + 0x328, rot, sizeof rot)) {
+        held = 0;
+        return;
+    }
+    if (!held) held_yaw = atan2(rot[2], rot[0]), held = 1;
+    hold_link_yaw(actor, held_yaw);
+}
+/* ((Triforce) the gameplay camera's view's height in degrees (up positive), as it updates: host/radial_menu_game.c's aim back
+   level. 1 when updated in the last 200 ms */
+static volatile double g_view_up;
+static volatile uint64_t g_view_at;
+int vr_game_view_up(double *deg) {
+    if (now_ns() - g_view_at > 200000000ull) return 0;
+    *deg = g_view_up;
+    return 1;
+}
 void hos_vr_physics(Ctx *c);   /* (vr_physics.c) */
 void hos_vr_camera(Ctx *c) {
     hos_vr_physics(c);
+    if (!g_flat_fp) {
+        const int sc = scene_camera(c->x[19]);
+        if (sc == 1) {
+            double v[3], n = 0;
+            for (int i = 0; i < 3; i++) v[i] = reg_d(c, 3 + i) - reg_d(c, i), n += v[i] * v[i];
+            if (n > 1e-9) g_view_up = asin(fmax(-1, fmin(1, v[1] / sqrt(n)))) * 180 / M_PI, g_view_at = now_ns();
+        }
+        if (sc != 2) vr_game_hold_facing_now();
+    }
     if (g_flat_fp) {
         flat_fp_camera(c);
         return;

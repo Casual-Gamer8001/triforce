@@ -21,6 +21,7 @@
 
 int rx_option(int id, int otherwise);
 int hos_ini_option(const char *key, int otherwise);
+int vr_session_on(void);
 /* ((Triforce) the R Stick Mode row: 1 C buttons (the right stick's left, right and down, items put and used as the D-pad's) */
 static int rstick_c(void) {   /* (never in a headset's session) */
     static int file = -1;
@@ -33,15 +34,16 @@ int hos_rstick_c(void) { return rstick_c(); }   /* (host/oot_shield_button.c too
 int hos_dpad_navi(void) {
     static int file = -1;
     if (file < 0) file = hos_ini_option("dpad", 0);
-    return rx_option(HOS_OPT_DPAD, file) == 3;
+    return rx_option(HOS_OPT_DPAD, file) == 3 && !vr_session_on();
 }
 /* ((Triforce) the game's own Navi (its D-pad's right) kept, moved where she shows: C-up, or the Assignable+Navi D-pad's up */
 static int navi_kept(void) { return rstick_c() || hos_dpad_navi(); }
-/* ((Triforce) the Dpad row's Off: no D-pad in play, neither the game's nor the Assignable one, none drawn, none pressed */
+/* ((Triforce) the Dpad row's Off: no D-pad in play, neither the game's nor the Assignable one, none drawn, none pressed; never
+   in a VR headset (the game's own, Navi's on it) */
 int hos_dpad_off(void) {
     static int file = -1;
     if (file < 0) file = hos_ini_option("dpad", 0);
-    return rx_option(HOS_OPT_DPAD, file) == 1;
+    return rx_option(HOS_OPT_DPAD, file) == 1 && !vr_session_on();
 }
 
 const MkwVkRadialMenu *rx_radial_menu(void);   /* (rx_backend.c) */
@@ -514,9 +516,39 @@ void radial_menu_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
            C buttons' still) */
         int32_t own[2] = {stick[2], stick[3]};
         const int shielding = hos_shield_right_stick(own);
+        /* (aiming a ranged item: standing, the left stick is the game's right (the aim, Link still); with ZL held, the left
+           stick's sideways his (a strafe) and its up and down the game's right stick's (the aim's), back level when let go) */
+        int vr_game_aim_mode(void), vr_game_aim_pose(void), vr_game_view_up(double *deg);
+        void vr_game_hold_facing(int on);
+        int hos_shield_zl_held(void);   /* (ZL before the Shield button's lock-on split takes it from the buttons) */
+        const int aim = !scripted && !shielding && vr_game_aim_mode(), zl_aim = aim && ((*buttons >> 8 & 1) || hos_shield_zl_held());
+        void vr_game_hold_facing_now(void);
+        vr_game_hold_facing(zl_aim), vr_game_hold_facing_now();
         const double sx = own[0] / 32767.0, sy = own[1] / 32767.0, m = sx * sx + sy * sy;
         const int now_dir = scripted || m < 0.5 * 0.5 ? -1 : fabs(sx) > fabs(sy) ? (sx < 0 ? 4 : 5) : (sy < 0 ? 6 : -1);
         if (!scripted && !shielding) stick[2] = stick[3] = 0;
+        static int a_was, aim_was;
+        static int64_t flip_until;   /* (A with the stick back: the back the game's a moment, its backflip) */
+        static int64_t still_until;  /* (the aim begun: his move let go a moment, so a walk he had stops) */
+        int64_t hos_now_ns(void);
+        const int a_now = (int)(*buttons & 1);
+        const int64_t t = hos_now_ns();
+        if (aim && !aim_was) still_until = t + 300000000;
+        aim_was = aim;
+        if (aim && t < still_until) stick[0] = stick[1] = 0;
+        if (zl_aim) {
+            double up;
+            const int32_t ly = stick[1];
+            if (a_now && !a_was && ly < -16384 && abs(stick[0]) < -ly) flip_until = t + 250000000;
+            if (t < flip_until) stick[3] = 0;
+            else if (stick[1] = 0, fabs(ly / 32767.0) > 0.15) stick[3] = ly;
+            else if (vr_game_view_up(&up) && fabs(up) >= 0.3) {   /* (as the VR aim's steer: full past 10 degrees, a quarter least) */
+                const double push = copysign(fmax(0.25, fmin(1.0, fabs(up) / 10.0)), vr_game_aim_pose() ? up : -up);
+                stick[3] = (int32_t)(push * 32767);
+            }
+        } else if (aim) stick[2] = stick[0], stick[3] = stick[1], stick[0] = stick[1] = 0;
+        if (!zl_aim) flip_until = 0;
+        a_was = a_now;
         if (now_dir >= 0 && now_dir != c_was && c_dir < 0) {   /* (a fresh push: its item) */
             const char *member = NULL, *item = w->dpad_equip(now_dir), *gear = item ? NULL : w->dpad_gear(now_dir, &member);
             if (gear) gear_put_on(c, member, gear);
@@ -530,6 +562,8 @@ void radial_menu_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
         }
     c_done:;
     } else {
+        void vr_game_hold_facing(int on);
+        vr_game_hold_facing(0);
         c_dir = -1, c_was = -1, up_was = 0, up_navi = 0;
         if (fp) fp = 0, vr_game_flat_fp(0);
     }

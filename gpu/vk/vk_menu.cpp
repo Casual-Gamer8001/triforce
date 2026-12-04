@@ -3587,7 +3587,7 @@ bool row_shown(int i) {
            (rows[i].value != &opts.sprint_mode || opts.sprint_button != 0) && (rows[i].value != &opts.shield_crouch || opts.shield_button != 0) &&
            (rows[i].value != &opts.vr_dpad_gestures || opts.vr_scheme == 0) && (rows[i].value != &opts.walk_scale || opts.walk_key != 0) &&
            (rows[i].value != &opts.mic_gain || opts.mic != 0) &&   // ((Triforce) the Microphone gain with a microphone chosen)
-           (rows[i].value != &opts.rstick_mode || !vk_xr_head_active()) &&   // ((Triforce) the C buttons not in a headset (menu_rstick_c))
+           ((rows[i].value != &opts.rstick_mode && rows[i].value != &opts.radial_dpad) || !vk_xr_head_active()) &&   // ((Triforce) the C buttons and the Dpad row not in a headset (menu_rstick_c, radial_menu_dpad_mode, host hos_dpad_off)
            // ((Triforce) HUD placement on a 16:9 or wider picture (host/hos_wide_ui.c leaves a narrower one), Custom's rows with it)
            ((rows[i].value != &opts.hud_placement && !hud_custom_row(rows[i].value)) ||
             (output_picture_of(opts.output_res, opts.ultrawide).w >= output_picture_of(opts.output_res, opts.ultrawide).h * (16.0 / 9.0) * 0.99 &&
@@ -12391,8 +12391,9 @@ int menu_radial_menus() { return mkwvk::opts.radial_menus == 1; }   // (the Item
 int menu_item_overlay() { return std::clamp(mkwvk::opts.radial_menus, 0, 2); }   // (the row: 1 Radial Menu, 2 N64)
 // (Triforce) the Controls tab's Dpad row (radial_menu.h: 1 three slots and Navi, 2 four slots; the row's 2 Assignable, 3
 // Assignable+Navi; 0 Default and 1 Off none of ours): its own, with or without the radial menus; with R Stick Mode C
-// Buttons either Assignable is four slots (Navi is above the C buttons)
+// Buttons either Assignable is four slots (Navi is above the C buttons); never in a headset (the game's own)
 int radial_menu_dpad_mode(void) {
+    if (vk_xr_head_active()) return 0;
     const int row = std::clamp(mkwvk::opts.radial_dpad, 0, 3), mode = row == 2 ? 2 : row == 3 ? 1 : 0;
     return mode && mkwvk::opts.rstick_mode == 1 ? 2 : mode;
 }
