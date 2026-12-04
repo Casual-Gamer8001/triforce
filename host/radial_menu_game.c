@@ -397,6 +397,15 @@ static int aims_value(const char *v) {
     return 0;
 }
 
+/* ((Triforce) host/nn_fs.c, each file the game opens: a save's progress ("save:/slot_NN/progress.sav") read is that save loaded,
+   written that save made: the radial menus keep each save's D-pad and C buttons (radial_menu.cpp radial_menu_save_slot) */
+void hos_radial_save_slot(const char *guest, int writing) {
+    const char *p = guest ? strstr(guest, "slot_") : NULL;
+    if (!p || p[5] < '0' || p[5] > '9' || p[6] < '0' || p[6] > '9' || strcmp(p + 7, "/progress.sav")) return;
+    const MkwVkRadialMenu *w = rx_radial_menu();
+    if (w && w->save_slot) w->save_slot((p[5] - '0') * 10 + (p[6] - '0'), writing);
+}
+
 void radial_menu_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
     const MkwVkRadialMenu *w = rx_radial_menu();
     if (!w) return;

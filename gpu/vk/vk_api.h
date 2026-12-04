@@ -716,6 +716,7 @@ typedef struct MkwVkRadialMenu {
     const char *(*gear_member)(const char *name);
     const char *(*gear_equip)(int slot, const char **member);
     void (*navi_advice)(int on);   /* ((Triforce) Navi has something to say: the R Stick Mode's C buttons show her (radial_menu.cpp) */
+    void (*save_slot)(int slot, int writing);   /* ((Triforce) save slot N's progress read (loaded) or written (saved): each save's D-pad and C buttons */
 } MkwVkRadialMenu;
 
 /* the DLL's one export: null when Vulkan is not usable (the executable then falls back to WebGPU) */

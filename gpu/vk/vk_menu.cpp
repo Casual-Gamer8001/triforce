@@ -8591,15 +8591,16 @@ static void n64_frame(ui::Ctx& c, const N64Geom& g, bool green, const char* titl
     }
 }
 /// the name in a steel blue box over the frame's bottom edge
-static void n64_name(ui::Ctx& c, const N64Geom& g, const char* label) {
+static void n64_name(ui::Ctx& c, const N64Geom& g, const char* label, bool gear = false) {
     ImFont* strong = c.f.strong ? c.f.strong : c.f.body;
     if (!label || !strong) return;
     const float u = g.u, px = 28 * u;
     const ImVec2 ts = ui::size_of(strong, px, label);
     const float w = std::max(260 * u, ts.x + 70 * u);
     const ImVec2 a(g.mid.x - w * 0.5f, g.B.y - 16 * u), b(g.mid.x + w * 0.5f, g.B.y + 34 * u);
-    c.d->AddRectFilled(a, b, ui::rgba(120, 118, 112, 252), 6 * u);   // (stone gray)
-    c.d->AddRect(a, b, ui::rgba(52, 50, 46, 255), 6 * u, 0, 2.5f * u);
+    // (steel blue on Select Item, stone gray on Equipment)
+    c.d->AddRectFilled(a, b, gear ? ui::rgba(120, 118, 112, 252) : ui::rgba(92, 120, 166, 252), 6 * u);
+    c.d->AddRect(a, b, gear ? ui::rgba(52, 50, 46, 255) : ui::rgba(30, 44, 90, 255), 6 * u, 0, 2.5f * u);
     ui::text_mid_centre(c, strong, px, g.mid.x, (a.y + b.y) * 0.5f, ui::rgba(250, 250, 250, 255), label);
 }
 /// the swap's prompt: the shoulder that swaps (the triggers' icons while the hand controllers play) and "Swap", in a steel box
@@ -8704,9 +8705,10 @@ static void draw_n64_gear(ui::Ctx& c, const N64Geom& g, int picked) {
         if (ImTextureData* t = wheel_icon(s.main))
             d->AddImage(t->GetTexRef(), ImVec2(p.x - icon * 0.5f, p.y - icon * 0.5f), ImVec2(p.x + icon * 0.5f, p.y + icon * 0.5f));
     }
+    if (picked == 99) return n64_cursor(c, ImVec2(g.B.x + 5 * u, g.mid.y), 32 * u, 32 * u, u);   // ((Triforce) on its ZR tab
     if (picked < 0 || picked >= RADIAL_MENU_N64_GEAR) return;
     n64_cursor(c, g.gear_centre(picked % 3, picked / 3), g.gw * 0.46f, g.ch * 0.46f, u);
-    if (radial_menu_n64_gear(picked, &s, &worn)) n64_name(c, g, s.label);
+    if (radial_menu_n64_gear(picked, &s, &worn)) n64_name(c, g, s.label, true);
 }
 void draw_n64_items(ui::Ctx& c, int picked) {
     if (picked >= 100) return draw_n64_gear(c, n64_geom(c, true), picked - 100);   // ((Triforce) the Equipment page's)
@@ -8756,6 +8758,7 @@ void draw_n64_items(ui::Ctx& c, int picked) {
         n64_icons(c, s, p, icon, cell);
         wheel_count(c, s.count, s.max, ImVec2(p.x + icon * 0.5f, p.y + icon * 0.5f), icon * 0.28f, true);
     }
+    if (picked == 99) return n64_cursor(c, ImVec2(g.A.x - 5 * u, g.mid.y), 32 * u, 32 * u, u);   // ((Triforce) on its ZL tab
     if (picked < 0 || picked >= RADIAL_MENU_N64_CELLS) return;
     n64_cursor(c, centre(picked % RADIAL_MENU_N64_COLS, picked / RADIAL_MENU_N64_COLS), cw * 0.46f, ch * 0.46f, u);
     if (radial_menu_n64_cell(picked, &s)) n64_name(c, g, s.label);

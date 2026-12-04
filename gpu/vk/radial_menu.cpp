@@ -503,14 +503,35 @@ bool arrow_key(const char *k) {
 }
 // (each age its own four: [0] the child's, [1] the adult's. With no file yet the adult's down holds the bombs, as the N64's
 // C-down did)
+// ((Triforce) each save its own D-pad and C buttons: the save slot the game last loaded (save:/slot_0N/progress.sav, host/
+// nn_fs.c through radial_menu_save_slot), its files beside the shared ones ("..._slotNN.txt"); a slot with none of its own yet
+// starts empty (the defaults). -1: no save loaded yet, the shared files
+std::atomic<int> g_save_slot{-1};
+std::string slot_path(const char *base, int slot) {
+    std::string p = base;
+    if (slot < 0) return p;
+    const size_t dot = p.rfind(".txt");
+    char tag[16];
+    snprintf(tag, sizeof tag, "_slot%02d", slot);
+    return dot == std::string::npos ? p + tag : p.substr(0, dot) + tag + p.substr(dot);
+}
+FILE *slot_open(const char *base) {   // (the save's own; the shared only before a save is loaded)
+    const int slot = g_save_slot.load();
+    return fopen(slot >= 0 ? slot_path(base, slot).c_str() : base, "rb");
+}
 std::mutex g_dpad_mu;
 std::string g_dpad[2][4];
-std::once_flag g_dpad_read;
+int g_dpad_for = -2;   // (the save slot g_dpad was read for; -2 none yet)
 int dpad_age() { return radial_menu_child() ? 0 : 1; }
 void dpad_load() {
-    std::call_once(g_dpad_read, [] {
+    {
         std::lock_guard<std::mutex> lk(g_dpad_mu);
-        FILE *f = fopen(menu_radial_dpad_path(), "rb");
+        const int slot = g_save_slot.load();
+        if (g_dpad_for == slot) return;
+        g_dpad_for = slot;
+        for (auto &age : g_dpad)
+            for (auto &k : age) k.clear();
+        FILE *f = slot_open(menu_radial_dpad_path());
         if (!f) {
             g_dpad[1][2] = "Bomb";
             return;
@@ -524,10 +545,10 @@ void dpad_load() {
         }
         fclose(f);
         if (n <= 4) g_dpad[1][2] = "Bomb";   // (a file of one set, from before the ages kept their own: the child's)
-    });
+    }
 }
-void dpad_save() {   // (written whole beside it and put in its place; the caller holds g_dpad_mu)
-    const std::string path = menu_radial_dpad_path(), fresh = path + ".new";
+void dpad_save_to(int slot) {   // (written whole beside it and put in its place; the caller holds g_dpad_mu)
+    const std::string path = slot_path(menu_radial_dpad_path(), slot), fresh = path + ".new";
     FILE *f = fopen(fresh.c_str(), "wb");
     if (!f) return;
     bool ok = true;
@@ -538,16 +559,22 @@ void dpad_save() {   // (written whole beside it and put in its place; the calle
     }
     remove(fresh.c_str());
 }
+void dpad_save() { dpad_save_to(g_save_slot.load()); }
 // ((Triforce) the R Stick Mode's C buttons, directions 4, 5, 6 (C-left, C-right, C-down): each age its own three, in a file of
 // their own beside the D-pad's; with no file yet the adult's C-down holds the bombs, as the N64's did; put and swapped among
 // themselves as the D-pad's directions are)
 std::mutex g_cbtn_mu;
 std::string g_cbtn[2][3];
-std::once_flag g_cbtn_read;
+int g_cbtn_for = -2;
 void cbtn_load() {
-    std::call_once(g_cbtn_read, [] {
+    {
         std::lock_guard<std::mutex> lk(g_cbtn_mu);
-        FILE *f = fopen(menu_radial_cbtn_path(), "rb");
+        const int slot = g_save_slot.load();
+        if (g_cbtn_for == slot) return;
+        g_cbtn_for = slot;
+        for (auto &age : g_cbtn)
+            for (auto &k : age) k.clear();
+        FILE *f = slot_open(menu_radial_cbtn_path());
         if (!f) {
             g_cbtn[1][2] = "Bomb";
             return;
@@ -559,10 +586,10 @@ void cbtn_load() {
             g_cbtn[n / 3][n % 3] = k ? k : "";
         }
         fclose(f);
-    });
+    }
 }
-void cbtn_save() {   // (the caller holds g_cbtn_mu)
-    const std::string path = menu_radial_cbtn_path(), fresh = path + ".new";
+void cbtn_save_to(int slot) {   // (the caller holds g_cbtn_mu)
+    const std::string path = slot_path(menu_radial_cbtn_path(), slot), fresh = path + ".new";
     FILE *f = fopen(fresh.c_str(), "wb");
     if (!f) return;
     bool ok = true;
@@ -573,6 +600,7 @@ void cbtn_save() {   // (the caller holds g_cbtn_mu)
     }
     remove(fresh.c_str());
 }
+void cbtn_save() { cbtn_save_to(g_save_slot.load()); }
 bool cbtn_put(int c, const char *key) {
     if (!menu_rstick_c()) return false;
     cbtn_load();
@@ -1029,9 +1057,9 @@ int radial_menu_pad(uint64_t *buttons, int32_t left[2], int32_t right[2], int wa
         // (the page's cursor and its cells: the items' six by four, the Equipment's three by four; a cell's value (radial_menu_equip)
         // and what is used: 100 + the item cell, 200 + the gear cell)
         const bool gear = w.n64_page == 1;
-        int &cur = gear ? w.n64_gcell : w.n64_cell;
+        int &cur = gear ? w.n64_gcell : w.n64_cell;   // (-1: on the page's tab, Select Item's ZL at its left, Equipment's ZR at its right)
         const int cols = gear ? RADIAL_MENU_N64_GEAR_COLS : RADIAL_MENU_N64_COLS, rows = RADIAL_MENU_N64_ROWS;
-        const auto value_of = [&](int cell) { return gear ? n64_gear_equip(cell) : n64_equip(cell); };
+        const auto value_of = [&](int cell) { return cell < 0 ? nullptr : gear ? n64_gear_equip(cell) : n64_equip(cell); };
         const int used_slot = gear ? 100 + cur : cur;
         if (a_press && value_of(cur) && gear) {   // (A on the Equipment page: the gear put on, the menu kept open)
             w.used_kind = RADIAL_MENU_N64, w.used_slot = used_slot;
@@ -1047,7 +1075,7 @@ int radial_menu_pad(uint64_t *buttons, int32_t left[2], int32_t right[2], int wa
         // C-right or C-down; with the camera's either stick moves it)
         const bool cmode = menu_rstick_c() != 0;
         const float lx = left[0] / 32767.0f, ly = left[1] / 32767.0f, rx = right[0] / 32767.0f, ry = right[1] / 32767.0f;
-        if (cmode) {
+        if (cmode && cur >= 0) {
             const int flick = rx < -0.6f ? 4 : rx > 0.6f ? 5 : ry < -0.6f ? 6 : rx * rx + ry * ry < 0.16f ? -1 : w.n64_flick;
             if (flick >= 4 && flick != w.n64_flick) {
                 const char *value = value_of(cur);
@@ -1060,23 +1088,72 @@ int radial_menu_pad(uint64_t *buttons, int32_t left[2], int32_t right[2], int wa
         const float sx = use_r ? rx : lx, sy = use_r ? ry : ly;
         int dir = -1;   // (0 up, 1 right, 2 down, 3 left: the stronger axis past half)
         if (sx * sx + sy * sy > 0.25f) dir = std::fabs(sx) > std::fabs(sy) ? (sx > 0 ? 1 : 3) : (sy > 0 ? 0 : 2);
+        // ((Triforce) as the N64's: on a tab, any push toward the field goes into it (Select Item's ZL: the Deku Stick's cell;
+        // Equipment's ZR: its top row's last) and away turns the page, onto the other page's tab, with the page's sound
+        if (cur < 0 && sx * sx + sy * sy > 0.25f && std::fabs(sx) > 0.35f) dir = sx > 0 ? 1 : 3;
         if (dir < 0) w.n64_dir = -1;
         else if (dir != w.n64_dir || now >= w.n64_next) {
             w.n64_next = now + (dir != w.n64_dir ? 350000000ull : 120000000ull), w.n64_dir = dir;
-            const int col = cur % cols, row = cur / cols;
-            const int c2 = std::clamp(col + (dir == 1) - (dir == 3), 0, cols - 1), r2 = std::clamp(row + (dir == 2) - (dir == 0), 0, rows - 1);
-            if (r2 * cols + c2 != cur) cur = r2 * cols + c2, radial_menu_nav_sound(3);
+            const auto filled = [&](int cell) {   // (a cell with something owned in it)
+                if (gear) {
+                    int wearable;
+                    return n64_gear_owned(cell, &wearable) != nullptr;
+                }
+                const char *icon, *label;
+                int gray;
+                return n64_value(cell, &icon, &label, &gray) != nullptr;
+            };
+            if (cur < 0 && ((!gear && dir == 1) || (gear && dir == 3))) {
+                // (into the field: its first filled cell, from the top row down, Select Item's from the left (the Deku Stick's
+                // first), Equipment's from the right (the Biggoron's Sword's first); none: on the tab still)
+                for (int r = 0; r < rows && cur < 0; r++)
+                    for (int k = 0; k < cols && cur < 0; k++) {
+                        const int cell = r * cols + (gear ? cols - 1 - k : k);
+                        if (filled(cell)) cur = cell, radial_menu_nav_sound(3);
+                    }
+            } else if (cur < 0) {
+                // (the push still held is not a new one on the new page: it waits as a held one does)
+                if (!gear && dir == 3) w.n64_page = 1, w.n64_gcell = -1, w.n64_next = now + 350000000ull, radial_menu_nav_sound(5);
+                else if (gear && dir == 1) w.n64_page = 0, w.n64_cell = -1, w.n64_next = now + 350000000ull, radial_menu_nav_sound(6);
+            } else {
+                // (the next filled cell, empty ones passed over: left and right along the row, then the rows below, then the
+                // rows above, each from the column next over that way; up and down along the column, then once the column
+                // next over (up: to the left, down: to the right). None: Select Item's left its ZL, Equipment's right its ZR)
+                const int col = cur % cols, row = cur / cols;
+                int found = -1;
+                if (dir == 1 || dir == 3) {
+                    const int st = dir == 1 ? 1 : -1;
+                    const auto scan_row = [&](int r) {
+                        for (int c = col + st; found < 0 && c >= 0 && c < cols; c += st)
+                            if (filled(r * cols + c)) found = r * cols + c;
+                    };
+                    scan_row(row);
+                    for (int r = row + 1; found < 0 && r < rows; r++) scan_row(r);
+                    for (int r = row - 1; found < 0 && r >= 0; r--) scan_row(r);
+                } else {
+                    const int st = dir == 2 ? 1 : -1;
+                    const auto scan_col = [&](int c) {
+                        for (int r = row + st; found < 0 && c >= 0 && c < cols && r >= 0 && r < rows; r += st)
+                            if (filled(r * cols + c)) found = r * cols + c;
+                    };
+                    scan_col(col);
+                    if (found < 0) scan_col(dir == 0 ? col - 1 : col + 1);
+                }
+                if (found >= 0) cur = found, radial_menu_nav_sound(3);
+                else if ((!gear && dir == 3) || (gear && dir == 1)) cur = -1, radial_menu_nav_sound(3);
+            }
         }
-        if (!gear && (l_press || r_press))   // (L and R: the items' cell's variants stepped back and on, turned as the radial menu's)
+        if (!gear && cur >= 0 && (l_press || r_press))   // (L and R: the items' cell's variants stepped back and on, turned as the radial menu's)
             if (const int st = n64_tap(cur, r_press ? 1 : -1)) radial_menu_nav_sound(4), radial_menu_swapped(RADIAL_MENU_N64, cur, st == 1);
         // (ZL on the items' page goes to the Equipment's, ZR back: the game's tab sounds)
         const bool zl = *buttons >> kZL & 1, zr = *buttons >> kZR & 1;
-        if (!gear && zl && !w.zl_was) w.n64_page = 1, w.n64_dir = -1, radial_menu_nav_sound(5);
-        else if (gear && zr && !w.zr_was) w.n64_page = 0, w.n64_dir = -1, radial_menu_nav_sound(6);
+        // ((Triforce) as the N64's: the page turned onto its tab, Equipment's ZR, Select Item's ZL)
+        if (!gear && zl && !w.zl_was) w.n64_page = 1, w.n64_gcell = -1, w.n64_dir = -1, radial_menu_nav_sound(5);
+        else if (gear && zr && !w.zr_was) w.n64_page = 0, w.n64_cell = -1, w.n64_dir = -1, radial_menu_nav_sound(6);
         w.zl_was = zl, w.zr_was = zr;
         const uint64_t dpad = *buttons & (0xfull << 12), pressed = dpad & ~w.dpad_was;
         w.dpad_was = dpad;
-        for (int d = 0; d < 4; d++) {
+        for (int d = 0; d < 4 && cur >= 0; d++) {
             if (!(pressed >> kDpadBit[d] & 1)) continue;
             const char *value = value_of(cur);
             if (!key_of(value)) put_refused(RADIAL_MENU_N64, used_slot);
@@ -1136,7 +1213,8 @@ int radial_menu_open(int *slot) {
     Menus &w = menus();
     std::lock_guard<std::mutex> lk(w.mu);
     if (w.ext_open && radial_now_ns() - w.ext_at < 250000000ull) return *slot = w.ext_slot, w.ext_open;
-    if (w.n64_open) return *slot = w.n64_page == 1 ? 100 + w.n64_gcell : w.n64_cell, RADIAL_MENU_N64;   // (the Equipment page's, 100 on)
+    // (the Equipment page's 100 on; on a tab: 99 Select Item's ZL, 199 Equipment's ZR)
+    if (w.n64_open) return *slot = w.n64_page == 1 ? (w.n64_gcell < 0 ? 199 : 100 + w.n64_gcell) : (w.n64_cell < 0 ? 99 : w.n64_cell), RADIAL_MENU_N64;
     *slot = w.pad.slot;
     return w.pad.open;
 }
@@ -1248,6 +1326,23 @@ std::atomic<int> g_menu_page{-1};
 void radial_menu_menu_page(int page) { g_menu_page.store(page); }
 int radial_menu_menu_page_now(void) { return radial_menu_dpad_mode() || menu_rstick_c() ? g_menu_page.load() : -1; }
 
+// ((Triforce) the game opened save slot N's progress (host/nn_fs.c): read, a save loaded: its own D-pad and C buttons from now
+// on; written, a save made: those in play kept as that slot's
+void radial_menu_save_slot(int slot, int writing) {
+    if (slot < 0 || slot > 99) return;
+    if (writing) {
+        dpad_load(), cbtn_load();
+        {
+            std::lock_guard<std::mutex> lk(g_dpad_mu);
+            dpad_save_to(slot);
+        }
+        std::lock_guard<std::mutex> lk(g_cbtn_mu);
+        cbtn_save_to(slot);
+        return;
+    }
+    g_save_slot.store(slot);
+}
+
 int radial_menu_dpad_put_item(int dir, const char *item, int from_layout, float x, float y) {
     if (dir < 0 || dir > 6 || !item) return 0;   // (4..6 the C buttons')
     // (the page's item's name: a gear's, an item's (its value then), a bottle's place; Link's age's alone, and owned, as its
@@ -1295,7 +1390,8 @@ const MkwVkRadialMenu *radial_menu_table(void) {
     static const MkwVkRadialMenu t = {radial_menu_pad,  radial_menu_used,  radial_menu_equip,
                                       radial_menu_open, menu_item_overlay, radial_menu_dpad_equip,
                                       radial_menu_menu_page, radial_menu_dpad_put_item, radial_menu_dpad_gear,
-                                      radial_menu_dpad_mode, radial_menu_gear_member, radial_menu_gear_equip, radial_menu_navi_advice
+                                      radial_menu_dpad_mode, radial_menu_gear_member, radial_menu_gear_equip, radial_menu_navi_advice,
+                                      radial_menu_save_slot
 };
     return &t;
 }

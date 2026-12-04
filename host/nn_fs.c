@@ -637,6 +637,7 @@ HLE(_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci) {
         return;
     }
     { void hos_bench_file_opened(const char *guest); hos_bench_file_opened(g); }   /* ((Triforce) benchmark mode: which save file loads */
+    { void hos_radial_save_slot(const char *guest, int writing); hos_radial_save_slot(g, want_write); }   /* ((Triforce) each save's D-pad and C buttons */
     /* ((Triforce) the file select's cards, host/save_files.c: a slot of the save opened to be written is the slot the game
        saves in now; nothing while the save files are off) */
     if (want_write) { void hos_save_card_wrote(const char *guest_path); hos_save_card_wrote(g); }
