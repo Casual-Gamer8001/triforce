@@ -224,9 +224,9 @@ const char* tx_tenths(int v) {   // ((Triforce VR) tenths as a decimal: 10 is "1
 }
 const char* tx_vr_mode(int v) { return v >= 2 ? "Full Dive" : v ? "Immersive" : "Theater"; }
 const char* tx_view3d(int v) {   // ((Triforce VR) each flat screen 3D style followed by VR with it on the desktop: Mode = style * 2 + VR
-    static const char* const t[] = {"Flatscreen", "VR", "Red/cyan glasses", "VR + Red/cyan glasses", "Side by side (3D TV)",
-                                    "VR + Side by side (3D TV)", "Crossed eyes", "VR + Crossed eyes", "Above and below",
-                                    "VR + Above and below", "Side by side (Cardboard)", "VR + Side by side (Cardboard)"};
+    static const char* const t[] = {"Flatscreen", "VR", "Red/Blue Glasses", "VR + Red/Blue Glasses", "3D TV", "VR + 3D TV",
+                                    "Crossed eyes", "VR + Crossed eyes", "Above and below", "VR + Above and below",
+                                    "Cardboard", "VR + Cardboard"};
     return t[v >= 0 && v < 12 ? v : 0];
 }
 const char* tx_vr_camera(int v) { return v ? "Third person" : "First person"; }
@@ -273,7 +273,7 @@ const char* tx_flat3d(int v) {
 }
 const char* tx_flat3d_screen(int v) {
     static char b[24];
-    if (v <= 0) return "Auto (nearest thing)";
+    if (v <= 0) return "Auto (Nearest)";
     snprintf(b, sizeof b, "%d cm", v);
     return b;
 }
@@ -1927,27 +1927,25 @@ Row rows[] = {
      "Which graphics card the game runs on. Applies after a restart.", hn_gpu, true, true},
     MENU_HEADING(TAB_DISPLAY, "3D Style"),
     {TAB_DISPLAY, "Mode", &merged.view3d, 0, 11, 1, tx_view3d,
-     "How the game is shown. Flatscreen: on the screen as usual. VR: in a VR headset through OpenXR (for example WiVRn on "
-     "Linux, SteamVR or Meta's runtime on Windows), with the headset connected before the game starts; turning VR on or off "
-     "applies after a restart. The rest are 3D on a flat screen without a headset. Red/cyan: glasses with a red and a cyan "
-     "lens. Side by side (3D TV): each eye squeezed into its half, for a 3D TV's side by side mode. Crossed eyes: the right "
-     "eye's picture on the left, for viewing with crossed eyes. "
-     "Side by side (Cardboard): each eye's whole picture in its own half, for a phone in a viewer such as Google Cardboard. "
-     "VR + one of these: the headset as VR, and the desktop window showing the headset's two eyes in that 3D style (for a "
-     "stream or someone watching with glasses).",
+     "How the game is shown. Flatscreen: the plain desktop window (the standard way to play). Red/Blue Glasses: a 3D "
+     "picture on a flat screen for movie theater style red and blue glasses. 3D TV: a side-by-side picture for a 3D TV's "
+     "side-by-side mode. Cardboard: a side-by-side picture for Google Cardboard style viewers, for a VR-like view. VR: play "
+     "in a VR headset (HMD), with the game on the desktop window too; the headset must be connected before the game starts, "
+     "and turning VR on or off applies after a restart. Supported cross-platform via SteamVR or ALVR, or Meta's runtime on "
+     "Windows and WiVRn on Linux.",
      nullptr, true, true},
     {TAB_DISPLAY, "3D Settings", nullptr, 0, 0, 0, nullptr,   // ((Triforce VR) opens the 3D Settings page, the TAB_3DPAGE rows)
-     "Flat screen 3D: how strong the 3D is, and where the screen sits in it."},
+     "Flat Screen 3D: general non-VR 3D settings."},
     {TAB_DISPLAY, "VR Settings", nullptr, 0, 0, 0, nullptr,   // ((Triforce VR) opens the VR Settings page, the TAB_VRSET rows)
-     "The headset: the VR mode, cutscenes, the HUD, the theater screen, the view and where your eyes sit."},
+     "VR headset (HMD) view settings."},
     // ((Triforce VR) the 3D Settings page
     {TAB_3DPAGE, "Depth", &opts.flat3d_depth, 0, 800, 10, tx_percent,
-     "How strong the 3D is on the screen: the eyes' distance, 100% a person's (6.4 cm); the farther you sit from the screen, "
-     "the more it takes. Not VR's Depth.", nullptr, false, true, -1,
+     "The strength of the perceived depth compared to the in-world distance.", nullptr, false, true, -1,
      false, "flat3d_depth"},
     {TAB_3DPAGE, "Screen distance", &opts.flat3d_screen, 0, 2000, 10, tx_flat3d_screen,
-     "How far into the world the screen sits: things nearer come out of it, farther ones stay behind it. Auto: at the nearest "
-     "thing in the picture's middle, so the world sits behind the screen, as the 3DS does.", nullptr, false, true, -1, false,
+     "[Experimental] The in-world distance where the depth begins: the line between 3D coming out of the screen and going "
+     "into it. Auto (Nearest): everything begins at the screen and goes farther into it. 2000 cm: most things appear to "
+     "come out of the screen as much as is realistically possible.", nullptr, false, true, -1, false,
      "flat3d_screen"},
     MENU_HEADING(TAB_DISPLAY, "Ultrawide"),
     {TAB_DISPLAY, "Aspect ratio", &opts.ultrawide, 0, 4, 1, tx_shape,
@@ -2470,20 +2468,16 @@ Row rows[] = {
      "Whether the camera turns by itself the way Link moves. Off: it stays where you put it, which suits the mouse; the "
      "game's own recentring still works.", nullptr, false, true},
     {TAB_CONTROLS, "Right handed Link", &opts.right_handed, 0, 1, 1, tx_onoff,
-     "Link holds his sword and what he uses in his right hand, his shield on his left arm: his moves are mirrored, his body "
-     "is not.", nullptr, false, true},
+     "Link holds his sword (main hand) and what he uses in his right hand, and his shield (off hand) on his left arm: his "
+     "moves and stances are mirrored, his body is not.", nullptr, false, true},
     {TAB_CONTROLS, "Ledge Jump", &opts.ledge_jump, 0, 1, 1, tx_ledge_jump,   // ((Triforce) host/oot_ledge_jump.c)
      "Auto: running off a ledge jumps by itself, as on the N64; walking or rolling off still drops. Off: the game's own, "
      "only the Jump button jumps.", nullptr, false, true},
     {TAB_CONTROLS, "Item menu overlay", &opts.radial_menus, 0, 2, 1, tx_item_overlay,   // ((Triforce) radial_menu.cpp, vk_xr.cpp)
-     "What holding R (and L) opens in play. Item Bar: the game's own. Radial Menu: a radial menu of your items in place of "
-     "the item bar, and holding L one of your swords, tunics and shields: point the right stick at a slot and let go of the "
-     "button to use or wear it; flick the stick at a slot and back to switch between its variants; with the Dpad Assignable, "
-     "pressing a D-pad direction while pointing at a slot puts it on that direction. N64: a tap of L or R opens the N64's "
-     "Select Item page, every item in its place, until B shuts it (A puts the item on ZR, or uses the ocarina, a mask, the Lens "
-     "of Truth or boots, and shuts it; L and R step a place's kinds; ZL and ZR turn to the Equipment page and back; a D-pad "
-     "press puts it on that direction). With the R Stick Mode's C Buttons the left stick moves the cursor and a flick of the right puts the "
-     "item on that C button; with Camera either stick moves it. L stays the game's.",
+     "The quick inventory menu on L and R. Item Bar: the game's default inventory bar, in the style of Breath of the Wild "
+     "and Tears of the Kingdom. Radial Menu: inspired by Twilight Princess, with separate menus on L and R: L for "
+     "equipment, R for items (works with the DPad Mode's Assignable modes and the R Stick Mode's C Buttons). N64: a cartoon "
+     "recreation of the N64's Equipment and Select Item menus.",
      nullptr, false, true},
     // (Triforce, after NX2navi's sprint button: host/oot_sprint.h)
     {TAB_CONTROLS, "Sprint button", &opts.sprint_button, 0, 2, 1, tx_sprint,
@@ -2494,31 +2488,27 @@ Row rows[] = {
      "Toggle: a press starts the sprint, the next press or stopping ends it. Hold: Link sprints while the button is held.",
      nullptr, false, true},
     {TAB_CONTROLS, "Sword button", &opts.sword_button, 0, 1, 1, tx_sword_button,
-     "The button that draws and swings the sword. Y: the game's. B: B draws and swings it in play, and A puts away what "
-     "Link holds once he stands still, when A has nothing else to do. In menus, conversations and cutscenes B is the "
-     "game's. With Sprint button B, a press while Link moves sprints.", nullptr, false, true},
+     "The button that draws and swings the sword. Y: the game's default. B: as on the N64, with a cooldown and a Put Away "
+     "prompt.", nullptr, false, true},
     {TAB_CONTROLS, "Shield button", &opts.shield_button, 0, 1, 1, tx_shield_button,
-     "A button of the shield's own. None: the game's controls. ZR: in play ZR raises the shield without targeting (the right "
-     "stick aims it, the camera with it, back to the middle when let go), and ZL targets as ever; ZR no longer uses the item "
-     "on it, which the Dpad's assigned items and the radial menus still use, and the HUD's ZR item is hidden. In menus ZR is the "
-     "game's.", nullptr, false, true},
-    {TAB_CONTROLS, "Shield crouch", &opts.shield_crouch, 0, 1, 1, tx_onoff,
-     "With the Shield button ZR: Link crouches behind the shield raised without targeting, as on the N64.", nullptr, false,
-     true},
-    {TAB_CONTROLS, "R Stick Mode", &opts.rstick_mode, 0, 1, 1, tx_rstick_mode,
-     "Camera: the right stick is the game's, the camera's. C Buttons: the N64's four C buttons, shown at the HUD's right as the "
-     "Dpad's assigned items are at its left. C-up calls Navi when she has something to say, else looks in first person (the "
-     "left stick looks around; any C button, A, B, X or Y leaves, an aiming item's C button or D-pad direction aiming it). Not in a VR headset.", nullptr, false, true},
-    {TAB_CONTROLS, "Aim view", &opts.aim_view, 0, 1, 1, tx_aim_view,   // ((Triforce) host/vr_game.c aim_fp_camera)
-     "With the R Stick Mode's C Buttons. First person: aiming the slingshot, bow, boomerang or hookshot looks from Link's eyes, "
-     "the left stick aiming; holding ZL while aiming gives the game's view over his shoulder and its strafe, and letting go "
-     "of ZL looks from his eyes again. Third person: the game's own view.", nullptr, false, true},
-    {TAB_CONTROLS, "Dpad", &opts.radial_dpad, 0, 3, 1, tx_radial_dpad,   // ((Triforce) radial_menu.cpp)
-     "Assignable puts your own items and gear on the D-pad, in place of what the game keeps there: press a D-pad direction "
-     "on the pause menu's Items or Equipment page, or in a radial menu, to put what is pointed at on that direction. "
-     "Assignable+Navi keeps up for Navi, three directions your own. Default keeps the game's own D-pad. Off: no D-pad in "
-     "play at all, none shown and none pressed; in menus it still moves.",
+     "A dedicated shield button. None: the game's default controls. ZR: mimics the R-based shield mechanics of the N64 "
+     "edition of the game.",
      nullptr, false, true},
+    {TAB_CONTROLS, "Shield crouch", &opts.shield_crouch, 0, 1, 1, tx_onoff,
+     "Optional: Link crouches behind his shield as in the N64 version, or stays standing as in the NX2 version.", nullptr,
+     false, true},
+    {TAB_CONTROLS, "R Stick Mode", &opts.rstick_mode, 0, 1, 1, tx_rstick_mode,
+     "Camera: the game's default right stick behavior. C Buttons: the N64's C button scheme, trading free camera movement "
+     "for extra item buttons within easy reach. First person and item aiming use the left stick alone, as on the N64. Not "
+     "active in VR.", nullptr, false, true},
+    {TAB_CONTROLS, "Projectile Aim Style", &opts.aim_view, 0, 1, 1, tx_aim_view,   // ((Triforce) host/vr_game.c aim_fp_camera)
+     "First person: N64 style first person aiming. Third person: NX2 style over-the-shoulder aiming.", nullptr, false, true,
+     -1, false, "aim_view"},
+    {TAB_CONTROLS, "DPad Mode", &opts.radial_dpad, 0, 3, 1, tx_radial_dpad,   // ((Triforce) radial_menu.cpp)
+     "Default: the remake's own D-pad shortcuts. Off: disables the D-pad and hides its HUD. Assignable: four assignable "
+     "D-pad slots, which work with the alternative inventory overlays. Assignable+Navi: used without the C Buttons, gives "
+     "Navi's slot back on D-pad up, making the D-pad a non-destructive extension of the N64's C buttons.",
+     nullptr, false, true, -1, false, "dpad"},
     {TAB_MOTION, "Motion controls", &opts.gyro, 0, 1, 1, tx_gyro,
      "Aims and looks with the controller's gyroscope where the game uses motion, as on the Switch: Switch Pro controllers "
      "and pads in Switch mode, DualSense and DualShock 4.", hn_gyro, false, true},
@@ -2579,9 +2569,11 @@ Row rows[] = {
      "back, grip in the open to raise the shield, swing to slash, pull back the bow, point to aim.", nullptr, false, true, -1,
      false, "vr_control_scheme"},
     {TAB_VRPAGE, "DPad Gestures", &opts.vr_dpad_gestures, 0, 1, 1, tx_enabled,
-     "Standard: the hands' gestures for the D-pad's items: the ocarina held at your mouth, Navi from beside your head, the "
-     "boots with both hands raised, a mask from a grip on top of your head (off: a grip before your face drawn away), the "
-     "Lens of Truth by nodding, a mask off by shaking your head. Disabled: none of them.", nullptr, false, true, -1, false,
+     "Standard: the hands' gestures for the D-pad's items. Ocarina: hands together at your mouth. Navi: cover your ears. "
+     "Boots: the jolt of a jump, both hands thrown upward. Mask: a grip drawn from your scalp down over your face. Lens of "
+     "Truth: a hard nod, as if dropping goggles from your hair to your eyes. Remove head items by shaking your head no, in "
+     "disgust. Disabled: D-pad gestures off (use an alternative Item menu overlay to reach the D-pad's items).", nullptr,
+     false, true, -1, false,
      "vr_dpad_gestures"},
     MENU_HEADING(TAB_VRPAGE, "Camera"),
     {TAB_VRPAGE, "Turn Speed", &opts.vr_turn_speed, 1, 50, 1, tx_tenths,
@@ -2624,16 +2616,16 @@ Row rows[] = {
     {TAB_CONTROLS, "Controls", nullptr, 0, 0, 0, nullptr,   // (hookshot: opens its page)
      "The layout preset, the button prompts, and which button and keys press each of the Switch's buttons."},
     {TAB_CONTROLS, "VR Controls", nullptr, 0, 0, 0, nullptr,   // ((Triforce VR) opens the VR Controls page, the TAB_VRPAGE rows)
-     "The VR hand controllers: Link's body in Full Dive, and how swings and pointing are read."},
+     "Controls exclusive to VR controllers in VR mode."},
 
     // (Triforce VR) VR through OpenXR (vk_xr.cpp; host/vr_game.c for the camera's rows)
     // ((Triforce VR) Display's VR Settings page (TAB_VRSET; vk_xr.cpp and host/vr_game.c read them through vk_xr_cfg)
     {TAB_VRSET, "VR mode", &merged.vr_mode, 0, 2, 1, tx_vr_mode,
      "Theater: the game on a large screen floating in front of you, with its own camera. Immersive: the world surrounds you, "
      "the game's own camera behind Link, turned by your head. Full Dive: the world surrounds you from Link's own eyes; he "
-     "faces where you look while he stands. This menu always shows on the screen.", nullptr, false, true},
+     "faces where you look while he stands.", nullptr, false, true},
     {TAB_VRSET, "Cutscenes", &opts.vr_cutscenes, 0, 1, 1, tx_vr_cutscenes,
-     "Full Dive: how cutscenes are seen. Classic: the game's own cutscene camera, turned by your head. First "
+     "How cutscenes are seen. Classic: the game's own cutscene camera, turned by your head. First "
      "person: from Link's eyes. Load zones, conversations, getting an item and showing one are always from Link's eyes.",
      nullptr, false, true, -1, false, "vr_cutscenes"},
     {TAB_VRSET, "HUD size", &opts.vr_hud_size, 40, 200, 5, tx_cm,
@@ -3492,7 +3484,7 @@ void merged_sync() {
     merged.pacing = mr7::pacing_row(opts.pace, opts.steady_fps);
     merged.latency = mr7::latency_row(latency_vendor(), opts.reflex, opts.antilag);
     merged.vr_mode = !opts.vr_view ? 0 : opts.vr_camera ? 1 : 2;   // (Theater; Immersive: third person; Full Dive: first)
-    if (opts.flat3d == 4) opts.flat3d = 0;   // ((Triforce VR) Above and below is gone: a saved one is off
+    if (opts.flat3d == 3 || opts.flat3d == 4) opts.flat3d = 0;   // ((Triforce VR) Crossed eyes and Above and below are gone: off
     merged.view3d = opts.flat3d * 2 + (opts.vr ? 1 : 0);
 }
 /// ...and a merged row's new value into the saved ones it stands for
@@ -3513,8 +3505,12 @@ int merged_step(const int* value, int v, int dir) {
     int list[16], n = 0;
     const int hi = value == &merged.vr_mode ? 2 : value == &merged.view3d ? 11 : value == &merged.hdr ? (renodx_built() ? 3 : 2)
                  : value == &merged.pacing ? 3 : mr7::latency_hi(latency_vendor());
-    for (int k = 0; k <= hi; k++)
-        if (value != &merged.view3d || (k >> 1) != 4) list[n++] = k;   // ((Triforce VR) no Above and below (one eye over the other)
+    if (value == &merged.view3d) {   // ((Triforce VR) the flat screen's styles, then VR with each: no Crossed eyes, no Above and below
+        static const int order[] = {0, 2, 4, 10, 1, 3, 5, 11};
+        for (const int k : order) list[n++] = k;
+        return mr7::step_in(list, n, v, dir);
+    }
+    for (int k = 0; k <= hi; k++) list[n++] = k;
     return mr7::step_in(list, n, v, dir);
 }
 // (Triforce) What the rows ask of NVIDIA's and AMD's libraries: whether DLSS, AMD FSR 4 and FSR 4's frame generation run
@@ -3591,11 +3587,12 @@ bool row_shown(int i) {
            ((rows[i].value != &opts.hdr_white && rows[i].value != &opts.hdr_peak) || opts.hdr != 0) &&
            ((rows[i].value != &opts.wide_hud && rows[i].value != &opts.wide_menus) || (output_picture_of(opts.output_res, opts.ultrawide).w > output_picture_of(opts.output_res, opts.ultrawide).h * (16.0 / 9.0) * 1.01)) &&
            (rows[i].value != &opts.sprint_mode || opts.sprint_button != 0) && (rows[i].value != &opts.shield_crouch || opts.shield_button != 0) &&
+           (rows[i].value != &opts.vr_cutscenes || (opts.vr_view && !opts.vr_camera)) &&   // ((Triforce VR) Full Dive's alone
            (rows[i].value != &opts.vr_dpad_gestures || opts.vr_scheme == 0) && (rows[i].value != &opts.walk_scale || opts.walk_key != 0) &&
            (rows[i].value != &opts.mic_gain || opts.mic != 0) &&   // ((Triforce) the Microphone gain with a microphone chosen)
            (rows[i].value != &opts.rstick_mode || !vk_xr_head_active()) &&
            (rows[i].value != &opts.radial_dpad || !vk_xr_head_active() || vk_xr_pad_buttons()) &&
-           (rows[i].value != &opts.aim_view || menu_rstick_c()) &&   // ((Triforce) with the C buttons alone   // ((Triforce) the C buttons and the Dpad row not in a headset (menu_rstick_c, radial_menu_dpad_mode, host hos_dpad_off)
+           (rows[i].value != &opts.aim_view || menu_rstick_c()) &&   // ((Triforce) with the C buttons alone
            // ((Triforce) HUD placement on a 16:9 or wider picture (host/hos_wide_ui.c leaves a narrower one), Custom's rows with it)
            ((rows[i].value != &opts.hud_placement && !hud_custom_row(rows[i].value)) ||
             (output_picture_of(opts.output_res, opts.ultrawide).w >= output_picture_of(opts.output_res, opts.ultrawide).h * (16.0 / 9.0) * 0.99 &&
