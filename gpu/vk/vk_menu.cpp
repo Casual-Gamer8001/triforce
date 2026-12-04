@@ -8765,11 +8765,6 @@ void draw_n64_items(ui::Ctx& c, int picked) {
     if (radial_menu_n64_can_swap(picked)) n64_swap_prompt(c, g);
 }
 
-/// (Triforce) the D-pad's items (radial_menu.h radial_menu_dpad) around the game's HUD D-pad, whose own icons are off: each
-/// direction's item icon and its count, where the game puts its own (the HUD's D-pad, 1280x720: its middle at 96,152, an icon
-/// 40 wide 40 from it; the HUD scales with the height, from the left)
-/// glyph: the game's D-pad drawn again under them (a radial menu open: the HUD's own is blurred behind the pause), four white
-/// rings, each with its direction's arrow (1280x720: 24 wide)
 /// A radial menu's slot's place and its icon's size (draw_radial_menu's)
 static ImVec2 radial_slot_at(const ui::Ctx& c, int kind, int slot, float* icon) {
     if (kind == RADIAL_MENU_N64) {   // ((Triforce) the N64 item menu's cell; the Equipment page's 100 on)
@@ -8785,18 +8780,68 @@ static ImVec2 radial_slot_at(const ui::Ctx& c, int kind, int slot, float* icon) 
     return ImVec2(c.w * 0.5f + std::sin(a) * ring, c.h * 0.5f - std::cos(a) * ring);
 }
 
+/// ((Triforce) The game's HUD and pause menu as the window shows them, for what is drawn beside them (the D-pad's items, the
+/// C buttons): the layouts' grid in the window (menu_grid: the picture's place between black bars; squeezed across on a
+/// picture narrower than 16:9, the middle 16:9 of a wider one), the HUD position's moves of the HUD's sides
+/// (radial_menu_hud_moves: Screen edges), and N64 Classic's TV, whose curve bends the game's own HUD while these are drawn
+/// flat over it (vk_n64.h n64_screen_shown; not in a headset, whose HUD panel has no TV). Placed by the window's height from
+/// its edges before, they were off the game's D-pad and Navi on a window not of the picture's 16:9 shape (16:10, a picture
+/// letterboxed or pillarboxed, 4:3) and under the TV's curve, Navi a little in and down from the C buttons' up there
+struct HudMap {
+    game_grid::Place g;
+    float w = 0, h = 0;   // (the window)
+    float u = 1;          // (a pixel of the 1280 x 720 HUD in the window's, down: the grid's height over 720)
+    float kx = 1;         // (across, u times this: under 1 where the layouts are squeezed)
+    bool tv = false;
+    /// (a point of the layouts' 3840 x 2160 canvas, from its middle, y up, in the window)
+    ImVec2 canvas(float ux, float uy) const {
+        const game_grid::Point p = game_grid::canvas_point(g, ux, uy);
+        float x = p.x, y = p.y;
+        if (tv) n64_screen_shown(&x, &y, w, h);
+        return ImVec2(x, y);
+    }
+    /// (a point of the 1280 x 720 HUD, from its top left, moved by mx, my of the canvas's units, in the window)
+    ImVec2 at(float x, float y, float mx = 0, float my = 0) const { return canvas((x - 640.0f) * 3.0f + mx, (360.0f - y) * 3.0f + my); }
+    /// (p moved by ox, oy of the window's pixels, across squeezed as the layouts are)
+    ImVec2 off(ImVec2 p, float ox, float oy) const { return ImVec2(p.x + ox * kx, p.y + oy); }
+    void disc(ImDrawList* d, ImVec2 p, float r, ImU32 col, int seg) const {
+        if (kx == 1.0f) d->AddCircleFilled(p, r, col, seg);
+        else d->AddEllipseFilled(p, ImVec2(r * kx, r), col, 0.0f, seg);
+    }
+    void ring(ImDrawList* d, ImVec2 p, float r, ImU32 col, int seg, float th) const {
+        if (kx == 1.0f) d->AddCircle(p, r, col, seg, th);
+        else d->AddEllipse(p, ImVec2(r * kx, r), col, 0.0f, seg, th);
+    }
+    void image(ImDrawList* d, ImTextureRef t, ImVec2 p, float size) const {
+        d->AddImage(t, off(p, -size * 0.5f, -size * 0.5f), off(p, size * 0.5f, size * 0.5f));
+    }
+};
+HudMap hud_map(const ui::Ctx& c) {
+    HudMap m;
+    m.g = menu_grid(c.w, c.h), m.w = c.w, m.h = c.h;
+    m.u = m.g.h / 720.0f;
+    const float cw = game_grid::column_w(m.g);
+    m.kx = cw > 0 && m.g.w < cw - 1.0f ? m.g.w / cw : 1.0f;
+    m.tv = !vk_xr_head_active();
+    return m;
+}
 
-void draw_radial_dpad_at(ui::Ctx& c, ImVec2 mid, float size, float off, float u, bool glyph) {
+/// (Triforce) the D-pad's items (radial_menu.h radial_menu_dpad) around the game's HUD D-pad, whose own icons are off: each
+/// direction's item icon and its count, where the game puts its own (the HUD's D-pad, 1280x720: its middle at x, y, an icon
+/// 40 wide 40 from it; moved by mx, my of the canvas's units with the HUD's side, and placed by m: hud_map)
+/// glyph: the game's D-pad drawn again under them (a radial menu open: the HUD's own is blurred behind the pause), four white
+/// rings, each with its direction's arrow (1280x720: 24 wide)
+void draw_radial_dpad_at(ui::Ctx& c, const HudMap& m, float x, float y, float mx, float my, bool glyph) {
     static const float dx[4] = {0, 1, 0, -1}, dy[4] = {-1, 0, 1, 0};
+    const float u = m.u, size = 40 * u;
     if (glyph)
         for (int d = 0; d < 4; d++) {
-            const ImVec2 q(mid.x + dx[d] * 7.5f * u, mid.y + dy[d] * 7.5f * u);
-            c.d->AddCircleFilled(q, 4.6f * u, ui::rgba(40, 40, 40, 235), 24);
-            c.d->AddCircle(q, 4.6f * u, ui::rgba(240, 240, 235), 24, 1.6f * u);
+            const ImVec2 q = m.at(x + dx[d] * 7.5f, y + dy[d] * 7.5f, mx, my);
+            m.disc(c.d, q, 4.6f * u, ui::rgba(40, 40, 40, 235), 24);
+            m.ring(c.d, q, 4.6f * u, ui::rgba(240, 240, 235), 24, 1.6f * u);
             const float a = 2.2f * u, nx = -dy[d], ny = dx[d];
-            c.d->AddTriangleFilled(ImVec2(q.x + dx[d] * a, q.y + dy[d] * a),
-                                   ImVec2(q.x - dx[d] * a * 0.6f + nx * a, q.y - dy[d] * a * 0.6f + ny * a),
-                                   ImVec2(q.x - dx[d] * a * 0.6f - nx * a, q.y - dy[d] * a * 0.6f - ny * a), ui::rgba(240, 240, 235));
+            c.d->AddTriangleFilled(m.off(q, dx[d] * a, dy[d] * a), m.off(q, -dx[d] * a * 0.6f + nx * a, -dy[d] * a * 0.6f + ny * a),
+                                   m.off(q, -dx[d] * a * 0.6f - nx * a, -dy[d] * a * 0.6f - ny * a), ui::rgba(240, 240, 235));
         }
     // (a put's flight: from its radial menu slot or its pause menu place to its direction, eased out, shrinking to the
     // D-pad's size; the direction's own icon waits for it to land)
@@ -8807,40 +8852,39 @@ void draw_radial_dpad_at(ui::Ctx& c, ImVec2 mid, float size, float off, float u,
     RadialMenuTex tex;
     int count, max;
     for (int d = 0; d < 4; d++) {
-        const ImVec2 p(mid.x + dx[d] * off, mid.y + dy[d] * off);
+        const ImVec2 p = m.at(x + dx[d] * 40, y + dy[d] * 40, mx, my);
         if (d == 0 && navi && radial_menu_hud_play()) continue;   // ((Triforce) in play the game's own Navi is moved here (host/oot_shield_button.c)
         if (d == 0 && navi) {   // (the HUD's own Navi, as the game's D-pad showed her)
             RadialMenuTex nv{};
             snprintf(nv.file, sizeof nv.file, "UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2.bntx.zs");
             snprintf(nv.tex, sizeof nv.tex, "HUDNaviIcon_Body_00");
-            if (ImTextureData* t = wheel_icon(nv))
-                c.d->AddImage(t->GetTexRef(), ImVec2(p.x - size * 0.5f, p.y - size * 0.5f), ImVec2(p.x + size * 0.5f, p.y + size * 0.5f));
+            if (ImTextureData* t = wheel_icon(nv)) m.image(c.d, t->GetTexRef(), p, size);
             continue;
         }
         if (!radial_menu_dpad_icon(d, &tex, &count, &max)) continue;
         float sz = size;
         ImVec2 at = p;
         if (d == fly_dir) {
-            // (the pause menu's layout: 3840 x 2160 from the middle, y up, fit to the screen, as host/oot_menu.c's mouse)
-            const float units = std::max(3840.0f / c.w, 2160.0f / c.h);
+            // (the pause menu's layout: 3840 x 2160 from the middle, y up, where the game draws it, as host/oot_menu.c's mouse)
             float from_size = size * 1.6f;
-            const ImVec2 from = fly_slot >= 0 ? radial_slot_at(c, fly_kind, fly_slot, &from_size)
-                                              : ImVec2(c.w * 0.5f + fly_x / units, c.h * 0.5f - fly_y / units);
+            const ImVec2 from = fly_slot >= 0 ? radial_slot_at(c, fly_kind, fly_slot, &from_size) : m.canvas(fly_x, fly_y);
             const float e = 1 - (1 - fly_t) * (1 - fly_t) * (1 - fly_t);
             at = ImVec2(from.x + (p.x - from.x) * e, from.y + (p.y - from.y) * e), sz = from_size + (size - from_size) * e;
         }
-        if (ImTextureData* t = wheel_icon(tex))
-            c.d->AddImage(t->GetTexRef(), ImVec2(at.x - sz * 0.5f, at.y - sz * 0.5f), ImVec2(at.x + sz * 0.5f, at.y + sz * 0.5f));
-        if (d != fly_dir) wheel_count(c, count, max, ImVec2(p.x + size * 0.5f, p.y + size * 0.5f), size * 0.36f, true);
+        if (ImTextureData* t = wheel_icon(tex)) m.image(c.d, t->GetTexRef(), at, sz);
+        if (d != fly_dir) wheel_count(c, count, max, m.off(p, size * 0.5f, size * 0.5f), size * 0.36f, true);
     }
 }
-/// page: 0 the HUD's place; the pause menu's Equipment page 1 (its top left), Items page 2 (the top left of its item's picture)
-/// or Collection page 3 (its left, under the hearts), from the middle as the pause menu is (1280x720: 117.5,173.5, the mask's
-/// slot's bottom point under it; 800,145; 62.5,198.5)
+/// page: 0 the HUD's place (moved with its side by the HUD position's Screen edges); the pause menu's Equipment page 1 (its
+/// top left), Items page 2 (the top left of its item's picture) or Collection page 3 (its left, under the hearts), from the
+/// middle as the pause menu is (1280x720: 117.5,173.5, the mask's slot's bottom point under it; 800,145; 62.5,198.5)
 void draw_radial_dpad(ui::Ctx& c, bool glyph, int page = 0) {
-    const float u = c.h / 720.0f;
-    const ImVec2 mid = page == 1 ? ImVec2(c.w * 0.5f - 522.5f * u, 173.5f * u) : page == 3 ? ImVec2(c.w * 0.5f - 577.5f * u, 198.5f * u) : page == 2 ? ImVec2(c.w * 0.5f + 160 * u, 145 * u) : ImVec2(96 * u, 164 * u);
-    draw_radial_dpad_at(c, mid, 40 * u, 40 * u, u, glyph);
+    const HudMap m = hud_map(c);
+    float moved[4] = {0, 0, 0, 0};
+    if (!page) radial_menu_hud_moves_now(moved);
+    const float x = page == 1 ? 640 - 522.5f : page == 3 ? 640 - 577.5f : page == 2 ? 640 + 160.0f : 96.0f;
+    const float y = page == 1 ? 173.5f : page == 3 ? 198.5f : page == 2 ? 145.0f : 164.0f;
+    draw_radial_dpad_at(c, m, x, y, moved[0], moved[1], glyph);
 }
 
 /// (Triforce) The R Stick Mode's C buttons: the right stick's left, right and down (radial_menu.h's directions 4, 5, 6), each
@@ -8850,13 +8894,17 @@ void draw_radial_dpad(ui::Ctx& c, bool glyph, int page = 0) {
 /// as the pause menu is (264.5,153.5: over the Lens's slot's bottom point, the three's middle level with the D-Pad's; then
 /// 1211.5,168.5, 479.5,99.5); each 40 from the middle, the directions not mirrored. With the Shield button None (the game's
 /// ZR item showing) the HUD's are under it, 98.5 from the right and 222.5 down. C-up is the game's own Navi, moved there
-/// (host/oot_shield_button.c hos_oot_agony_place)
+/// (host/oot_shield_button.c hos_oot_agony_place). ((Triforce) All where the game draws its HUD and pause menu (hud_map), the
+/// HUD's moved with the ZR item's side)
 void draw_c_buttons(ui::Ctx& c, int page = 0) {
     static const float dx[3] = {-1, 1, 0}, dy[3] = {0, 0, 1};
-    const float u = c.h / 720.0f, off = 40 * u, r = 18 * u, th = std::max(1.5f, 2.4f * u), size = 40 * u;
-    const ImVec2 mid = page == 1 ? ImVec2(c.w * 0.5f - 375.5f * u, 153.5f * u) : page == 2 ? ImVec2(c.w * 0.5f + 571.5f * u, 168.5f * u)
-                     : page == 3 ? ImVec2(c.w * 0.5f - 160.5f * u, 99.5f * u)
-                     : opts.shield_button == 1 ? ImVec2(c.w - 96 * u, 95 * u) : ImVec2(c.w - 98.5f * u, 222.5f * u);   // ((Triforce) under the ZR item, a gap between)
+    const HudMap m = hud_map(c);
+    const float u = m.u, r = 18 * u, th = std::max(1.5f, 2.4f * u), size = 40 * u;
+    float moved[4] = {0, 0, 0, 0};
+    if (!page) radial_menu_hud_moves_now(moved);
+    // ((Triforce) the HUD's under the ZR item with the Shield button None, a gap between)
+    const float x = page == 1 ? 640 - 375.5f : page == 2 ? 640 + 571.5f : page == 3 ? 640 - 160.5f : opts.shield_button == 1 ? 1280 - 96.0f : 1280 - 98.5f;
+    const float y = page == 1 ? 153.5f : page == 2 ? 168.5f : page == 3 ? 99.5f : opts.shield_button == 1 ? 95.0f : 222.5f;
     const ImU32 ink = ui::rgba(240, 240, 235), shade = ui::rgba(40, 40, 40, 160), edge = ui::rgba(0, 0, 0, 170);
     int fly_dir = -1, fly_kind, fly_slot, fly_layout;
     float fly_x, fly_y, fly_t;
@@ -8864,33 +8912,30 @@ void draw_c_buttons(ui::Ctx& c, int page = 0) {
     RadialMenuTex tex;
     int count, max;
     for (int d = 0; d < 3; d++) {
-        const ImVec2 p(mid.x + dx[d] * off, mid.y + dy[d] * off);
-        c.d->AddCircleFilled(p, r, shade, 32);
-        c.d->AddCircle(p, r + th * 0.5f, edge, 32, th * 1.8f);
-        c.d->AddCircle(p, r, ink, 32, th);
+        const ImVec2 p = m.at(x + dx[d] * 40, y + dy[d] * 40, moved[2], moved[3]);
+        m.disc(c.d, p, r, shade, 32);
+        m.ring(c.d, p, r + th * 0.5f, edge, 32, th * 1.8f);
+        m.ring(c.d, p, r, ink, 32, th);
         const int dir = 4 + d;
         if (radial_menu_dpad_icon(dir, &tex, &count, &max)) {   // (its item over the ring, as the D-Pad's)
             float sz = size;
             ImVec2 at = p;
             if (dir == fly_dir) {
-                const float units = std::max(3840.0f / c.w, 2160.0f / c.h);
                 float from_size = size * 1.6f;
-                const ImVec2 from = fly_slot >= 0 ? radial_slot_at(c, fly_kind, fly_slot, &from_size)
-                                                  : ImVec2(c.w * 0.5f + fly_x / units, c.h * 0.5f - fly_y / units);
+                const ImVec2 from = fly_slot >= 0 ? radial_slot_at(c, fly_kind, fly_slot, &from_size) : m.canvas(fly_x, fly_y);
                 const float e = 1 - (1 - fly_t) * (1 - fly_t) * (1 - fly_t);
                 at = ImVec2(from.x + (p.x - from.x) * e, from.y + (p.y - from.y) * e), sz = from_size + (size - from_size) * e;
             }
-            if (ImTextureData* t = wheel_icon(tex))
-                c.d->AddImage(t->GetTexRef(), ImVec2(at.x - sz * 0.5f, at.y - sz * 0.5f), ImVec2(at.x + sz * 0.5f, at.y + sz * 0.5f));
-            if (dir != fly_dir) wheel_count(c, count, max, ImVec2(p.x + size * 0.5f, p.y + size * 0.5f), size * 0.36f, true);
+            if (ImTextureData* t = wheel_icon(tex)) m.image(c.d, t->GetTexRef(), at, sz);
+            if (dir != fly_dir) wheel_count(c, count, max, m.off(p, size * 0.5f, size * 0.5f), size * 0.36f, true);
             continue;
         }
         // (none on it: the arrow in the ring's middle, pointing its way)
         const float a = 7.0f * u, nx = -dy[d], ny = dx[d];
-        const ImVec2 tip(p.x + dx[d] * a, p.y + dy[d] * a), base(p.x - dx[d] * a * 0.6f, p.y - dy[d] * a * 0.6f);
-        const ImVec2 b1(base.x + nx * a * 0.75f, base.y + ny * a * 0.75f), b2(base.x - nx * a * 0.75f, base.y - ny * a * 0.75f);
-        c.d->AddTriangleFilled(ImVec2(tip.x + dx[d] * th, tip.y + dy[d] * th), ImVec2(b1.x + nx * th - dx[d] * th, b1.y + ny * th - dy[d] * th),
-                               ImVec2(b2.x - nx * th - dx[d] * th, b2.y - ny * th - dy[d] * th), edge);
+        const ImVec2 tip = m.off(p, dx[d] * a, dy[d] * a), base = m.off(p, -dx[d] * a * 0.6f, -dy[d] * a * 0.6f);
+        const ImVec2 b1 = m.off(base, nx * a * 0.75f, ny * a * 0.75f), b2 = m.off(base, -nx * a * 0.75f, -ny * a * 0.75f);
+        c.d->AddTriangleFilled(m.off(tip, dx[d] * th, dy[d] * th), m.off(b1, nx * th - dx[d] * th, ny * th - dy[d] * th),
+                               m.off(b2, -nx * th - dx[d] * th, -ny * th - dy[d] * th), edge);
         c.d->AddTriangleFilled(tip, b1, b2, ink);
     }
 }

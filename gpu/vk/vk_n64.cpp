@@ -154,4 +154,17 @@ void n64_screen_point(int* x, int* y, int win_w, int win_h) {
     *x = (int)std::floor(p.x / kx), *y = (int)std::floor(p.y / ky);
 }
 
+void n64_screen_shown(float* x, float* y, float win_w, float win_h) {
+    Screen s;
+    {
+        std::lock_guard lk(screen_mu);
+        s = screen_done;
+    }
+    if (!s.drawn || !(win_w > 0.0f) || !(win_h > 0.0f) || !s.window_w || !s.window_h) return;
+    const float kx = (float)s.window_w / win_w, ky = (float)s.window_h / win_h;
+    const n64_rules::ScreenPoint p = n64_rules::shown_at(*x * kx, *y * ky, (float)s.x, (float)s.y, (float)s.w, (float)s.h, s.curve,
+                                                         s.anim_x, s.anim_y);
+    *x = p.x / kx, *y = p.y / ky;
+}
+
 } // namespace mkwvk

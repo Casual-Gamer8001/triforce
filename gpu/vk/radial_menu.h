@@ -94,6 +94,11 @@ const char *menu_radial_cbtn_path(void);       // ((Triforce) the file the C but
 int menu_rstick_c(void);
 void radial_menu_navi_advice(int on);          // ((Triforce) Navi has something to say (host/radial_menu_game.c)
 int radial_menu_navi_advice_now(void);         // ((Triforce) as last told: the C buttons' Navi shows only then                       // ((Triforce) the R Stick Mode row's C Buttons (vk_menu.cpp): directions 4..6 are C-left, C-right, C-down
+// ((Triforce) the HUD position's moves of the HUD's sides, in the layouts' canvas units (host/oot_shield_button.c, each frame of
+// play): the D-pad's (dx, dy) and the ZR item's (rx, ry); and as last told (out: those four), for the D-pad's items and the C
+// buttons (vk_menu.cpp hud_map). 0 until told: the HUD's 16:9 places
+void radial_menu_hud_moves(float dx, float dy, float rx, float ry);
+void radial_menu_hud_moves_now(float out[4]);
 // The pause menu's page shown now (host/radial_menu_game.c: 1 Equipment, 2 Items, 3 Collection; -1 none or another): on those the D-pad's
 // items show (vk_menu.cpp), and a D-pad press puts the item the cursor is on (its item name, the game's: "Item_DekuStick")
 void radial_menu_menu_page(int page);

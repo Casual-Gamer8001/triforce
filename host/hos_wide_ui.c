@@ -799,6 +799,27 @@ float hos_hud_reach(float r, float max) {
 /* The HUD's size against 16:9's (1: the same) on a picture of ratio r */
 float hos_hud_scale(float r, float full) { return r > 0.0f && full > 0.0f && r < full ? r / full : 1.0f; }
 
+/* ((Triforce) How far the plan has moved a pane of the HUD's, in the canvas's units (x right, y up): its stored transform's
+   place, its parents' moves and its own together (n->moved, n->movedy; the Custom placement's groups apart). host/oot_shield_button.c
+   keeps Navi's icon at the C buttons' up and tells the renderer where the D-pad's side went with it. 0, and both 0, for a pane
+   the plan does not move or never noted (Middle, a 16:9 screen). Any thread: a read without the lock, as the transform's own
+   hooks read their nodes */
+int hos_wide_ui_moved(uint64_t pane, float *dx, float *dy) {
+    *dx = *dy = 0.0f;
+    if (!pane || !__atomic_load_n(&ui_ever, __ATOMIC_ACQUIRE) || !ui_on) return 0;
+    const Node *n = node_find(pane);
+    if (!n || __atomic_load_n(&n->dead, __ATOMIC_ACQUIRE) || !n->layout) return 0;
+    const float x = n->moved, y = n->movedy;
+    if (!isfinite(x) || !isfinite(y)) return 0;
+    *dx = x, *dy = y;
+    return 1;
+}
+
+/* ((Triforce) How far the plan moves the HUD's side panes out, in the canvas's units (ui_ex, the right side's way: the HUD
+   position's Screen edges on a wider screen); 0 while it moves none (Middle, a 16:9 screen, HOS_WIDE_UI=0). The C buttons go
+   out as far, beside the ZR item's side (host/oot_shield_button.c) */
+float hos_wide_ui_side(void) { return __atomic_load_n(&ui_ever, __ATOMIC_ACQUIRE) && ui_on ? ui_ex : 0.0f; }
+
 /* Each present (host/rx_backend.c host_wide_menus): the scales and moves for the picture's shape, and the plan */
 void hos_wide_ui_tick(void) {
     static int looked, keep_forced;

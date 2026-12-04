@@ -717,6 +717,10 @@ typedef struct MkwVkRadialMenu {
     const char *(*gear_equip)(int slot, const char **member);
     void (*navi_advice)(int on);   /* ((Triforce) Navi has something to say: the R Stick Mode's C buttons show her (radial_menu.cpp) */
     void (*save_slot)(int slot, int writing);   /* ((Triforce) save slot N's progress read (loaded) or written (saved): each save's D-pad and C buttons */
+    /* ((Triforce) how far the HUD position's Screen edges has moved the HUD's D-pad (Navi's side, dx and dy) and the ZR item's side
+       (rx, ry), in the layouts' canvas units (host/oot_shield_button.c, each frame of play): the D-pad's items and the C buttons
+       are drawn there (vk_menu.cpp hud_map). All 0 while the HUD keeps its 16:9 places */
+    void (*hud_moves)(float dx, float dy, float rx, float ry);
 } MkwVkRadialMenu;
 
 /* the DLL's one export: null when Vulkan is not usable (the executable then falls back to WebGPU) */

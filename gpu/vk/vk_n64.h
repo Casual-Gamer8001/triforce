@@ -56,5 +56,9 @@ bool n64_screen_place(uint32_t* x, uint32_t* y, uint32_t* w, uint32_t* h, uint32
 /// the last present (n64_rules.h screen_point): where the options' and the game's own controls were drawn. As it is when
 /// the TV did not draw that present. Any thread (the host's game menus ask from the game's)
 void n64_screen_point(int* x, int* y, int win_w, int win_h);
+/// ((Triforce) The other way: a point of the picture as it lies flat in a win_w x win_h window taken to where the TV showed it
+/// at the last present (n64_rules.h shown_at), for what is drawn flat over the TV beside the game's HUD (vk_menu.cpp hud_map).
+/// As it is when the TV did not draw that present. Any thread
+void n64_screen_shown(float* x, float* y, float win_w, float win_h);
 
 } // namespace mkwvk

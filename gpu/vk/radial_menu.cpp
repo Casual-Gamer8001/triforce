@@ -1367,10 +1367,18 @@ int radial_menu_dpad_put_item(int dir, const char *item, int from_layout, float 
 
 namespace {
 std::atomic<int> g_navi_advice{0};
+std::atomic<float> g_hud_moves[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 }
 // ((Triforce) Navi has something to say, as the game's own HUD would show her (host/radial_menu_game.c, at each pad read)
 void radial_menu_navi_advice(int on) { g_navi_advice.store(on != 0, std::memory_order_relaxed); }
 int radial_menu_navi_advice_now(void) { return g_navi_advice.load(std::memory_order_relaxed); }
+void radial_menu_hud_moves(float dx, float dy, float rx, float ry) {
+    const float v[4] = {dx, dy, rx, ry};
+    for (int i = 0; i < 4; i++) g_hud_moves[i].store(std::isfinite(v[i]) ? v[i] : 0.0f, std::memory_order_relaxed);
+}
+void radial_menu_hud_moves_now(float out[4]) {
+    for (int i = 0; i < 4; i++) out[i] = g_hud_moves[i].load(std::memory_order_relaxed);
+}
 
 const char *radial_menu_gear_member(const char *name) {
     const int i = gear_index(name);
@@ -1391,7 +1399,7 @@ const MkwVkRadialMenu *radial_menu_table(void) {
                                       radial_menu_open, menu_item_overlay, radial_menu_dpad_equip,
                                       radial_menu_menu_page, radial_menu_dpad_put_item, radial_menu_dpad_gear,
                                       radial_menu_dpad_mode, radial_menu_gear_member, radial_menu_gear_equip, radial_menu_navi_advice,
-                                      radial_menu_save_slot
+                                      radial_menu_save_slot, radial_menu_hud_moves
 };
     return &t;
 }

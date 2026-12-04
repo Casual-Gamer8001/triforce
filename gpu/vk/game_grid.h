@@ -58,6 +58,16 @@ struct Map {
     float back_y(float wy) const { return wy - oy; }
 };
 inline float column_w(const Place& g) { return std::floor(g.h * 16.0f / 9.0f + 0.5f); }
+/// ((Triforce) A point of the layouts' 3840 x 2160 canvas (x right, y up, from its middle) in the window's pixels: where the
+/// game draws it on grid g, squeezed across with the grid on a picture narrower than 16:9, past the grid's sides on a wider
+/// one (the HUD position's Screen edges moves its sides' panes out there). What is drawn beside the game's HUD and pause
+/// menu (the D-pad's items, the C buttons: vk_menu.cpp hud_map) goes where the game's own are
+struct Point {
+    float x = 0, y = 0;
+};
+inline Point canvas_point(const Place& g, float ux, float uy) {
+    return {g.x + g.w * 0.5f + ux * g.w / 3840.0f, g.y + g.h * 0.5f - uy * g.h / 2160.0f};
+}
 /// ((Triforce, 11-19) on a 16:9 grid (a wider picture's middle, or a 16:9 one) the column is put on whole pixels, not
 /// stretched: the text drawn on it is on whole pixels already (ImGui's glyphs), and a part of a pixel across or a scale a
 /// little off 1 (the grid's width from the picture's, the column's rounded) left it between pixels, soft. Only a grid

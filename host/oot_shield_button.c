@@ -34,7 +34,7 @@
    press is kept from the game and, until the roll starts (ROLL_NS at most), the stick is pushed all the way toward his facing
    (from the camera's way: [[+0x90]], the stick's world yaw, is the camera's while the stick is let go) and the test is forced
    (hos_oot_roll_query, nx2/oot_patches.py patch_roll_query). The Shield crouch's pose waits while he rolls.
-   HOS_SHIELD_BUTTON_LOG (set): each press kept, in the log. */
+   HOS_SHIELD_BUTTON_LOG (set): each press kept, in the log; and the HUD's sides' moves (hos_oot_agony_place), as they change. */
 #include "hos.h"
 #include "../gpu/vk/vk_api.h"
 #include <stdlib.h>
@@ -140,23 +140,48 @@ static void pane_place(Ctx *c, uint64_t pane, float x, float y) {   /* (f_8022a3
 }
 int hos_rstick_c(void);   /* host/radial_menu_game.c */
 int hos_dpad_navi(void);
+int hos_wide_ui_moved(uint64_t pane, float *dx, float *dy);   /* host/hos_wide_ui.c */
+float hos_wide_ui_side(void);
+const MkwVkRadialMenu *rx_radial_menu(void);                  /* host/rx_backend.c */
 /* on the game's thread each frame (host/oot_sword_button.c's A action hook): Navi's icon at the C buttons' up with the R Stick
    Mode's (the move in the layout's units, from the D-pad's right), back where the layout put it otherwise; the Stone of Agony's
-   icon raised into the D-pad's place while the Dpad row is Off, back otherwise */
+   icon raised into the D-pad's place while the Dpad row is Off, back otherwise.
+   ((Triforce) The HUD position's Screen edges (host/hos_wide_ui.c) moves the HUD's side panes out to a wider screen's sides.
+   The D-pad goes as its plan has it (left with Navi beside it; where it is while Navi is away at the C buttons' up, its part
+   then reaching across the middle); the C buttons go out right as far as the ZR item's side does, and Navi with them, past
+   whatever her D-pad's move gave her. The renderer is told both sides' moves, where it draws the D-pad's items and the C
+   buttons (gpu/vk/radial_menu.h radial_menu_hud_moves, vk_menu.cpp hud_map) */
 void hos_oot_agony_place(Ctx *c) {
     const uint64_t screen = g_screen;
     if (!screen || ld64(screen + 0x28) != g_layout || ld64(screen + 0x330) != g_dpad) return;
+    float side[4] = {0.0f, 0.0f, hos_wide_ui_side(), 0.0f};   /* (the D-pad's move, x and y; the C buttons') */
+    hos_wide_ui_moved(g_cross, &side[0], &side[1]);
     if (g_navi_node && readable(g_navi_node + 0x6c, 8)) {
         /* (the C buttons' up over the ZR item's place with the Shield button ZR; under the ZR item otherwise, the C buttons there
            127.5 lower and 2.5 further left at 720p: 3 of the layout's units to a pixel) */
         /* (the Assignable+Navi D-pad's up: from its right, about 35 left and 45 up at 720p) */
         const int zr = setting(), cbtn = hos_rstick_c(), up = !cbtn && hos_dpad_navi();
-        const float dx = cbtn ? (zr ? 3156.0f : 3148.5f) : up ? -106.0f : 0.0f, dy = cbtn ? (zr ? 354.0f : -28.5f) : up ? 136.0f : 0.0f;
+        float dx = cbtn ? (zr ? 3156.0f : 3148.5f) : up ? -106.0f : 0.0f, dy = cbtn ? (zr ? 354.0f : -28.5f) : up ? 136.0f : 0.0f;
+        if (cbtn) {   /* (her own move as the plan has it, her D-pad's when she is not noted) */
+            float nx, ny;
+            if (!hos_wide_ui_moved(g_navi_node, &nx, &ny)) nx = side[0], ny = side[1];
+            dx += side[2] - nx, dy += side[3] - ny;
+        }
         pane_place(c, g_navi_node, g_navi_at[0] + dx, g_navi_at[1] + dy);
     }
     if (g_agony && readable(g_agony + 0x6c, 8)) {
         static const float up = 312.5f;   /* (the D-pad's room, in the pane's units) */
         pane_place(c, g_agony, g_agony_at[0], g_agony_at[1] + (hos_dpad_off() ? up : 0.0f));
+    }
+    const MkwVkRadialMenu *w = rx_radial_menu();
+    if (w && w->hud_moves) w->hud_moves(side[0], side[1], side[2], side[3]);
+    static int log_moves = -1;
+    if (log_moves < 0) log_moves = getenv("HOS_SHIELD_BUTTON_LOG") != NULL;
+    static float told[4];
+    if (log_moves && memcmp(side, told, sizeof told)) {
+        memcpy(told, side, sizeof told);
+        hos_log("shield button: the HUD's sides moved: the D-pad %.1f %.1f, the C buttons %.1f %.1f (canvas units)", side[0], side[1],
+                side[2], side[3]);
     }
 }
 

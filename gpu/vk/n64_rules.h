@@ -405,5 +405,19 @@ constexpr ScreenPoint screen_point(float px, float py, float x, float y, float w
     const float r = 1.0f + curve * (a * a + b * b);   // (n64_warp: the same for both axes)
     return {x + (a * r * 0.5f + 0.5f) * w, y + (b * r * 0.5f + 0.5f) * h};
 }
+/// ((Triforce) The other way: where the TV shows the point (px, py) of the picture as it lies flat in the place x, y, w, h of the
+/// window, the window's point screen_point takes back to it. What is drawn flat over the TV beside the game's own HUD (the
+/// D-pad's items and the C buttons, vk_menu.cpp hud_map) goes there, so it stays on the HUD the curve has bent. Outside the
+/// place, or with no place: the point as it is
+constexpr ScreenPoint shown_at(float px, float py, float x, float y, float w, float h, float curve, float ax, float ay) {
+    if (w <= 0.0f || h <= 0.0f || ax <= 0.0f || ay <= 0.0f) return {px, py};
+    const float a = (px - x) / w * 2.0f - 1.0f, b = (py - y) / h * 2.0f - 1.0f;
+    if (a < -1.0f || a > 1.0f || b < -1.0f || b > 1.0f) return {px, py};
+    // (the screen's point before the squash is (a k, b k), where k (1 + curve (a^2 + b^2) k^2) = 1: Newton's from k = 1)
+    const float r2 = a * a + b * b;
+    float k = 1.0f;
+    for (int i = 0; i < 6 && curve > 0.0f; i++) k -= (k + curve * r2 * k * k * k - 1.0f) / (1.0f + 3.0f * curve * r2 * k * k);
+    return {x + (a * k * ax * 0.5f + 0.5f) * w, y + (b * k * ay * 0.5f + 0.5f) * h};
+}
 
 } // namespace mkwvk::n64_rules
