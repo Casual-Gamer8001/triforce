@@ -8,8 +8,7 @@
 [VR]
 Swing Out, Hold, Bring In
 
-[VR2 icon] Y
+[VR2 icon] 
 [VR2]
-<game>
 
 

@@ -6,11 +6,10 @@
 === Guide_JumpSlash_00 ===
 [VR icon] -
 [VR]
-Grip to Chest
+Offhand Trigger
 
-[VR2 icon] L_Grip
+[VR2 icon] 
 [VR2]
-<game>
 
 
 === Guide_JumpSlash_01 ===

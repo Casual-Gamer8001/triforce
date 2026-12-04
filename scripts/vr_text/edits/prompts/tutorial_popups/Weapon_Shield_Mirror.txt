@@ -6,7 +6,7 @@
 === Guide_Weapon_Shield_Mirror_00 ===
 [VR icon] -
 [VR]
-Shield to Chest
+Raise Shield, Palm In
 
 [VR2 icon] 
 [VR2]

@@ -6,10 +6,10 @@
 === Guide_Navi_00 ===
 [VR icon] -
 [VR]
-Hands Cover Ears
+Cover Ears
 
-[VR2 icon] R_Trigger
+[VR2 icon] 
 [VR2]
-Hold + Right
+
 
 

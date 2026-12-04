@@ -7,7 +7,7 @@
 === Step 1: LockOnAndCamerraReset ===
 [Icon] ZL
 [VR icon] -
-[VR] Shield to Chest
-[VR2 icon] L_Grip
-[VR2] <game>
+[VR] Offhand Trigger
+[VR2 icon] 
+[VR2] 
 

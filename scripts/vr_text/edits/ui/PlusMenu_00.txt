@@ -8,15 +8,15 @@
 [U+F6CC]
 
 [VR2]
-[U+F6C2]
+
 
 
 === Pa_System_00-Pa_SystemController_00-Pa_BtnZL_00-T_GuideL_00 ===
 [VR]
-Target: Shield to Chest
+Target: Offhand Trigger
 
 [VR2]
-<game>
+
 
 
 === Pa_System_00-Pa_SystemController_00-Pa_BtnZR_00-T_IconR_00 ===
@@ -88,7 +88,7 @@ Open Map (Hold)
 [U+F6C2]
 
 [VR2]
-[U+F6C8]
+
 
 
 === Jump ===
@@ -96,7 +96,7 @@ Open Map (Hold)
 Draw: Grip Behind Shoulder
 
 [VR2]
-<game>
+
 
 
 === Pa_System_00-Pa_SystemController_00-Pa_BtnY_00-T_IconR_00 ===
@@ -152,7 +152,7 @@ Open Menu (Tap)
 Attack: Swing Sword
 
 [VR2]
-Attack: Swing or Y
+
 
 
 === Pa_System_00-Pa_SystemController_00-Pa_BtnUp_00-T_IconL_00 ===

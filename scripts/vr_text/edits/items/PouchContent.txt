@@ -9,8 +9,8 @@ Draw it with a grip behind your shoulder, in that
 hand. Let go of the grip to sheath your weapon.
 
 [VR2]
-Draw it with a grip behind your shoulder, or [Y].
-A grip low behind your back raises your shield.
-Press [B] to sheath your weapon.
+Draw it with a grip behind your shoulder; let go of
+the grip to sheath it. A grip low behind your back
+holds your shield: raise it, palm in, to guard.
 
 

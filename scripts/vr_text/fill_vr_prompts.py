@@ -29,7 +29,7 @@ HUD = {
     "22_ThrowLure": {"ThrowLure": ("R_Grip", N, N, N)},
     "23_MoveLure_RollUp": {"RollUp": ("R_Grip", N, N, N)},
     "24_MoveFishingRod_RollUp": {"RollUp": ("R_Grip", N, N, N)},
-    "25_LockOn": {"LockOnAndCamerraReset": ("-", "Shield to Chest", "L_Trigger", "Target")},
+    "25_LockOn": {"LockOnAndCamerraReset": ("-", "Offhand Trigger", "L_Trigger", "Target")},
     "26_Navi": {"Navi": ("-", "Hands Cover Ears", "R_Trigger", "Hold + Right")},
     "28_InWater": {"Accelerate": ("RS_Click", N, N, N)},
     "29_Brake": {"Brake": ("R_Grip", N, N, N)},
@@ -39,7 +39,7 @@ HUD = {
     "36_Throw_Put": {"Throw": ("Swing2", N, N, N)},
     "37_MoveShield": {"MoveShield": ("-", "Move Hand", N, N)},
 }
-TARGET = ("-", "Grip to Chest", "L_Trigger", "Target")
+TARGET = ("-", "Offhand Trigger", "L_Trigger", "Target")
 PULL = ("R_Grip", "Reach Back & Pull", "R_Grip", "Use")
 AIM_STRING = ("L_Grip", "Pull String, Let Go", "R_Grip", "Hold & Release")
 AIM_TRIGGER = ("R_Trigger", "Hold, Let Go", "R_Grip", "Hold & Release")
@@ -79,13 +79,13 @@ POP = {
     "Guide_Legacy_JumpSlash_00": TARGET, "Guide_Legacy_JumpSlash_02": ("Swing", "Swing Down", N, N),
     "Guide_Legacy_SideJump_00": TARGET, "Guide_Legacy_SideJump_02": JUMP,
     "Guide_LightArrow_00": AIM_STRING,
-    "Guide_LockOnShield_00": ("-", "Shield to Chest", N, N),
+    "Guide_LockOnShield_00": ("-", "Raise Shield, Palm In", N, N),
     "Guide_LockOnSideMove_00": TARGET,
     "Guide_LockOn_Switch_00": TARGET,
-    "Guide_LockOn_00": ("-", "Grip to Chest", "L_Trigger", "<game>"),
+    "Guide_LockOn_00": ("-", "Offhand Trigger", "L_Trigger", "<game>"),
     "Guide_Longshot_00": AIM_TRIGGER,
     "Guide_MagicBean_00": PULL,
-    "Guide_Navi_00": ("-", "Hands Cover Ears", "R_Trigger", "Hold + Right"),
+    "Guide_Navi_00": ("-", "Cover Ears", N, N),
     "Guide_NayruLove_00": PULL,
     "Guide_Ocarina_00": ("-", "Hands Together at Mouth", "R_Grip", "<game>"),
     "Guide_RotarySlash_00": ("Swing", "Swing Out, Hold, Bring In", "Y", "<game>"),
@@ -97,7 +97,7 @@ POP = {
     "Guide_Thrust_00": TARGET, "Guide_Thrust_02": ("Swing", "Stab Forward", N, N),
     "Guide_TimeTrail_00": ("Menu", "Hold", N, N),
     "Guide_VerticalSlash_01": ("Swing", "Swing Down", N, N),
-    "Guide_Weapon_Shield_Mirror_00": ("-", "Shield to Chest", N, N),
+    "Guide_Weapon_Shield_Mirror_00": ("-", "Raise Shield, Palm In", N, N),
     "Guide_Weapon_Shield_Mirror_01": ("-", "Move Hand", N, N),
 }
 BLOCK = re.compile(r"(?m)^(?==== .+ ===$)")
@@ -106,7 +106,7 @@ BLOCK = re.compile(r"(?m)^(?==== .+ ===$)")
 V = {k: "[U+%04X]" % (0xF6C0 + i) for i, k in enumerate(
     ["LT", "RT", "LG", "RG", "Swing", "Menu", "A", "B", "X", "Y", "LS_Push", "RS_Push", "Blank"])}
 PAGE = {
-    "Pa_BtnZL_00-T_IconL_00": (V["Blank"], V["LT"]), "Pa_BtnZL_00-T_GuideL_00": ("Target: Shield to Chest", "Target"),
+    "Pa_BtnZL_00-T_IconL_00": (V["Blank"], V["LT"]), "Pa_BtnZL_00-T_GuideL_00": ("Target: Offhand Trigger", "Target"),
     "Pa_BtnZR_00-T_IconR_00": (V["RG"], V["RG"]), "Pa_BtnZR_00-T_GuideR_00": ("Item: Reach Back & Pull", "Use Item"),
     "Pa_BtnL_00-T_IconL_00": (V["LT"], V["LS_Push"]), "Pa_BtnL_00-T_GuideL_00": (N, "Sprint (Toggle)"),
     "Pa_BtnR_00-T_IconR_00": (V["RT"], V["RT"]), "Pa_BtnR_00-T_GuideR_00": (N, "Item Panel (Hold)"),

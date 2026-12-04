@@ -1779,10 +1779,6 @@ struct Controls {
     int head_n = 0;
     bool draw_armed = true;
     bool grip_zr[2]{};   // in play: the item button held by that grip (pressed behind the head, or with an item out)
-    bool wheel = false;   // (VR_CONTROLS=simplified) the right trigger holds the item panel, from a pull in play until let go
-    int pick_dir = 0;
-    uint64_t pick_at = 0;
-    bool back_down = false, sort_down = false, eat_back = false;
     int act_bit = -1;
     int simple_hold = -1;   // the hand the panel's item is used with: Right handed Link's
     uint64_t act_at = 0;
@@ -1796,14 +1792,14 @@ struct Controls {
     uint64_t grip_tap_at = 0;
     bool simple_zr_was = false;
     static constexpr uint64_t grip_gap_ns = 150000000ull;
-    bool pad_grip = false;   // (VR_CONTROLS=simplified) the item panel is open: the left stick is the D-pad
-    int pad_dir = -1;   // the D-pad bit the left stick holds then
     int tap_bit = Y;     // what the swing's tap presses: Y (the sword) or ZR (the hammer, the stick, an empty bottle)
     static constexpr float shield_on = 0.79f, shield_off = 1.05f, shield_reach = 0.70f;   // radians, radians, metres
     static constexpr float shield_on_simple = 0.44f;   // (Simplified) the raise's narrower turn, radians
     bool shielding = false;
     int shield_held = -1;   // ((Triforce VR) the hand holding the shield (its trigger the lock-on), -1 none: as last made
     int alone_hand = -1;    // ((Triforce VR) Full Gesture: the hand whose open grip brought the shield out alone, -1 none
+    bool std_gesture_sword = false;   // ((Triforce VR) Standard: the sword out was drawn by the shoulder grip (not a button)
+    uint64_t std_sword_gone_at = 0;
     uint64_t draw_at = 0, draw_until = 0;
     uint64_t weapon_seen_at = 0;   // ((Triforce VR) the last moment a weapon was out)
     int draw_bit = -1;
@@ -2059,50 +2055,33 @@ struct Controls {
             }
             last_right = right;
         }
-        // ((Triforce VR) the Item menu overlay row's VR Item Bar, either scheme: the right trigger holds the item panel, not R
-        const bool vr_bar = strcmp(cfg_value("ITEM_OVERLAY"), "vr") == 0;
-        if (vr_bar && trigger_on[1] && !triggered_before[1] && in_play && shield_held != 1) wheel = true;   // (not the shield hand's)
-        if (!vr_bar || !trigger_on[1]) wheel = false;
-        {   // the item panel: B backs out (no change), Y changes its order
-            const bool back = on(session, b, XR_NULL_PATH), sort = on(session, yb, XR_NULL_PATH);
-            if (wheel && back && !back_down) wheel = false, eat_back = true, x.item_pick.store(-1), rt_log("vr: the item panel: Back");
-            if (wheel && sort && !sort_down) x.item_sort.fetch_xor(1);
-            if (!back) eat_back = false;
-            back_down = back, sort_down = sort;
-        }
-        const bool chosen = vr_bar && x.wheel_live.load(std::memory_order_relaxed) && !wheel && x.item_pick.load() >= 0;   // (shut, not by Back)
-        if (chosen) {
-            std::lock_guard<std::mutex> lk(x.item_mu);
-            const int p = x.item_pick.load();
-            snprintf(simple_item, sizeof simple_item, "%s", p < x.items.item_n ? x.items.item_list[p].item_actor : "");
-        }
-        if (x.wheel_live.load(std::memory_order_relaxed) && !wheel) item_remember();
-        x.wheel_live.store(wheel, std::memory_order_relaxed);
-        pad_grip = vr_bar && wheel;
         if (!in_play) {
             // menus, pauses and events (and this menu over play): a pad's buttons as labelled, the triggers L and R, the grips
             // ZL and ZR, each stick's click its own
             set_bit(A, on(session, a, XR_NULL_PATH)), set_bit(B, on(session, b, XR_NULL_PATH));
             set_bit(X, on(session, xb, XR_NULL_PATH)), set_bit(Y, on(session, yb, XR_NULL_PATH));
             set_bit(STICK_L, click_l && !combo_latch), set_bit(STICK_R, click_r && !combo_latch);
-            set_bit(L, trigger_on[0]), set_bit(R, trigger_on[1] && !wheel);
+            set_bit(L, trigger_on[0]), set_bit(R, trigger_on[1]);
             set_bit(ZL, squeeze_on[0]), set_bit(ZR, squeeze_on[1]);
         } else {
             // play: Full Gesture: either stick's click jumps (X), Y mirrors B. ((Triforce VR) Standard: a pad's buttons where the
             // controllers have them; the right click alone jumps (JUMP: X, or B with the game's Swap Jump Controls), the left is
             // the pad's left stick click, the sprint's (host/oot_sprint.c takes it as Sprint button Left stick click, whatever
             // that row says, while VR plays Standard)
-            set_bit(A, on(session, a, XR_NULL_PATH));
-            set_bit(B, on(session, b, XR_NULL_PATH) || (on(session, yb, XR_NULL_PATH) && !simple));
-            set_bit(Y, on(session, yb, XR_NULL_PATH) && simple);
+            // ((Triforce VR) the face buttons: X and Y the twins of A and B (a hand controller's two on each hand), but in Standard
+            // on the Steam Frame's controllers, a gamepad's four on the right: A, B, X and Y as labelled there
+            const bool pad4 = simple && x.frame_pad.load();
+            set_bit(A, on(session, a, XR_NULL_PATH) || (!pad4 && on(session, xb, XR_NULL_PATH)));
+            set_bit(B, on(session, b, XR_NULL_PATH) || (!pad4 && on(session, yb, XR_NULL_PATH)));
+            set_bit(Y, pad4 && on(session, yb, XR_NULL_PATH));
             // ((Triforce VR) both schemes: the left click the sprint's (STICK_L), the right the jump (Full Gesture's X)
-            set_bit(X, (click_x && click_r && !simple) || on(session, xb, XR_NULL_PATH));
+            set_bit(X, (click_x && click_r && !simple) || (pad4 && on(session, xb, XR_NULL_PATH)));
             set_bit(JUMP, simple && click_x && click_r);
             set_bit(STICK_L, click_x && click_l);
             // the triggers L and R: the game's item bars; ((Triforce VR) the Biggoron's Sword out: not the other hand's, which the
             // sword hand's controller presses by accident on the close two-handed grip)
             const int no_trig = x.weapon_out.load() && x.two_handed_sword.load() ? 1 - sword_hand_now() : -1;
-            set_bit(L, trigger_on[0] && no_trig != 0), set_bit(R, trigger_on[1] && no_trig != 1 && !vr_bar);   // (VR Item Bar: the panel's)
+            set_bit(L, trigger_on[0] && no_trig != 0), set_bit(R, trigger_on[1] && no_trig != 1);
         }
         // the Menu (Index and PSVR2: both sticks clicked): a tap is Plus for a moment at its release, a second's hold Minus for a moment then
         if (on(session, menu, XR_NULL_PATH) || (stick_menu && combo_latch)) {
@@ -2120,21 +2099,6 @@ struct Controls {
             XrActionStateVector2f st{XR_TYPE_ACTION_STATE_VECTOR2F};
             if (XR_SUCCEEDED(x.xrGetActionStateVector2f(session, &gi, &st)) && st.isActive)
                 sticks[h][0] = st.currentState.x, sticks[h][1] = st.currentState.y;
-        }
-        float dpad_stick[2] = {0, 0};   // the left stick while the panel is open: it presses the D-pad below
-        if (wheel) {   // the right stick past 0.6 steps the pick, again after 0.5 s held, then every 0.25 s; the game gets neither
-            dpad_stick[0] = sticks[0][0], dpad_stick[1] = sticks[0][1];
-            const float sx = sticks[1][0];
-            const int dir = sx > 0.6f ? 1 : sx < -0.6f ? -1 : std::fabs(sx) < 0.4f ? 0 : pick_dir;
-            if (dir && (dir != pick_dir || now >= pick_at)) {
-                const bool repeat = dir == pick_dir;
-                pick_at = now + (repeat ? 250000000ull : 500000000ull), item_step(dir);
-                rt_log("vr: the item panel: step %+d%s (stick x %.2f), the pick %d", dir, repeat ? " (held)" : "", sx, x.item_pick.load());
-            }
-            pick_dir = dir;
-            sticks[0][0] = sticks[0][1] = sticks[1][0] = sticks[1][1] = 0;
-        } else {
-            pick_dir = 0;
         }
         const bool ocarina = x.ocarina.load();
         if (now >= dpad_from && now < dpad_until) set_bit(dpad_bit, true);
@@ -2334,15 +2298,6 @@ struct Controls {
         bomb_held = strstr(held_item, "Item_Bomb") && !strstr(held_item, "Bombchu");
         const bool fishing = strstr(held_item, "FishingRod") != nullptr;   // ((Triforce VR) the fishing pond's rod
         if (!fishing) rod_hand = -1, cast_wait = reeling = false, reel_turn = 0.0f;
-        if (chosen) {   // the panel shut on an item: the game has it on the item button (ZR), the right grip presses it
-            simple_pick = 1, simple_hold = strcmp(cfg_value("VR_HANDEDNESS"), "right") == 0 ? 1 : 0;
-            // (an item the game has no held state for: a swing uses it, and the game puts it in his hand then)
-            simple_model = strstr(simple_item, "DekuStick") || strstr(simple_item, "DekuNut") || strstr(simple_item, "Item_Bottle") ||
-                         strstr(simple_item, "Item_Bomb") || strstr(simple_item, "Hammer");
-            act_bit = held_item[0] && strcmp(held_item, simple_item) ? B : -1;   // (something else out: put away)
-            act_at = now + 150000000ull;
-            rt_log("vr: the item panel: %s chosen (held now: \"%s\"%s)", simple_item, held_item, act_bit == B ? ", B to put it away" : "");
-        }
         if (act_bit >= 0 && now >= act_at) {
             set_bit(act_bit, now < act_at + 120000000ull);
             if (now >= act_at + 120000000ull) act_bit = -1;
@@ -2437,6 +2392,7 @@ struct Controls {
                         g_live_sword.store(h), g_live_mirror.store(h);   // (the sword: mirrored in the right hand)
                         draw_bit = Y, draw_at = now, draw_until = now + press_ns;
                         y_down = 0, charging = false, queued = false;
+                        std_gesture_sword = true;
                         rt_trace("vr: Standard: the sword drawn in the %s hand", h ? "right" : "left");
                     }
                 }
@@ -2774,10 +2730,18 @@ struct Controls {
             // ((Triforce VR) both schemes: with nothing in his hands there is no offhand, either trigger the game's item bar (L, R);
             // with anything (the sword and shield, an item, the bow, the slingshot, the Biggoron's Sword) the hand not holding
             // it is the offhand, its trigger the Z-target, gripped or not, wherever it is (the shield alone: its own hand)
+            if (x.weapon_out.load() || held_item[0]) std_sword_gone_at = 0;
+            else if (!std_sword_gone_at) std_sword_gone_at = now;
+            else if (now - std_sword_gone_at > 1000000000ull) std_gesture_sword = false;
             int holder = -1;
             if (in_play && !x.ocarina.load()) {
                 if (alone_hand >= 0) holder = alone_hand;
                 else if (simple && std_shield >= 0) holder = std_shield;
+                else if (simple) {   // ((Triforce VR) Standard: the offhand's trigger the Z-target only with the sword drawn by its
+                                     // gesture; an item, or the sword from a button, a gamepad's (the left grip ZL, the triggers L, R)
+                    const int sw = sword_hand_now();
+                    holder = std_gesture_sword && x.weapon_out.load() && !held_item[0] && (sw == 0 || sw == 1) ? 1 - sw : -1;
+                }
                 else if (held_item[0]) {
                     const int main = hook_hand >= 0 ? hook_hand : pull_hand >= 0 ? pull_hand : item_hand >= 0 ? item_hand
                                    : simple && simple_hold >= 0 ? simple_hold : sword_hand_now();
@@ -3047,19 +3011,6 @@ struct Controls {
         if (now < a_until && in_play) set_bit(GAME_A, true);
         if (ocarina && !simple) y_down = 0, charging = false, queued = false;   // no sword meanwhile (the notes: the buttons as
                                                                                  // labelled, or N64's, host/vr_game.c ocarina_notes)
-        if (pad_grip && !ocarina) {   // the left stick past 0.6 holds the D-pad its way until back under 0.4
-            const float sx = dpad_stick[0], sy = dpad_stick[1], m = std::fmax(std::fabs(sx), std::fabs(sy));
-            if (m < 0.4f) pad_dir = -1;
-            else if (m > 0.6f && pad_dir < 0) {
-                pad_dir = std::fabs(sx) > std::fabs(sy) ? (sx > 0 ? RIGHT : LEFT) : (sy > 0 ? UP : DOWN);
-                dpad_bit = pad_dir, dpad_from = now, dpad_until = now + press_ns;
-                wheel = false, rt_log("vr: the item panel: D-pad %d, the panel shut", pad_dir);
-            }
-            if (pad_dir >= 0) set_bit(pad_dir, true);
-        } else {
-            pad_dir = -1;
-        }
-        if (wheel || eat_back) bits &= ~(1ull << A | 1ull << B | 1ull << X | 1ull << Y);
         publish();
     }
     // ((Triforce VR) each finger's curl, the thumb to the little finger, from the hand's joints: only on controllers that sense

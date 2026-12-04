@@ -1931,7 +1931,7 @@ Row rows[] = {
      "Linux, SteamVR or Meta's runtime on Windows), with the headset connected before the game starts; turning VR on or off "
      "applies after a restart. The rest are 3D on a flat screen without a headset. Red/cyan: glasses with a red and a cyan "
      "lens. Side by side (3D TV): each eye squeezed into its half, for a 3D TV's side by side mode. Crossed eyes: the right "
-     "eye's picture on the left, for viewing with crossed eyes. Above and below: each eye in its half, one over the other. "
+     "eye's picture on the left, for viewing with crossed eyes. "
      "Side by side (Cardboard): each eye's whole picture in its own half, for a phone in a viewer such as Google Cardboard. "
      "VR + one of these: the headset as VR, and the desktop window showing the headset's two eyes in that 3D style (for a "
      "stream or someone watching with glasses).",
@@ -2801,8 +2801,7 @@ Row rows[] = {
     {TAB_HIDDEN, "3D on the screen", &opts.flat3d, 0, 5, 1, tx_flat3d,
      "The game in 3D on a flat screen, without a headset (when VR is off or no headset is connected). Red/cyan: glasses with "
      "a red and a cyan lens. Side by side (3D TV): each eye squeezed into its half, for a 3D TV's side by side mode. Crossed "
-     "eyes: the right eye's picture on the left, for viewing with crossed eyes. Above and below: each eye in its half, one "
-     "over the other. Side by side (Cardboard): each eye's whole picture in its own half, for a phone in a viewer such as "
+     "eyes: the right eye's picture on the left, for viewing with crossed eyes. Side by side (Cardboard): each eye's whole picture in its own half, for a phone in a viewer such as "
      "Google Cardboard, or for showing a stream in 3D; with this one, while VR runs, the desktop shows both of the headset's "
      "eyes side by side.", nullptr, false, true, -1, false, "flat3d"},
     {TAB_HIDDEN, "RenoDX HDR", &opts.renodx, 0, 1, 1, tx_onoff, nullptr},
@@ -3493,6 +3492,7 @@ void merged_sync() {
     merged.pacing = mr7::pacing_row(opts.pace, opts.steady_fps);
     merged.latency = mr7::latency_row(latency_vendor(), opts.reflex, opts.antilag);
     merged.vr_mode = !opts.vr_view ? 0 : opts.vr_camera ? 1 : 2;   // (Theater; Immersive: third person; Full Dive: first)
+    if (opts.flat3d == 4) opts.flat3d = 0;   // ((Triforce VR) Above and below is gone: a saved one is off
     merged.view3d = opts.flat3d * 2 + (opts.vr ? 1 : 0);
 }
 /// ...and a merged row's new value into the saved ones it stands for
@@ -3513,7 +3513,8 @@ int merged_step(const int* value, int v, int dir) {
     int list[16], n = 0;
     const int hi = value == &merged.vr_mode ? 2 : value == &merged.view3d ? 11 : value == &merged.hdr ? (renodx_built() ? 3 : 2)
                  : value == &merged.pacing ? 3 : mr7::latency_hi(latency_vendor());
-    for (int k = 0; k <= hi; k++) list[n++] = k;
+    for (int k = 0; k <= hi; k++)
+        if (value != &merged.view3d || (k >> 1) != 4) list[n++] = k;   // ((Triforce VR) no Above and below (one eye over the other)
     return mr7::step_in(list, n, v, dir);
 }
 // (Triforce) What the rows ask of NVIDIA's and AMD's libraries: whether DLSS, AMD FSR 4 and FSR 4's frame generation run

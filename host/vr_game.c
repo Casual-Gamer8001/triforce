@@ -701,90 +701,6 @@ static const char *bottle_actor(char slot, uint32_t *what) {
 static MkwVkItemMenu item_menu;
 static int item_menu_index[MKWVK_ITEM_MENU_MAX];
 static int item_on, item_was_on;   // the pick on the button now; the one on it at the open, -1 none of the list
-static void item_panel_open(Ctx *c, const MkwVkXr *x) {
-    const int child = oot_childhood(), button = item_button();
-    const uint64_t gd = items_data(), frame = (c->x[31] - 0x200) & ~0xfULL;
-    const int current = gd && button >= 0 ? (int)(int32_t)game_call5(c, OOT_DATA_MAIN + 0x17b6e0, frame, gd, (uint64_t)button, 0, 0, 0) : -1;
-    memset(&item_menu, 0, sizeof item_menu);
-    snprintf(item_menu.item_mals, sizeof item_menu.item_mals, "%s", hos_mals_language());
-    snprintf(item_menu.item_sword, sizeof item_menu.item_sword, "%s", vr_body_sword());
-    item_menu.item_pick = 0;
-    for (size_t b = 0; b < sizeof item_boxes / sizeof *item_boxes; b++) {
-        if (!(child ? item_boxes[b].child : item_boxes[b].adult)) continue;
-        if (item_boxes[b].bottles) {
-            bottle_list_log(c, gd, frame);
-            for (char slot = 'A'; slot <= 'E' && item_menu.item_n < MKWVK_ITEM_MENU_MAX; slot++) {
-                uint32_t what = 0;
-                const char *actor = bottle_actor(slot, &what);
-                if (!actor) continue;
-                char name[16];
-                snprintf(name, sizeof name, "Bottle%c", slot);
-                /* a bottle's index for the item button is its item slot, whatever it holds: A..D 0xe..0x11, E 0x32 (the game's
-                   own item menu put 0xf on the button for bottle B; main+0x33c3f60 reads the bottles from these slots;
-                   notes/ghidra/link-skeleton-equipment.md). The bottle list's indexes are its contents', not the button's */
-                const int index = slot == 'E' ? 0x32 : 0xe + (slot - 'A');
-                hos_log("vr: the item panel: %s holds %s (%#x): index %#x", name, actor, what, index);
-                const int i = item_menu.item_n++;
-                snprintf(item_menu.item_list[i].item_actor, sizeof item_menu.item_list[i].item_actor, "%s", actor);
-                item_menu.item_list[i].item_count = -1;
-                item_menu_index[i] = index;
-                if (current >= 0 && item_menu_index[i] == current) item_menu.item_pick = i;
-            }
-            continue;
-        }
-        int shown = 0;
-        for (int a = 0; a < 13 && item_boxes[b].actors[a] && item_menu.item_n < MKWVK_ITEM_MENU_MAX; a++) {
-            const char *actor = item_boxes[b].actors[a];
-            const int have = hos_oot_pouch_count(c, actor);
-            for (int k = 0; k < (item_boxes[b].bottles ? have : have > 0) && shown < (item_boxes[b].bottles ? item_boxes[b].bottles : 1); k++, shown++) {
-                const int i = item_menu.item_n++;
-                snprintf(item_menu.item_list[i].item_actor, sizeof item_menu.item_list[i].item_actor, "%s", actor);
-                item_menu.item_list[i].item_count = item_boxes[b].count ? hos_oot_pouch_count(c, item_boxes[b].count) : -1;
-                const int most = item_boxes[b].bag ? hos_oot_capacity(c, item_boxes[b].bag) : 0;
-                item_menu.item_list[i].item_full = most > 0 && item_menu.item_list[i].item_count >= most;
-                item_menu_index[i] = item_index(c, actor, frame);
-                if (current >= 0 && item_menu_index[i] == current) item_menu.item_pick = i;
-            }
-            if (shown && !item_boxes[b].bottles) break;
-        }
-    }
-    item_on = item_menu.item_pick, item_was_on = current >= 0 && item_menu.item_n && item_menu_index[item_menu.item_pick] == current ? item_menu.item_pick : -1;
-    hos_log("vr: the item panel opened: %d items (%s, the button %d holds %d), the sword %s", item_menu.item_n, child ? "child" : "adult",
-            button, current, item_menu.item_sword[0] ? item_menu.item_sword : "not known");
-    for (int i = 0; i < item_menu.item_n; i++)
-        hos_log("vr: the item panel: %s, count %d, index %d", item_menu.item_list[i].item_actor, item_menu.item_list[i].item_count, item_menu_index[i]);
-    x->item_menu(&item_menu);
-}
-static void item_put_on(Ctx *c, int pick) {
-    const int button = item_button();
-    const uint64_t gd = items_data(), frame = (c->x[31] - 0x200) & ~0xfULL;
-    if (pick < 0 || pick >= item_menu.item_n) return;
-    item_on = pick;
-    const char *actor = item_menu.item_list[pick].item_actor;
-    const int index = item_menu_index[pick];
-    if (!gd || button < 0 || index < 0) {
-        hos_log("vr: the item panel: %s not put on (game data %s, button %d, index %d)", actor, gd ? "yes" : "no", button, index);
-        return;
-    }
-    game_call5(c, OOT_DATA_MAIN + 0x1211c00, frame, gd, (uint64_t)button, (uint64_t)(uint32_t)index, 1, 1);
-    const int now_on = (int)(int32_t)game_call5(c, OOT_DATA_MAIN + 0x17b6e0, frame, gd, (uint64_t)button, 0, 0, 0);
-    hos_log("vr: the item panel: %s (index %d) put on button %d, which now holds %d", actor, index, button, now_on);
-}
-static void item_panel(Ctx *c, const MkwVkXr *x, int want) {
-    static int was, warmed;
-    if (!warmed && x->item_menu) {   // (the pictures and texts read ahead, before the first open)
-        MkwVkItemMenu none;
-        memset(&none, 0, sizeof none);
-        snprintf(none.item_mals, sizeof none.item_mals, "%s", hos_mals_language());
-        x->item_menu(&none);
-        warmed = 1;
-    }
-    if (want && !was) item_panel_open(c, x);
-    const int pick = was || want ? x->item_pick() : -1;
-    if (want && pick >= 0 && pick != item_on) item_put_on(c, pick);
-    if (!want && was && pick < 0 && item_was_on >= 0 && item_on != item_was_on) item_put_on(c, item_was_on), hos_log("vr: the item panel: Back");
-    was = want;
-}
 
 /* The game's thread at each pad read: whether Link plays the ocarina (a DemoOcarina state, a lesson's too), what he holds,
    and whether the game is in play (the gameplay camera updated a moment ago, not the title, a load or an event; Link there and
@@ -892,7 +808,7 @@ static void vr_tick(Ctx *c, const MkwVkXr *x) {
     const int play = (camera || link_aims()) && !oot_event_playing() && state[0] && strncmp(state, "Demo", 4);
     x->in_play(play && !oot_paused());
     /* ((Triforce VR) the Item menu overlay row's VR Item Bar, either scheme) */
-    if (!strcmp(cfg_value("ITEM_OVERLAY"), "vr") && x->item_menu) item_panel(c, x, x->holds_time && x->holds_time() == 2);
+
 }
 
 // first person: the left stick outside RUN_CONE strafes through the game's own strafe test (hos_oot_strafe_yes)
@@ -1168,8 +1084,7 @@ void vr_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
             }
         } else want = -1;
     }
-    const int wheel = !strcmp(cfg_value("ITEM_OVERLAY"), "vr") && x->holds_time && x->holds_time() == 2;   // (the item panel's pick)
-    if (!rx_option(1, 0) && !wheel) vr_pad(buttons, &stick[0], &stick[1]), vr_turn(&stick[2]);   /* (not while the Insert menu is open) */
+    if (!rx_option(1, 0)) vr_pad(buttons, &stick[0], &stick[1]), vr_turn(&stick[2]);   /* (not while the Insert menu is open) */
     if (!rx_option(1, 0) && now_ns() - __atomic_load_n(&stick_aim_at, __ATOMIC_ACQUIRE) < 150000000ull) {
         stick[2] = stick_aim[0], stick[3] = stick_aim[1];   /* ((Triforce VR) the pointed aim's stick: steer_aim */
         /* (the game's own camera inversions turned back: the steering pushes the way the pointer is) */
