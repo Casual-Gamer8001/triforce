@@ -2992,10 +2992,23 @@ std::atomic<int64_t> st_late_gpu{0}, st_late_gpu_takes{0};
 // "walking/turning" hitches) it made the frames much less even than v0.8.3 and than with it off: frame time sd 1.73-2.06 vs
 // 1.06, frame-to-frame jitter 1.89-2.05 vs 0.81, 88-97 spikes over 1.5x the median vs 26, 1% low 47-57 vs 62, fps 87.7-89.5 vs
 // 92.8. The tours' +2-5% average was the wrong measure. RX_VK_LATE_GPU=2 (with RX_VK_REC_LAST=1): on)
+// ((Triforce, 12-03) ON BY DEFAULT AGAIN as 2, with RX_VK_REC_LAST on: the walking jitter is gone since the readback fixes
+// merged for v0.9.0 (RX_VK_RB_REC_END=3). Quiet PC, his save, v0.9.1 build vs this: spot 92.3 -> 97.9 fps, 1% low 61.7 -> 74.1,
+// frame-time sd 1.26 -> 0.77, 0 blinks; walk 110.6 -> 114.9, sd the same; tour 104.0 -> 108.2 / 108.1. The tours' extra blinks
+// (5-24 at one moment, 1 by default) are Lake Hylia's water sparkle a few seconds after its arrival: the frame log's pictures
+// (plan1126linkshots.py) show one cell of shimmering water, and a run of that stretch alone had the default's 1.
+// RX_VK_LATE_GPU=0 or RX_VK_REC_LAST=0: the CPU's wait for the late pages, as before)
+// ((Triforce, 12-04) ON AGAIN after a day off: the black foliage it seemed to cause (the Market's ivy) was the culling blocks read
+// late by call site (readback_late.h kDefaultSites, 12-03). The late pages' wait this replaces held the game until the GPU had
+// done the blocks' writer, so those reads were never late; without it nearly every one was, and the foliage was culled with the
+// frame before's answer. The lab's 1:1 log of that corner, frames with 20 pixels or more black for one frame per 1000: 114 with
+// both, 2-3 with this and the floats' site alone, 0 with every wait. Which bytes the second copy took never mattered (the page-by-
+// page lab drops: no page's copy changed a frame); only the wait did. His spot: 106 fps with it, 94-95 without (v0.9.1: 90)
 int late_gpu_mode() {
     static const int v = [] {
         if (const char* e = getenv("RX_VK_LATE_GPU")) return atoi(e);
-        return 0;
+        const char* r = getenv("RX_VK_REC_LAST");   // (it needs REC_LAST: off with it, vk_replay.cpp rb_fix)
+        return r && atoi(r) == 0 ? 0 : 2;
     }();
     return v;
 }
@@ -3179,6 +3192,15 @@ void capture_union_take_locked(std::vector<std::pair<uint64_t, uint64_t>>& mine)
 /// when it reaches into the left-out ranges
 void cap_excl_note(uint64_t gpu, uint64_t n, const char* who) {
     if (!n) return;
+    // ((Triforce, 12-02) a count for the 10 s line, nothing acts on it: asked at every binding it was a quarter of
+    // gpu_buffer_bind, ~2.6% of the replay thread on a tour. One question in 16 of each thread's keeps the signal (a
+    // systematic reach into the left-out ranges still shows, its count about a sixteenth); RX_VK_CAP_EXCL_NOTE=all: every one)
+    static const bool every = [] {
+        const char* e = getenv("RX_VK_CAP_EXCL_NOTE");
+        return e && std::strcmp(e, "all") == 0;
+    }();
+    static thread_local uint32_t asked = 0;
+    if (!every && (asked++ & 15)) return;
     const uint64_t g = gpu < (1ull << 40) ? gpu : host->gpu_guest(gpu);
     if (!g || !cap_excl_hit_gap(g, g + n)) return;
     if (st_excl_reads.fetch_add(1, std::memory_order_relaxed) < 20)
@@ -8588,11 +8610,35 @@ void imports_idle_give_back() {   // (pools_mu held)
     static const uint64_t idle_bound = getenv("RX_VK_IMPORT_IDLE_BOUND") ? (uint64_t)std::max(1, atoi(getenv("RX_VK_IMPORT_IDLE_BOUND"))) : 21600;
     static uint64_t calls = 0;
     if (!on || ++calls % 16) return;
+    // ((Triforce, 12-03) Unset: only while the PC is short of memory (Windows' memory load at 75% or more, or under 3 GB of
+    // commit left; asked every 256 calls, ~0.7 s): an import given back is imported again at the area's next use, 5-45 ms on the
+    // replay thread each. With RAM to spare that was all it did: his save's tour of 11 areas, 32 GB PC, stall time 2345 -> 1720
+    // ms without it (frames over 33 ms 43 -> 34, over 100 ms 5 -> 3, imports' time in the stall frames 211 -> 81 ms; 4.8 -> 8.0 GB
+    // imported at the end). A 16 GB PC in play is past 75%: given back as before (12-01). =1: whatever the RAM, as 12-01 had it.
+    // Not Windows: as before)
+    static const bool forced = getenv("RX_VK_IMPORT_IDLE") && atoi(getenv("RX_VK_IMPORT_IDLE")) == 1;
+#ifdef _WIN32
+    static bool short_now = true;
+    if (!forced && (calls == 16 || calls % 256 == 0)) {
+        MEMORYSTATUSEX ms{};
+        ms.dwLength = sizeof ms;
+        const bool was = short_now;
+        // ((12-03) under 3 GB of RAM available or of commit left, and short until both are past 4 GB: host/hos_mem.c mem_short_now's
+        // rule. A memory load of 75% flipped every few seconds on his 32 GB PC in play, 24 imports (2.6 GB) given back at a flip and
+        // one of them imported again at once: a 49 ms submit)
+        short_now = !GlobalMemoryStatusEx(&ms) || std::min<uint64_t>(ms.ullAvailPhys, ms.ullAvailPageFile) < (was ? (4ull << 30) : (3ull << 30));
+        static int said = 0;
+        if (short_now != was && said++ < 20)
+            logf("vk: idle imports given back %s", short_now ? "again: the PC is short of memory" : "no longer: memory to spare");
+    }
+    if (!forced && !short_now) return;
+#endif
     static bool told = false;
     if (!told) {
         told = true;
-        logf("vk: imports given back when idle: never bound past %llu submissions, bound past %llu (RX_VK_IMPORT_IDLE=0: off)",
-             (unsigned long long)idle_unbound, (unsigned long long)idle_bound);
+        logf("vk: imports given back when idle: never bound past %llu submissions, bound past %llu, %s (RX_VK_IMPORT_IDLE=0: off, =1: "
+             "whatever the RAM)", (unsigned long long)idle_unbound, (unsigned long long)idle_bound,
+             forced ? "whatever the RAM" : "while the PC is short of memory");
     }
     int n = 0, unbound = 0;
     uint64_t freed = 0;

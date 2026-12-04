@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <emmintrin.h>   /* ((Triforce, 12-03) collect_in_plan: SSE2, every x86-64 */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
@@ -53,6 +54,7 @@ int hos_gpu_pools(uint64_t (*out)[2], int max);
 uint32_t hos_gpu_maps_generation(void);
 uint32_t nvn_vmap_generation(void);
 uint64_t hos_reserved_cpus(void);   /* hos_thread.c */
+uint64_t hos_nvn_call_lr(void);   /* ((Triforce, 12-03) nvn_native.c */
 extern float hos_aspect_ratio;      /* hos_main.c: the guest camera aspect applied at startup, or 0 */
 uint32_t hos_pad_raw(void);         /* nn_hid.c: the gamepads and the controls, for the Insert menu */
 int hos_binding(int set, int button, int slot);
@@ -162,9 +164,112 @@ static int64_t collect_in_fast(const uint64_t (*ranges)[2], int nranges, uint32_
     *pages = out;
     return (int64_t)n;
 }
+/* ((Triforce, 12-03) RX_VK_COLLECT_PLAN (default on; =0: collect_in_fast above): the same marks taken by a plan made once
+   for a list of ranges. A capture scans the same ~2,950 ranges (2.2 GB) at every submit, 7 a frame, most on the main
+   thread, which is the game loop's critical path: 0.07 ms each, 0.5 ms a frame. Warm in the cache it cost the same: the
+   time was the walk's branches at each range's ragged ends (~190 pages a range), not the reads. The plan is the 64-page
+   lines the ranges reach (one 64-byte line of marks each), ascending, each with a mask of its pages in the ranges, kept per
+   thread while the ranges are byte for byte the same (memcmp) and the guest size too; a line is four 16-byte loads ORed and
+   one test, a mark taken only where the line has one and the mask allows it. Same pages and the table left the same
+   (lab benchmark, 12-03: 62 -> 14 us warm, 90 -> 50 us with the table evicted); the pages come out in ascending order (the
+   walk gave them in range order: the same for the sorted lists the callers pass). SSE2 only: the host may be x86-64-v2 */
+static int collect_plan_on(void) {
+    static int v = -1;
+    if (v < 0) {
+        const char *e = getenv("RX_VK_COLLECT_PLAN");
+        v = !e || atoi(e) != 0;
+    }
+    return v;
+}
+typedef struct {
+    uint64_t *ranges;   /* (the list the plan was made from, compared at each call) */
+    int nranges, cap_ranges;
+    uint64_t gsize;
+    uint32_t *lines;    /* (line numbers: page >> 6, ascending, once each) */
+    uint64_t *masks;    /* (a bit a page of the line: in the ranges) */
+    size_t n, cap;
+} CollectPlan;
+static int plan_pair_cmp(const void *a, const void *b) {
+    const uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return x < y ? -1 : x > y;
+}
+static void collect_plan_build(CollectPlan *pl, const uint64_t (*ranges)[2], int nranges, uint64_t gsize) {
+    size_t m = 0, cap = 1024;
+    uint64_t *e = malloc(cap * 2 * sizeof *e);   /* (line, mask) pairs, sorted by line below and merged */
+    for (int r = 0; r < nranges; r++) {
+        const uint64_t hi = ranges[r][1] < gsize ? ranges[r][1] : gsize;
+        uint64_t p = ranges[r][0] >> 12, p1 = (hi + 4095) >> 12;
+        if (p1 > A64_DIRTY_PAGES) p1 = A64_DIRTY_PAGES;
+        while (p < p1) {
+            const uint64_t line = p >> 6, end = ((line + 1) << 6) < p1 ? (line + 1) << 6 : p1;
+            const unsigned a = (unsigned)(p & 63), z = (unsigned)(end - (line << 6));   /* (the line's pages [a, z)) */
+            const uint64_t mask = (z == 64 ? ~0ull : (1ull << z) - 1) & ~((1ull << a) - 1);
+            if (m == cap) e = realloc(e, (cap *= 2) * 2 * sizeof *e);
+            e[2 * m] = line, e[2 * m + 1] = mask, m++;
+            p = end;
+        }
+    }
+    int sorted = 1;   /* (the callers' lists come sorted: no sort then) */
+    for (size_t i = 1; i < m && sorted; i++) sorted = e[2 * i] >= e[2 * i - 2];
+    if (!sorted) qsort(e, m, 2 * sizeof *e, plan_pair_cmp);
+    if (pl->cap < m) {
+        pl->cap = m;
+        pl->lines = realloc(pl->lines, m * sizeof *pl->lines), pl->masks = realloc(pl->masks, m * sizeof *pl->masks);
+    }
+    size_t n = 0;
+    for (size_t i = 0; i < m; i++) {
+        if (n && pl->lines[n - 1] == (uint32_t)e[2 * i]) pl->masks[n - 1] |= e[2 * i + 1];
+        else pl->lines[n] = (uint32_t)e[2 * i], pl->masks[n] = e[2 * i + 1], n++;
+    }
+    pl->n = n;
+    free(e);
+    if (pl->cap_ranges < nranges) pl->cap_ranges = nranges, pl->ranges = realloc(pl->ranges, (size_t)nranges * sizeof *ranges);
+    if (nranges) memcpy(pl->ranges, ranges, (size_t)nranges * sizeof *ranges);
+    pl->nranges = nranges, pl->gsize = gsize;
+}
+static int collect_plan_same(const CollectPlan *pl, const uint64_t (*ranges)[2], int nranges, uint64_t gsize) {
+    return pl->nranges == nranges && pl->gsize == gsize && pl->ranges && (!nranges || !memcmp(pl->ranges, ranges, (size_t)nranges * sizeof *ranges));
+}
+static int64_t collect_in_plan(const uint64_t (*ranges)[2], int nranges, uint32_t **pages) {
+    /* (each collecting thread its own two: a thread that collects two lists (the captures' and the whole collection's)
+       keeps both rather than making them again in turn) */
+    static _Thread_local CollectPlan pls[2];
+    static _Thread_local int last;
+    const uint64_t gsize = hos_guest_size();
+    int k = last;
+    if (!collect_plan_same(&pls[k], ranges, nranges, gsize)) {
+        k ^= 1;
+        if (!collect_plan_same(&pls[k], ranges, nranges, gsize)) collect_plan_build(&pls[k], ranges, nranges, gsize);
+    }
+    last = k;
+    const CollectPlan pl = pls[k];
+    size_t n = 0, cap = 4096;
+    uint32_t *out = malloc(cap * sizeof *out);
+    const __m128i zero = _mm_setzero_si128();
+    const uint8_t *const marks = a64_dirty;
+    for (size_t i = 0; i < pl.n; i++) {
+        const uint8_t *q = marks + ((uint64_t)pl.lines[i] << 6);
+        if (i + 16 < pl.n) _mm_prefetch((const char *)(marks + ((uint64_t)pl.lines[i + 16] << 6)), _MM_HINT_T0);
+        /* (plain loads of bytes the game stores atomically, as the walks' skips: x86-64 byte loads are atomic) */
+        const __m128i a = _mm_loadu_si128((const __m128i *)q), b = _mm_loadu_si128((const __m128i *)(q + 16)),
+                      c = _mm_loadu_si128((const __m128i *)(q + 32)), d = _mm_loadu_si128((const __m128i *)(q + 48));
+        if (_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_or_si128(_mm_or_si128(a, b), _mm_or_si128(c, d)), zero)) == 0xFFFF) continue;
+        uint64_t nz = ~((uint64_t)(uint16_t)_mm_movemask_epi8(_mm_cmpeq_epi8(a, zero)) |
+                        (uint64_t)(uint16_t)_mm_movemask_epi8(_mm_cmpeq_epi8(b, zero)) << 16 |
+                        (uint64_t)(uint16_t)_mm_movemask_epi8(_mm_cmpeq_epi8(c, zero)) << 32 |
+                        (uint64_t)(uint16_t)_mm_movemask_epi8(_mm_cmpeq_epi8(d, zero)) << 48) & pl.masks[i];
+        while (nz) {
+            collect_take(((uint64_t)pl.lines[i] << 6) + (uint64_t)__builtin_ctzll(nz), &out, &n, &cap);
+            nz &= nz - 1;
+        }
+    }
+    *pages = out;
+    return (int64_t)n;
+}
 #endif
 static int64_t collect_in(const uint64_t (*ranges)[2], int nranges, uint32_t **pages) {
 #ifndef A64_MARK_ONE
+    if (collect_fast_on() && collect_plan_on()) return collect_in_plan(ranges, nranges, pages);
     if (collect_fast_on()) return collect_in_fast(ranges, nranges, pages);
 #endif
     size_t n = 0, cap = 4096;
@@ -341,6 +446,7 @@ static const MkwVkHost vk_host = {
     hos_mic_test,
     hos_prompts_live_parts,   /* ((Triforce) 23: the button prompts' live part, host/prompts.c) */
     hos_reset_binding, hos_rebind_control, hos_binding_is_default,   /* ((Triforce) 23: the Controls page, host/nn_hid.c) */
+    hos_nvn_call_lr,   /* ((Triforce, 12-03) host/nvn_native.c: the readbacks read late by call site */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */
@@ -693,6 +799,9 @@ void rx_nvn_texture_created(const nvn_tex *t) {
     if (vk && vk->nvn_texture_created) vk->nvn_texture_created(t);
 }
 void rx_nvn_program_released(const nvn_prog *p) { vk ? vk->nvn_program_released(p) : wgr_nvn_program_released(p); }
+/* ((Triforce, 12-03) the game may run one frame ahead of the GPU now (host/nvn_native.c): the Vulkan back end's answer; never
+   with the WebGPU renderer, nor a back end without the call */
+int rx_nvn_ahead_ok(void) { return vk && vk->nvn_ahead_ok ? vk->nvn_ahead_ok() : 0; }
 void rx_nvn_program_created(const nvn_prog *p) {
     if (vk && vk->nvn_program_created) vk->nvn_program_created(p);
 }

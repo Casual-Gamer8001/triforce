@@ -132,10 +132,41 @@ inline bool block(const uint8_t b[16], unsigned bw, unsigned bh) {
     return true;
 }
 
-/// Whether every one of `n` blocks (16 bytes each, in any order) is one the decoder writes opaque
+/// The bits of a block that decide block()'s answer, when those are all it reads (see block): one partition, bits 0 to 16
+/// (the mode, the partition count, the colour endpoint mode); several sharing one mode, bits 0 to 12 and 23 to 28. 0 for the
+/// others (a void extent reads bytes 14 and 15; a mode a partition reads bits below the weights): no key, decided whole. A key
+/// is never 0: bit 0 to 3 zero is a reserved mode, decided whole too
+inline uint32_t key_of(const uint8_t b[16]) {
+    const uint32_t lo = (uint32_t)b[0] | (uint32_t)b[1] << 8 | (uint32_t)b[2] << 16 | (uint32_t)b[3] << 24;
+    if ((lo & 0x1FF) == 0x1FC || !(lo & 0xF)) return 0;
+    if (!((lo >> 11) & 3)) return lo & 0x1FFFF;
+    if ((lo >> 23) & 3) return 0;
+    return (lo & 0x1FFF) | (lo & (0x3Fu << 23));
+}
+
+/// Whether every one of `n` blocks (16 bytes each, in any order) is one the decoder writes opaque. ((Triforce, 12-03) The
+/// answers of the blocks a key decides are kept for the call (a texture's blocks use few modes): at an area's arrival the
+/// scan of each ASTC texture's blocks on the replay thread, block by block, was ~140 ms over the first frames (his save,
+/// Lake Hylia). The same answer for every block: tests/test_tex_bc1.py)
 inline bool all(const uint8_t* blocks, uint64_t n, unsigned bw, unsigned bh) {
-    for (uint64_t i = 0; i < n; i++)
-        if (!block(blocks + 16 * i, bw, bh)) return false;
+    struct Seen { uint32_t key; bool yes; };
+    Seen seen[256] = {};   // (key 0: none)
+    for (uint64_t i = 0; i < n; i++) {
+        const uint8_t* b = blocks + 16 * i;
+        const uint32_t k = key_of(b);
+        if (!k) {
+            if (!block(b, bw, bh)) return false;
+            continue;
+        }
+        Seen& s = seen[(k * 0x9E3779B1u) >> 24];
+        if (s.key == k) {
+            if (!s.yes) return false;
+            continue;
+        }
+        const bool yes = block(b, bw, bh);
+        s = {k, yes};
+        if (!yes) return false;
+    }
     return true;
 }
 

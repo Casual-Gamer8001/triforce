@@ -9,7 +9,7 @@
 // differs every handle read a second time with the type of each compared (still_valid), then the pair written. About 7%
 // of the Presentation Thread at Lake Hylia.
 //
-// The memo here stands in front of that, a thread's own, 16 sets of 2 by the program object's serial, one entry a
+// The memo here stands in front of that, a thread's own, 512 sets of 2 (16 before 12-03) by the program object's serial, one entry a
 // program object and vertex inputs and colour types (the picks' key, compared whole, with the program's stage words):
 //   - an entry stands (stands) as the pair does, and for a program whose answers are all handles in c2 of their own
 //     stages (answer_stage_mask, from the program's descriptors, not by name) across uniform updates too: c2 is served
@@ -76,7 +76,9 @@
 namespace mkwvk::pickwide {
 
 inline constexpr int kStages = 8;             // NvnState::tex_gen's stages (vk_state.h kNvnStages: the hook asserts it)
-inline constexpr int kSets = 16, kWays = 2;   // the memo: by the program object's serial
+// ((Triforce, 12-03) 512 sets, was 16: at his save's spot a frame draws ~2,600 times from hundreds of program objects, and 32
+// entries thrashed: 913 draws a frame went to program_for and 367 more re-noted an entry the frame before had dropped)
+inline constexpr int kSets = 512, kWays = 2;   // the memo: by the program object's serial
 inline constexpr uint32_t kNotC2 = ~0u;       // answer_stage_mask's "not all in c2 of their own stages"
 inline constexpr uint32_t kSlotBits = 0xFFFFF;   // a handle's texture slot (answer_handles' id)
 
@@ -219,10 +221,10 @@ struct Table {
     Entry e[kSets][kWays];
     uint8_t next[kSets]{};   // (the way a new program takes: the one not used last)
 };
-static_assert(kSets == 16 && kWays == 2, "set_of and next go by 16 sets of 2");
+static_assert(kSets == 512 && kWays == 2, "set_of and next go by 512 sets of 2");
 
 constexpr unsigned set_of(uint64_t serial) {
-    return (unsigned)((serial * 0x9E3779B97F4A7C15ull) >> 60);
+    return (unsigned)((serial * 0x9E3779B97F4A7C15ull) >> 55);   // (the top 9 bits: kSets)
 }
 
 /// The entry of these inputs (there is at most one: place), or none

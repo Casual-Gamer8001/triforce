@@ -60,8 +60,15 @@ def check_source():
         raise SystemExit("vk_draw.cpp end_pass: the pass's end is not noted right after it, before the dumps' work")
     game = replay[replay.index("        case NOP_BARRIER:"):]
     game = game[:game.index("break;", game.index("st_barriers++"))]
-    if not game.index("end_pass(cmd);") < game.index("full_barrier(cmd,"):
-        raise SystemExit("vk_replay.cpp: the game's barrier is not a full one after the pass's end")
+    if not game.index("end_pass(cmd);") < game.index("game_barrier(cmd, bits);"):
+        raise SystemExit("vk_replay.cpp: the game's barrier is not recorded after the pass's end")
+    # ((12-02) vk_texture.cpp game_barrier: full unless RX_VK_GAME_BARRIER=frag and the bits order fragments alone)
+    tex = (ROOT / "gpu/vk/vk_texture.cpp").read_text(encoding="utf-8")
+    gb = tex[tex.index("void game_barrier(VkCommandBuffer cmd, int32_t bits) {"):]
+    gb = gb[:gb.index("\n}\n")]
+    if "if (!frag || !frag_only" not in gb or "full_barrier(cmd, \"barrier (the game's nvnCommandBufferBarrier)\")" not in gb \
+            or "(bits & 0x2) && !(bits & (0x1 | 0x8))" not in gb:
+        raise SystemExit("vk_texture.cpp game_barrier: not full when the switch is off or the bits order more than fragments")
     dev = (ROOT / "docs/development.md").read_text(encoding="utf-8")
     if "`RX_VK_PASS_BARRIER=game` or `full`" not in dev:
         raise SystemExit("docs/development.md: RX_VK_PASS_BARRIER is not in the switches table")

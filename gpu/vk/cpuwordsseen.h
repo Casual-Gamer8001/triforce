@@ -64,8 +64,11 @@ struct Table {
     std::atomic<uint64_t> st_noted{0}, st_known{0}, st_forgets{0}, st_mismatch{0};
 
     static void count(std::atomic<uint64_t>& c) { c.store(c.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed); }
-    /// The entry of a word (words are 8 bytes apart)
-    static size_t slot(uint64_t word) { return (size_t)(((word >> 3) * 0x9E3779B97F4A7C15ull) >> (64 - kSlotBits)); }
+    /// The entry of a word (words are 8 bytes apart). ((Triforce, 12-03) by the address itself, not a hash: a frame's report
+    /// words are a run of the game's ring of report records, so consecutive words take consecutive entries, four to a cache
+    /// line, read in order. Hashed, each of the ~3,400 words a frame was its own cache miss: 3.4% of the replay thread at his
+    /// spot (the entry's compare, 60% of memory_cpu_owned). Words 1 MB apart share an entry: a shared entry costs a push)
+    static size_t slot(uint64_t word) { return (size_t)((word >> 3) & (kSlots - 1)); }
     /// The word was marked since the last forget() and nothing has taken its entry
     bool known(uint64_t word) const {
         const Entry& x = e[slot(word)];

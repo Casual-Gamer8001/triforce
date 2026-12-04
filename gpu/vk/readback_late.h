@@ -90,6 +90,66 @@ inline bool late(const Rules& r, uint64_t size, uint64_t writer_value, uint64_t 
     return r.any() && writer_value > gpu_done && wanted(r, size, writer_value >= newest_handed_out);
 }
 
+/// ((Triforce, 12-03) Call sites: readbacks the game makes from these return addresses (the lr of its InvalidateMappedRange)
+/// are read late, whatever their size: the game's own code, not a size other ranges may share. RX_VK_READBACK_LATE_SITES=
+/// <hex>[,<hex>...]; unset: kDefaultSites; "0": none. OoT's f_80354060 reads a GPU-written float of each of its objects
+/// (+0x40 blocks, ~19-72, changing smoothly frame to frame) at lr 0x80354174 and stores 0 over it once read: the GPU writes
+/// the value anew each frame (no sum: 199 reads each of two blocks read late at his spot, the same smooth values as waited
+/// for), so a late read hands the game the frame before's value. With the game one frame ahead (HOS_SYNC_AHEAD_LR) those
+/// reads were what it waited for: 1.2 ms a frame. And f_80365f00's culling blocks (+0x3980, the GPU's, at lr 0x80366168 and
+/// 0x803665d4; the CPU never writes them back): the rest of that wait, ~0.6 ms a frame at his spot; read late, a culling
+/// answer of the frame before (Source A reads them late by size). Lab, his spot 105.3 -> 111.3 fps; tour 106.6 -> 109.5,
+/// cell blinks 2 -> 1 (Lake Hylia's water sparkle, as every tour).
+/// ((Triforce, 12-04) NOT BY DEFAULT ANY MORE, the culling blocks: a culling answer of the frame before culls foliage the frame
+/// draws: his eyes on the Market's ivy (black for a frame, every second or so), and the lab's 1:1 log of that corner, frames
+/// with 20 pixels or more black for one frame: 114 in 1000 with them read late (and RX_VK_LATE_GPU's second copy, which leaves
+/// their writer on the GPU at nearly every read), 3 with the floats' site alone, 0 with every readback waited for. Their wait
+/// is ~2-3% of his spot's frame rate (106 fps without it, 108-110 with). RX_VK_READBACK_LATE_SITES=80354174,80366168,803665d4:
+/// as 12-03 had it)
+constexpr int kMaxSites = 8;
+constexpr uint64_t kDefaultSites[] = {0x80354174};
+struct Sites {
+    uint64_t lr[kMaxSites] = {};
+    int n = 0;
+    int bad = 0;
+    bool has(uint64_t a) const {
+        for (int i = 0; i < n; i++)
+            if (lr[i] == a) return true;
+        return false;
+    }
+};
+/// RX_VK_READBACK_LATE_SITES's text: unset or empty the default's sites, "0" none, else hex return addresses separated by commas
+inline Sites parse_sites(const char* text) {
+    Sites s;
+    if (!text || !*text) {
+        for (uint64_t a : kDefaultSites) s.lr[s.n++] = a;
+        return s;
+    }
+    for (const char* p = text; *p;) {
+        const char* end = std::strchr(p, ',');
+        const size_t len = end ? (size_t)(end - p) : std::strlen(p);
+        if (len > 0 && len < 20) {
+            char part[24] = {};
+            std::memcpy(part, p, len);
+            char* stop = nullptr;
+            const unsigned long long v = std::strtoull(part, &stop, 16);
+            if (stop == part || *stop) s.bad++;
+            else if (v == 0 || s.has(v)) {}
+            else if (s.n < kMaxSites) s.lr[s.n++] = v;
+            else s.bad++;
+        } else if (len) {
+            s.bad++;
+        }
+        if (!end) break;
+        p = end + 1;
+    }
+    return s;
+}
+/// A readback from call site lr: late when its write-back is still ahead of the GPU and the site is named
+inline bool site_late(const Sites& s, uint64_t lr, uint64_t writer_value, uint64_t gpu_done) {
+    return s.n && lr && writer_value > gpu_done && s.has(lr);
+}
+
 /// RX_VK_LOG_READBACK_RANGES: the readbacks by range. Not thread safe: the caller locks
 struct RangeLog {
     struct Row {

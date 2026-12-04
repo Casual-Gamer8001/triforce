@@ -109,12 +109,56 @@ NATIVE_SCALAR = {
     ("sqrt64", "sqrt64"): ("d", "_mm_cvtsd_f64(_mm_sqrt_sd(_mm_setzero_pd(), _mm_set_sd(x0)))", False),
     ("fma64", "fma64"): ("d", "__builtin_fma(x0, x1, x2)", True),
 }
+NAN_HELPERS = r"""
+/* ((Triforce, 12-02) HOS_NAT_NAN=0 (run time): the NaN cold paths take the exact helpers, as before 12-02 */
+static inline int a64_nat_nan_on(void) {
+    static int on = -1;
+    if (__builtin_expect(on < 0, 0)) { extern char *getenv(const char *); const char *e = getenv("HOS_NAT_NAN"); on = !(e && e[0] == '0'); }
+    return on;
+}
+/* ((Triforce, 12-02) Arm's NaN answers for 2/4-lane binary32 FADD / FSUB / FMUL with FPCR.DN clear (the gate), lane by lane
+   from the operands' bits, so that no lane depends on which operand the compiler put first: a lane with a NaN operand gets
+   the first operand quieted if it is a NaN and either it is signalling or the second is not, else the second quieted
+   (FPProcessNaNs: the signalling one first, then the first quiet one); a NaN made from numbers (inf - inf, 0 * inf) Arm's
+   default NaN, 0x7fc00000 (the host's is 0xffc00000). At his save's spot 166 million lanes a minute had NaNs in both operands
+   (the padding lanes of the game's 3-vectors) and took the exact helper for them; now the cold path stays native */
+static inline __attribute__((always_inline)) __m128i a64_nat_vnan32(__m128i r, __m128i a, __m128i b) {
+    const __m128i q = _mm_set1_epi32(0x00400000), abs = _mm_set1_epi32(0x7fffffff), inf = _mm_set1_epi32(0x7f800000);
+    const __m128i an = _mm_cmpgt_epi32(_mm_and_si128(a, abs), inf), bn = _mm_cmpgt_epi32(_mm_and_si128(b, abs), inf);
+    const __m128i rn = _mm_cmpgt_epi32(_mm_and_si128(r, abs), inf);
+    const __m128i asn = _mm_andnot_si128(_mm_cmpeq_epi32(_mm_and_si128(a, q), q), an);
+    const __m128i bsn = _mm_andnot_si128(_mm_cmpeq_epi32(_mm_and_si128(b, q), q), bn);
+    const __m128i picka = _mm_and_si128(an, _mm_or_si128(asn, _mm_xor_si128(bsn, _mm_set1_epi32(-1))));
+    const __m128i nres = _mm_or_si128(_mm_and_si128(picka, _mm_or_si128(a, q)), _mm_andnot_si128(picka, _mm_or_si128(b, q)));
+    const __m128i anyn = _mm_or_si128(an, bn), made = _mm_andnot_si128(anyn, rn);
+    const __m128i out = _mm_or_si128(_mm_and_si128(anyn, nres), _mm_andnot_si128(anyn, r));
+    return _mm_or_si128(_mm_and_si128(made, _mm_set1_epi32(0x7fc00000)), _mm_andnot_si128(made, out));
+}
+/* the same for one binary32 / binary64 lane (the scalar helpers' cold path; here only for a NaN result) */
+static inline __attribute__((always_inline)) uint64_t a64_nat_nan32(uint64_t a0, uint64_t a1) {
+    const uint32_t a = (uint32_t)a0, b = (uint32_t)a1;
+    const int an = (a & 0x7fffffffu) > 0x7f800000u, bn = (b & 0x7fffffffu) > 0x7f800000u;
+    if (!an && !bn) return 0x7fc00000u;
+    const int asn = an && !(a & 0x00400000u), bsn = bn && !(b & 0x00400000u);
+    return an && (asn || !bsn) ? (a | 0x00400000u) : (b | 0x00400000u);
+}
+static inline __attribute__((always_inline)) uint64_t a64_nat_nan64(uint64_t a, uint64_t b) {
+    const uint64_t q = 0x0008000000000000ull;
+    const int an = (a & 0x7fffffffffffffffull) > 0x7ff0000000000000ull, bn = (b & 0x7fffffffffffffffull) > 0x7ff0000000000000ull;
+    if (!an && !bn) return 0x7ff8000000000000ull;
+    const int asn = an && !(a & q), bsn = bn && !(b & q);
+    return an && (asn || !bsn) ? (a | q) : (b | q);
+}
+"""
 NATIVE_VEC = r"""
 /* 2/4-lane single-precision add, subtract, multiply. A NaN lane is Arm's when exactly one of its operands was a NaN (that
    operand, quieted, on both architectures); a lane with two NaN operands, or a NaN made here (Arm's default NaN is
    positive, the host's negative), takes the exact helper */
 #define A64_NAT_VEC(name, op, lanes) \
 static __attribute__((noinline, cold)) __m128i a64_vfpx_slow_##name(Ctx *c, __m128i a, __m128i b, int k) { \
+    if (A64_NAT_OPEN(c) && a64_nat_nan_on()) { \
+        const __m128i r = a64_nat_vnan32(_mm_castps_si128(op(_mm_castsi128_ps(a), _mm_castsi128_ps(b))), a, b); \
+        return (lanes) == 15 ? r : _mm_move_epi64(r); } \
     uint64_t d[2] = {0, 0}, n[2], m[2]; \
     _mm_storeu_si128((__m128i *)n, a); _mm_storeu_si128((__m128i *)m, b); \
     a64_vfpx_##name(c, d, n, m, k); \
@@ -216,6 +260,7 @@ def native_header(used):
     out = [NATIVE_HEAD]
     alias = []
     out.append("#if RECOMP_FPX_HOST == 2")
+    out.append(NAN_HELPERS)
     for fast, exact, nf, ne in sorted(used):
         name = "%s_%s" % (fast, exact)
         params = ", ".join("uint64_t a%d" % i for i in range(ne))
@@ -230,9 +275,17 @@ def native_header(used):
         loads = " ".join("const %s x%d = %s(a%d);" % (ctype, i, get, i) for i in range(nf))
         # (the result leaves as the C type on both paths, the exact helper's bits turned back into it: the value then stays in a
         # vector register from one operation to the next)
+        # ((Triforce, 12-02) add / sub / mul: the cold path is a64_nat_fix_*, Arm's NaN from the operands' bits with the gate
+        # open (a64_nat_nan32/64), the exact helper with it closed. A call for a call: the hot function's shape, which its
+        # PGO profile matches, is the same)
+        nanfix = fast in ("add32", "sub32", "mul32", "add64", "sub64", "mul64")
+        if nanfix:
+            out.append("static __attribute__((noinline, cold)) uint64_t a64_nat_fix_%s(Ctx *c, %s) { if (A64_NAT_OPEN(c) && "
+                       "a64_nat_nan_on()) return a64_nat_nan%s(a0, a1); return a64_fpx_%s(c, %s); }"
+                       % (name, params, "32" if kind == "f" else "64", name, args))
         body = ("A64_NAT_INL uint64_t a64_fpx_nat_%s(Ctx *c, %s) { %s r; if (A64_NAT_OPEN(c)) { %s r = %s; "
-                "if (RECOMP_LIKELY(r == r)) goto done; } r = %s(a64_fpx_%s(c, %s)); done: return %s(r); }"
-                % (name, params, ctype, loads, expr, get, name, args, put))
+                "if (RECOMP_LIKELY(r == r)) goto done; } r = %s(%s_%s(c, %s)); done: return %s(r); }"
+                % (name, params, ctype, loads, expr, get, "a64_nat_fix" if nanfix else "a64_fpx", name, args, put))
         if fma:
             out += ["#if RECOMP_FPX_FMA64", body, "#else", alias[-1], "#endif"]
         else:

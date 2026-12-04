@@ -64,6 +64,7 @@ int64_t hos_now_ns(void);
 void hos_log(const char *fmt, ...);
 int hos_vcore_away(void);
 void hos_vcore_back(void);
+int hos_vcore_asked(void);
 #endif
 """
 
@@ -115,6 +116,7 @@ void hos_log(const char *fmt, ...) {
 }
 int hos_vcore_away(void) { __atomic_add_fetch(&aways, 1, __ATOMIC_SEQ_CST); return 1; }
 void hos_vcore_back(void) { __atomic_add_fetch(&backs, 1, __ATOMIC_SEQ_CST); }
+int hos_vcore_asked(void) { return 0; }
 
 typedef struct Tramp { void (*fn)(void *); void *arg; } Tramp;
 #ifdef _WIN32

@@ -70,6 +70,25 @@ int main() {
     CHECK("wanted: the size alone", rl::wanted(cam, 0x3980, false) && !rl::wanted(cam, 0x3981, true));
     CHECK("wanted: newest alone", rl::wanted(newest, 1, true) && !rl::wanted(newest, 0x3980, false));
 
+    // ((Triforce, 12-03) the call sites
+    { const rl::Sites d = rl::parse_sites(nullptr); CHECK("sites: unset gives the default's", d.n == 1 && d.lr[0] == 0x80354174 && !d.has(0x80366168) && !d.has(0x803665d4) && !d.bad); }
+    { const rl::Sites d = rl::parse_sites(""); CHECK("sites: empty gives the default's", d.n == 1 && d.lr[0] == 0x80354174); }
+    { const rl::Sites z = rl::parse_sites("0"); CHECK("sites: 0 is none", z.n == 0 && !z.bad); }
+    { const rl::Sites t = rl::parse_sites("8042cde0,0x80354174,8042cde0"); CHECK("sites: several, named twice once", t.n == 2 && t.has(0x8042cde0) && t.has(0x80354174) && !t.bad); }
+    { const rl::Sites t = rl::parse_sites("junk,80354174z,1"); CHECK("sites: words left out", t.n == 1 && t.has(1) && t.bad == 2); }
+    { const rl::Sites t = rl::parse_sites("1,2,3,4,5,6,7,8,9"); CHECK("sites: past the eighth", t.n == rl::kMaxSites && t.bad == 1 && !t.has(9)); }
+    {
+        const rl::Sites d = rl::parse_sites(nullptr), z = rl::parse_sites("0");
+        for (int i = 0; i < 200000; i++) {
+            const uint64_t lr = i % 3 == 0 ? 0x80354174 : i % 3 == 1 ? 0x803665d4 : rnd() % 0x90000000, done = rnd() % 1000, writer = rnd() % 1004;
+            const bool named = lr == 0x80354174;   // ((12-04) the culling blocks' sites no longer by default)
+            CHECK("sites: late only for a named site with its write-back pending", rl::site_late(d, lr, writer, done) == (named && writer > done));
+            CHECK("sites: none named, never late", !rl::site_late(z, lr, writer, done));
+            if (fails) break;
+        }
+        CHECK("sites: no call site (0) is never late", !rl::site_late(d, 0, 9, 1));
+    }
+
     // the range log
     rl::RangeLog log;
     log.cap = 3;
@@ -114,11 +133,18 @@ def check_source():
     late = function(replay, "bool rb_late(uint64_t size, uint64_t writer, uint64_t done, uint64_t handed_out) {")
     check("if (r.any()) return readback_late::late(r, size, writer, done, handed_out);" in late,
           "the variable's rules do not decide through the header")
+    # ((Triforce, 12-03) the call sites first, through the header, with the game's call site the host gives
+    site = "if (host->nvn_call_lr && readback_late::site_late(rb_late_sites(), host->nvn_call_lr(), writer, done)) return true;"
+    check(late.count(site) == 1 and late.index(site) < late.index("const readback_late::Rules& r = rb_late_rules();"),
+          "the call-site rule is not asked first through the header")
+    sites = function(replay, "const readback_late::Sites& rb_late_sites() {")
+    check('getenv("RX_VK_READBACK_LATE_SITES")' in sites and "readback_late::parse_sites(e);" in sites and "static const" in sites,
+          "RX_VK_READBACK_LATE_SITES is not parsed once by the header")
     # (the knob gives the default's rules only while the variable is unset; with neither, never late)
     check('if (!unset || !lab_ab::on("rblate")) return false;' in late and
           late.index('if (!unset || !lab_ab::on("rblate")) return false;') < late.index("readback_late::default_rules();"),
           "the lab knob's rules are not kept to an unset variable, or something is late with no rule and no knob")
-    check(late.count("return ") == 3, "rb_late has another way to say late")
+    check(late.count("return ") == 4, "rb_late has another way to say late")
 
     inv = function(replay, "void invalidate(uint64_t gpu, uint64_t size) {")
     note = "memory_note_readback(host->gpu_guest(gpu), size);"
@@ -139,11 +165,13 @@ def check_source():
     check(inv.count("if (!is_late && v > completed()) {") == 1 and "if (v > completed()) {" not in inv, "a late range does not skip the wait")
     block = inv[inv.index("if (!is_late && v > completed()) {"):inv.index("if (w) {")]
     rest = inv.replace(block, "")
-    for call in ("wait_recorded(", "wait_value(", "readback_fallback_wait("):
+    # ((Triforce, 12-03) readback_recorded_wait: 11-27's RX_VK_RB_REC_END took wait_recorded's place in the block)
+    for call in ("readback_recorded_wait(", "wait_value(", "readback_fallback_wait("):
         check(call in block and call not in rest[rest.index(ask):rest.index("// (textures the GPU wrote there")],
               "invalidate waits for the write-back outside the block a late range skips (%s)" % call)
     # (nothing else changes for a late range: is_late is read in these places only)
-    check(inv.count("is_late") == 4 and "rb_ranges.note(gpu, size, w, d, v0 >= f0, is_late);" in inv,
+    # ((Triforce, 12-03) five: 11-26's early write-back branch (RX_VK_EARLY_WB) is skipped by a late range too)
+    check(inv.count("is_late") == 5 and "if (!is_late && v > completed() && rec_timeline && memory_early_wb_seq(" in inv and "rb_ranges.note(gpu, size, w, d, v0 >= f0, is_late);" in inv,
           "is_late decides something besides the catch-up, the wait and the range log's count")
     # (the range log: nothing noted or logged without its switch)
     check("if (rb_ranges_on()) {" in inv and inv.index("if (rb_ranges_on()) {") < inv.index("rb_ranges.note(") and

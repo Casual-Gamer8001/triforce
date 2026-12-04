@@ -451,11 +451,17 @@ NV(nvnMemoryPoolFlushMappedRange) {   /* CPU writes are seen through write watch
     const nvn_pool *o = (const nvn_pool *)P(0);
     if (o) flush_note(c, 0, o->gpu + U64(1), U64(2));
 }
+/* ((Triforce, 12-03) the game's return address of the invalidate this thread is in, for the renderer's readbacks read late by
+   call site (gpu/vk/readback_late.h RX_VK_READBACK_LATE_SITES); 0 outside one */
+static _Thread_local uint64_t tl_nvn_call_lr;
+uint64_t hos_nvn_call_lr(void) { return tl_nvn_call_lr; }
 NV(nvnMemoryPoolInvalidateMappedRange) {   /* the CPU is about to read what the GPU wrote */
     if (no_pool(c, "invalidate mapped range")) return;
     const nvn_pool *o = (const nvn_pool *)P(0);
     flush_note(c, 1, o->gpu + U64(1), U64(2));
+    tl_nvn_call_lr = c->x[30];
     if ((int64_t)U64(1) >= 0) rx_nvn_invalidate(o->gpu + U64(1), U64(2));
+    tl_nvn_call_lr = 0;
 }
 NV(nvnMemoryPoolSetDebugLabel) {}
 /* NVNmappingRequest (0x28 bytes): physical pool (guest pointer), physical offset, virtual offset, size, storage class */
@@ -589,7 +595,9 @@ NV(nvnBufferFlushMappedRange) {
 NV(nvnBufferInvalidateMappedRange) {
     const nvn_buffer *o = (const nvn_buffer *)P(0);
     if (o->pool) flush_note(c, 1, POOL(o->pool)->gpu + (uint64_t)o->off + U64(1), U64(2));
+    tl_nvn_call_lr = c->x[30];
     if (o->pool) rx_nvn_invalidate(POOL(o->pool)->gpu + (uint64_t)o->off + U64(1), U64(2));
+    tl_nvn_call_lr = 0;
 }
 NV(nvnBufferSetDebugLabel) {}
 
@@ -1319,6 +1327,35 @@ NV(nvnSyncWait) {
         }
     }
     if (s->fenced == 1 && s->fence > rx_nvn_fence()) held_flush();   /* (a wait flushes what it waits for) */
+    {   /* ((Triforce, 12-03) HOS_SYNC_AHEAD_LR=<hex lr>: one frame ahead of the GPU. OoT's main thread waits at lr 0x8042cde0, once a
+           frame, for the fence the Presentation Thread set at the end of the frame it has just handed over (two sync objects in
+           turn): the game's update then never overlaps the GPU's work on the frame before, and waited ~1.35 ms a frame for it at
+           his spot (0.35 at half the pixels). A wait from that return address is answered once the fence the same call site
+           waited for the time before is reached (the frame before's), so the GPU's frame runs beside the next update and the
+           game is never more than one frame ahead. What the game reads of the GPU's results goes through its readbacks, which
+           wait for their own write-backs; the replay draws from the captures taken at the submits, so the game's writes after
+           it do not reach the frame on its way. A fence at or below the one before (a sync object made again): waited for as
+           it is. On by default at that site (lab, his spot: 97.1 -> 104.2 fps; tour 100.3 -> 105.3, cell blinks 16 -> 0);
+           HOS_SYNC_AHEAD_LR=0: every wait as it is */
+        static uint64_t ahead_lr = ~0ull, before = 0;
+        if (ahead_lr == ~0ull) {   /* (on by default at OoT's site; =0: off) */
+            ahead_lr = getenv("HOS_SYNC_AHEAD_LR") ? strtoull(getenv("HOS_SYNC_AHEAD_LR"), NULL, 16) : 0x8042cde0ull;
+            hos_log("nvn: the game's per-frame GPU wait %s (HOS_SYNC_AHEAD_LR=%llx; 0: off)", ahead_lr
+                    ? "waits for the frame before's fence: one frame ahead of the GPU" : "waits for its own frame, as before",
+                    (unsigned long long)ahead_lr);
+        }
+        if (ahead_lr && c->x[30] == ahead_lr && s->fenced == 1 && U64(1)) {
+            const uint64_t f = s->fence, prev = before;
+            before = f;
+            if (prev && prev < f && rx_nvn_ahead_ok()) {   /* ((Triforce, 12-03) not while bindings read guest memory itself) */
+                const int64_t t0 = hos_now_ns();
+                const int ok = rx_nvn_wait(prev, U64(1));
+                wait_note(ok ? 0 : 1, t0);
+                RET(ok ? NVN_SYNC_WAIT_RESULT_CONDITION_SATISFIED : NVN_SYNC_WAIT_RESULT_TIMEOUT_EXPIRED);
+                return;
+            }
+        }
+    }
     if (rx_nvn_wait(s->fence, 0)) { RET(NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED); return; }
     static int block = -1;   /* HOS_NVN_SYNC_BLOCK=1 (experiment): a poll waits for the GPU */
     if (block < 0) block = getenv("HOS_NVN_SYNC_BLOCK") != NULL;

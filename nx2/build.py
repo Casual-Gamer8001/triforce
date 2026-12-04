@@ -1994,6 +1994,13 @@ def main():
     if os.environ.get("RX_HOT_CAPTURE"):
         hot_fl = [("-capture-tracking-max-uses-to-explore=" + os.environ["RX_HOT_CAPTURE"])
                   if f.startswith("-capture-tracking-max-uses-to-explore=") else f for f in hot_fl]
+    # ((Triforce, 12-03) Windows: the hot pieces address the program's own globals directly (-fno-auto-import). MinGW's default
+    # reads each extern variable's address from a .refptr slot first, in case it lives in a DLL: in the lifted code that is a
+    # load before every dirty mark (a64_dirty) and every other global, 7 of them in s_8004ab40_4 alone. The lifted code names
+    # no DLL's data, so a mistake here fails the link. Lab at half resolution: the game threads' CPU 363 -> 350% of a core,
+    # the picture and the frame the same. RX_HOT_AUTO_IMPORT=1: as before)
+    if not LINUX and os.environ.get("RX_HOT_AUTO_IMPORT") != "1":
+        hot_fl = hot_fl + ["-fno-auto-import"]
     # (triforce) RX_HOT_FLAGS=<flags>: more flags for the hot pieces alone (a variant of them without building the rest again)
     if os.environ.get("RX_HOT_FLAGS"):
         hot_fl = hot_fl + os.environ["RX_HOT_FLAGS"].split()
@@ -2012,6 +2019,12 @@ def main():
         with open(PGO, "rb") as f:
             hot_fl = hot_fl + ["-fprofile-instr-use=" + PGO, "-DHOOKSHOT_PROFILE_SHA1=" + hashlib.sha1(f.read(), usedforsecurity=False).hexdigest()[:16]]
     cold_fl = cold_parts.cold_flags(fl, a.opt, os.environ) if cold else fl   # ((Triforce, LIFT-17) -O2 and the part size)
+    # ((Triforce, 12-03) the rest of the lifted code too (ordinary chunks and their cold parts): no .refptr load before each of
+    # the program's globals (the dirty marks above all), as the hot pieces. Once the game runs one frame ahead of the GPU the
+    # game loop is the frame at his spot: its code's speed shows. RX_LIFT_AUTO_IMPORT=1: as before)
+    lift_extra = ["-fno-auto-import"] if not LINUX and os.environ.get("RX_LIFT_AUTO_IMPORT") != "1" else []
+    if lift_extra and cold:
+        cold_fl = cold_fl + lift_extra
     # ((Triforce) RX_A64_RT_O2=1, off by default: the shared instruction and runtime helpers (a64_rt.c, a64_suyu.c), small files
     # beside the giant lifted chunks, at -O2 without raising the chunks' level. It changes the code the game runs: the coordinator
     # measures its fps first (one A/B pair elsewhere went one way, the next the other)
@@ -2024,7 +2037,7 @@ def main():
     jobs = [(cc, s, os.path.join(obj_dir, os.path.basename(s)[:-2] + ".o"),
              hot_fl if os.path.basename(s).startswith("code_hot") else cold_fl if s in cold else
              rt_fl if os.path.basename(s) in ("a64_rt.c", "a64_suyu.c") else
-             lifted_flags(s, fl + giants_fl, deps, bar_kb) if os.path.basename(s).startswith("code_") and os.path.dirname(s) == gen
+             lifted_flags(s, fl + giants_fl + lift_extra, deps, bar_kb) if os.path.basename(s).startswith("code_") and os.path.dirname(s) == gen
              else fl,
              shim_deps if os.path.dirname(s) == NX2_RT else deps) for s in srcs]
     # (issue 624) what the game code's object keys are made of, as short fingerprints: two builds' logs side by side say which part

@@ -103,6 +103,33 @@
 namespace mkwvk {
 extern std::atomic<bool> movie_networks_slow;   // (vk_draw.cpp: the movie networks left out, issue 109)
 int64_t presents_now;   // (the presents so far, for SlowWatch)
+void memory_bind_counts(uint64_t* written, uint64_t* guest);   // (vk_memory.cpp)
+// ((Triforce, 12-03) One frame ahead (host/nvn_native.c HOS_SYNC_AHEAD_LR) only where it is safe: the game writes its next frame's
+// data while the GPU draws the frame before, which the captures keep from the GPU's reads, but a read binding given guest memory
+// itself (a pool with no mirror yet, a piece left in guest memory: memory_bind_counts' guest count) reads what the CPU holds at
+// the GPU's time. At his save's Lake Hylia arrival, the new area's pools not mirrored yet for a few seconds, the water's
+// brightness stepped every frame for ~4 s (43 cell blinks against 2 for v0.9.1). So the game waits for its own frame, as
+// before, until kAheadQuiet presents have gone by with no such binding. RX_VK_AHEAD_QUIET=<presents> (0: always ahead)
+std::atomic<int64_t> ahead_guest_present{0};
+void ahead_present_note(int64_t presents) {
+    static uint64_t last = 0;
+    uint64_t w = 0, g = 0;
+    memory_bind_counts(&w, &g);
+    if (g != last) last = g, ahead_guest_present.store(presents, std::memory_order_relaxed);
+}
+int ahead_ok() {
+    static const int64_t quiet = getenv("RX_VK_AHEAD_QUIET") ? std::max(0, atoi(getenv("RX_VK_AHEAD_QUIET"))) : 8;
+    static std::atomic<int64_t> yes{0}, no{0}, said{0};
+    const bool ok = !quiet || presents_now - ahead_guest_present.load(std::memory_order_relaxed) > quiet;
+    (ok ? yes : no).fetch_add(1, std::memory_order_relaxed);
+    if (presents_now - said.load(std::memory_order_relaxed) >= 3000) {
+        said.store(presents_now, std::memory_order_relaxed);
+        logf("vk: one frame ahead (HOS_SYNC_AHEAD_LR): %lld of the game's waits went one frame ahead, %lld waited for their own "
+             "frame (a binding read guest memory itself in the last %lld presents; RX_VK_AHEAD_QUIET)",
+             (long long)yes.exchange(0), (long long)no.exchange(0), (long long)quiet);
+    }
+    return ok;
+}
 void recorder_auto(bool on) { rec::g_auto_thread = on; }
 bool vk_ft_on() {
     static const int64_t from = getenv("RX_VK_FT") ? atoll(getenv("RX_VK_FT")) : -1;
@@ -752,8 +779,9 @@ bool wait_recorded(uint64_t f, uint64_t timeout_ns, int* ok);
 /// RX_VK_RB_SETTLE=1 a readback lets the stopped work whose waits are met go on before it looks its write-back up.
 /// In-run A/B (lab_ab.h): the knobs reclast, tlrec, rbsettle turn each on for their phases
 bool rb_fix(int which) {
-    // ((Triforce, 11-26) RX_VK_REC_LAST off by default again, with RX_VK_LATE_GPU (vk_memory.cpp late_gpu_mode): see there)
-    static const bool env[3] = {getenv("RX_VK_REC_LAST") && atoi(getenv("RX_VK_REC_LAST")) != 0,
+    // ((Triforce, 11-26) RX_VK_REC_LAST off by default again, with RX_VK_LATE_GPU (vk_memory.cpp late_gpu_mode): see there.
+    // ((Triforce, 12-03) ON by default again with it (=0: off): the pair is the default now, see late_gpu_mode)
+    static const bool env[3] = {!(getenv("RX_VK_REC_LAST") && atoi(getenv("RX_VK_REC_LAST")) == 0),
                                 getenv("RX_VK_TL_REC") && atoi(getenv("RX_VK_TL_REC")) != 0,
                                 getenv("RX_VK_RB_SETTLE") && atoi(getenv("RX_VK_RB_SETTLE")) != 0};
     static const char* const knob[3] = {"reclast", "tlrec", "rbsettle"};
@@ -1623,7 +1651,70 @@ void occ_rewritten(uint64_t addr, uint64_t size, bool report) {
 /// one whose count is still to come (unknown, NX2navi's cond_enabled), and stays the answer from memory when a word's
 /// count was written (a 0 skips) or none comes (occ::cond_decide). Only in RX_VK_OCC_QUERY=1 or the lab knob's phases;
 /// RX_VK_OCC_COND=0: such a condition always renders. x, y: the words, read again under occ_mu when a count was written
+// ((Triforce, 12-03) RX_VK_OCC_WAIT (default on; 0: off, as before): a render condition on a samples-passed word whose count is
+// still to come, from a recording already submitted, waits for that recording on the recordings' timeline (100 ms at most)
+// and reads the count written then, instead of rendering for "not known". The game draws an object of frame N under the
+// count of its query in frame N-1; with the game one frame ahead of the GPU (host/nvn_native.c HOS_SYNC_AHEAD_LR) the replay
+// reaches frame N while the GPU may still be on N-1's queries, and an object whose count is 0 was drawn one frame and skipped
+// the next: at his save's Lake Hylia arrival the water stepped every frame for ~4 s (43 cell blinks; 0 with the counts off).
+// The recording waited for is frame N-1's own, done well before the frame's end. A report in a recording not submitted yet
+// (sealed) has nothing to wait for: it renders, as before
+bool occ_wait_on() {
+    static const bool v = !getenv("RX_VK_OCC_WAIT") || atoi(getenv("RX_VK_OCC_WAIT")) != 0;
+    return v;
+}
+std::atomic<int64_t> st_occw_asked{0}, st_occw_waited{0}, st_occw_ns{0}, st_occw_unsealed{0}, st_occw_timeouts{0};
+void occ_wait_pending(uint64_t addr, int mode, uint64_t& x, uint64_t& y, bool* enabled) {
+    uint64_t seq = 0;
+    {
+        std::lock_guard lk(occ_mu);
+        const int64_t now = occ_presents.load(std::memory_order_relaxed);
+        if (occ_writers.word(addr, now) != occ::Writers::kPendingSrc && occ_writers.word(addr + 16, now) != occ::Writers::kPendingSrc)
+            return;
+        st_occw_asked.fetch_add(1, std::memory_order_relaxed);
+        for (int i = 0; i < kRecordings; i++) {
+            const OccSlot& sl = occ_slots[i];
+            if (!sl.sealed || !sl.seq || sl.reps.empty() || sl.seq <= seq) continue;
+            for (const occ::Rep& r : sl.reps)
+                if (r.addr == addr || r.addr == addr + 16) {
+                    seq = sl.seq;
+                    break;
+                }
+        }
+    }
+    if (!seq || !rec_timeline) {
+        st_occw_unsealed.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    uint64_t done = 0;
+    vkGetSemaphoreCounterValue(dev.device, rec_timeline, &done);
+    if (done < seq) {
+        const auto t0 = std::chrono::steady_clock::now();
+        queue_flush_for(FR_WAIT, 100000000ull);   // (RX_VK_RECORDER_PARTS: its part on the queue)
+        VkSemaphoreWaitInfo wi{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
+        wi.semaphoreCount = 1, wi.pSemaphores = &rec_timeline, wi.pValues = &seq;
+        if (vkWaitSemaphores(dev.device, &wi, 100000000ull) != VK_SUCCESS) st_occw_timeouts.fetch_add(1, std::memory_order_relaxed);
+        st_occw_waited.fetch_add(1, std::memory_order_relaxed);
+        st_occw_ns.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count(),
+                             std::memory_order_relaxed);
+    }
+    occ_harvest_done(occ::Stats::kAtWait);
+    host->gpu_read(addr, &x, 8);   // (the words again: the count written now is what memory holds)
+    host->gpu_read(addr + 16, &y, 8);
+    *enabled = mode == 0 ? x == y : x != y;
+    static std::atomic<int64_t> said{0};
+    const int64_t p = occ_presents.load(std::memory_order_relaxed);
+    if (p - said.load(std::memory_order_relaxed) >= 3000) {
+        said.store(p, std::memory_order_relaxed);
+        const int64_t w = st_occw_waited.exchange(0);
+        logf("vk: occlusion conditions on a count still to come (RX_VK_OCC_WAIT, 3000 presents): %lld asked, %lld waited for their "
+             "recording (%.3f ms each, %lld past 100 ms), %lld in a recording not submitted (rendered)", (long long)st_occw_asked.exchange(0),
+             (long long)w, w ? st_occw_ns.exchange(0) / 1e6 / (double)w : 0.0, (long long)st_occw_timeouts.exchange(0),
+             (long long)st_occw_unsealed.exchange(0));
+    }
+}
 void occ_cond(const NvnState& s, uint64_t addr, int mode, uint64_t& x, uint64_t& y, bool* enabled) {
+    if (occ_wait_on() && (occ_env_real || lab_ab::on("occq"))) occ_wait_pending(addr, mode, x, y, enabled);   // (RX_VK_OCC_WAIT, above)
     occ_cond_off = nullptr;
     std::lock_guard lk(occ_mu);
     const int64_t now = occ_presents.load(std::memory_order_relaxed);
@@ -3492,11 +3583,13 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
             if (dry) break;
             {
                 const int32_t bits = payload<int32_t>(a, avail);
-                std::lock_guard lk(st_barrier_flags_mu);
-                st_barrier_flags[bits]++;
+                {
+                    std::lock_guard lk(st_barrier_flags_mu);
+                    st_barrier_flags[bits]++;
+                }
+                end_pass(cmd);
+                game_barrier(cmd, bits);   // ((Triforce, 12-02) full, or the fragment side alone: vk_texture.cpp)
             }
-            end_pass(cmd);
-            full_barrier(cmd, "barrier (the game's nvnCommandBufferBarrier)");
             st_barriers++;
             break;
         // ---- work ----
@@ -6925,7 +7018,23 @@ const readback_late::Rules& rb_late_rules() {
     }();
     return rules;
 }
+// ((Triforce, 12-03) RX_VK_READBACK_LATE_SITES (readback_late.h): the call sites read late, the game's InvalidateMappedRange's
+// return address (host->nvn_call_lr). Unset: OoT's per-object floats (0x80354174); "0": none
+const readback_late::Sites& rb_late_sites() {
+    static const readback_late::Sites sites = [] {
+        const char* e = getenv("RX_VK_READBACK_LATE_SITES");
+        const readback_late::Sites s = readback_late::parse_sites(e);
+        char list[200] = "";
+        int o = 0;
+        for (int i = 0; i < s.n && o < 180; i++) o += snprintf(list + o, sizeof list - o, " %#llx", (unsigned long long)s.lr[i]);
+        logf("vk: readbacks read late by their call site (RX_VK_READBACK_LATE_SITES%s%s):%s%s", e ? "=" : "", e ? e : "",
+             s.n ? list : " none", s.bad ? " (parts not understood left out)" : "");
+        return s;
+    }();
+    return sites;
+}
 bool rb_late(uint64_t size, uint64_t writer, uint64_t done, uint64_t handed_out) {
+    if (host->nvn_call_lr && readback_late::site_late(rb_late_sites(), host->nvn_call_lr(), writer, done)) return true;
     const readback_late::Rules& r = rb_late_rules();
     if (r.any()) return readback_late::late(r, size, writer, done, handed_out);
     static const bool unset = !getenv("RX_VK_READBACK_LATE") || !*getenv("RX_VK_READBACK_LATE");
@@ -8644,6 +8753,7 @@ void do_present(const nvn_tex* t, const int crop[4]) {
         full_barrier(r.cmd);
         presents++;
         presents_now = presents;
+        ahead_present_note(presents);   // ((Triforce, 12-03) one frame ahead: the presents since a binding read guest memory itself)
         {   // (Triforce, 11-14) this frame's draws, for the predicted pipelines' builder: it rests while the game is in play
             static int64_t d_last;
             int64_t d_now = 0, x;
@@ -9938,7 +10048,22 @@ void present_image(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkI
         static uint32_t seq;
         LogSlot& l = log_slots[log_slot];
         image_barrier(f.cmd, log_image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-        blit_crop(f.cmd, src, sw, sh, crop, log_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, kLogW, kLogH);
+        // ((Triforce, 12-04, lab) RX_VK_FRAMELOG_REGION=x,y,w,h: that part of the game's picture (its pixels) logged at 320x180 instead
+        // of the whole: thin things (ivy, grass) at their own detail, where the whole picture's 8x8 pixels a cell hid their flicker.
+        // The Market's ivy at 0,0,320,180 (1:1): plan1126lackevents.py told the black foliage from clean (114 against 0 a 1000)
+        static int reg[4] = {0, 0, 0, 0};
+        static const bool reg_on = [] {
+            const char* e = getenv("RX_VK_FRAMELOG_REGION");
+            const bool ok = e && sscanf(e, "%d,%d,%d,%d", &reg[0], &reg[1], &reg[2], &reg[3]) == 4 && reg[0] >= 0 && reg[1] >= 0 && reg[2] > 0 && reg[3] > 0;
+            if (e) logf("vk: frame log: %s (RX_VK_FRAMELOG_REGION=%s)", ok ? "a region of the picture" : "region not understood, the whole picture", e);
+            return ok;
+        }();
+        int log_crop[4];
+        if (reg_on) {
+            log_crop[0] = (crop && crop[2] > 0 ? crop[0] : 0) + reg[0], log_crop[1] = (crop && crop[3] > 0 ? crop[1] : 0) + reg[1];
+            log_crop[2] = reg[2], log_crop[3] = reg[3];
+        }
+        blit_crop(f.cmd, src, sw, sh, reg_on ? log_crop : crop, log_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, kLogW, kLogH);
         image_barrier(f.cmd, log_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         const VkBufferImageCopy c{0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {kLogW, kLogH, 1}};
         vkCmdCopyImageToBuffer(f.cmd, log_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, l.buf, 1, &c);
@@ -11238,6 +11363,7 @@ void fill_replay_table(MkwVkRenderer& t) {
     t.nvn_texture_released = texture_released_of;
     t.nvn_program_released = program_released_locked;
     t.nvn_program_created = programs_created;   // ((Triforce) version 20: vk_programs.h)
+    t.nvn_ahead_ok = ahead_ok;   // ((Triforce, 12-03) host/nvn_native.c HOS_SYNC_AHEAD_LR)
     programs_life_on();
     t.nvn_read_texels = read_texels;
     t.nvn_write_texels = write_texels;
