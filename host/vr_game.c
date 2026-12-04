@@ -1250,7 +1250,7 @@ int hos_oot_lock_button(Ctx *c) {
    +0x628 his physics object, its +0x78's +8 its id; the physics world (main's global at 0x84c9df00, +0xc0, the world its
    +0x70 bit 5 picks, +0xe0) keeps each id's record in chunks of 42 (+0x48, 0xc0 each), whose +0x80 is the body's handle in
    the world's bodies (+0x708: chunks of 64, 0x80 each), the rotation a quaternion at the body's start. 0 when not found */
-static uint64_t link_body(uint64_t actor) {
+static uint64_t link_body_rec(uint64_t actor, uint64_t *rec_out) {
     const uint64_t components = rd_ptr(actor + 0x270), c506 = components ? rd_ptr(components + 506 * 8) : 0;
     const uint64_t obj = c506 ? rd_ptr(c506 + 0x628) : 0, ref = obj ? rd_ptr(obj + 0x78) : 0;
     uint32_t id = 0, h = 0, back_id = 0;
@@ -1266,8 +1266,10 @@ static uint64_t link_body(uint64_t actor) {
     const uint64_t bodies = rd_ptr(world + 0x708), bchunk = bodies ? rd_ptr(bodies + (uint64_t)(h >> 6) * 8) : 0;
     const uint64_t body = bchunk ? bchunk + (uint64_t)(h & 63) * 0x80 : 0;
     if (!body || !rd(body + 0x60, &back_id, 4) || back_id != id || !game_rw(body, 16)) return 0;
+    if (rec_out) *rec_out = record;
     return body;
 }
+static uint64_t link_body(uint64_t actor) { return link_body_rec(actor, 0); }
 /* ((Triforce VR) a throw's power from the hands: what he throws is launched from 0x804f6698 (nx2/oot_patches.py
    patch_throw_velocity) within 1 s of both hands' throw, its speed ahead scaled by the hands' (g_throw_power), up by its root */
 void hos_vr_throw_velocity(Ctx *c) {
@@ -1475,9 +1477,85 @@ static int event_view(uint64_t event) {
     return strcmp(cfg_value("VR_CUTSCENES"), "first") ? EV_CUTSCENE : EV_EYES;
 }
 
+/* ((Triforce) the R Stick Mode C buttons' first person, on the screen (host/radial_menu_game.c: C-up with nothing from Navi): the
+   gameplay camera at Link's eyes, looking first the way he faces, its own yaw and pitch turned by the left stick
+   (vr_game_flat_fp_look); Link turned to face that way (his facing and its yaw in component 107, +0x102c, +0x18c4, +0x18c8,
+   radians, which his rotation is made again from), and the game's own camera's yaw with him (host/mouse_native.c puts it into
+   the player camera's +0x1a4 at each of its updates: vr_game_flat_fp_yaw), so the third person camera is behind him when it
+   ends and forward is his */
+static volatile int g_flat_fp;
+static volatile int32_t g_fp_look[2];
+void vr_game_flat_fp(int on) { g_flat_fp = on; }
+void vr_game_flat_fp_look(int32_t x, int32_t y) { g_fp_look[0] = x, g_fp_look[1] = y; }
+static volatile double g_fp_yaw_deg, g_fp_view0_deg;   /* (the view's yaw; the game camera's own way when it began) */
+static volatile unsigned g_fp_begun;                     /* (counts each beginning) */
+/* first person's yaw in degrees and the game camera's way at its beginning (both atan2 of x, z); begun counts beginnings */
+int vr_game_flat_fp_yaw(double *yaw_deg, double *view0_deg, unsigned *begun) {
+    if (!g_flat_fp || !g_fp_begun) return 0;
+    *yaw_deg = g_fp_yaw_deg, *view0_deg = g_fp_view0_deg, *begun = g_fp_begun;
+    return 1;
+}
+static void flat_fp_camera(Ctx *c) {
+    static int started;
+    static double yaw, pitch;
+    static uint64_t t_last;
+    const uint64_t state = c->x[19];
+    if (scene_camera(state) != 1 || rx_option(HOS_OPT_CHEAT_CAMERA, 0)) return;
+    const uint64_t actor = player();
+    float feet[3], rot[3];
+    if (!actor || !player_pos(feet) || !rd(actor + 0x328, rot, sizeof rot)) return;
+    double pos[3], at[3];
+    for (int i = 0; i < 3; i++) pos[i] = reg_d(c, i), at[i] = reg_d(c, 3 + i);
+    const uint64_t now = now_ns();
+    if (!started || now - t_last > 500000000ull) {   /* (begun: the way he faces; the game camera's own way then) */
+        yaw = atan2(rot[2], rot[0]), pitch = 0;
+        const double cx = at[0] - pos[0], cz = at[2] - pos[2];
+        g_fp_view0_deg = atan2(cx, cz) * 180 / M_PI, g_fp_begun++;
+        started = 1, t_last = now;
+    }
+    const double dt = (now - t_last) / 1e9;
+    t_last = now;
+    const double lx = g_fp_look[0] / 32767.0, ly = g_fp_look[1] / 32767.0;
+    if (fabs(lx) > 0.15) yaw = wrap_pi(yaw - lx * 2.1 * dt);   /* (some 120 degrees a second at the stick's edge) */
+    if (fabs(ly) > 0.15) pitch = fmax(-1.2, fmin(1.2, pitch + ly * 1.6 * dt));
+    const double fx = sin(yaw), fz = cos(yaw), cp = cos(pitch);
+    const int child = oot_childhood();
+    const double up = child ? 0.97 : 1.43, ahead = child ? 0.12 : 0.16;   /* (the eyes, as first person's in VR) */
+    const double eye[3] = {feet[0] + ahead * fx, feet[1] + up, feet[2] + ahead * fz};
+    for (int i = 0; i < 3; i++) set_d(c, i, eye[i]);
+    set_d(c, 3, eye[0] + fx * cp), set_d(c, 4, eye[1] + sin(pitch)), set_d(c, 5, eye[2] + fz * cp);
+    {   /* (up straight up: the game's own leans with its old view) */
+        static const int up_reg[3] = {7, 16, 6};
+        static const float up[3] = {0, 1, 0};
+        for (int i = 0; i < 3; i++) set_s(c, up_reg[i], up[i]);
+    }
+    g_fp_yaw_deg = yaw * 180 / M_PI;
+    if (oot_paused()) return;
+    hide_link(actor);
+    if (face_link(actor, (float)fx, (float)fz)) {
+        const uint64_t comps = rd_ptr(actor + 0x270), c107 = comps ? rd_ptr(comps + 107 * 8) : 0;
+        const float y = (float)yaw;
+        if (c107) poke(c107 + 0x102c, &y, 4), poke(c107 + 0x18c4, &y, 4), poke(c107 + 0x18c8, &y, 4);
+        /* (and his actor's own rotation, which those are made from each frame: 3x3 by rows after his place, at +0x328 and
+           again at +0x60c) */
+        const float m[9] = {(float)fz, 0, (float)fx, 0, 1, 0, (float)-fx, 0, (float)fz};
+        poke(actor + 0x328, m, sizeof m), poke(actor + 0x60c, m, sizeof m);
+        /* (and his physics record's transform, 3x4 by rows, the rotation his actor's turned over: left alone, it turns him back
+           once first person ends) */
+        uint64_t rec = 0;
+        if (link_body_rec(actor, &rec) && rec) {
+            const float r[3][3] = {{(float)fz, 0, (float)-fx}, {0, 1, 0}, {(float)fx, 0, (float)fz}};
+            for (int i = 0; i < 3; i++) poke(rec + i * 16, r[i], sizeof r[i]);
+        }
+    }
+}
 void hos_vr_physics(Ctx *c);   /* (vr_physics.c) */
 void hos_vr_camera(Ctx *c) {
     hos_vr_physics(c);
+    if (g_flat_fp) {
+        flat_fp_camera(c);
+        return;
+    }
     static const int up_reg[3] = {7, 16, 6};
     const MkwVkXr *x = xr();
     const int scene = x ? scene_camera(c->x[19]) : 0;

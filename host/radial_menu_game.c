@@ -22,10 +22,11 @@
 int rx_option(int id, int otherwise);
 int hos_ini_option(const char *key, int otherwise);
 /* ((Triforce) the R Stick Mode row: 1 C buttons (the right stick's left, right and down, items put and used as the D-pad's) */
-static int rstick_c(void) {
+static int rstick_c(void) {   /* (never in a headset's session) */
     static int file = -1;
+    int vr_session_on(void);
     if (file < 0) file = hos_ini_option("rstick_mode", 0);
-    return rx_option(HOS_OPT_RSTICK_MODE, file) == 1;
+    return rx_option(HOS_OPT_RSTICK_MODE, file) == 1 && !vr_session_on();
 }
 int hos_rstick_c(void) { return rstick_c(); }   /* (host/oot_shield_button.c too) */
 /* ((Triforce) the Dpad row's Assignable+Navi: up Navi's, the game's own Navi moved there (host/oot_shield_button.c) */
@@ -441,12 +442,43 @@ void radial_menu_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
        too), not in a VR session (its right stick turns the view): the right stick is not the game's; held left, right or down
        its C button's item is used as a D-pad direction's is (radial_menu.h's 4, 5, 6: one put on ZR, ZR held while the stick
        is, from 3 reads on, 9 at least; a gear worn, the ocarina played) */
-    static int c_dir = -1, c_reads, c_was = -1;
-    int vr_session_on(void), hos_shield_right_stick(int32_t out[2]);
+    /* C-up: Navi (the game's D-right held while it is) while she has something to say; else first person (host/vr_game.c
+       vr_game_flat_fp: the camera at his eyes, the left stick turning the view and him with it), until C-up or B
+       again (B kept from the game until let go), or play stops (a menu, an event) */
+    static int c_dir = -1, c_reads, c_was = -1, up_was, up_navi, fp, b_eat;
+    int vr_session_on(void), hos_shield_right_stick(int32_t out[2]), hos_navi_has_advice(void);
+    void vr_game_flat_fp(int on);
+    if (b_eat) {
+        if (*buttons >> 1 & 1) *buttons &= ~(1ull << 1);
+        else b_eat = 0;
+    }
     if (rstick_c() && !open && !oot_paused() && !oot_event_playing() && oot_data_player(gw()) && !vr_session_on()) {
         char st[48];
         oot_link_state_at(st, 0x244);
         const int scripted = !strncmp(st, "Demo", 4) || !strncmp(st, "Evt", 3);
+        {
+            const double ux = stick[2] / 32767.0, uy = stick[3] / 32767.0;
+            const int up = !scripted && ux * ux + uy * uy >= 0.5 * 0.5 && fabs(uy) >= fabs(ux) && uy > 0;
+            const int b_press = (*buttons >> 1 & 1) && !b_eat;
+            if (fp && (scripted || (up && !up_was) || b_press)) {
+                fp = 0, vr_game_flat_fp(0);
+                if (b_press) b_eat = 1, *buttons &= ~(1ull << 1);
+            } else if (!fp && up && !up_was) {
+                up_navi = hos_navi_has_advice();
+                if (!up_navi) fp = 1, vr_game_flat_fp(1);
+            }
+            if (!up) up_navi = 0;
+            up_was = up;
+            if (up_navi) *buttons |= 1ull << 14;
+            if (fp) {   /* (Link stands; the left stick turns the view) */
+                void vr_game_flat_fp_look(int32_t x, int32_t y);
+                vr_game_flat_fp_look(stick[0], stick[1]);
+                stick[0] = stick[1] = stick[2] = stick[3] = 0;
+                *buttons = 0;
+                c_dir = -1, c_was = -1;
+                goto c_done;
+            }
+        }
         /* (the Shield button's shield up: the game's right stick is its aim, made from the left stick; the player's own the
            C buttons' still) */
         int32_t own[2] = {stick[2], stick[3]};
@@ -465,7 +497,11 @@ void radial_menu_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
             if (++c_reads > 3 && (held || c_reads <= 9)) *buttons |= 1ull << 9;
             if (!held && c_reads > 9) c_dir = -1;
         }
-    } else c_dir = -1, c_was = -1;
+    c_done:;
+    } else {
+        c_dir = -1, c_was = -1, up_was = 0, up_navi = 0;
+        if (fp) fp = 0, vr_game_flat_fp(0);
+    }
     if (pouch_sync > 0) {   /* (once the change is in the game data, or a second on) */
         char now[64] = "";
         oot_data_text(gw(), sync_key, now);

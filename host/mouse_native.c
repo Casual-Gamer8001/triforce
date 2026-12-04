@@ -161,6 +161,22 @@ static void camera_state_note(uint64_t cam) {
 void hos_mouse_camera(uint64_t cam) {
     if (!cam) return;
     camera_state_note(cam);
+    {   /* ((Triforce) the R Stick Mode C buttons' first person (host/vr_game.c): the camera's own yaw turned with the view, by the
+           offset between it and the camera's way when first person began, so it is behind Link when first person ends */
+        int vr_game_flat_fp_yaw(double *yaw_deg, double *view0_deg, unsigned *begun);
+        static unsigned for_begun;
+        static double off;
+        double yaw, view0;
+        unsigned begun;
+        if (looks_like_camera(cam) && vr_game_flat_fp_yaw(&yaw, &view0, &begun)) {
+            if (begun != for_begun) for_begun = begun, off = getf(cam + YAW_AT) - view0;
+            float y = (float)(yaw + off);
+            while (y > 180.0f) y -= 360.0f;
+            while (y < -180.0f) y += 360.0f;
+            putf(cam + YAW_AT, y);
+            target_ok = 0;   /* (the mouse starts again from it) */
+        }
+    }
     /* (no recording written or played: as before, the mouse camera's row first, and nothing of the guest's read while it is
        off. With one, every update goes through it, the native camera on or not) */
     const int recorded = hos_input_movie_active();

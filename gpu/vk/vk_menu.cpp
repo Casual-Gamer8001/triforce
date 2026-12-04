@@ -2506,7 +2506,8 @@ Row rows[] = {
      true},
     {TAB_CONTROLS, "R Stick Mode", &opts.rstick_mode, 0, 1, 1, tx_rstick_mode,
      "Camera: the right stick is the game's, the camera's. C Buttons: the N64's four C buttons, shown at the HUD's right as the "
-     "Dpad's assigned items are at its left.", nullptr, false, true},
+     "Dpad's assigned items are at its left. C-up calls Navi when she has something to say, else looks in first person (the "
+     "left stick looks around; C-up or B again to leave). Not in a VR headset.", nullptr, false, true},
     {TAB_CONTROLS, "Dpad", &opts.radial_dpad, 0, 3, 1, tx_radial_dpad,   // ((Triforce) radial_menu.cpp)
      "Assignable puts your own items and gear on the D-pad, in place of what the game keeps there: press a D-pad direction "
      "on the pause menu's Items or Equipment page, or in a radial menu, to put what is pointed at on that direction. "
@@ -3586,6 +3587,7 @@ bool row_shown(int i) {
            (rows[i].value != &opts.sprint_mode || opts.sprint_button != 0) && (rows[i].value != &opts.shield_crouch || opts.shield_button != 0) &&
            (rows[i].value != &opts.vr_dpad_gestures || opts.vr_scheme == 0) && (rows[i].value != &opts.walk_scale || opts.walk_key != 0) &&
            (rows[i].value != &opts.mic_gain || opts.mic != 0) &&   // ((Triforce) the Microphone gain with a microphone chosen)
+           (rows[i].value != &opts.rstick_mode || !vk_xr_head_active()) &&   // ((Triforce) the C buttons not in a headset (menu_rstick_c))
            // ((Triforce) HUD placement on a 16:9 or wider picture (host/hos_wide_ui.c leaves a narrower one), Custom's rows with it)
            ((rows[i].value != &opts.hud_placement && !hud_custom_row(rows[i].value)) ||
             (output_picture_of(opts.output_res, opts.ultrawide).w >= output_picture_of(opts.output_res, opts.ultrawide).h * (16.0 / 9.0) * 0.99 &&
@@ -12101,7 +12103,7 @@ Showing showing_now() {
     perf_rect[2] = 0;   // ((Triforce VR) drawn again, or not this frame)
     s.wheel = s.open || s.start ? 0 : radial_menu_open(&s.wheel_slot);   // ((Triforce) a radial menu open: radial_menu.cpp)
     s.dpad = !s.open && !s.start && !s.wheel && radial_menu_dpad_hud();   // ((Triforce) the D-pad's items around the HUD's D-pad)
-    s.cbtn = !s.open && !s.start && !s.wheel && opts.rstick_mode == 1 && radial_menu_hud_play();   // ((Triforce) the C buttons)
+    s.cbtn = !s.open && !s.start && !s.wheel && menu_rstick_c() && radial_menu_hud_play();   // ((Triforce) the C buttons)
     s.pause_page = s.open || s.start ? -1 : radial_menu_menu_page_now();   // ((Triforce) the pause menu's Equipment 1, Items 2 or Collection 3: the D-pad's items too)
     s.earned = !s.start && ach_notice >= 0 && prof_now() - ach_notice_at < kAchNoticeMs * 1000000;   // ((Triforce) an achievement's notice)
     return s;
@@ -12414,7 +12416,7 @@ const char* menu_radial_cbtn_path() {
     }();
     return path.c_str();
 }
-int menu_rstick_c() { return mkwvk::opts.rstick_mode == 1; }
+int menu_rstick_c() { return mkwvk::opts.rstick_mode == 1 && !vk_xr_head_active(); }   // ((Triforce) never in a headset
 
 // (Triforce) the game's language now, as its message archives name it (romfs Mals/<region>.*), for the radial menus' names
 const char* menu_game_mals() {
