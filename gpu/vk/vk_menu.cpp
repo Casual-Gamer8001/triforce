@@ -8576,16 +8576,13 @@ static void n64_frame(ui::Ctx& c, const N64Geom& g, bool green, const char* titl
     const bool hands = radial_menu_hands();
     const char* icon = tab_side ? (hands ? "\xEF\x9B\x83" : ui::kIconZR) : (hands ? "\xEF\x9B\x82" : ui::kIconZL);
     const float sg = tab_side ? 1.0f : -1.0f, ex = tab_side ? B.x : A.x;
-    const ImVec2 pts[5] = {ImVec2(ex + sg * 34 * u, mid.y), ImVec2(ex + sg * 12 * u, mid.y - 26 * u), ImVec2(ex - sg * 24 * u, mid.y - 26 * u),
-                           ImVec2(ex - sg * 24 * u, mid.y + 26 * u), ImVec2(ex + sg * 12 * u, mid.y + 26 * u)};
-    d->AddConvexPolyFilled(pts, 5, green ? ui::rgba(150, 200, 150, 255) : ui::rgba(150, 184, 222, 255));
-    d->AddPolyline(pts, 5, green ? ui::rgba(20, 60, 24, 255) : ui::rgba(30, 50, 110, 255), ImDrawFlags_Closed, 2 * u);
-    const float gx = ex + sg * 4 * u;
+    const float gx = ex + sg * 5 * u;   // (the button alone, the size of the arrow it had behind it)
+    const ImU32 col = green ? ui::rgba(150, 200, 150, 255) : ui::rgba(150, 184, 222, 255);
     if (c.f.glyph) {
-        const ImVec2 gs = ui::size_of(c.f.glyph, 30 * u, icon);
-        d->AddText(c.f.glyph, 30 * u, ImVec2(gx - gs.x * 0.5f, mid.y - gs.y * 0.5f), ui::rgba(20, 30, 40, 255), icon);
+        const ImVec2 gs = ui::size_of(c.f.glyph, 58 * u, icon);
+        d->AddText(c.f.glyph, 58 * u, ImVec2(gx - gs.x * 0.5f, mid.y - gs.y * 0.5f), col, icon);
     } else if (strong) {
-        ui::text_mid_centre(c, strong, 20 * u, gx, mid.y, ui::rgba(20, 30, 40, 255), tab_side ? "ZR" : "ZL");
+        ui::text_mid_centre(c, strong, 38 * u, gx, mid.y, col, tab_side ? "ZR" : "ZL");
     }
 }
 /// the name in a steel blue box over the frame's bottom edge
@@ -8596,8 +8593,8 @@ static void n64_name(ui::Ctx& c, const N64Geom& g, const char* label) {
     const ImVec2 ts = ui::size_of(strong, px, label);
     const float w = std::max(260 * u, ts.x + 70 * u);
     const ImVec2 a(g.mid.x - w * 0.5f, g.B.y - 16 * u), b(g.mid.x + w * 0.5f, g.B.y + 34 * u);
-    c.d->AddRectFilled(a, b, ui::rgba(92, 120, 166, 252), 6 * u);
-    c.d->AddRect(a, b, ui::rgba(30, 44, 90, 255), 6 * u, 0, 2.5f * u);
+    c.d->AddRectFilled(a, b, ui::rgba(120, 118, 112, 252), 6 * u);   // (stone gray)
+    c.d->AddRect(a, b, ui::rgba(52, 50, 46, 255), 6 * u, 0, 2.5f * u);
     ui::text_mid_centre(c, strong, px, g.mid.x, (a.y + b.y) * 0.5f, ui::rgba(250, 250, 250, 255), label);
 }
 /// the swap's prompt: the shoulder that swaps (the triggers' icons while the hand controllers play) and "Swap", in a steel box
@@ -8686,8 +8683,8 @@ static void draw_n64_gear(ui::Ctx& c, const N64Geom& g, int picked) {
     if (!radial_menu_dpad_fly(&fly_dir, &fly_kind, &fly_slot, &fly_layout, &fly_x, &fly_y, &fly_t) || fly_kind != RADIAL_MENU_N64) fly_slot = -1;
     for (int row = 0; row < 4; row++) {   // (the strips behind each row)
         const ImVec2 l = g.gear_centre(0, row), r = g.gear_centre(2, row);
-        d->AddRectFilled(ImVec2(l.x - g.gw * 0.3f, l.y - g.ch * 0.16f), ImVec2(r.x + g.gw * 0.3f, r.y + g.ch * 0.16f),
-                         ui::rgba(70, 128, 76, 255), g.ch * 0.16f);
+        d->AddRectFilled(ImVec2(l.x - g.gw * 0.3f, l.y - g.ch * 0.2f), ImVec2(r.x + g.gw * 0.3f, r.y + g.ch * 0.2f),
+                         ui::rgba(70, 128, 76, 255), g.ch * 0.2f);
     }
     RadialMenuSlot s;
     int worn;
