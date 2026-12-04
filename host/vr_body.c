@@ -704,6 +704,12 @@ static struct {
 } ma;
 static SRWLOCK ma_lock = SRWLOCK_INIT;
 static __thread int arms_forced;   /* ((Triforce VR) the world pass's arms call while aiming: past the "unchanged" check */
+/* ((Triforce VR) the world pass holds ob_lock (then ma_lock) across the arms' hook it calls and the mirror after it: the hook
+   then neither tries for the lock nor lets it go */
+static __thread int ob_held;
+static void ob_unlock(void) {
+    if (!ob_held) ReleaseSRWLockExclusive(&ob_lock);
+}
 static int ma_wanted(void) {
     const int64_t now = hos_now_ns();
     static int64_t paused_at;
@@ -1505,17 +1511,20 @@ void hos_oot_world_pass(Ctx *c) {
     while (i < ma.parts && ma.part[i].bones != bones) i++;
     if (i == 0) spin_names_place(c, ma_wanted());
     if (i == ma.parts || !ma_wanted()) return;
-    {   /* ((Triforce VR) aiming: the game turns his upper body to the aim after the arms' hook, which the mirror would turn the
-           other way; the arms put on the controllers again here, just before the mirror (the hook leaves at once if nothing
-           has rewritten his arms since) */
-        int vr_game_aiming(void);
-        void hos_oot_after_anim(Ctx *c);
-        if (i == 0 && vr_game_aiming()) {
-            static int told;
-            if (!told++) hos_log("vr: body: aiming: the arms put on the controllers again before the mirror");
-            arms_forced = 1, hos_oot_after_anim(c), arms_forced = 0;
-        }
-    }
+    /* ((Triforce VR) the arms' hook and the mirror as one step, ob_lock then ma_lock: no other thread's arms hook under way
+       while his locals are mirrored, none started between the two (the mirror's ob_snap then turns the later ones away), and
+       the hook only for the animation's new write, in the first range of his world pass to get here (forced while aiming:
+       the game turns his upper body to the aim after the arms' hook, which the mirror would turn the other way); the other
+       ranges find the mirror done and leave his locals alone while they make their worlds from them. Before, each range's
+       aiming call put the arms back unmirrored over the mirror another range was making its worlds from, and a hook under way
+       on another thread could land its arms in the middle of the mirror, which then took them for its own: with an item out
+       and Right handed Link (or the hand that pulled it the right), his arm flashed to the other side */
+    static __thread int inside;   /* (a world pass started by the guest calls below: no lock taken twice) */
+    if (inside) return;
+    int vr_game_aiming(void);
+    void hos_oot_after_anim(Ctx *c);
+    inside = 1;
+    AcquireSRWLockExclusive(&ob_lock);
     AcquireSRWLockExclusive(&ma_lock);
     MaPart *mp = &ma.part[i];
     if (i < ma.parts && mp->bones == bones && recomp_load64(c, bones) == mp->res && plausible(ma.actor, 0x330) &&
@@ -1524,6 +1533,12 @@ void hos_oot_world_pass(Ctx *c) {
         int fresh = !mp->written;
         for (int b = 0; !fresh && b < mp->n; b++) fresh = !ma_same(c, slots, mp, b);
         if (fresh) {
+            if (i == 0) {   /* (this write's arms on the controllers first: forced while aiming, else as the hook's own check has it) */
+                const int aiming = vr_game_aiming();
+                static int told;
+                if (aiming && !told++) hos_log("vr: body: aiming: the arms put on the controllers again before the mirror");
+                ob_held = 1, arms_forced = aiming, hos_oot_after_anim(c), arms_forced = 0, ob_held = 0;
+            }
             const int part = ma_part_index(c, bones);
             if (part >= 0) ma_part_mirror(c, part, mp);
         } else ma_skipped++;
@@ -1533,6 +1548,8 @@ void hos_oot_world_pass(Ctx *c) {
         ma.told_at = now, ma_done = ma_skipped = 0;
     }
     ReleaseSRWLockExclusive(&ma_lock);
+    ReleaseSRWLockExclusive(&ob_lock);
+    inside = 0;
 }
 
 static struct { float m[24]; int ok; int64_t at; } bones_pub[2];
@@ -2341,12 +2358,12 @@ void hos_oot_after_anim(Ctx *c) {
     if (!arms && hos_now_ns() - neck_at < 4000000LL) return;
     /* (quick, for every model's pass: Link's slots as this hook left them: the animation has not been back, leave) */
     if (arms && !arms_forced && !chu_pending && ob_unchanged(c, OB_ARM1_L) && ob_unchanged(c, OB_ARM1_R) && ob_unchanged(c, OB_HEAD)) return;
-    if (!TryAcquireSRWLockExclusive(&ob_lock)) return;
+    if (!ob_held && !TryAcquireSRWLockExclusive(&ob_lock)) return;   /* (held already when the world pass calls) */
     /* (the cache still Link's: a level change frees his model before the movement update notices; never write a freed one) */
     if (!ob.valid || !plausible(ob.actor, 0x330) || recomp_load64(c, ob.actor) != 0x84b45e18ULL ||
         vr_call(c, 0x80994de0ULL, ob.actor, 0, 0, 0) != ob.model) {
         ob.valid = 0;
-        ReleaseSRWLockExclusive(&ob_lock);
+        ob_unlock();
         return;
     }
     static int64_t runs;
@@ -2358,7 +2375,7 @@ void hos_oot_after_anim(Ctx *c) {
         neck_at = hos_now_ns();
     }
     if (!arms) {
-        ReleaseSRWLockExclusive(&ob_lock);
+        ob_unlock();
         return;
     }
     /* the head to a thousandth, sunk into the chest. Not twice: a second pass in the same frame finds it shrunk already */
@@ -2670,6 +2687,6 @@ void hos_oot_after_anim(Ctx *c) {
         if (!arms_logged++) hos_log("vr: body: Link's arms follow the controllers");
     }
     ob_snap(c, OB_ARM1_L), ob_snap(c, OB_ARM1_R), ob_snap(c, OB_HEAD);
-    ReleaseSRWLockExclusive(&ob_lock);
+    ob_unlock();
 }
 
