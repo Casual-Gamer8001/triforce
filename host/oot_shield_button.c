@@ -27,9 +27,8 @@
    its panes found by name (f_8045e1e0, the screen's layout at +0x28: status_panes, or HOS_STATUS_HIDE=name,name...), and
    bit 0 of each pane's flags (+168, its visibility) is cleared while the row is ZR, put back once it is not. Its D-pad's
    Its N_Navi_00 (Navi's icon, flashing while she has something to say) is moved to the C buttons' up with the R Stick Mode's.
-   ((Triforce) The standing roll: A, with Link standing in the Z stance (LockOnWait: the shield alone, crouched or not, ZL and
-   ZR together, the stance a slash leaves) or with the lock-on alone (ZL, Wait), the stick let go (the shield alone holds him
-   anyway) and A's action none (component 107's +0x1850: no talk, check, open, Put Away...), rolls him ahead, the way he faces.
+   ((Triforce) The standing roll: A, Link standing still with ZL, ZR or both held (the shield alone, crouched or not, or the Z
+   stance: LockOnWait; ZL alone: Wait too), never with nothing held (the stance a slash leaves), and A's action none (component 107's +0x1850: no talk, check, open, Put Away...), rolls him ahead, the way he faces.
    The game's roll test (f_8081c350: x0 the actor, w1 bit 0 the Z stance's, w2 bit 0 a force past its A check) wants the stick
    past 0.95 of its tilt ([[+0xa0]]) even forced, and from Move within 90 degrees of his facing; Wait never asks it. So the
    press is kept from the game and, until the roll starts (ROLL_NS at most), the stick is pushed all the way toward his facing
@@ -485,11 +484,12 @@ void hos_oot_shield_pad(uint64_t *buttons, int32_t stick[4]) {
         if (fresh & PAD_A) {
             a_kept = 0;
             const uint64_t c107 = vr_game_link_c107(), actor = c107 ? ld64(c107 + 0x18) : 0, yaw_at = c107 ? ld64(c107 + 0x90) : 0;
+            const int held = guard || (now & PAD_ZL) != 0;   /* (the shield alone, ZL, or both: never with nothing held) */
             const int still = (int64_t)left[0] * left[0] + (int64_t)left[1] * left[1] < (int64_t)8000 * 8000;
-            if (play && !stab && (guard || still) && readable(c107 + 0x244, 12) && readable(c107 + 0x1850, 4) &&
+            if (play && !stab && held && still && readable(c107 + 0x244, 12) && readable(c107 + 0x1850, 4) &&
                 readable(actor + 0x328, 36) && readable(yaw_at, 4)) {
                 const char *st = (const char *)GP(c107 + 0x244);
-                const int standing = !strncmp(st, "LockOnWait", 11) || (zl_mine && !strncmp(st, "Wait", 5));
+                const int standing = !strncmp(st, "LockOnWait", 11) || ((now & PAD_ZL) && !strncmp(st, "Wait", 5));
                 if (standing && !*(const uint32_t *)GP(c107 + 0x1850)) {
                     /* (the stick's way from the camera's toward his facing: his rotation's third column, by rows) */
                     const float *r = (const float *)GP(actor + 0x328);

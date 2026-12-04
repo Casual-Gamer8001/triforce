@@ -1,5 +1,5 @@
-"""(Triforce) The Shield button ZR's standing roll: A with Link standing in the Z stance (LockOnWait: the shield alone,
-crouched or not, ZL and ZR together, the stance a slash leaves) or with the lock-on alone (ZL, Wait) rolls him ahead. The
+"""(Triforce) The Shield button ZR's standing roll: A with Link standing still and ZL, ZR or both held (the shield alone,
+crouched or not, the Z stance: LockOnWait; ZL alone: Wait too) rolls him ahead; never with nothing held (a slash's stance). The
 game's roll test f_8081c350 (x0 the actor, w2 bit 0 a force past its A check) still wants the stick past 0.95 of its tilt
 and Wait never asks it, so host/oot_shield_button.c keeps that A from the game, pushes the stick all the way toward Link's
 facing until the roll starts, and forces the test meanwhile (hos_oot_roll_query, at the test's head: nx2/oot_patches.py
@@ -85,8 +85,9 @@ def main():
                    'strncmp(st, "CrouchGuard", 11) && strncmp(st, "Rolling", 7)',
                    "if (zl_mine && !zr_kept) {",
                    "if (fresh & PAD_A) {",
-                   "if (play && !stab && (guard || still)",
-                   'const int standing = !strncmp(st, "LockOnWait", 11) || (zl_mine && !strncmp(st, "Wait", 5));',
+                   "const int held = guard || (now & PAD_ZL) != 0;",
+                   "if (play && !stab && held && still",
+                   'const int standing = !strncmp(st, "LockOnWait", 11) || ((now & PAD_ZL) && !strncmp(st, "Wait", 5));',
                    "if (standing && !*(const uint32_t *)GP(c107 + 0x1850)) {",
                    "const double d = *(const float *)GP(yaw_at) - atan2(r[2], r[8]);",
                    "g_roll_until = t + ROLL_NS, a_kept = 1;",
@@ -107,7 +108,7 @@ def main():
             world = cam - math.atan2(sx, sy)
             if abs(math.remainder(world - link, 2 * math.pi)) > 1e-9 or abs(math.hypot(sx, sy) - 1) > 1e-9:
                 raise SystemExit("the pushed stick is not at Link's yaw (camera %.2f, Link %.2f)" % (cam, link))
-    print("the roll test's hook goes in once at f_8081c350; A standing in the Z stance or with the lock-on alone is kept, the "
+    print("the roll test's hook goes in once at f_8081c350; A standing still with ZL, ZR or both held is kept, the "
           "test forced and the stick pushed all the way toward Link's facing until the roll starts")
 
 
