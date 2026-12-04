@@ -60,7 +60,12 @@ void main() {
         panel = vec4(max(c, encode(black) * (1.0 - a)), a);
         if (fade > 0.0) {   // (the fade taken out: what is drawn over it stays, as much as it covers beyond it)
             const float over = clamp((a - fade) / max(1.0 - fade, 1.0 / 512.0), 0.0, 1.0);
-            panel = a > 1.0 / 512.0 ? panel * (over / a) : vec4(0.0);
+            // ((Triforce VR) over a fade as solid as what is drawn on it (the game over's black, under its GAME OVER and its
+            // Continue? choice) nothing covers more than the fade: what is drawn there shows by its colour, which is not the
+            // fade's. A pixel of the fade alone, solid or not, is the fade's colour once its coverage is taken out of it)
+            const vec3 own = a > 1.0 / 512.0 ? encode(black / a) : fade_c, d = abs(own - fade_c);
+            const float keep = max(over, a * smoothstep(0.04, 0.12, max(d.r, max(d.g, d.b))));
+            panel = a > 1.0 / 512.0 ? panel * (keep / a) : vec4(0.0);
         }
     } else {
         const vec3 h = encode(texelFetch(hud, at, 0).rgb), d = abs(h - s);
