@@ -61,6 +61,7 @@
 #include "dlss_actor.h"
 #include "dlss_checks.h"
 #include "dlss_math.h"
+#include "flat_map.h"   // ((Triforce, 12-03) index_ranges)
 #include "redraw_state.h"    // ((Triforce, the upscaler audit's UPS-03) what a redraw still has to set)
 #include "framegen_rows.h"   // ((Triforce) pose_of, camera_cut: a camera cut starts a new history)
 #include "fsr3_math.h"       // ((Triforce, FSR4-10) jitter_phases: AMD's jitter length, for FSR 4 too)
@@ -71,6 +72,7 @@
 #include "upscaler_rows.h"
 #include "vk_dlss.h"
 #include "vk_draw.h"
+#include "vk_gprof.h"   // ((Triforce, 12-03) the chain's parts timed by name: RX_VK_PASS_TIMING)
 #include "vk_fsr3.h"   // (fsr3_wanted: AMD FSR 3.1 upscales with inputs of its own)
 #include "vk_fsr3_inputs.h"   // ((Triforce, FSR3-03) its inputs' Frame and scene sizes: temporal_fsr3_motion)
 #include "vk_fsr3fi.h"   // ((Triforce) frames_wanted: AMD FSR 3.1's frame interpolation asked, temporal_fg_motion)
@@ -361,7 +363,7 @@ struct State {
     };
     std::vector<PlacedBefore> placed_before;
     std::unordered_map<uint64_t, Pose> poses;
-    std::unordered_map<uint64_t, uint32_t> model_bones;   // (by model: the bones its vertices use, 0 when unreadable)
+    FlatMap<uint64_t, uint32_t> model_bones;   // (by model: the bones its vertices use, 0 when unreadable; flat, 12-03)
     struct PoseBuffer {
         VkBuffer buffer = VK_NULL_HANDLE;
         VmaAllocation memory = nullptr;
@@ -402,8 +404,10 @@ struct State {
     capture_tables::Before<Captured> captured_before{capture_tables_kept};
     // ((Triforce) the models drawn 2+ times this frame and the frame before (copies: their object's origin is read at the draw),
     // and where in `captured` each model's first draw is (read once its second shows up))
-    std::unordered_set<uint64_t> multi_now, multi_before;
-    std::unordered_map<uint64_t, size_t> capture_first;
+    // ((Triforce, 12-03) flat (flat_map.h), their arrays kept from frame to frame: as std::unordered_set/_map each stored draw
+    // took a node from the heap every frame, given back at the frame's end)
+    FlatMap<uint64_t, char> multi_now, multi_before;
+    FlatMap<uint64_t, size_t> capture_first;
     uint64_t captured_frame = 0;
     struct CaptureBuffer {
         VkBuffer buffer = VK_NULL_HANDLE;
@@ -418,7 +422,9 @@ struct State {
     int capture_ok = -1;               // (buffer device addresses and 64-bit integers in shaders: -1 not asked yet)
     // (by index buffer, count and type: the least and greatest index, read once (dlss_actor::index_range); unreadable: none)
     struct IndexRange { uint32_t lo = 0, hi = 0; bool ok = false; };
-    std::unordered_map<uint64_t, IndexRange> index_ranges;
+    // ((Triforce, 12-03) open addressing (flat_map.h): as std::unordered_map its lookup, on every stored draw, was 87% of
+    // temporal_capture_draw's own time (a prime division and a node pointer followed, a cache miss each))
+    FlatMap<uint64_t, IndexRange> index_ranges;
     uint64_t capture_slots = 0, capture_draws = 0, capture_bytes_peak = 0;   // (since the last status line)
     // (a diagnostic, RX_VK_DLSS_PROBE=1: the first positions of the frame's largest stored draw, this frame's and the frame
     // before's, copied back and compared a few frames later with the camera's motion of the same vertices, in the log)
@@ -809,48 +815,74 @@ void pair_copies(const std::vector<uint64_t>& keys, const std::vector<char>& pla
     has.assign(n, 1);
     unsure.assign(n, 0);
     if (!place_pairing()) return;
-    struct Copies {
-        std::vector<dlss_actor::Placed> now, then;
-        std::vector<size_t> draw;   // (now's: its index)
-        std::vector<uint64_t> key;  // (then's: its key)
-    };
-    std::unordered_map<uint64_t, Copies> models;
-    for (const auto& p : then) {
-        Copies& c = models[p.key >> 8];
-        c.then.push_back({{p.place[0], p.place[1], p.place[2]}, (int)(p.key & 0xff)});
-        c.key.push_back(p.key);
-    }
-    if (models.empty()) {   // (none had a place the frame before: by draw order, as before)
+    // ((Triforce, 12-03) by model, flat: the frame before's copies and this frame's placed draws sorted by model (stable: each
+    // model's in the order they came, as before), each model's runs paired; the arrays kept from frame to frame. As an
+    // unordered_map of models, four vectors each, and a map of the keys taken, a frame took hundreds of allocations: with
+    // DLSS, ~30% of capture_motion's time was the heap (his spot). The same pairs: each model is paired alone)
+    struct ThenE { uint64_t model; uint32_t at; };   // (then's index)
+    struct NowE { uint64_t model; uint32_t i; };      // (the draw's index)
+    static thread_local std::vector<ThenE> te;
+    static thread_local std::vector<NowE> ne;
+    static thread_local std::vector<dlss_actor::Placed> c_now, c_then;
+    static thread_local std::vector<uint64_t> c_key, by_place;
+    static thread_local std::vector<char> decided, paired;
+    static thread_local FlatMap<uint64_t, char> taken;   // (the frame before's draws paired by place: not another's by n-th too)
+    te.clear(), ne.clear();
+    for (size_t k = 0; k < then.size(); k++) te.push_back({then[k].key >> 8, (uint32_t)k});
+    if (te.empty()) {   // (none had a place the frame before: by draw order, as before)
         for (size_t i = 0; i < n; i++) unsure[i] = placed[i] && by_origin[i];
         return;
     }
-    std::vector<char> decided(n, 0);
-    std::vector<uint64_t> by_place(n, 0);
-    std::vector<char> paired(n, 0);
-    std::unordered_map<uint64_t, char> taken;   // (the frame before's draws paired by place: not another's by n-th too)
+    std::stable_sort(te.begin(), te.end(), [](const ThenE& a, const ThenE& b) { return a.model < b.model; });
+    const auto then_of = [&](uint64_t model) {   // (the model's run in te: [lo, hi))
+        auto lo = std::lower_bound(te.begin(), te.end(), model, [](const ThenE& e, uint64_t m) { return e.model < m; });
+        auto hi = lo;
+        while (hi != te.end() && hi->model == model) ++hi;
+        return std::make_pair(lo, hi);
+    };
+    decided.assign(n, 0), by_place.assign(n, 0), paired.assign(n, 0);
+    capture_tables::empty_for_next(taken);
     for (size_t i = 0; i < n; i++) {
         if (!placed[i]) continue;
-        const auto m = models.find(keys[i] >> 8);
-        if (m == models.end()) {   // (its model had no copy with a place the frame before: by its n-th, a guess for a copy by origin)
+        const uint64_t model = keys[i] >> 8;
+        const auto r = then_of(model);
+        if (r.first == r.second) {   // (its model had no copy with a place the frame before: by its n-th, a guess for a copy by origin)
             unsure[i] = by_origin[i];
             continue;
         }
-        m->second.now.push_back({{places[i * 3], places[i * 3 + 1], places[i * 3 + 2]}, (int)(keys[i] & 0xff)});
-        m->second.draw.push_back(i);
+        ne.push_back({model, (uint32_t)i});
         decided[i] = 1;
     }
-    for (const auto& [model, c] : models) {
-        if (c.now.empty()) continue;
-        const std::vector<int> pairs = dlss_actor::pair_by_place(c.now, c.then, reach);
-        const std::vector<char> doubtful = dlss_actor::ambiguous_by_place(c.now, c.then, pairs);
+    std::stable_sort(ne.begin(), ne.end(), [](const NowE& a, const NowE& b) { return a.model < b.model; });
+    for (size_t a0 = 0; a0 < ne.size();) {
+        const uint64_t model = ne[a0].model;
+        size_t a1 = a0;
+        while (a1 < ne.size() && ne[a1].model == model) a1++;
+        const auto r = then_of(model);
+        c_now.clear(), c_then.clear(), c_key.clear();
+        for (size_t a = a0; a < a1; a++) {
+            const size_t i = ne[a].i;
+            c_now.push_back({{places[i * 3], places[i * 3 + 1], places[i * 3 + 2]}, (int)(keys[i] & 0xff)});
+        }
+        for (auto it = r.first; it != r.second; ++it) {
+            const State::PlacedBefore& p = then[it->at];
+            c_then.push_back({{p.place[0], p.place[1], p.place[2]}, (int)(p.key & 0xff)});
+            c_key.push_back(p.key);
+        }
+        const std::vector<int> pairs = dlss_actor::pair_by_place(c_now, c_then, reach);
+        const std::vector<char> doubtful = dlss_actor::ambiguous_by_place(c_now, c_then, pairs);
         for (size_t a = 0; a < pairs.size(); a++)
-            if (by_origin[c.draw[a]] && doubtful[a]) unsure[c.draw[a]] = 1;
+            if (by_origin[ne[a0 + a].i] && doubtful[a]) unsure[ne[a0 + a].i] = 1;
         for (size_t a = 0; a < pairs.size(); a++)
-            if (pairs[a] >= 0) by_place[c.draw[a]] = c.key[pairs[a]], paired[c.draw[a]] = 1, taken[c.key[pairs[a]]] = 1;
+            if (pairs[a] >= 0) {
+                const size_t i = ne[a0 + a].i;
+                by_place[i] = c_key[pairs[a]], paired[i] = 1, taken[c_key[pairs[a]]] = 1;
+            }
+        a0 = a1;
     }
     for (size_t i = 0; i < n; i++) {
         if (decided[i]) look[i] = by_place[i], has[i] = paired[i];
-        else has[i] = !taken.count(keys[i]);
+        else has[i] = taken.find(keys[i]) == nullptr;
     }
 }
 
@@ -1197,8 +1229,8 @@ constexpr uint32_t kCaptureMostSlots = 1u << 20;    // (a draw's)
 std::vector<State::Captured> take_captures() {
     State& s = st();
     std::vector<State::Captured> c = std::move(s.captured);
-    s.captured.clear(), s.captured_models.clear(), s.capture_first.clear();
-    s.multi_before.swap(s.multi_now), s.multi_now.clear();
+    s.captured.clear(), s.captured_models.clear(), capture_tables::empty_for_next(s.capture_first);
+    std::swap(s.multi_before, s.multi_now), capture_tables::empty_for_next(s.multi_now);
     // ((Triforce, UPS-02) the next frame's list at this frame's size from its start: moved from, it grew from nothing again
     // every frame, a dozen times over)
     s.captured.reserve(capture_tables::room(c.size(), s.capture_tables_kept));
@@ -1243,11 +1275,16 @@ int capture_motion(VkCommandBuffer cmd, const Camera& cam, const float* before, 
     for (const auto& c : caps)
         if (c.k.depth == cam.depth) s.captured_before.put(c.key, c);
     // ((Triforce) which of the frame before's each pairs with: copies of a skinned model by place, pair_copies)
-    std::vector<uint64_t> keys(caps.size()), look;
-    std::vector<char> placed(caps.size(), 0), has, by_origin(caps.size(), 0), origin_unsure;
-    std::vector<float> places(caps.size() * 3, 0.0f);
-    std::vector<State::PlacedBefore> then;
-    if (old_ok) then = std::move(s.placed_before);
+    // ((Triforce, 12-03) the frame's arrays kept from frame to frame (one thread a frame): a dozen allocations a frame less)
+    static thread_local std::vector<uint64_t> keys, look;
+    static thread_local std::vector<char> placed, has, by_origin, origin_unsure;
+    static thread_local std::vector<float> places;
+    static thread_local std::vector<State::PlacedBefore> then;
+    keys.assign(caps.size(), 0), look.clear();
+    placed.assign(caps.size(), 0), has.clear(), by_origin.assign(caps.size(), 0), origin_unsure.clear();
+    places.assign(caps.size() * 3, 0.0f);
+    then.clear();
+    if (old_ok) then.swap(s.placed_before);   // (placed_before takes then's storage, emptied below)
     s.placed_before.clear();
     // ((Triforce) the copies without a skin, of a model with copies (drawn 2+ times this frame, or its 2nd the frame before),
     // whose object's origin was read are placed by it. A model drawn once keeps its own pairing: it may move fast)
@@ -1842,12 +1879,13 @@ static void note_skinned_place(const SkinnedDraw& k) {
     {
         std::lock_guard lk(s.mu);
         const uint64_t model = dlss_actor::key(k.vbuf, k.ibuf, k.count, k.base_vertex, k.program, 0);
-        auto mb = s.model_bones.find(model);
-        if (mb == s.model_bones.end()) {
+        uint32_t used;
+        if (auto* mb = s.model_bones.find(model)) used = mb->second;
+        else {
             if (s.model_bones.size() > 4096) s.model_bones.clear();
-            mb = s.model_bones.emplace(model, bones_used(k)).first;
+            s.model_bones[model] = used = bones_used(k);
         }
-        nbones = (uint32_t)std::min<uint64_t>(mb->second, std::min<uint64_t>(k.bones_size / 48, 280));
+        nbones = (uint32_t)std::min<uint64_t>(used, std::min<uint64_t>(k.bones_size / 48, 280));
     }
     if (!nbones) return;
     thread_local std::vector<uint8_t> bones;
@@ -1880,12 +1918,13 @@ const char* temporal_note_skinned_draw(const SkinnedDraw& k) {
     d.k = k;
     const uint64_t model = dlss_actor::key(k.vbuf, k.ibuf, k.count, k.base_vertex, k.program, 0);
     // (only the bones its vertices use are taken: a palette holds up to 280, a model uses a few dozen)
-    auto mb = s.model_bones.find(model);
-    if (mb == s.model_bones.end()) {
+    uint32_t used;
+    if (auto* mb = s.model_bones.find(model)) used = mb->second;
+    else {
         if (s.model_bones.size() > 4096) s.model_bones.clear();
-        mb = s.model_bones.emplace(model, bones_used(k)).first;
+        s.model_bones[model] = used = bones_used(k);
     }
-    d.nbones = (uint32_t)std::min<uint64_t>(mb->second, std::min<uint64_t>(k.bones_size / 48, 280));
+    d.nbones = (uint32_t)std::min<uint64_t>(used, std::min<uint64_t>(k.bones_size / 48, 280));
     if (!d.nbones) return "its vertices use no bone (or its buffers could not be read)";
     // (its pose now, as the game submitted the draw: by the upscale the game may have written the next frame's there)
     // (and the camera it was drawn with: its view and projection, which the redraw uses for this frame's position)
@@ -1948,17 +1987,18 @@ void temporal_capture_draw(const CaptureDraw& k, CaptureSlot* out) {
     if (k.itype != dlss_actor::kNoIndices) {
         if (k.itype < 0 || k.itype > 2 || k.count > (1 << 24)) return;
         const uint64_t at = dlss_actor::key(k.ibuf, (uint64_t)k.itype, k.count, k.restart ? 1 : 0, 0, 0);
-        auto it = s.index_ranges.find(at);
-        if (it == s.index_ranges.end()) {
+        State::IndexRange r;
+        if (auto* it = s.index_ranges.find(at)) {
+            r = it->second;
+        } else {
             if (s.index_ranges.size() > 65536) s.index_ranges.clear();
-            State::IndexRange r;
             std::vector<uint8_t> idx((size_t)k.count << k.itype);
             if (memory_read_as_submitted(k.ibuf, idx.data(), idx.size()))
                 r.ok = dlss_actor::index_range(idx.data(), k.count, k.itype, k.restart, &r.lo, &r.hi);
-            it = s.index_ranges.emplace(at, r).first;
+            s.index_ranges[at] = r;
         }
-        if (!it->second.ok) return;
-        lo = it->second.lo, hi = it->second.hi;
+        if (!r.ok) return;
+        lo = r.lo, hi = r.hi;
     }
     uint32_t first = 0, n = 0;
     if (!dlss_actor::capture_span(k.itype, k.count, k.base_vertex, lo, hi, kCaptureMostSlots, &first, &n)) return;
@@ -2017,12 +2057,12 @@ void temporal_capture_draw(const CaptureDraw& k, CaptureSlot* out) {
         const uint64_t group = c.key >> 8;
         if (nth == 0) {
             s.capture_first[group] = s.captured.size();   // (c's place in captured, pushed below)
-            if (s.multi_before.count(group)) read_origin(c);
+            if (s.multi_before.find(group)) read_origin(c);
         } else {
-            s.multi_now.insert(group);
+            s.multi_now[group] = 1;
             read_origin(c);
-            const auto first = nth == 1 ? s.capture_first.find(group) : s.capture_first.end();
-            if (first != s.capture_first.end() && first->second < s.captured.size()) {
+            const auto* first = nth == 1 ? s.capture_first.find(group) : nullptr;
+            if (first && first->second < s.captured.size()) {
                 State::Captured& f = s.captured[first->second];
                 if (f.key >> 8 == group && !f.placed && !f.origin_ok) read_origin(f);
             }
@@ -2462,14 +2502,21 @@ bool chain(VkCommandBuffer cmd, int mode, Engine& engine, const Camera& cam, con
         vkCmdDispatch(cmd, (rw + 7) / 8, (rh + 7) / 8, 1);
     };
     full_barrier(cmd);   // (the scene's colour and depth, written before)
-    prep();
+    {   // ((Triforce, 12-03) the chain's parts by name in RX_VK_PASS_TIMING's report: they were its unnamed "glue")
+        GprofSpan gp(cmd, "upscaler: inputs (colour, depth, camera motion)");
+        prep();
+    }
     chain_barrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT);   // (prep's images)
     // (what moves by itself: the draws drawn again over the camera's motion from the positions they stored, with their own;
     // or the skinned draws from their bones (RX_VK_DLSS_ACTORS=bones))
     const RedrawTarget into{s.motion.view, last, s.last_jitter};   // (the chain's own motion, its history the engine's)
-    const int actors = motion_mode() == kMotionCapture
-                           ? capture_motion(cmd, cam, previous, pc.reproject, rw, rh, dview, motion, captures, into)
-                           : actor_motion(cmd, cam, previous, pc.reproject, rw, rh, dview, motion, into);
+    int actors = 0;
+    {
+        GprofSpan gp(cmd, "upscaler: own motion (draws drawn again)");
+        actors = motion_mode() == kMotionCapture ? capture_motion(cmd, cam, previous, pc.reproject, rw, rh, dview, motion, captures, into)
+                                                 : actor_motion(cmd, cam, previous, pc.reproject, rw, rh, dview, motion, into);
+        gp.items = actors;
+    }
     if (actors)   // (the redraws into the motion: its attachment, and the poses' copies before them)
         chain_barrier(cmd, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
                                VK_PIPELINE_STAGE_2_TRANSFER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
@@ -2491,7 +2538,12 @@ bool chain(VkCommandBuffer cmd, int mode, Engine& engine, const Camera& cam, con
         logf("vk: upscaler: the scene's camera: near %.3f, far %.1f, vertical field of view %.1f degrees", cam.near_z,
              cam.far_z, cam.fov_y * 57.29578f);
     }
-    if (!engine.e->evaluate(cmd, f))   // (the network writes its output over whatever the evaluation did)
+    bool evaluated;
+    {
+        GprofSpan gp(cmd, "upscaler: the engine's evaluation");
+        evaluated = engine.e->evaluate(cmd, f);
+    }
+    if (!evaluated)   // (the network writes its output over whatever the evaluation did)
         return fail_again(engine, "its evaluation failed");   // ((Triforce, FSR4-1) not for good)
     engine.retry.succeeded();   // ((Triforce, FSR4-1) a good one: the failures in a row counted from 0 again)
     full_barrier(cmd);

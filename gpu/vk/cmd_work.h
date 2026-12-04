@@ -57,6 +57,9 @@ struct CmdWork {
     // ((Triforce, 11-26, C15) capturepushkeep.h: the zeros the plain draws' capture push left on it, told of every push and
     // bind by vk_work.h's macros and started afresh by work_begun; not a count, no barrier rule reads it)
     capturepushkeep::State cap;
+    // ((Triforce, 12-02) right after a game barrier recorded for the fragment stages alone (RX_VK_GAME_BARRIER=frag,
+    // vk_texture.cpp game_barrier): the pass start that follows adds nothing to it)
+    uint64_t game_frag_at = UINT64_MAX;
 };
 
 /// The table: a slot a command buffer, taken at its first command or begin by whichever thread comes first and kept for good (the

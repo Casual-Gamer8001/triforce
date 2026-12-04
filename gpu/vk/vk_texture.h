@@ -328,6 +328,9 @@ uint64_t texture_bytes();
 /// A full memory barrier (all commands, all accesses): what separates dependent work for now
 /// (why: its label in RX_VK_PASS_TIMING's barrier lines)
 void full_barrier(VkCommandBuffer cmd, const char* why = "barrier (other)");
+/// ((Triforce, 12-02) The game's nvnCommandBufferBarrier with its NVN bits (vk_replay.cpp NOP_BARRIER): a full barrier, or with
+/// RX_VK_GAME_BARRIER=frag one for the fragment side alone where the bits order fragments and not primitives or indirect data
+void game_barrier(VkCommandBuffer cmd, int32_t bits);
 /// Full barriers recorded and left out (RX_VK_BARRIER_DEDUPE_OFF=1: none), since the start
 void barrier_stats(int64_t* made, int64_t* left_out);
 /// (hookshot) Set around a draw's sampled-texture lookups (vk_draw.cpp): a new ASTC texture there may wait for a later frame

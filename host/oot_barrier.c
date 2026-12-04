@@ -10,6 +10,7 @@
 #include <string.h>
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <immintrin.h>
 
 /* (a wait's longest: the safety net, as the game's loop looks again after it. A wait ends at the OR that moves a word it
    polls; only a word moved by code without the wake call waits this long. The game asked for 20 us, which Windows' timer
@@ -44,7 +45,7 @@ static int barrier_bind(void) { return 1; }
 
 static OotBarrier barrier;
 static int barrier_mode = -1;   /* (-1 not read yet, 0 off, 1 on) */
-static volatile long long barrier_how[3], barrier_waited_ns, barrier_wakes;
+static volatile long long barrier_how[3], barrier_waited_ns, barrier_wakes, barrier_spun;
 
 /* (a switch's value that turns it off: 0, off, no, false, spaces around it let through; nothing at all is not off here) */
 static int barrier_value_off(const char *v) {
@@ -88,9 +89,9 @@ static void barrier_count(int how, int64_t waited) {
     /* (every 16,384 waits that waited: the barrier sleeps came ~1,400 times a second standing in the market on 4 logical
        processors, Source A's samples, so about every 12 s) */
     if (how != OOT_BARRIER_AT_ONCE && !((n1 + n2) & 16383))
-        hos_log("barrier: %lld looks: %lld found the masks moved already, %lld waited until they moved, %lld for the whole "
-                "%d ms (a wait %.0f us on average); %lld wakes", n0 + n1 + n2, n0, n1, n2, OOT_BARRIER_TIMEOUT_NS / 1000000,
-                barrier_waited_ns / 1e3 / (double)(n1 + n2), barrier_wakes);
+        hos_log("barrier: %lld looks: %lld found the masks moved already, %lld waited until they moved (%lld of them in the "
+                "spin, HOS_OOT_BARRIER_SPIN_US), %lld for the whole %d ms (a wait %.0f us on average); %lld wakes", n0 + n1 + n2, n0,
+                n1, barrier_spun, n2, OOT_BARRIER_TIMEOUT_NS / 1000000, barrier_waited_ns / 1e3 / (double)(n1 + n2), barrier_wakes);
 }
 
 /* In place of the barrier's SleepThread. p: the job block; off1, off2: the offsets in it of the mask words the loop polls
@@ -106,6 +107,30 @@ int hos_oot_barrier_wait(uint64_t p, uint32_t off1, uint32_t seen1, uint32_t off
         return 1;
     }
     const int64_t t0 = hos_now_ns();
+    /* ((Triforce, 12-02) HOS_OOT_BARRIER_SPIN_US: first a short spin with the core kept, as nn::os's waits do (nn_os_sync.c
+       spin_until_set), so a job item that ends a few microseconds later is seen at once, without Windows' wake-up and the
+       core taken again after it: at his save's spot at half resolution the game's loop is 9.8 ms of running threads, and
+       these barrier waits (220-340 us on average, ~1,500 a second a thread) sit on it. A thread that asks for this core ends
+       the spin (hos_vcore_asked). 0: no spin) */
+    static int64_t spin_ns = -1;
+    if (spin_ns < 0) {
+        const char *e = getenv("HOS_OOT_BARRIER_SPIN_US");
+        spin_ns = (e ? atoll(e) : 0) * 1000;
+    }
+    if (spin_ns > 0) {
+        const int64_t end = t0 + spin_ns;
+        for (;;) {
+            for (int i = 0; i < 32; i++) {
+                if (oot_barrier_moved(w, seen, n, full)) {
+                    __atomic_add_fetch(&barrier_spun, 1, __ATOMIC_RELAXED);
+                    barrier_count(OOT_BARRIER_MOVED, hos_now_ns() - t0 + 1);
+                    return 1;
+                }
+                _mm_pause();
+            }
+            if (hos_now_ns() >= end || hos_vcore_asked()) break;
+        }
+    }
     const int away = hos_vcore_away();   /* (the core given up, as a sleep does: host/hos_thread.c sleep_away) */
     const int how = oot_barrier_wait(&barrier, p, w, seen, n, full, OOT_BARRIER_TIMEOUT_NS);
     if (away) hos_vcore_back();

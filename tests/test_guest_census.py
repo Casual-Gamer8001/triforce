@@ -128,6 +128,8 @@ typedef void *PVOID;
 #define PAGE_READWRITE 4
 static DWORD fake_discard(PVOID p, SIZE_T n) { core_away_at_discard = cores_away - cores_back; discard_seen(guest_of(p), guest_of(p) + n); return ERROR_SUCCESS; }
 static void *GetModuleHandleA(const char *name) { (void)name; return (void *)1; }
+/* ((Triforce, 12-03) HOS_DISCARD_FREED (hos_mem.c discard_freed_now, outside the cut): every free discarded, as before */
+static int discard_freed_now(void) { return 1; }
 static void *GetProcAddress(void *module, const char *name) { (void)module, (void)name; return (void *)fake_discard; }
 static void *VirtualAlloc(void *p, SIZE_T n, unsigned type, unsigned protect) {
     (void)type, (void)protect;

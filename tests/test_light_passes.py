@@ -62,9 +62,9 @@ class LightPasses(unittest.TestCase):
 
     def test_the_build_gives_them_to_the_lifted_chunks_alone(self):
         src = (ROOT / "nx2" / "build.py").read_text(encoding="utf-8")
-        self.assertIn('lifted_flags(s, fl + giants_fl, deps, bar_kb) if os.path.basename(s).startswith("code_") and os.path.dirname(s) == gen\n'
+        self.assertIn('lifted_flags(s, fl + giants_fl + lift_extra, deps, bar_kb) if os.path.basename(s).startswith("code_") and os.path.dirname(s) == gen\n'
                       '             else fl', src)
-        self.assertLess(src.index('hot_fl if os.path.basename(s).startswith("code_hot")'), src.index("lifted_flags(s, fl + giants_fl, deps"))
+        self.assertLess(src.index('hot_fl if os.path.basename(s).startswith("code_hot")'), src.index("lifted_flags(s, fl + giants_fl + lift_extra, deps"))   # ((Triforce, 12-03) + lift_extra: -fno-auto-import, every lifted chunk)
 
 
 if __name__ == "__main__":

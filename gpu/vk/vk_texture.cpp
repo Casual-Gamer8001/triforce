@@ -4124,7 +4124,57 @@ void full_barrier(VkCommandBuffer cmd, const char* why) {
 
 namespace {
 std::atomic<int64_t> st_pass_relaxed{0};
+std::atomic<int64_t> st_game_frag{0};
 } // namespace
+int64_t game_barriers_frag() { return st_game_frag.load(std::memory_order_relaxed); }
+// ((Triforce, 12-02) The game's barrier. NVN's bits say what it orders: NVN_BARRIER_ORDER_PRIMITIVES (0x1) every stage of the
+// work after it behind the work before, NVN_BARRIER_ORDER_FRAGMENTS (0x2) only the fragment processing after it,
+// NVN_BARRIER_ORDER_INDIRECT_DATA (0x8) the indirect arguments; the 0x10.. bits invalidate caches, which a Vulkan barrier's
+// access masks do. At his save's spot 97 of the 145 a frame are 0x12 (fragments + textures): recorded full, the GPU drained,
+// and the next pass's vertex work waited for the last fragment before it. RX_VK_GAME_BARRIER=frag: for ORDER_FRAGMENTS without
+// ORDER_PRIMITIVES or ORDER_INDIRECT_DATA, every earlier write made visible to every stage after it but the vertex side
+// (vertex input, vertex, tessellation, geometry, task, mesh): those may run ahead, as NVN allows. The pass start right after
+// adds nothing (pass_start_barrier); a dispatch, copy or clear after it is ordered by the dst stages here. Off: full, as before
+void game_barrier(VkCommandBuffer cmd, int32_t bits) {
+    static const bool frag = [] {
+        const char* e = getenv("RX_VK_GAME_BARRIER");
+        const bool on = e && std::strcmp(e, "frag") == 0;
+        logf("vk: the game's barriers: %s (RX_VK_GAME_BARRIER=frag: those that order fragments only, for the fragment side alone)",
+             on ? "those that order fragments only, for the fragment side alone" : "full, all of them");
+        return on;
+    }();
+    const bool frag_only = (bits & 0x2) && !(bits & (0x1 | 0x8));
+    if (!frag || !frag_only || rules_aside() || event_writes_held(cmd)) {
+        full_barrier(cmd, "barrier (the game's nvnCommandBufferBarrier)");
+        return;
+    }
+    CmdWork& w = cmd_work(cmd);
+    if (!w.known) {
+        full_barrier(cmd, "barrier (the game's nvnCommandBufferBarrier)");
+        return;
+    }
+    if (work_right_after(w, w.barrier_at)) {   // (a full one right before: this orders nothing more)
+        st_barriers_left_out.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    st_game_frag.fetch_add(1, std::memory_order_relaxed);
+    st_barriers_made.fetch_add(1, std::memory_order_relaxed);
+    GprofSpan gp(cmd, "barrier (the game's, fragments)");
+    VkMemoryBarrier2 b{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+    b.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    b.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
+    b.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
+                     VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT |
+                     VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT |
+                     VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT;
+    b.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+    VkDependencyInfo d{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    d.memoryBarrierCount = 1;
+    d.pMemoryBarriers = &b;
+    vkCmdPipelineBarrier2(cmd, &d);
+    w.barrier_at = UINT64_MAX;   // (not a full one: a full barrier after it is recorded)
+    w.game_frag_at = work_at(w);
+}
 void note_pass_end(VkCommandBuffer cmd) {
     CmdWork& w = cmd_work(cmd);
     w.pass_end_at = work_at(w);
@@ -4151,6 +4201,7 @@ void pass_start_barrier(VkCommandBuffer cmd) {
     // ((Triforce, P4) the pass ended on this command buffer with nothing recorded into it since, by its own count (cmd_work.h): beside
     // the helper threads too)
     CmdWork& w = cmd_work(cmd);
+    if (work_right_after(w, w.game_frag_at)) return;   // ((12-02) the game's own barrier just ordered this pass's fragment side)
     if (!pass_barrier::relaxed(game && !rules_aside(), work_right_after(w, w.pass_end_at))) {
         full_barrier(cmd, "barrier (pass start)");
         return;

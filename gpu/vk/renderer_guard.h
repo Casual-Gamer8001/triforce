@@ -46,6 +46,7 @@ inline void guard_renderer(MkwVkRenderer& t) {
     MKWVK_GUARD(setting_set);
     MKWVK_GUARD(jitter_sample);   // ((Triforce, version 22) the camera jitter's sample, host/rx_backend.c
     MKWVK_GUARD(nvn_program_created);
+    MKWVK_GUARD(nvn_ahead_ok);   // ((Triforce, 12-03) one frame ahead allowed now: host/nvn_native.c
 #undef MKWVK_GUARD
 }
 

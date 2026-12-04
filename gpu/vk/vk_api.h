@@ -521,6 +521,9 @@ typedef struct MkwVkHost {
     int (*reset_binding)(int button);
     int (*rebind_control)(int set, int button, int slot, int code, uint64_t approved, uint64_t *conflicts);
     int (*binding_is_default)(int button);
+    /* ((Triforce, 12-03) the return address in the game of the NVN call this thread is in (its InvalidateMappedRange: the
+       readbacks read late by call site, RX_VK_READBACK_LATE_SITES); 0 outside one (host/nvn_native.c) */
+    uint64_t (*nvn_call_lr)(void);
 } MkwVkHost;
 
 /* ((Triforce, version 22) one completed temporal upscale's camera jitter sample: the scene's width and height and the jitter
@@ -600,6 +603,10 @@ typedef struct MkwVkRenderer {
        RX_VK_LOAD=create; without it, only RX_VK_LOG_PROGRAM_LIFE's log). Its stages' code and control sections are in the
        game's memory at this call */
     void (*nvn_program_created)(const nvn_prog *p);
+    /* ((Triforce, 12-03) whether the game may run one frame ahead of the GPU now (host/nvn_native.c HOS_SYNC_AHEAD_LR): no read
+       binding was given guest memory itself (no mirror, no capture: the GPU reads what the CPU holds then) in the last presents.
+       Appended: 0 when absent */
+    int (*nvn_ahead_ok)(void);
 } MkwVkRenderer;
 
 /* the DLL's one export: null when Vulkan is not usable (the executable then falls back to WebGPU) */
