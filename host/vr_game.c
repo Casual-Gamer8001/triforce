@@ -1079,7 +1079,9 @@ static void ocarina_notes(uint64_t *buttons, int32_t stick[4]) {
     uint8_t songbook = 0;
     if (!playing) g_ocarina_screen = 0;
     else if (g_ocarina_screen) rd(g_ocarina_screen + 0x278, &songbook, 1);
-    g_ocarina_stick = g_n64 && playing && songbook != 1;
+    /* (and while the game waits for a note (host/nn_hid.c hos_oc_wait): a warp's question after a song takes A as A) */
+    extern volatile int hos_oc_wait;
+    g_ocarina_stick = g_n64 && playing && songbook != 1 && hos_oc_wait == 1;
     if (!g_ocarina_stick) return;
     const int a = (int)(*buttons >> HOS_SW_A & 1);
     *buttons &= ~(1ull << HOS_SW_A | 1ull << HOS_SW_X | 1ull << HOS_SW_Y | 1ull << HOS_SW_L | 1ull << HOS_SW_R);
