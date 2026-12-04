@@ -292,6 +292,7 @@ const char* tx_cm_signed(int v) { return tx_unit(v, "%+d cm"); }
 const char* tx_cm_s(int v) { return tx_unit(v, "%d cm/s"); }
 // ((Triforce) the Dpad row: Off none, Assignable its four directions your own, Assignable+Navi up kept Navi's with three)
 const char* tx_ledge_jump(int v) { return v ? "Auto" : "Off"; }
+const char* tx_aim_view(int v) { return v ? "First person" : "Third person"; }
 const char* tx_radial_dpad(int v) { return v == 1 ? "Off" : v == 2 ? "Assignable" : v == 3 ? "Assignable+Navi" : "Default"; }
 const char* tx_dlssg(int v) { return v == 1 ? "2x" : v == 2 ? "3x" : v == 3 ? "4x" : "Off"; }
 /// (what runs in this session, or why not: vk_dlssg.cpp. Variant 0 stands for the longest line, for the menu's height)
@@ -2507,7 +2508,11 @@ Row rows[] = {
     {TAB_CONTROLS, "R Stick Mode", &opts.rstick_mode, 0, 1, 1, tx_rstick_mode,
      "Camera: the right stick is the game's, the camera's. C Buttons: the N64's four C buttons, shown at the HUD's right as the "
      "Dpad's assigned items are at its left. C-up calls Navi when she has something to say, else looks in first person (the "
-     "left stick looks around; C-up or B again to leave). Not in a VR headset.", nullptr, false, true},
+     "left stick looks around; any C button, A, B, X or Y leaves, an aiming item's C button or D-pad direction aiming it). Not in a VR headset.", nullptr, false, true},
+    {TAB_CONTROLS, "Aim view", &opts.aim_view, 0, 1, 1, tx_aim_view,   // ((Triforce) host/vr_game.c aim_fp_camera)
+     "With the R Stick Mode's C Buttons. First person: aiming the slingshot, bow, boomerang or hookshot looks from Link's eyes, "
+     "the left stick aiming; holding ZL while aiming gives the game's view over his shoulder and its strafe, and letting go "
+     "of ZL looks from his eyes again. Third person: the game's own view.", nullptr, false, true},
     {TAB_CONTROLS, "Dpad", &opts.radial_dpad, 0, 3, 1, tx_radial_dpad,   // ((Triforce) radial_menu.cpp)
      "Assignable puts your own items and gear on the D-pad, in place of what the game keeps there: press a D-pad direction "
      "on the pause menu's Items or Equipment page, or in a radial menu, to put what is pointed at on that direction. "
@@ -3587,7 +3592,8 @@ bool row_shown(int i) {
            (rows[i].value != &opts.sprint_mode || opts.sprint_button != 0) && (rows[i].value != &opts.shield_crouch || opts.shield_button != 0) &&
            (rows[i].value != &opts.vr_dpad_gestures || opts.vr_scheme == 0) && (rows[i].value != &opts.walk_scale || opts.walk_key != 0) &&
            (rows[i].value != &opts.mic_gain || opts.mic != 0) &&   // ((Triforce) the Microphone gain with a microphone chosen)
-           ((rows[i].value != &opts.rstick_mode && rows[i].value != &opts.radial_dpad) || !vk_xr_head_active()) &&   // ((Triforce) the C buttons and the Dpad row not in a headset (menu_rstick_c, radial_menu_dpad_mode, host hos_dpad_off)
+           ((rows[i].value != &opts.rstick_mode && rows[i].value != &opts.radial_dpad) || !vk_xr_head_active()) &&
+           (rows[i].value != &opts.aim_view || menu_rstick_c()) &&   // ((Triforce) with the C buttons alone   // ((Triforce) the C buttons and the Dpad row not in a headset (menu_rstick_c, radial_menu_dpad_mode, host hos_dpad_off)
            // ((Triforce) HUD placement on a 16:9 or wider picture (host/hos_wide_ui.c leaves a narrower one), Custom's rows with it)
            ((rows[i].value != &opts.hud_placement && !hud_custom_row(rows[i].value)) ||
             (output_picture_of(opts.output_res, opts.ultrawide).w >= output_picture_of(opts.output_res, opts.ultrawide).h * (16.0 / 9.0) * 0.99 &&

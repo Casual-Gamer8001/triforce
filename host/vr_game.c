@@ -385,7 +385,6 @@ static int link_aims(void) {
     oot_link_state_at(upper, 0x34c);
     return !strncmp(upper, "Bow", 3) || !strncmp(upper, "Hookshot", 8);
 }
-int vr_game_aim_pose(void) { return link_aims(); }
 
 
 static volatile int g_hand_out;
@@ -462,6 +461,12 @@ static int names_aim(const char *names, int item) {
             strstr(names, " HoldItem") || strstr(names, " Hookshot") || strstr(names, " FaceBattleBoomerang ")) && item;
 }
 /* ((Triforce) Link aims a ranged item now (as hand_item's g_aiming, without a VR session): host/radial_menu_game.c */
+/* ((Triforce) the item on his button is the boomerang: host/radial_menu_game.c, its aim the game's own view) */
+int vr_game_aim_boomerang(void) {
+    uint32_t item = 0;
+    oot_data_enum(gw(), oot_childhood() ? "PlayerStatus.AssignableItem.Child" : "PlayerStatus.AssignableItem.Adult", &item);
+    return item == oot_data_hash("Boomerang");
+}
 int vr_game_aim_mode(void) {
     char names[512];
     link_names(names);
@@ -895,6 +900,7 @@ static volatile uint64_t strafe_at; /* when the stick last pointed outside RUN_C
 /* ((Triforce) host/oot_shield_button.c: Link strafes as now, his strafe and move tests and side hops as with ZL (hos_oot_strafe_yes,
    test_with_zl), without the Z stance */
 void vr_game_strafe(void) { strafe_at = now_ns(); }
+void vr_game_strafe_off(void) { strafe_at = 0; }   /* ((Triforce) host/radial_menu_game.c: the C buttons' aim with ZL) */
 
 static void vr_pad(uint64_t *buttons, int32_t *lx, int32_t *ly) {
     {   /* the item button's and the sword's presses, for the item in hand (hand_item) */
@@ -1580,6 +1586,25 @@ static void hold_link_yaw(uint64_t actor, double yaw) {
         }
     }
 }
+/* ((Triforce) the Aim view row's First person (host/radial_menu_game.c: the C buttons, aiming a ranged item without ZL): the
+   gameplay camera at Link's eyes, its way the game's own (the aim's, where its shots go), Link hidden as in first person */
+static volatile int g_aim_fp;
+void vr_game_aim_fp(int on) { g_aim_fp = on; }
+static void aim_fp_camera(Ctx *c) {
+    const uint64_t actor = player();
+    float feet[3];
+    if (!actor || !player_pos(feet)) return;
+    double pos[3], d[3], n = 0;
+    for (int i = 0; i < 3; i++) pos[i] = reg_d(c, i), d[i] = reg_d(c, 3 + i) - pos[i], n += d[i] * d[i];
+    n = sqrt(n);
+    const double h = hypot(d[0], d[2]);
+    if (n < 1e-6 || h < 1e-6) return;
+    const int child = oot_childhood();
+    const double up = child ? 0.97 : 1.43, ahead = child ? 0.12 : 0.16;   /* (the eyes, as first person's) */
+    const double eye[3] = {feet[0] + ahead * d[0] / h, feet[1] + up, feet[2] + ahead * d[2] / h};
+    for (int i = 0; i < 3; i++) set_d(c, i, eye[i]), set_d(c, 3 + i, eye[i] + d[i]);
+    if (!oot_paused()) hide_link(actor);
+}
 static volatile int g_hold_facing;   /* (host/radial_menu_game.c: the C buttons' aim with ZL) */
 void vr_game_hold_facing(int on) { g_hold_facing = on; }
 /* (the C buttons' aim with ZL: his facing held from ZL's press, so the stick's sideways strafes; at the pad's read and the
@@ -1616,6 +1641,10 @@ void hos_vr_camera(Ctx *c) {
             if (n > 1e-9) g_view_up = asin(fmax(-1, fmin(1, v[1] / sqrt(n)))) * 180 / M_PI, g_view_at = now_ns();
         }
         if (sc != 2) vr_game_hold_facing_now();
+        if (g_aim_fp && sc == 1) {
+            aim_fp_camera(c);
+            return;
+        }
     }
     if (g_flat_fp) {
         flat_fp_camera(c);

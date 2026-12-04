@@ -229,6 +229,7 @@ struct Options {
     int sword_button = 0;    // (Triforce) the sword's button: 0 Y, the game's; 1 B (host/oot_sword_button.c)
     int shield_button = 0;   // (Triforce) the shield's button: 0 none, 1 ZR (host/oot_shield_button.c)
     int shield_crouch = 0;   // (Triforce) with it ZR: the shield alone crouches, 0 off, 1 on (host/oot_shield_button.c)
+    int aim_view = 1;        // (Triforce) with R Stick Mode C Buttons: 1 aiming looks in first person (ZL: third), 0 the game's
     int rstick_mode = 0;     // (Triforce) the right stick: 0 the game's, 1 C buttons (the N64's, on the HUD's right: draw_c_buttons)
     // ((Triforce) 11-23) the System tab's Achievements group (host/achievements.c): whether anything is earned, and whether
     // one earned shows its notice and plays its sound. HOS_ACHIEVEMENTS=0 still turns them off whole
