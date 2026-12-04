@@ -272,6 +272,24 @@ def patch_lock_button(source):
     return source, 1
 
 
+# (Triforce) the Shield button ZR's standing roll (host/oot_shield_button.c hos_oot_roll_query): the game's roll test, x0 the
+# actor, w2 bit 0 a force past its A check
+ROLL_HEAD = "void f_8081c350(Ctx *__restrict A64_NOESC c) {\n"
+
+
+def patch_roll_query(source):
+    """(source, 1 when the hook is in: made here or before)"""
+    call = "    if (hos_oot_roll_query(c)) return;\n"
+    if ROLL_HEAD + call in source:
+        return source, 1
+    if source.count(ROLL_HEAD) != 1:
+        return source, 0
+    source = source.replace(ROLL_HEAD, ROLL_HEAD + call, 1)
+    if "extern int hos_oot_roll_query(Ctx *c);" not in source:
+        source = source.replace('#include "a64.h"\n', '#include "a64.h"\nextern int hos_oot_roll_query(Ctx *c);\n', 1)
+    return source, 1
+
+
 # (Triforce) the Ledge Jump row (host/oot_ledge_jump.c): Link's AI's child switch, f_8076cf90 (x0 the node, w1 the child), where
 # a fall is asked for
 LEDGE_HOOKS = (("void f_8076cf90(Ctx *__restrict A64_NOESC c) {\n", "hos_oot_ledge_jump"),)
@@ -2511,6 +2529,7 @@ def apply(gen, *, protect_hearts=False, required=False):
     ocarina_keys_sites = 0   # ((Triforce) patch_ocarina_keys: f_833db570
     strafe_sites = 0   # ((Triforce VR) patch_strafe: f_80819d40, f_80818f30
     lock_sites = 0   # ((Triforce VR) patch_lock_button: f_80608d00
+    roll_sites = 0   # ((Triforce) patch_roll_query: f_8081c350
     ledge_sites = 0   # ((Triforce) patch_ledge_jump: f_8076cf90
     world_sites = 0   # ((Triforce VR) patch_world_pass: the mirrored animation's hook, in f_81501400
     anim_sites = 0   # ((Triforce VR) patch_after_anim: the late bone pass's calls with the arms' hook, 5 in the supported build)
@@ -2637,6 +2656,10 @@ def apply(gen, *, protect_hearts=False, required=False):
             if n:
                 lock_sites += n
                 print("oot_patches: the lock-on button's hook (the ZL split) in %s" % os.path.basename(path))
+            out, n = patch_roll_query(out)
+            if n:
+                roll_sites += n
+                print("oot_patches: the standing roll's hook in the roll test in %s" % os.path.basename(path))
             out, n = patch_ledge_jump(out)
             if n:
                 ledge_sites += n
@@ -2908,6 +2931,8 @@ def apply(gen, *, protect_hearts=False, required=False):
         print("oot_patches: WARNING: the Ledge Jump's hooks were found in %d places, not %d" % (ledge_sites, len(LEDGE_HOOKS)))
     if protect_hearts and lock_sites != 1:   # ((Triforce VR) without it the ZL split does nothing: ZL locks on as before)
         print("oot_patches: WARNING: the lock-on button's hook was found in %d places, not 1" % lock_sites)
+    if protect_hearts and roll_sites != 1:   # ((Triforce) without it A standing in the Z stance does not roll)
+        print("oot_patches: WARNING: the standing roll's hook was found in %d places, not 1" % roll_sites)
     if protect_hearts and world_sites != 1:   # ((Triforce VR) without it right-handed play shows his animations unmirrored)
         print("oot_patches: WARNING: the world pass's hook was found in %d places, not 1" % world_sites)
     if protect_hearts and anim_sites != len(ANIM_ANCHORS):   # ((Triforce VR) without them the arms do not follow the hands)

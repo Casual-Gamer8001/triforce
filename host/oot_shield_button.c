@@ -27,6 +27,14 @@
    its panes found by name (f_8045e1e0, the screen's layout at +0x28: status_panes, or HOS_STATUS_HIDE=name,name...), and
    bit 0 of each pane's flags (+168, its visibility) is cleared while the row is ZR, put back once it is not. Its D-pad's
    Its N_Navi_00 (Navi's icon, flashing while she has something to say) is moved to the C buttons' up with the R Stick Mode's.
+   ((Triforce) The standing roll: A, with Link standing in the Z stance (LockOnWait: the shield alone, crouched or not, ZL and
+   ZR together, the stance a slash leaves) or with the lock-on alone (ZL, Wait), the stick let go (the shield alone holds him
+   anyway) and A's action none (component 107's +0x1850: no talk, check, open, Put Away...), rolls him ahead, the way he faces.
+   The game's roll test (f_8081c350: x0 the actor, w1 bit 0 the Z stance's, w2 bit 0 a force past its A check) wants the stick
+   past 0.95 of its tilt ([[+0xa0]]) even forced, and from Move within 90 degrees of his facing; Wait never asks it. So the
+   press is kept from the game and, until the roll starts (ROLL_NS at most), the stick is pushed all the way toward his facing
+   (from the camera's way: [[+0x90]], the stick's world yaw, is the camera's while the stick is let go) and the test is forced
+   (hos_oot_roll_query, nx2/oot_patches.py patch_roll_query). The Shield crouch's pose waits while he rolls.
    HOS_SHIELD_BUTTON_LOG (set): each press kept, in the log. */
 #include "hos.h"
 #include "../gpu/vk/vk_api.h"
@@ -39,10 +47,12 @@ int hos_ini_option(const char *key, int otherwise);
 int vr_game_free_play(void);   /* host/vr_game.c */
 int vr_session_on(void);
 
-#define PAD_B (1ull << 1)    /* HidNpadButton */
+#define PAD_A (1ull << 0)    /* HidNpadButton */
+#define PAD_B (1ull << 1)
 #define PAD_Y (1ull << 3)
 #define PAD_ZL (1ull << 8)
 #define STAB_NS 600000000ull
+#define ROLL_NS 250000000LL   /* (the standing roll's window: the roll asked for until it starts, or this long) */
 int hos_sword_button_b(void);   /* host/oot_sword_button.c */
 #define PAD_ZR (1ull << 9)
 void vr_game_zl_split(int on);   /* host/vr_game.c */
@@ -78,6 +88,8 @@ int hos_dpad_off(void);           /* host/radial_menu_game.c */
 static volatile int g_stab_hold;   /* (a crouched stab: Link kept at g_stab_at, its x and z) */
 static float g_stab_at[3];
 static volatile int g_guard_alone, g_lock_alone;   /* ZR's shield held without ZL: no move, no camera turn; ZL without ZR */
+static volatile int64_t g_roll_until;   /* (the standing roll's window: its test forced until then, 0 none) */
+static int32_t g_roll_stick[2];         /* (the stick meanwhile: all the way toward his facing) */
 int64_t hos_now_ns(void);
 
 /* the row: the menu's once the renderer answers, the options file's before, the test switch over both */
@@ -285,6 +297,21 @@ void hos_oot_stab_hold(Ctx *c) {
     vr_game_poke(c->x[1] + 0xc, &x, 4), vr_game_poke(c->x[1] + 0x2c, &z, 4);
 }
 
+/* ((Triforce) f_8081c350, the game's roll test (x0 the actor; w2 bit 0 forces it past its A check): Link's, in the standing
+   roll's window, run forced; the window closed once it says yes (w0 1: the roll starts) */
+int hos_oot_roll_query(Ctx *c) {
+    static __thread int inside;
+    if (inside || !g_roll_until || !c->x[0] || c->x[0] != vr_game_link_actor()) return 0;
+    const A64Fn fn = a64_lookup(0x8081c350ULL);
+    if (!fn) return 0;
+    c->x[2] |= 1;
+    inside = 1;
+    fn(c);
+    inside = 0;
+    if (c->x[0] & 1) g_roll_until = 0;
+    return 1;
+}
+
 /* the Shield crouch row (HOS_SHIELD_CROUCH=0|1 over it) */
 static int crouch_setting(void) {
     static int env = -2, file = -1;
@@ -398,6 +425,7 @@ void hos_oot_shield_pad(uint64_t *buttons, int32_t stick[4]) {
         if (!vr_session_on()) vr_game_zl_split(0), vr_game_lock_button(0);
         zr_kept = 0, last = now, g_own_right_set = 0, g_aim_on = 0;
         g_guard_alone = g_lock_alone = g_crouch = g_stab_hold = 0;
+        g_roll_until = 0;
         return;
     }
     vr_game_zl_split(1);
@@ -420,9 +448,10 @@ void hos_oot_shield_pad(uint64_t *buttons, int32_t stick[4]) {
         const int32_t right[2] = {g_own_right[0], g_own_right[1]};
         shield_aim(stick, hos_rstick_c() ? left : right);
     } else g_aim_on = 0;
-    {
+    {   /* (not in the game's own CrouchGuard, nor while the standing roll rolls him) */
         const uint64_t c107 = guard ? vr_game_link_c107() : 0;
-        crouch = c107 && readable(c107 + 0x244, 12) && crouch_setting() && strncmp((const char *)GP(c107 + 0x244), "CrouchGuard", 11);
+        const char *st = c107 && readable(c107 + 0x244, 12) ? (const char *)GP(c107 + 0x244) : NULL;
+        crouch = st && crouch_setting() && strncmp(st, "CrouchGuard", 11) && strncmp(st, "Rolling", 7);
     }
     {   /* (crouched: the sword's presses stabs, from the first until the attack is over) */
         static int begun;
@@ -458,6 +487,32 @@ void hos_oot_shield_pad(uint64_t *buttons, int32_t stick[4]) {
             const int64_t m = (int64_t)sqrt((double)(x * x + y * y));
             stick[0] = 0, stick[1] = (int32_t)(m > 32767 ? 32767 : m);
         } else if (x * x + y * y > (int64_t)6000 * 6000) vr_game_strafe();
+    }
+    {   /* (the standing roll: A, Link standing in the Z stance or with the lock-on alone, the stick let go, A's action none) */
+        static int a_kept;   /* (the A press now held is the roll's: kept from the game) */
+        const int64_t t = hos_now_ns();
+        if (fresh & PAD_A) {
+            a_kept = 0;
+            const uint64_t c107 = vr_game_link_c107(), actor = c107 ? ld64(c107 + 0x18) : 0, yaw_at = c107 ? ld64(c107 + 0x90) : 0;
+            const int still = (int64_t)left[0] * left[0] + (int64_t)left[1] * left[1] < (int64_t)8000 * 8000;
+            if (play && !stab && (guard || still) && readable(c107 + 0x244, 12) && readable(c107 + 0x1850, 4) &&
+                readable(actor + 0x328, 36) && readable(yaw_at, 4)) {
+                const char *st = (const char *)GP(c107 + 0x244);
+                const int standing = !strncmp(st, "LockOnWait", 11) || (zl_mine && !strncmp(st, "Wait", 5));
+                if (standing && !*(const uint32_t *)GP(c107 + 0x1850)) {
+                    /* (the stick's way from the camera's toward his facing: his rotation's third column, by rows) */
+                    const float *r = (const float *)GP(actor + 0x328);
+                    const double d = *(const float *)GP(yaw_at) - atan2(r[2], r[8]);
+                    g_roll_stick[0] = (int32_t)lround(sin(d) * 32767.0), g_roll_stick[1] = (int32_t)lround(cos(d) * 32767.0);
+                    g_roll_until = t + ROLL_NS, a_kept = 1;
+                    if (getenv("HOS_SHIELD_BUTTON_LOG")) hos_log("shield button: A rolls (%s)", st);
+                }
+            }
+        }
+        if (!(now & PAD_A)) a_kept = 0;
+        if (a_kept) *buttons &= ~PAD_A;
+        if (g_roll_until && t >= g_roll_until) g_roll_until = 0;
+        if (g_roll_until) stick[0] = g_roll_stick[0], stick[1] = g_roll_stick[1];
     }
     if (crouch) {   /* (crouched: no jump, X or B with the game's Swap Jump Controls; not B where it is the Sword button's stab) */
         extern volatile int hos_oot_jump_swapped;
