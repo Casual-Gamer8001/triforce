@@ -42,6 +42,7 @@ typedef int NpSock;
 #include "../gpu/vk/vk_api.h"
 #include "netplay_proto.h"
 #include "netplay_crypto.h"
+#include "netplay_anim.h"
 
 void hos_log(const char *fmt, ...);
 int64_t hos_now_ns(void);
@@ -63,12 +64,14 @@ typedef struct {
     NpPose pose;
     uint32_t poses;
     int64_t pose_at;   /* (when the last pose came, hos_now_ns) */
+    NetAnim anim;      /* (what drives their animation, as NP_ANIM keeps it) */
 } Peer;
 static Peer peers[NP_MAX_PLAYERS + 1];
 static SRWLOCK peers_lock = SRWLOCK_INIT;   /* (the poses, read by the game's thread: hos_netplay_peer_pose) */
 static char lobby_now[NP_NAME + 1];
 static int my_id, ping_ms = -1;
 static uint32_t audience;   /* (the players in our scene, bit 1 << id: none, no poses sent) */
+static NetAnim anim_local;   /* (our Link's, from the game's thread: hos_netplay_anim_local, under peers_lock) */
 static uint32_t chunks_in;
 
 static void set_status(int st, const char *fmt, ...) {
@@ -268,6 +271,15 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
     case NP_AUDIENCE:
         if (n == 4) audience = (uint32_t)(p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24), lobby_line();
         return 1;
+    case NP_ANIM:
+        if (n > 1 && p[0] && p[0] <= NP_MAX_PLAYERS && peers[p[0]].in) {
+            AcquireSRWLockExclusive(&peers_lock);
+            const int good = na_decode(&peers[p[0]].anim, p + 1, n - 1);
+            ReleaseSRWLockExclusive(&peers_lock);
+            static int said;
+            if (!good && said++ < 5) hos_log("netplay: an animation from %s did not read", peers[p[0]].name);
+        }
+        return 1;
     case NP_SAVE: chunks_in++; return 1;   /* (kept nowhere yet: the save sync comes next) */
     default: return 1;
     }
@@ -322,6 +334,10 @@ static DWORD WINAPI net_main(void *arg) {
     my_id = 0, ping_ms = -1, chunks_in = 0, lobby_now[0] = 0, audience = 0;
     uint32_t scene_sent = 0;
     int scene_told = 0;
+    static NetAnim sent, now_anim;   /* (the animation last sent, and now; this connection's alone) */
+    uint32_t told_all = 0;
+    int64_t whole_at = 0;
+    memset(&sent, 0, sizeof sent);
     AcquireSRWLockExclusive(&peers_lock), memset(peers, 0, sizeof peers), ReleaseSRWLockExclusive(&peers_lock);
     memset(&conn, 0, sizeof conn);
     char where[160];
@@ -399,6 +415,20 @@ static DWORD WINAPI net_main(void *arg) {
             }
             NpPose pose;
             memset(&pose, 0, sizeof pose);
+            if (alive && audience && sc) {   /* (the animation: what changed, or all of it for someone new and every 3 s) */
+                AcquireSRWLockShared(&peers_lock);
+                now_anim = anim_local;
+                ReleaseSRWLockShared(&peers_lock);
+                if (now_anim.valid) {
+                    const int whole = !sent.valid || (audience & ~told_all) || now - whole_at > 3000000000LL;
+                    uint8_t buf[NP_MAX_PAYLOAD];
+                    const size_t len = na_encode(&now_anim, &sent, whole, buf, sizeof buf);
+                    const int changed = len > 13;   /* (the header, five zero counts and no vector: nothing new) */
+                    if (len && (whole || changed)) alive = send_frame(conn.fd, NP_ANIM, buf, len);
+                    sent = now_anim;
+                    if (whole) told_all = audience, whole_at = now;
+                }
+            }
             if (alive && audience && sc && oot_link_pose(pose.pos, pose.rot)) {
                 pose.tick = tick++, pose.age = oot_childhood() ? 1 : 0;
                 alive = send_frame(conn.fd, NP_POSE, &pose, sizeof pose);
@@ -449,6 +479,23 @@ static void start(void) {
     HANDLE t = CreateThread(NULL, 0, net_main, NULL, 0, NULL);
     if (t) CloseHandle(t);
     else InterlockedExchange(&running, 0), InterlockedExchange(&want, 0), set_status(HOS_NETPLAY_FAILED, "No thread for the connection.");
+}
+
+/* host/netplay_puppet.c, the game's thread: whether our Link's animation is wanted (in a lobby, someone in our scene); our
+   Link's animation now; a player's animation (1), 0 none yet */
+int hos_netplay_anim_wanted(void) { return InterlockedCompareExchange(&state, 0, 0) == HOS_NETPLAY_IN_LOBBY && audience; }
+void hos_netplay_anim_local(const NetAnim *a) {
+    AcquireSRWLockExclusive(&peers_lock);
+    anim_local = *a;
+    ReleaseSRWLockExclusive(&peers_lock);
+}
+int hos_netplay_peer_anim(int id, NetAnim *out) {
+    if (id < 1 || id > NP_MAX_PLAYERS) return 0;
+    AcquireSRWLockShared(&peers_lock);
+    const int has = peers[id].in && peers[id].anim.valid;
+    if (has) *out = peers[id].anim;
+    ReleaseSRWLockShared(&peers_lock);
+    return has;
 }
 
 /* host/netplay_puppet.c, the game's thread: a player's newest pose and when it came (1), 0 none */
