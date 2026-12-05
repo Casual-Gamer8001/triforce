@@ -315,7 +315,8 @@ def byml_write(root, version):
 
 
 def register(pack_bytes, project, age):
-    """Link's actor pack with project added to his AnimationParam's AnimationResources (the one listing his own clips)"""
+    """Link's actor pack with project added to his AnimationParam's AnimationResources (the one listing his own clips); and that
+    file's name in the pack and how many bytes it grew (the game reads it into a heap its size table entry sizes: size_table)"""
     hl, = struct.unpack_from("<H", pack_bytes, 4)
     data_at, = struct.unpack_from("<I", pack_bytes, 12)
     n, = struct.unpack_from("<H", pack_bytes, hl + 6)
@@ -329,16 +330,16 @@ def register(pack_bytes, project, age):
             root, version = byml_read(pack_bytes[data_at + start:data_at + end])
             res = root.get("AnimationResources")
             if isinstance(res, list) and {"ModelProjectName": "Player_%s_01_Animation" % age} in res:
-                found.append((name, root, version, res))
+                found.append((name, root, version, res, end - start))
     if len(found) != 1:
         fail("Link's %s pack has %d AnimationParams listing his clips, not one" % (age, len(found)))
-    name, root, version, res = found[0]
+    name, root, version, res, old_size = found[0]
     if not any(isinstance(r, dict) and r.get("ModelProjectName") == project for r in res):
         res.append({"ModelProjectName": project})   # (last: of clips with one name, the last project's plays)
     new = byml_write(root, version)
     if byml_read(new)[0] != root:
         fail("the AnimationParam did not read back as written")
-    return sarc_rebuild(pack_bytes, {name: new})
+    return sarc_rebuild(pack_bytes, {name: new}), name, len(new) - old_size
 
 
 def add_names(asb, names):
@@ -367,9 +368,12 @@ def empty_events(rom):
     fail("the game has none of its empty animation event files")
 
 
-def size_table(game, romfs, files):
+def size_table(game, romfs, files, grown=None):
     """the game's ResourceSizeTable (Triforce's prompts/ copy when made) with room for each file served here: the host's own
-    per-file room (host/mods.c hos_mods_table_size) does not reach every loader (Link's pack, a new file name)"""
+    per-file room (host/mods.c hos_mods_table_size) does not reach every loader (Link's pack, a new file name). And more room
+    for each file grown inside a pack (grown: its name in the pack, bytes it grew): the game reads Link's AnimationParam into a
+    heap its own entry sizes, which the one project added overran for the child (380 -> 424 bytes, entry 6008: a 0x50-byte
+    allocation failed and loading his pack crashed at the start)"""
     folder = os.path.join(romfs, "System", "Resource")
     name = next(n for n in os.listdir(folder) if n.endswith(".rsizetable.zs"))
     src = os.path.join(game, "prompts", "rsizetable.zs")
@@ -393,6 +397,17 @@ def size_table(game, romfs, files):
             crcs[i] = (h, max(crcs[i][1], want))
         else:
             crcs.insert(i, (h, want))
+    for key, growth in (grown or {}).items():
+        extra = max(4 << 10, 16 * growth)
+        h = zlib.crc32(key.encode())
+        i = bisect.bisect_left(crcs, (h, 0))
+        if i < len(crcs) and crcs[i][0] == h:
+            crcs[i] = (h, crcs[i][1] + extra)
+            continue
+        for o in range(0, nname * (strsz + 4), strsz + 4):   # (a name the table keeps in its own list)
+            if names[o:o + strsz].split(b"\0")[0] == key.encode():
+                struct.pack_into("<I", names, o + strsz, struct.unpack_from("<I", names, o + strsz)[0] + extra)
+                break
     out = bytearray(b[:22])
     struct.pack_into("<IIII", out, 6, ver, strsz, len(crcs), nname)
     for h, size in crcs:
@@ -414,6 +429,7 @@ def main():
     out = os.path.join(a.out, "add_anims", "romfs")
     shutil.rmtree(os.path.join(a.out, "add_anims"), ignore_errors=True)
     tables = {}
+    grown = {}
     for age in ("Adult", "Child"):
         wanted = [(r["name"], r[age]) for r in recipes if age in r]
         if not wanted:
@@ -433,9 +449,12 @@ def main():
             if src is None:
                 fail("%s %s: no clip %s in the game" % (age, name, r["source"]))
             clips.append((name, src, src.clips[r["source"]], r.get("hold", {})))
+        new_pack, param, growth = register(pack_bytes, project, age)
+        if growth > 0:
+            grown[param] = growth
         files = {
             "Model/%s.anim.bfres.zs" % project: build_bfres(project, clips),
-            pack_rel: register(pack_bytes, project, age),
+            pack_rel: new_pack,
             "AnimationEvent/Animation/%s.anim.baev.zs" % project: empty_events(rom),
             "AS/Player_%s.root.asb.zs" % age: add_names(rom.read("AS/Player_%s.root.asb.zs" % age), [n for n, _ in wanted]),
         }
@@ -450,7 +469,7 @@ def main():
                     f.write(data)
         print("add_anims: %s: %s" % (age, ", ".join(n for n, _ in wanted)), flush=True)
     if tables:
-        rel, data = size_table(a.out, a.romfs, tables)
+        rel, data = size_table(a.out, a.romfs, tables, grown)
         dst = os.path.join(out, *rel.split("/"))
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         with open(dst, "wb") as f:
