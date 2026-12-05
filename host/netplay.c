@@ -48,6 +48,7 @@ void hos_log(const char *fmt, ...);
 int64_t hos_now_ns(void);
 int oot_link_pose(float pos[3], float rot[9]);   /* host/vr_game.c */
 int oot_childhood(void);                          /* host/radial_menu_game.c */
+#define GEAR_KINDS 18
 int hos_oot_discord_map(char *out, size_t cap);   /* (the map Link is in: the Discord status's) */
 int hos_oot_discord_state(int *event, int *loading, int *child);
 
@@ -63,6 +64,7 @@ typedef struct {
     char name[NP_NAME + 1];
     float pos[3], rot[9];   /* (where they are, as their last motion said) */
     int age, appeared;      /* (their look, as their last appearance said) */
+    char gear[GEAR_KINDS][64];   /* (what they wear, by the game's equip slot kind; "" nothing said) */
     uint32_t poses;
     int64_t pose_at;   /* (when the last pose came, hos_now_ns) */
     NetAnim anim;      /* (what drives their animation, as their motions keep it) */
@@ -73,6 +75,7 @@ static char lobby_now[NP_NAME + 1];
 static int my_id, ping_ms = -1;
 static uint32_t audience;   /* (the players in our scene, bit 1 << id: none, no poses sent) */
 static NetAnim anim_local;   /* (our Link's, from the game's thread: hos_netplay_anim_local, under peers_lock) */
+static char gear_local[GEAR_KINDS][64];   /* (what our Link wears, by equip slot kind: hos_netplay_gear_local, under peers_lock) */
 static uint32_t chunks_in;
 
 static void set_status(int st, const char *fmt, ...) {
@@ -258,7 +261,27 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
     case NP_APPEAR:
         if (n >= 1 + sizeof(NpAppear) && p[0] && p[0] <= NP_MAX_PLAYERS && peers[p[0]].in) {
             AcquireSRWLockExclusive(&peers_lock);
-            peers[p[0]].age = p[2] ? 1 : 0, peers[p[0]].appeared = 1;
+            Peer *e = &peers[p[0]];
+            e->age = p[2] ? 1 : 0, e->appeared = 1;
+            memset(e->gear, 0, sizeof e->gear);
+            size_t at = 1 + sizeof(NpAppear);
+            for (int k = 0; k < p[4] && at + 3 <= n; k++) {   /* (its sections: kind, length, data) */
+                const uint8_t kind = p[at];
+                const size_t len = (size_t)(p[at + 1] | p[at + 2] << 8);
+                at += 3;
+                if (at + len > n) break;
+                if (kind == NP_APPEAR_GEAR && len >= 1) {
+                    size_t g = at + 1;
+                    for (int j = 0; j < p[at] && g + 2 <= at + len; j++) {
+                        const uint8_t slot = p[g], l = p[g + 1];
+                        g += 2;
+                        if (g + l > at + len) break;
+                        if (slot < GEAR_KINDS && l < 64) memcpy(e->gear[slot], p + g, l), e->gear[slot][l] = 0;
+                        g += l;
+                    }
+                }
+                at += len;
+            }
             ReleaseSRWLockExclusive(&peers_lock);
         }
         return 1;
@@ -341,7 +364,9 @@ static DWORD WINAPI net_main(void *arg) {
     int scene_told = 0;
     static NetAnim sent, now_anim;   /* (the animation last sent, and now; this connection's alone) */
     uint32_t told_all = 0;
-    int appear_told = 0, appear_age = 0;
+    int appear_told = 0;
+    static uint8_t appear_sent[NP_APPEAR_MAX];   /* (the appearance last sent: a new one only when it differs) */
+    size_t appear_len = 0;
     int64_t whole_at = 0;
     memset(&sent, 0, sizeof sent);
     AcquireSRWLockExclusive(&peers_lock), memset(peers, 0, sizeof peers), ReleaseSRWLockExclusive(&peers_lock);
@@ -419,12 +444,28 @@ static DWORD WINAPI net_main(void *arg) {
                 scene_sent = sc, scene_told = 1;
                 hos_log("netplay: our scene: %s", sc ? map : "none (the title or a load)");
             }
-            if (alive && sc) {   /* (how we look: when it changed, and once on joining) */
-                const int age = oot_childhood() ? 1 : 0;
-                if (!appear_told || age != appear_age) {
-                    const NpAppear a = {1, (uint8_t)age, 0, 0};
-                    alive = send_frame(conn.fd, NP_APPEAR, &a, sizeof a);
-                    appear_told = 1, appear_age = age;
+            if (alive && sc) {   /* (how we look: our age and gear; when it changed, and once on joining) */
+                uint8_t ap[NP_APPEAR_MAX];
+                const NpAppear a = {1, (uint8_t)(oot_childhood() ? 1 : 0), 0, 1};
+                memcpy(ap, &a, sizeof a);
+                size_t len = sizeof a, sec = len;
+                ap[len] = NP_APPEAR_GEAR, len += 3, ap[len++] = 0;
+                char gear[GEAR_KINDS][64];
+                AcquireSRWLockShared(&peers_lock);
+                memcpy(gear, gear_local, sizeof gear);
+                ReleaseSRWLockShared(&peers_lock);
+                for (int k = 0; k < GEAR_KINDS; k++) {
+                    const size_t l = strnlen(gear[k], 63);
+                    if (!l) continue;
+                    ap[len++] = (uint8_t)k, ap[len++] = (uint8_t)l;
+                    memcpy(ap + len, gear[k], l), len += l;
+                    ap[sec + 3]++;
+                }
+                const size_t body = len - sec - 3;
+                ap[sec + 1] = (uint8_t)body, ap[sec + 2] = (uint8_t)(body >> 8);
+                if (!appear_told || len != appear_len || memcmp(ap, appear_sent, len)) {
+                    alive = send_frame(conn.fd, NP_APPEAR, ap, len);
+                    memcpy(appear_sent, ap, len), appear_len = len, appear_told = 1;
                 }
             }
             NpMotion m;
@@ -501,6 +542,20 @@ void hos_netplay_anim_local(const NetAnim *a) {
     AcquireSRWLockExclusive(&peers_lock);
     anim_local = *a;
     ReleaseSRWLockExclusive(&peers_lock);
+}
+void hos_netplay_gear_local(const char g[][64], int kinds) {   /* (host/netplay_puppet.c: what our Link wears now) */
+    if (kinds > GEAR_KINDS) return;
+    AcquireSRWLockExclusive(&peers_lock);
+    memset(gear_local, 0, sizeof gear_local), memcpy(gear_local, g, sizeof gear_local[0] * (size_t)kinds);
+    ReleaseSRWLockExclusive(&peers_lock);
+}
+int hos_netplay_peer_gear(int id, char out[][64], int kinds) {   /* (what a player wears, by equip slot kind) */
+    if (id < 1 || id > NP_MAX_PLAYERS || kinds > GEAR_KINDS) return 0;
+    AcquireSRWLockShared(&peers_lock);
+    const int has = peers[id].in && peers[id].appeared;
+    if (has) memcpy(out, peers[id].gear, sizeof(peers[id].gear[0]) * (size_t)kinds);
+    ReleaseSRWLockShared(&peers_lock);
+    return has;
 }
 int hos_netplay_peer_anim(int id, NetAnim *out) {
     if (id < 1 || id > NP_MAX_PLAYERS) return 0;

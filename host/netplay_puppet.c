@@ -40,20 +40,24 @@ int hos_netplay_peer_pose(int id, float pos[3], float rot[9], int *age, int64_t 
 int hos_netplay_anim_wanted(void);
 void hos_netplay_anim_local(const NetAnim *a);
 int hos_netplay_peer_anim(int id, NetAnim *out);
+int hos_netplay_peer_gear(int id, char out[][64], int kinds);
+void hos_netplay_gear_local(const char g[][64], int kinds);
 
 #define CREATE_FN 0x80392a70ULL
 #define TAKE_FN 0x8038fbd0ULL
 #define DROP_FN 0x8038fde0ULL
 #define DELETE_FN 0x800c6490ULL
 #define PLAY_FN 0x802222a0ULL
-#define SYNC_FN 0x83adec10ULL   /* (ExecuteASSyncPartialAnimation's: actor, from slot, to slot, 0, 0) */
+#define SYNC_FN 0x83adec10ULL
+#define EQUIP_FN 0x82e17b20ULL  /* (wear a named piece: EquipmentUser, slot kind, &char *, 2, -1, 1, 0) */   /* (ExecuteASSyncPartialAnimation's: actor, from slot, to slot, 0, 0) */
 #define MANAGER_AT 0x84eb1888ULL
 #define DEFAULT_STRING_AT 0x84c9dad0ULL
 #define SLOTS (NP_MAX_PLAYERS + 1)   /* (a slot per player id; slot 0 the test actor) */
 
 /* (a slot's block of guest memory: the argument, the name and its text, the handle slot) */
 enum { B_ARG = 0x0, B_NAME = 0x100, B_HANDLE = 0x110, B_TEXT = 0x120, B_PLAY = 0x200, B_CMDS = 0x300, CMD_CAP = 0x40, CMD_SLOTS = 16,
-       B_SIZE = B_CMDS + CMD_CAP * CMD_SLOTS * 2 };   /* (the commands' names: two buffers a slot, in turn) */
+       GEAR_KINDS = 18, B_GEAR = B_CMDS + CMD_CAP * CMD_SLOTS * 2, B_GEAR_PTRS = B_GEAR + 0x40 * GEAR_KINDS,
+       B_SIZE = B_GEAR_PTRS + 8 * GEAR_KINDS };   /* (the commands' names, two buffers a slot in turn; the gear's names and their pointers) */
 enum { FREE, ASKED, LIVE, FAILED };
 
 typedef struct {
@@ -61,6 +65,8 @@ typedef struct {
     int phase, age, cmd_turn[CMD_SLOTS];
     char cmd[CMD_SLOTS][CMD_CAP];   /* (the command last played on each slot) */
     char strs[NA_STRS][NA_STR];     /* (the blackboard's strings last put on it) */
+    char worn[GEAR_KINDS][64];      /* (what it was given to wear, by equip slot kind) */
+    int gear_frames;
     int64_t asked_at, said_at, failed_at;
     float pos[3], rot[9];   /* (where it is shown now) */
 } Slot;
@@ -72,19 +78,22 @@ static int ok(uint64_t a, uint64_t n) { return a >= 0x10000 && hos_guest_range(a
 static uint64_t ld64(uint64_t a) { return ok(a, 8) ? *(const uint64_t *)GP(a) : 0; }
 static uint32_t ld32(uint64_t a) { return ok(a, 4) ? *(const uint32_t *)GP(a) : 0; }
 
-/* a game function called with x0..x4 and three zero stack arguments, from a frame of its own below ours */
-static uint64_t call5(Ctx *c, uint64_t fn, uint64_t x0, uint64_t x1, uint64_t x2, uint64_t x3, uint64_t x4) {
+/* a game function called with x0..x6 (x7 0) and three zero stack arguments, from a frame of its own below ours */
+static uint64_t call7(Ctx *c, uint64_t fn, uint64_t x0, uint64_t x1, uint64_t x2, uint64_t x3, uint64_t x4, uint64_t x5, uint64_t x6) {
     const A64Fn f = a64_lookup(fn);
     if (!f) return 0;
     const Ctx saved = *c;
     const uint64_t sp = (c->x[31] - 0x200) & ~15ULL;
     for (int i = 0; i < 4; i++) recomp_store64_sp(c, sp + 8 * (uint64_t)i, 0);
     c->x[31] = sp;
-    c->x[0] = x0, c->x[1] = x1, c->x[2] = x2, c->x[3] = x3, c->x[4] = x4, c->x[5] = c->x[6] = c->x[7] = 0;
+    c->x[0] = x0, c->x[1] = x1, c->x[2] = x2, c->x[3] = x3, c->x[4] = x4, c->x[5] = x5, c->x[6] = x6, c->x[7] = 0;
     f(c);
     const uint64_t r = c->x[0];
     *c = saved;
     return r;
+}
+static uint64_t call5(Ctx *c, uint64_t fn, uint64_t x0, uint64_t x1, uint64_t x2, uint64_t x3, uint64_t x4) {
+    return call7(c, fn, x0, x1, x2, x3, x4, 0, 0);
 }
 
 static void put_pose(uint64_t actor, const float pos[3], const float rot[9]) {
@@ -260,6 +269,46 @@ static void apply_anim(Ctx *c, Slot *s, const NetAnim *a) {
         }
 }
 
+/* a player's gear put on their puppet: each piece that differs from what it was given, worn with the game's equip call (its
+   name kept in the puppet's block). Not boots yet: wearing them sets a saved flag of this game's own. Nothing taken off yet */
+static void apply_gear(Ctx *c, Slot *s, int id) {
+    static const uint8_t kinds[] = {0, 6, 7, 8, 10, 3, 4, 13, 14, 15, 16, 17};
+    char want[GEAR_KINDS][64];
+    if (++s->gear_frames % 10 || !hos_netplay_peer_gear(id, want, GEAR_KINDS)) return;
+    const uint64_t comps = ld64(s->actor + 0x270), eu = comps ? ld64(comps + 0x200) : 0;
+    if (!eu) return;
+    for (size_t k = 0; k < sizeof kinds; k++) {
+        const int kind = kinds[k];
+        if (!want[kind][0] || !strcmp(want[kind], s->worn[kind])) continue;
+        snprintf(s->worn[kind], sizeof s->worn[kind], "%s", want[kind]);
+        const uint64_t text = s->block + B_GEAR + 0x40 * (uint64_t)kind, cell = s->block + B_GEAR_PTRS + 8 * (uint64_t)kind;
+        snprintf((char *)GP(text), 0x40, "%s", want[kind]);
+        memcpy(GP(cell), &text, 8);
+        const uint64_t r = call7(c, EQUIP_FN, eu, (uint64_t)kind, cell, 2, (uint64_t)-1, 1, 0);
+        hos_log("netplay: puppet %d wears %s in slot kind %d (returned %#llx)", id, want[kind], kind, (unsigned long long)r);
+    }
+}
+
+/* the game's equip slot kind (its 18: 0 Weapon, 1 SubWeapon, 2 ThirdWeapon, 3 Sheath, 4 Quiver, 5 Bow, 6 Shield, 7 to 10 the
+   head, upper, lower and hand armor, 11 Tool, 12 SubTool, 13 to 16 the accessories, 17 Extra) of each of the EquipmentUser's
+   slots as Link's hold his pieces (seen on young Link: sword 0, shield 4, a head piece 8, the sheath 12, the Ocarina 16, the
+   Goron's Bracelet 17, the Stone of Agony 18, the Ocarina's holder 20); -1 one not sent: the hand slots 1 to 3 and 5 to 7 hold
+   what is in hand (for later) */
+static const int8_t slot_kind[24] = {0, -1, -1, -1, 6, -1, -1, -1, 7, 8, 9, 10, 3, 4, -1, -1, 13, 14, 15, 16, 17, -1, -1, -1};
+
+/* what our Link wears: the pieces his EquipmentUser holds now (its slots from +0x20, 0x18 each: a holder at +8, its actor at
+   holder +0x40, alive in state 4), not the save's flags, which keep the other age's pieces and a head piece taken off */
+static void read_gear(uint64_t actor, char out[GEAR_KINDS][64]) {
+    memset(out, 0, (size_t)GEAR_KINDS * 64);
+    const uint64_t comps = ld64(actor + 0x270), eu = comps ? ld64(comps + 0x200) : 0;
+    for (int k = 0; eu && k < 24; k++) {
+        const uint64_t holder = ld64(eu + 0x20 + 0x18 * (uint64_t)k + 8), a = holder ? ld64(holder + 0x40) : 0, name = a ? ld64(a + 0x20) : 0;
+        if (!name || !ok(name, 1) || ld32(a + 0x2c) != 4) continue;
+        const int kind = k < 24 ? slot_kind[k] : -1;
+        if (kind >= 0) snprintf(out[kind], 64, "%s", (const char *)GP(name));
+    }
+}
+
 /* the loopback: the puppet given Link's animation through the network's own form (encoded whole, read back), each frame
    (HOS_NETPLAY_LOOPBACK=1) */
 static void loopback(Ctx *c, Slot *s, int age) {
@@ -310,6 +359,12 @@ void hos_netplay_frame(Ctx *c) {
         const uint64_t me = oot_link_actor();
         if (me && read_anim(me, child ? 1 : 0, &mine)) hos_netplay_anim_local(&mine);
     }
+    static int gear_frames;
+    if (++gear_frames % 10 == 0) {   /* (what our Link wears, for our appearance) */
+        char g[GEAR_KINDS][64];
+        const uint64_t me = oot_link_actor();
+        if (me) read_gear(me, g), hos_netplay_gear_local(g, GEAR_KINDS);
+    }
     for (int i = 0; i < SLOTS; i++) {
         Slot *s = &slots[i];
         if (s->phase == ASKED) poll_asked(c, s, i);
@@ -346,7 +401,7 @@ void hos_netplay_frame(Ctx *c) {
         if (s->phase == FAILED && now - s->failed_at > 5000000000LL) s->phase = FREE;
         if (s->phase == FREE) {
             s->age = age;
-            memset(s->cmd, 0, sizeof s->cmd), memset(s->strs, 0, sizeof s->strs);
+            memset(s->cmd, 0, sizeof s->cmd), memset(s->strs, 0, sizeof s->strs), memset(s->worn, 0, sizeof s->worn);
             ask(c, s, i, age ? "NetPuppet_Child" : "NetPuppet_Adult", p.pos, p.rot);
             continue;
         }
@@ -355,6 +410,7 @@ void hos_netplay_frame(Ctx *c) {
             put_pose(s->actor, s->pos, s->rot);
             NetAnim an;
             if (hos_netplay_peer_anim(i, &an)) apply_anim(c, s, &an);
+            apply_gear(c, s, i);
             if (now - s->said_at > 5000000000LL) {
                 s->said_at = now;
                 hos_log("netplay: puppet %d at %.2f %.2f %.2f", i, s->pos[0], s->pos[1], s->pos[2]);
