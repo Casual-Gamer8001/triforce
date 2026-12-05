@@ -46,6 +46,7 @@ int hos_netplay_peer_anim(int id, NetAnim *out);
 #define DROP_FN 0x8038fde0ULL
 #define DELETE_FN 0x800c6490ULL
 #define PLAY_FN 0x802222a0ULL
+#define SYNC_FN 0x83adec10ULL   /* (ExecuteASSyncPartialAnimation's: actor, from slot, to slot, 0, 0) */
 #define MANAGER_AT 0x84eb1888ULL
 #define DEFAULT_STRING_AT 0x84c9dad0ULL
 #define SLOTS (NP_MAX_PLAYERS + 1)   /* (a slot per player id; slot 0 the test actor) */
@@ -234,8 +235,16 @@ static void apply_anim(Ctx *c, Slot *s, const NetAnim *a) {
     const uint64_t ctl = as_ctl(s->actor), bb = ctl ? ld64(ctl + 0x40) : 0;
     int n[6];
     if (!a->valid || !bb || ld64(bb) != 0x84c49818ULL || !bb_counts(asb_of(s->actor), n)) return;
+    char was0[CMD_CAP];
+    snprintf(was0, sizeof was0, "%s", s->cmd[0]);
     for (int i = 0; i < NA_SLOTS; i++)
         if (a->cmd[i][0]) play_command(c, s, i, a->cmd[i], 1.0f);
+    /* (the partial slots with no command of their own follow slot 0, as Link's AI keeps them: synced when slot 0's changed) */
+    if (strcmp(was0, s->cmd[0])) {
+        const uint32_t count = ld32(ctl + 0x18);
+        for (uint32_t i = 1; i < count && i < NA_SLOTS; i++)
+            if (!a->cmd[i][0]) call5(c, SYNC_FN, s->actor, 0, i, 0, 0);
+    }
     const uint64_t ps = ld64(bb + 0x10), pi = ld64(bb + 0x18), pf = ld64(bb + 0x28), pb = ld64(bb + 0x30), pv = ld64(bb + 0x38);
     const int ni = a->n_ints < n[1] ? a->n_ints : n[1], nf = a->n_floats < n[3] ? a->n_floats : n[3], nb = a->n_bools < n[4] ? a->n_bools : n[4];
     if (pi && ok(pi, 4 * (uint64_t)ni)) memcpy(GP(pi), a->ints, 4 * (size_t)ni);
@@ -270,20 +279,12 @@ static void loopback(Ctx *c, Slot *s, int age) {
     }
 }
 
-/* f_82e16c80's head, the game's equip from the save (x0 an EquipmentUser, +0x18 its actor): 1 for a puppet of ours, made or
-   being made, which then wears nothing of this save's (its player's gear is put on it from the network) */
+/* f_82e16c80's head, the game's equip from the save (x0 an EquipmentUser, +0x18 its actor; w1 the slot): 1 for a puppet of
+   ours, which then wears nothing of this save's (its player's gear is put on it from the network) */
 int hos_netplay_equip_skip(Ctx *c) {
-    const uint64_t actor = ld64(c->x[0] + 0x18);
-    if (!actor) return 0;
-    for (int i = 0; i < SLOTS; i++) {
-        const Slot *s = &slots[i];
-        if (s->phase == LIVE && s->actor == actor) return 1;
-        if (s->phase == ASKED && s->block) {
-            const uint64_t req = ld64(s->block + B_HANDLE);
-            if (req && ld64(req + 8) == actor) return 1;
-        }
-    }
-    return 0;
+    /* (by its name, +0x20: the dressing runs on the create thread while it is made, before its create request names it) */
+    const uint64_t actor = ld64(c->x[0] + 0x18), name = actor ? ld64(actor + 0x20) : 0;
+    return name && ok(name, 10) && !memcmp(GP(name), "NetPuppet_", 10);
 }
 
 /* the frame's head (f_83b6e300), the game's thread, once a frame */
