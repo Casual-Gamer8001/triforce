@@ -2304,6 +2304,22 @@ def add_anims(out, romfs):
         print("added animations made (add_anims/)", flush=True)
 
 
+def netplay_puppets(out, romfs):
+    """((Triforce) NetPlay's puppets (scripts/netplay/puppet_pack.py): their actor packs and rows, made from this game's own
+    Link into <out>/netplay, after the added animations (the puppets have them too); host/mods.c serves them. Without them
+    NetPlay shows no other player"""
+    tool = os.path.join(ROOT, "scripts", "netplay", "puppet_pack.py")
+    folder = os.path.join(out, "netplay")
+    shutil.rmtree(folder, ignore_errors=True)
+    if not os.path.exists(tool) or importlib.util.find_spec("zstandard") is None:
+        return
+    if run(PY + [tool, out, "--romfs", romfs], check=False, output=sys.stderr):
+        shutil.rmtree(folder, ignore_errors=True)
+        print("NetPlay's puppets were not made: the other players are not shown", flush=True)
+    else:
+        print("NetPlay's puppets made (netplay/)", flush=True)
+
+
 class Prompts:
     """The button prompts of other controllers (host/prompts.c): the game's icon font and textures redrawn per controller by
     nx2/prompt_assets.py, with fontTools. It took 87 s at the end of every build and every update, with nothing else
@@ -3547,6 +3563,7 @@ def main(a=None):
     # Without it the game shows its own icons. (Triforce: drawn since the game files were read, or kept: class Prompts)
     prompts.finish()
     add_anims(out, romfs)   # (before VR's texts: their size tables are made over its)
+    netplay_puppets(out, romfs)   # (after the added animations, before VR's texts: its size table between theirs)
     vr_texts(out, romfs)   # ((Triforce VR) VR's texts, from the prompts' text archive: after them
     icon = os.path.join(ROOT, "assets", "triforce.png")
     if LINUX and os.path.exists(icon):   # (the window's icon: host/posix/display_sdl.c)

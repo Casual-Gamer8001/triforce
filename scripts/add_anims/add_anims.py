@@ -367,26 +367,22 @@ def empty_events(rom):
     fail("the game has none of its empty animation event files")
 
 
-def size_table(game, romfs, files):
-    """the game's ResourceSizeTable (Triforce's prompts/ copy when made) with room for each file served here: the host's own
-    per-file room (host/mods.c hos_mods_table_size) does not reach every loader (Link's pack, a new file name)"""
-    folder = os.path.join(romfs, "System", "Resource")
-    name = next(n for n in os.listdir(folder) if n.endswith(".rsizetable.zs"))
-    src = os.path.join(game, "prompts", "rsizetable.zs")
-    if not os.path.exists(src):
-        src = os.path.join(folder, name)
-    with open(src, "rb") as f:
-        b = bytearray(zstandard.ZstdDecompressor().decompressobj().decompress(f.read()))
+def room(size):
+    """the size-table room for a file of size bytes: an eighth more (128 KB at least, 2 MB at most) and 64 KB, as the host's"""
+    return size + max(min(size // 8, 2 << 20), 128 << 10) + (64 << 10)
+
+
+def restbl_raise(b, sizes):
+    """a ResourceSizeTable (unpacked) with each {path without .zs: size} entry raised to at least that size, or added"""
     if b[:6] != b"RESTBL":
         fail("the size table is not a RESTBL")
     ver, strsz, ncrc, nname = struct.unpack_from("<IIII", b, 6)
     crcs = [struct.unpack_from("<II", b, 22 + 8 * i) for i in range(ncrc)]
     names = b[22 + 8 * ncrc:]
-    for rel, data in files.items():
-        key = rel[:-3] if rel.endswith(".zs") else rel
-        if any(names[i:i + strsz].split(b"\0")[0] == key.encode() for i in range(0, nname * (strsz + 4), strsz + 4)):
+    listed = {names[i:i + strsz].split(b"\0")[0] for i in range(0, nname * (strsz + 4), strsz + 4)}
+    for key, want in sizes.items():
+        if key.encode() in listed:
             fail("the size table names %s in its own list: not handled" % key)
-        want = len(data) + max(min(len(data) // 8, 2 << 20), 128 << 10) + (64 << 10)
         h = zlib.crc32(key.encode())
         i = bisect.bisect_left(crcs, (h, 0))
         if i < len(crcs) and crcs[i][0] == h:
@@ -397,8 +393,42 @@ def size_table(game, romfs, files):
     struct.pack_into("<IIII", out, 6, ver, strsz, len(crcs), nname)
     for h, size in crcs:
         out += struct.pack("<II", h, size)
-    out += names
-    return "System/Resource/" + name, bytes(out)
+    return bytes(out + names)
+
+
+def restbl_entry(b, key):
+    """a ResourceSizeTable's entry for a path (without .zs), 0 none"""
+    ver, strsz, ncrc, nname = struct.unpack_from("<IIII", b, 6)
+    h = zlib.crc32(key.encode())
+    lo, hi = 0, ncrc
+    while lo < hi:
+        mid = (lo + hi) // 2
+        c, size = struct.unpack_from("<II", b, 22 + 8 * mid)
+        if c == h:
+            return size
+        lo, hi = (mid + 1, hi) if c < h else (lo, mid)
+    return 0
+
+
+def size_table_base(game, romfs, under=()):
+    """(the table's name, its bytes unpacked) to build on: the first of the folders under that has one, else Triforce's prompts/
+    copy, else the game's"""
+    folder = os.path.join(romfs, "System", "Resource")
+    name = next(n for n in os.listdir(folder) if n.endswith(".rsizetable.zs"))
+    for src in [os.path.join(u, "System", "Resource", name) for u in under] + [os.path.join(game, "prompts", "rsizetable.zs"),
+                                                                                 os.path.join(folder, name)]:
+        if os.path.exists(src):
+            with open(src, "rb") as f:
+                return name, zstandard.ZstdDecompressor().decompressobj().decompress(f.read())
+    fail("no size table")
+
+
+def size_table(game, romfs, files):
+    """the size table with room for each file served here: the host's own per-file room (host/mods.c hos_mods_table_size)
+    does not reach every loader (Link's pack, a new file name)"""
+    name, b = size_table_base(game, romfs)
+    sizes = {(rel[:-3] if rel.endswith(".zs") else rel): room(len(data)) for rel, data in files.items()}
+    return "System/Resource/" + name, restbl_raise(b, sizes)
 
 
 def main():

@@ -295,6 +295,35 @@ def patch_roll_query(source):
 LEDGE_HOOKS = (("void f_8076cf90(Ctx *__restrict A64_NOESC c) {\n", "hos_oot_ledge_jump"),)
 
 
+# ((Triforce) NetPlay, host/netplay_puppet.c) the frame's head, f_83b6e300: ModuleSystem::moduleCalc_ calls it once a frame
+# (main+0x6e70f8), on the game's thread, where actors may be made and moved
+FRAME_HEAD = "void f_83b6e300(Ctx *__restrict A64_NOESC c) {\n"
+FRAME_CALL = "    hos_netplay_frame(c);   /* (nx2/oot_patches.py: NetPlay's puppets, host/netplay_puppet.c) */\n"
+
+
+# ((Triforce) NetPlay) the game's equip from the save, f_82e16c80 (x0 an EquipmentUser, +0x18 its actor): not for a puppet,
+# which wears the other player's gear (host/netplay_puppet.c hos_netplay_equip_skip), not this save's
+EQUIP_HEAD = "void f_82e16c80(Ctx *__restrict A64_NOESC c) {\n"
+EQUIP_CALL = "    if (hos_netplay_equip_skip(c)) { c->x[0] = 0; return; }   /* (nx2/oot_patches.py: NetPlay's puppets) */\n"
+
+
+def patch_netplay_frame(source):
+    """(source, the NetPlay hooks in it: made here or before)"""
+    sites = 0
+    for head, call, decl in ((FRAME_HEAD, FRAME_CALL, "extern void hos_netplay_frame(Ctx *c);"),
+                             (EQUIP_HEAD, EQUIP_CALL, "extern int hos_netplay_equip_skip(Ctx *c);")):
+        if head + call in source:
+            sites += 1
+            continue
+        if source.count(head) != 1:
+            continue
+        source = source.replace(head, head + call, 1)
+        if decl not in source:
+            source = source.replace('#include "a64.h"\n', '#include "a64.h"\n' + decl + "\n", 1)
+        sites += 1
+    return source, sites
+
+
 def patch_ledge_jump(source):
     """(source, the hooks in it: made here or before)"""
     sites = 0
@@ -2530,6 +2559,7 @@ def apply(gen, *, protect_hearts=False, required=False):
     strafe_sites = 0   # ((Triforce VR) patch_strafe: f_80819d40, f_80818f30
     lock_sites = 0   # ((Triforce VR) patch_lock_button: f_80608d00
     roll_sites = 0   # ((Triforce) patch_roll_query: f_8081c350
+    frame_sites = 0   # ((Triforce) patch_netplay_frame: f_83b6e300
     ledge_sites = 0   # ((Triforce) patch_ledge_jump: f_8076cf90
     world_sites = 0   # ((Triforce VR) patch_world_pass: the mirrored animation's hook, in f_81501400
     anim_sites = 0   # ((Triforce VR) patch_after_anim: the late bone pass's calls with the arms' hook, 5 in the supported build)
@@ -2660,6 +2690,10 @@ def apply(gen, *, protect_hearts=False, required=False):
             if n:
                 roll_sites += n
                 print("oot_patches: the standing roll's hook in the roll test in %s" % os.path.basename(path))
+            out, n = patch_netplay_frame(out)
+            if n:
+                frame_sites += n
+                print("oot_patches: %d of NetPlay's hooks in %s" % (n, os.path.basename(path)))
             out, n = patch_ledge_jump(out)
             if n:
                 ledge_sites += n
@@ -2927,6 +2961,8 @@ def apply(gen, *, protect_hearts=False, required=False):
         print("oot_patches: WARNING: the throw's speed hook was found in %d places, not 1" % throw_sites)
     if protect_hearts and strafe_sites != len(STRAFE_HOOKS):
         print("oot_patches: WARNING: the strafe's hooks were found in %d places, not %d" % (strafe_sites, len(STRAFE_HOOKS)))
+    if protect_hearts and frame_sites != 2:   # ((Triforce) without them NetPlay makes no puppets, or dresses them in this save's gear)
+        print("oot_patches: WARNING: NetPlay's hooks were found in %d places, not 2" % frame_sites)
     if protect_hearts and ledge_sites != len(LEDGE_HOOKS):   # ((Triforce) without them the Ledge Jump row does nothing)
         print("oot_patches: WARNING: the Ledge Jump's hooks were found in %d places, not %d" % (ledge_sites, len(LEDGE_HOOKS)))
     if protect_hearts and lock_sites != 1:   # ((Triforce VR) without it the ZL split does nothing: ZL locks on as before)

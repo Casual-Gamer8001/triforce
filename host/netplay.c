@@ -62,8 +62,10 @@ typedef struct {
     char name[NP_NAME + 1];
     NpPose pose;
     uint32_t poses;
+    int64_t pose_at;   /* (when the last pose came, hos_now_ns) */
 } Peer;
 static Peer peers[NP_MAX_PLAYERS + 1];
+static SRWLOCK peers_lock = SRWLOCK_INIT;   /* (the poses, read by the game's thread: hos_netplay_peer_pose) */
 static char lobby_now[NP_NAME + 1];
 static int my_id, ping_ms = -1;
 static uint32_t audience;   /* (the players in our scene, bit 1 << id: none, no poses sent) */
@@ -208,7 +210,7 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
     case NP_WELCOME: return 1;
     case NP_JOINED: {
         if (n < NP_NAME + 2) return 0;
-        memset(peers, 0, sizeof peers);
+        AcquireSRWLockExclusive(&peers_lock), memset(peers, 0, sizeof peers), ReleaseSRWLockExclusive(&peers_lock);
         memcpy(lobby_now, p, NP_NAME), lobby_now[NP_NAME] = 0;
         my_id = p[NP_NAME];
         const int count = p[NP_NAME + 1];
@@ -251,8 +253,10 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
         return 1;
     case NP_POSE:
         if (n == 1 + sizeof(NpPose) && p[0] && p[0] <= NP_MAX_PLAYERS && peers[p[0]].in) {
+            AcquireSRWLockExclusive(&peers_lock);
             memcpy(&peers[p[0]].pose, p + 1, sizeof(NpPose));
-            peers[p[0]].poses++;
+            peers[p[0]].poses++, peers[p[0]].pose_at = hos_now_ns();
+            ReleaseSRWLockExclusive(&peers_lock);
         }
         return 1;
     case NP_CREATE_ASK: {   /* (no such lobby yet: made, with the password's verifier) */
@@ -318,7 +322,7 @@ static DWORD WINAPI net_main(void *arg) {
     my_id = 0, ping_ms = -1, chunks_in = 0, lobby_now[0] = 0, audience = 0;
     uint32_t scene_sent = 0;
     int scene_told = 0;
-    memset(peers, 0, sizeof peers);
+    AcquireSRWLockExclusive(&peers_lock), memset(peers, 0, sizeof peers), ReleaseSRWLockExclusive(&peers_lock);
     memset(&conn, 0, sizeof conn);
     char where[160];
     snprintf(where, sizeof where, "%s:%s", host, port);
@@ -445,6 +449,16 @@ static void start(void) {
     HANDLE t = CreateThread(NULL, 0, net_main, NULL, 0, NULL);
     if (t) CloseHandle(t);
     else InterlockedExchange(&running, 0), InterlockedExchange(&want, 0), set_status(HOS_NETPLAY_FAILED, "No thread for the connection.");
+}
+
+/* host/netplay_puppet.c, the game's thread: a player's newest pose and when it came (1), 0 none */
+int hos_netplay_peer_pose(int id, NpPose *out, int64_t *at) {
+    if (id < 1 || id > NP_MAX_PLAYERS) return 0;
+    AcquireSRWLockShared(&peers_lock);
+    const int has = peers[id].in && peers[id].poses && InterlockedCompareExchange(&state, 0, 0) == HOS_NETPLAY_IN_LOBBY;
+    if (has) *out = peers[id].pose, *at = peers[id].pose_at;
+    ReleaseSRWLockShared(&peers_lock);
+    return has;
 }
 
 /* MkwVkHost netplay: the NetPlay tab's fields, its Connect, and the line under it; the state (HOS_NETPLAY_*) */

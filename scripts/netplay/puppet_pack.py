@@ -1,0 +1,170 @@
+"""NetPlay's puppets: the actors that show the other players, made at build time from this game's own Link: python
+puppet_pack.py <out> --romfs <romfs>
+
+Each age's puppet (NetPuppet_Adult, NetPuppet_Child) is an actor pack of its own: an ActorParam that is Link's (Player_<Age>
+over Player_Base) with only what draws, animates, wears and sounds him (his model, AS, animations, bone binds, equipment,
+sound), none of what makes him the player (input, camera, physics, life, AI, the Player name); with the shared defaults a
+simple actor has. Beside it, the component files it names that Link's pack holds. Link's pack is add_anims' when it made one,
+so the puppets have the added animations too. Each puppet gets its rows in RSDB/ActorInfo (Link's, as an unnamed actor drawn
+at any distance) and RSDB/GameActorInfo, and room in the size table. Output: <out>/netplay/romfs (host/mods.c serves it over
+add_anims' and under the texts; host/netplay_puppet.c makes the actors)."""
+import argparse
+import os
+import shutil
+import sys
+
+import zstandard
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path[:0] = [HERE, os.path.join(ROOT, "scripts", "add_anims"), os.path.join(ROOT, "nx2"), os.path.join(ROOT, "scripts", "vr_text")]
+import add_anims  # noqa: E402
+import byml  # noqa: E402
+import sarc  # noqa: E402
+
+PUPPET = "NetPuppet_%s"
+KEEP = ("ASRef", "ASInfoRef", "ASOptimize", "AnimationRef", "ModelInfoRef", "ModelBindRef", "BoneBindRef", "LODRef",
+        "LocalDepthShadowRef", "EquipmentUserRef", "SLinkRef", "SoundFootStepRef")
+DEFAULTS = {
+    "ActorLogicNodeRef": "Work/Logic/NodeDefinition/Node/ActorLogicSimpleActor.aidefn",
+    "PreActorSettingRef": "?ActorSystem/PreActorSetting/ActorOnly.game__actor__PreActorSetting.bgyml",
+    "SystemSetting": "?ActorSystem/ActorSystemSetting/GameActorDefault.engine__actor__ActorSystemSetting.bgyml",
+    "WorldInfoRef": "?Component/WorldInfoParam/Default.game__component__WorldInfoParam.bgyml",
+    "XLinkRef": "?Component/XLink/ActorBasic.engine__component__XLinkParam.bgyml",
+}
+ACTOR_PARAM = "Actor/%s.engine__actor__ActorParam.bgyml"
+ACTOR_INFO = "RSDB/ActorInfo.Product.111.rstbl.byml"
+GAME_ACTOR_INFO = "RSDB/GameActorInfo.Product.111.rstbl.byml"
+
+
+def fail(msg):
+    raise SystemExit("puppet_pack: " + msg)
+
+
+def unpack(path, rom, rel, which=b"zs.zsdic"):
+    """a .zs file: ours (zstd with no dictionary) when path is given and there, else the game's"""
+    if path and os.path.exists(path):
+        with open(path, "rb") as f:
+            return zstandard.ZstdDecompressor().decompressobj().decompress(f.read())
+    return rom.read(rel, which)
+
+
+def as_path(ref):
+    """a component's reference as the pack names the file: '?X' and 'Work/X.gyml' are X.bgyml"""
+    if not isinstance(ref, str):
+        return None
+    p = ref[1:] if ref.startswith("?") else ref
+    if p.startswith("Work/"):
+        p = p[5:]
+    return p[:-5] + ".bgyml" if p.endswith(".gyml") else p
+
+
+def referenced(data):
+    """every string in a BYML file"""
+    try:
+        root, _ = byml.read(data)
+    except ValueError:
+        return []
+    out, todo = [], [root]
+    while todo:
+        v = todo.pop()
+        if isinstance(v, dict):
+            todo += list(v.values())
+        elif isinstance(v, list):
+            todo += v
+        elif isinstance(v, str):
+            out.append(v)
+    return out
+
+
+def puppet(age, player_files):
+    """(the puppet's pack files, the ActorParam's own name)"""
+    name = PUPPET % age
+    own = player_files.get(ACTOR_PARAM % ("Player_" + age))
+    base = player_files.get(ACTOR_PARAM % "Player_Base")
+    if not own or not base:
+        fail("Link's %s pack has no ActorParam for Player_%s or Player_Base" % (age, age))
+    params, version = byml.read(base)
+    components = dict(params.get("Components", {}))
+    own_params, _ = byml.read(own)
+    components.update(own_params.get("Components", {}))
+    kept = {k: components[k] for k in KEEP if k in components}
+    missing = sorted(set(KEEP) - set(kept))
+    if missing:
+        fail("Link's %s ActorParam has no %s" % (age, ", ".join(missing)))
+    kept.update(DEFAULTS)
+    files = {ACTOR_PARAM % name: byml.write({"Components": kept}, version)}
+    todo = [as_path(v) for v in kept.values()]
+    while todo:   # (the component files Link's pack holds, and the ones they name in turn)
+        p = todo.pop()
+        if not p or p in files or p not in player_files:
+            continue
+        files[p] = player_files[p]
+        if p.endswith(".bgyml"):
+            todo += [as_path(s) for s in referenced(player_files[p])]
+    return files, name
+
+
+def table_rows(age, rows, name, kind):
+    """the table's rows with the puppet's added in order (ActorInfo: Link's own row, unnamed, drawn and run at any
+    distance, no core level; GameActorInfo: its id alone)"""
+    if any(r.get("__RowId") == name for r in rows):
+        return rows
+    if kind == "actor":
+        player = next((r for r in rows if r.get("__RowId") == "Player_" + age), None)
+        if player is None:
+            fail("ActorInfo has no Player_%s row" % age)
+        row = {k: v for k, v in player.items() if k not in ("ActorName", "ELinkUserName")}
+        row["__RowId"], row["CalcRadius"], row["CoreUsedLevel"] = name, byml.F32.of(100000.0), byml.Int(0)
+    else:
+        row = {"__RowId": name}
+    out = rows + [row]
+    out.sort(key=lambda r: r["__RowId"].encode())
+    return out
+
+
+def pack(data):
+    return zstandard.ZstdCompressor(level=19, write_content_size=True).compress(data)
+
+
+def main():
+    a = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    a.add_argument("out")
+    a.add_argument("--romfs", required=True)
+    a = a.parse_args()
+    rom = add_anims.Romfs(a.romfs)
+    over = os.path.join(a.out, "add_anims", "romfs")   # (add_anims' files, where it made them: Link's pack with its clips)
+    out = os.path.join(a.out, "netplay", "romfs")
+    shutil.rmtree(os.path.join(a.out, "netplay"), ignore_errors=True)
+    tables = {}
+    for rel in (ACTOR_INFO, GAME_ACTOR_INFO):
+        tables[rel], _ = byml.read(unpack(None, rom, rel + ".zs"))
+    name_t, size_t = add_anims.size_table_base(a.out, a.romfs, [over])
+    sizes, written = {}, {}
+    for age in ("Adult", "Child"):
+        rel = "Pack/Actor/Player_%s.pack.zs" % age
+        player_files = sarc.files(unpack(os.path.join(over, *rel.split("/")), rom, rel, b"pack.zsdic"))
+        files, name = puppet(age, player_files)
+        built = sarc.build(files)
+        written["Pack/Actor/%s.pack.zs" % name] = pack(built)
+        sizes["Pack/Actor/%s.pack" % name] = add_anims.room(len(built))
+        # (the ActorParam is parsed in a heap of its entry's size: it holds Link's and Player_Base's together)
+        ap = sum(add_anims.restbl_entry(size_t, ACTOR_PARAM % n) for n in ("Player_" + age, "Player_Base"))
+        sizes[ACTOR_PARAM % name] = max(ap, len(files[ACTOR_PARAM % name])) + (4 << 10)
+        tables[ACTOR_INFO] = table_rows(age, tables[ACTOR_INFO], name, "actor")
+        tables[GAME_ACTOR_INFO] = table_rows(age, tables[GAME_ACTOR_INFO], name, "game")
+        print("puppet_pack: %s: %d files" % (name, len(files)), flush=True)
+    for rel, rows in tables.items():
+        data = byml.write(rows, 7)
+        written[rel + ".zs"] = pack(data)
+        sizes[rel] = max(add_anims.restbl_entry(size_t, rel), len(data)) + len(data) // 16 + (4 << 10)
+    written["System/Resource/" + name_t] = pack(add_anims.restbl_raise(size_t, sizes))
+    for rel, data in written.items():
+        dst = os.path.join(out, *rel.split("/"))
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        with open(dst, "wb") as f:
+            f.write(data)
+
+
+if __name__ == "__main__":
+    main()
