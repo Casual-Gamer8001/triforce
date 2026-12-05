@@ -9,6 +9,9 @@
    (scripts/netplay/lowered_flags.txt). Own (a conversation's state, Link's side of an NPC): never shared. Once (a cutscene's
    or a trigger's, lowered again at once): when it rises in our game and not from the network, sent as a one-off
    (NP_EV_FLAG) that the server gives only to those in our scene, who set it once and never send it on. A flag outside both
+   Down (progress that goes down: Mido stops blocking, a carpenter is freed): its bit in the pages says it was lowered,
+   merged as the others are, and the lobby's lowers ours; read only once the save has every start flag (past the intro,
+   before which a new save has none of them up yet). A flag outside the classes
    that our game lowers while Link stays in a map is taken as own from then on and written to netplay/lowered.txt (read again
    at the next start; scripts/netplay/lowered_review.py compares it with the list's, for the list's next build).
 
@@ -41,8 +44,9 @@ static struct {
     uint32_t *bools;
     uint64_t *keys;
     int32_t *at;   /* (each flag's entry in the game data, -1 none; nb + nk) */
-    uint8_t *cls;  /* (each flag's class: 0 shared, 1 once, 2 own) */
+    uint8_t *cls;  /* (each flag's class: 0 shared, 1 once, 2 own, 3 down) */
     uint32_t *once, n_once;   /* (the once flags' places) */
+    uint32_t *down, n_down, *start, n_start;   /* (the down flags' places; the start flags') */
 } list;
 static uint8_t once_was[4096], once_net[4096];   /* (by once flag: up at the last frame; set from the network) */
 static uint64_t gdm_was, bents_was, kents_was;
@@ -130,7 +134,10 @@ static void load(void) {
     fclose(in);
     uint32_t head[4];
     if (read) memcpy(head, d, 16);
-    if (!read || memcmp(head, "TFSY", 4) || head[1] != 2 || 16 + 5ULL * head[2] + 9ULL * head[3] != (uint64_t)size ||
+    const uint64_t at_start = 16 + 5ULL * head[2] + 9ULL * head[3];
+    uint32_t n_start = 0;
+    if (read && (uint64_t)size >= at_start + 4) memcpy(&n_start, d + at_start, 4);
+    if (!read || memcmp(head, "TFSY", 4) || head[1] != 3 || at_start + 4 + 4ULL * n_start != (uint64_t)size ||
         (head[2] + head[3] + 255) / 256 > MAX_PAGES) {
         hos_log("netplay: netplay/sync.bin did not read: the save is not shared");
         free(d);
@@ -142,22 +149,27 @@ static void load(void) {
     list.bools = (uint32_t *)malloc(4ULL * list.nb + 1), list.keys = (uint64_t *)malloc(8ULL * list.nk + 1);
     const uint32_t total = list.nb + list.nk;
     list.at = (int32_t *)malloc(4ULL * total + 1), list.cls = (uint8_t *)malloc(total + 1);
-    list.once = (uint32_t *)malloc(4ULL * total + 1);
-    if (!list.bools || !list.keys || !list.at || !list.cls || !list.once) {
+    list.once = (uint32_t *)malloc(4ULL * total + 1), list.down = (uint32_t *)malloc(4ULL * total + 1);
+    list.start = (uint32_t *)malloc(4ULL * n_start + 1);
+    if (!list.bools || !list.keys || !list.at || !list.cls || !list.once || !list.down || !list.start) {
         free(d);
         return;
     }
     memcpy(list.bools, d + 16, 4ULL * list.nb), memcpy(list.keys, d + 16 + 4ULL * list.nb, 8ULL * list.nk);
     memcpy(list.cls, d + 16 + 4ULL * list.nb + 8ULL * list.nk, total);
+    memcpy(list.start, d + at_start + 4, 4ULL * n_start), list.n_start = n_start;
     free(d);
+    for (uint32_t k = 0; k < list.n_start; k++)
+        if (list.start[k] >= total) list.n_start = 0;
     uint32_t n_own = 0;
     for (uint32_t g = 0; g < total; g++) {
         if (list.cls[g] == 1 && list.n_once < sizeof once_was) list.once[list.n_once++] = g;
+        if (list.cls[g] == 3) list.down[list.n_down++] = g;
         if (list.cls[g]) own[g >> 8][(g >> 3) & 31] |= (uint8_t)(1u << (g & 7)), n_own += list.cls[g] == 2;
     }
     list.pages = (int)((total + 255) / 256), list.ok = 1;
-    hos_log("netplay: the save's shared flags: %u flags, %u keys (%d pages); %u one-off, %u the player's own", list.nb, list.nk,
-            list.pages, list.n_once, n_own);
+    hos_log("netplay: the save's shared flags: %u flags, %u keys (%d pages); %u one-off, %u the player's own, %u going down",
+            list.nb, list.nk, list.pages, list.n_once, n_own, list.n_down);
     lowered_load();
 }
 
@@ -266,14 +278,26 @@ void hos_netplay_save_frame(Ctx *c, int event, int64_t map, uint32_t scene) {
     if (now >= next_read) {   /* (4 times a second: ours for the lobby, and what the lobby has that we lack) */
         next_read = now + 250000000LL;
         static uint8_t offer[MAX_PAGES][PAGE];
+        int started = list.n_start > 0;   /* (past the intro: the down flags read) */
+        for (uint32_t k = 0; k < list.n_start; k++) started &= (local[list.start[k] >> 8][(list.start[k] >> 3) & 31] >> (list.start[k] & 7)) & 1;
         for (int p = 0; p < list.pages; p++)
             for (int i = 0; i < PAGE; i++) offer[p][i] = local[p][i] & (uint8_t)~own[p][i];
+        for (uint32_t k = 0; started && k < list.n_down; k++) {   /* (a down flag's bit: it was lowered) */
+            const uint32_t g = list.down[k];
+            if (!((local[g >> 8][(g >> 3) & 31] >> (g & 7)) & 1) && list.at[g] >= 0) offer[g >> 8][(g >> 3) & 31] |= (uint8_t)(1u << (g & 7));
+        }
         hos_netplay_save_local(list.digest, &offer[0][0], list.pages);
         wanting = 0;
-        if (hos_netplay_save_lobby(list.digest, &lobby[0][0], list.pages))
+        if (hos_netplay_save_lobby(list.digest, &lobby[0][0], list.pages)) {
             for (int p = 0; p < list.pages; p++)
                 for (int i = 0; i < PAGE; i++)
                     wanting |= (want[p][i] = lobby[p][i] & (uint8_t)~local[p][i] & (uint8_t)~own[p][i]) != 0;
+            for (uint32_t k = 0; started && k < list.n_down; k++) {   /* (lowered in the lobby, up in ours) */
+                const uint32_t g = list.down[k], bit = 1u << (g & 7);
+                if ((lobby[g >> 8][(g >> 3) & 31] & bit) && (local[g >> 8][(g >> 3) & 31] & bit))
+                    want[g >> 8][(g >> 3) & 31] |= (uint8_t)bit, wanting = 1;
+            }
+        }
         if (applied) hos_log("netplay: %d of the lobby's flags set", applied), applied = 0;
     }
     if (!wanting || event) return;
@@ -292,8 +316,9 @@ void hos_netplay_save_frame(Ctx *c, int event, int64_t map, uint32_t scene) {
         }
         *w &= (uint8_t)~(1u << (g & 7));
         if (list.at[g] < 0) continue;
-        if (g < list.nb) call3(c, BOOL_SET, gdm, 1, list.bools[g]), rb--;
-        else call3(c, KEY_SET, gdm, 1, list.keys[g - list.nb]), rk--;
+        const uint64_t value = list.cls[g] != 3;   /* (a down flag lowered) */
+        if (g < list.nb) call3(c, BOOL_SET, gdm, value, list.bools[g]), rb--;
+        else call3(c, KEY_SET, gdm, value, list.keys[g - list.nb]), rk--;
         applied++;
     }
     if (g >= list.nb + list.nk && !left) wanting = 0;

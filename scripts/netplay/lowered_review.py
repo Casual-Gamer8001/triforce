@@ -13,7 +13,7 @@ import sync_list  # noqa: E402
 def main():
     if len(sys.argv) < 2:
         raise SystemExit(__doc__)
-    known = sync_list.lowered(os.path.join(HERE, "lowered_flags.txt"))
+    known, _ = sync_list.lowered(os.path.join(HERE, "lowered_flags.txt"))
     seen = collections.Counter()
     for path in sys.argv[1:]:
         found = set()

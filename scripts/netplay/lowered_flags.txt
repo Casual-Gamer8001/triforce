@@ -3,6 +3,8 @@
 # what it is after a #.
 #   own   the player's own state (a conversation's): never shared
 #   once  a cutscene's or a trigger's, lowered again at once: sent as a one-off to the players in the same map
+#   down  progress that goes down (Mido stops blocking, a carpenter is freed): the lowering is shared, the flag lowered
+#   start not a class: a flag every save past the intro has on; down flags are read only once a save has them all
 # Players' games write the flags they see lowered that are in neither class to netplay/lowered.txt beside the game:
 # scripts/netplay/lowered_review.py <that file> lists the new ones in this file's form.
 own  b 0x0edf90c2  # KokiriForest_Npc_Kokiri_011_Child_Talk_LinkPosition_Under
@@ -11,3 +13,43 @@ own  b 0xf0fde374  # (unnamed) lowered with Kokiri_011's talk; unsure
 own  b 0x573ff74a  # (unnamed) lowered with Kokiri_011's talk; unsure
 own  b 0x46080375  # (unnamed) lowered with Kokiri_011's talk; unsure
 own  b 0x5f71843d  # (unnamed) lowered in Kokiri Forest; unsure
+
+# Progress that goes down (on in a new save past the intro, off in a 100% one): the lowering is what is shared
+down b 0xf130b01e  # DeathMtCrater_IsFirstEntry
+down b 0xf004d4ac  # Dm_FireTemple_0000_EffectFlag
+down b 0xa86ced5e  # FireTemple_Room04_CloserFireOn
+down b 0x403407e5  # FireTemple_Room13_FireOn
+down b 0xd7268bd1  # GerudoFortress_Npc_Hylia_013_Adult_IsCallingHelp
+down b 0x3b6d20c9  # GerudoFortress_Npc_Hylia_014_Adult_IsCallingHelp
+down b 0xdb9c41fb  # GerudoFortress_Npc_Hylia_015_Adult_IsCallingHelp
+down b 0x0c2b6ec7  # GetSwordBigGoron_Oyakata_Adult_UnreactCojiro
+down b 0xe5dc5674  # KokiriForest_Npc_Kokiri_007_Child_Blocker_00
+down b 0x3b320c55  # KokiriForest_Npc_Kokiri_Mido_Adult_Blocker
+down b 0x502f6cea  # KokiriForest_Npc_Kokiri_Mido_Child_Blocker
+own  b 0x9cfe9836  # Meet_GreatFairy_01
+own  b 0x8df9cc1c  # MiniGame_Fishing_NotYetHearSinkLureHintAtStart
+own  b 0xf6d2d40b  # MountainTrail_ArriveFromKakarikoVillage
+down b 0x94a743fb  # SageOfForest_IsBefore_Step08
+down b 0x41c0bd32  # SageOfWater_KingZora_RedIce_02
+down b 0xfa2798b1  # WaterTemple_Room23_LightSwitch
+down b 0x0530d9e0  # (unnamed) on in a new save, off in a 100% one
+down b 0x0d4ce67c  # (unnamed) on in a new save, off in a 100% one
+down b 0x2d15f47a  # (unnamed) on in a new save, off in a 100% one
+down b 0x3d2c3b29  # (unnamed) on in a new save, off in a 100% one
+down b 0x71b8ef80  # (unnamed) on in a new save, off in a 100% one
+down b 0x73a3875a  # (unnamed) on in a new save, off in a 100% one
+down b 0x88d83b68  # (unnamed) on in a new save, off in a 100% one
+down b 0x8c072678  # (unnamed) on in a new save, off in a 100% one
+down b 0x909e9e58  # (unnamed) on in a new save, off in a 100% one
+down b 0xa14e000e  # (unnamed) on in a new save, off in a 100% one
+down b 0xd12bb3ee  # (unnamed) on in a new save, off in a 100% one
+down b 0xd910e1e8  # (unnamed) on in a new save, off in a 100% one
+down b 0xe5d6cd48  # (unnamed) on in a new save, off in a 100% one
+down b 0xe664d63c  # (unnamed) on in a new save, off in a 100% one
+down b 0xfb3d19dd  # (unnamed) on in a new save, off in a 100% one
+down b 0xfba52697  # (unnamed) on in a new save, off in a 100% one
+
+# Start: every save past the intro has these on, and the game never lowers them (a save's down flags count only once all are)
+start b 0x15b67d0e  # HavePlayedEvent.Opening_Introduction
+start b 0xa95bd438  # HavePlayedEvent.Opening_LoadingKokiriForest
+start b 0xf6dd463e  # HaveTalked.Npc_Navi

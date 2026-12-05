@@ -6,9 +6,11 @@ Shared: the Bools saved in progress.sav (SaveFileIndex 0) that live past a scene
 goes with the scene). Not shared, as the player's own: PlayerStatus' members (age, what he wears), IsGet's (what he has had:
 the items' sync takes them with the pouch) and the flags named in PERSONAL (Navi's hints, the menus' first-time guides).
 The flags the game lowers again itself (lowered_flags.txt) keep their place with a class: 1 once (a one-off, sent to the
-same map), 2 own (never shared); 0 is shared progress.
+same map), 2 own (never shared), 3 down (progress that goes down: the lowering shared); 0 is shared progress. Its start
+flags (on in every save past the intro) gate the down flags.
 Output <out>/netplay/sync.bin, little-endian: "TFSY", u32 version, u32 bools, u32 keys, the bools' name hashes (u32,
-ascending), the keys (u64, ascending), a u8 class for each (the bools', then the keys'). host/netplay_save.c reads it; every
+ascending), the keys (u64, ascending), a u8 class for each (the bools', then the keys'), u32 starts and their places in the
+list (u32 each). host/netplay_save.c reads it; every
 game of a lobby must have the same one (its digest goes first)."""
 import argparse
 import os
@@ -23,8 +25,8 @@ import byml  # noqa: E402
 import ctrlguide  # noqa: E402
 
 LIST = "GameData/GameDataList.Product.110.byml.zs"
-VERSION = 2
-CLASSES = {"once": 1, "own": 2}
+VERSION = 3
+CLASSES = {"once": 1, "own": 2, "down": 3, "start": 4}
 OWN_STRUCTS = ("PlayerStatus", "IsGet")
 PERSONAL = (
     "Navi_Ban", "Sequence_IsChildhood", "Sequence_IsChildEnteringDreamWorld", "Sequence_IsDisablePouchSyncEquipment",
@@ -54,7 +56,7 @@ HINTS_MORE = ("NaviHint_DungeonBoss_Ganon_SecondHalfBattle_EvilEye_HasRead", "Na
 
 
 def lowered(path):
-    """lowered_flags.txt: {(key, value): class}"""
+    """lowered_flags.txt: ({(key, value): class}, {(key, value) of the start flags})"""
     out = {}
     with open(path) as f:
         for n, line in enumerate(f, 1):
@@ -62,9 +64,9 @@ def lowered(path):
             if not words:
                 continue
             if len(words) != 3 or words[0] not in CLASSES or words[1] not in ("b", "k"):
-                raise SystemExit("%s:%d: not 'once|own b|k value'" % (path, n))
-            out[(words[1] == "k", int(words[2], 0))] = CLASSES[words[0]]
-    return out
+                raise SystemExit("%s:%d: not 'once|own|down|start b|k value'" % (path, n))
+            out.setdefault(words[0] == "start", {})[(words[1] == "k", int(words[2], 0))] = CLASSES[words[0]]
+    return out.get(False, {}), set(out.get(True, {}))
 
 
 def h(name):
@@ -105,16 +107,22 @@ def main():
     bools = sorted(int(e["Hash"]) for e in data["Bool"]
                    if e.get("SaveFileIndex") == 0 and not e.get("ResetTypeValue", 0) & 3 and int(e["Hash"]) not in own)
     keys = sorted(int(e["Hash"]) for e in data["Bool64bitKey"] if e.get("SaveFileIndex") == 0 and e.get("ResetTypeValue") == 24)
-    cls = lowered(os.path.join(HERE, "lowered_flags.txt"))
+    cls, starts = lowered(os.path.join(HERE, "lowered_flags.txt"))
     classes = bytes(cls.get((False, b), 0) for b in bools) + bytes(cls.get((True, k), 0) for k in keys)
+    places = {(False, b): i for i, b in enumerate(bools)}
+    places.update({(True, k): len(bools) + i for i, k in enumerate(keys)})
+    start = sorted(places[s] for s in starts if s in places)
+    if len(start) != len(starts):
+        raise SystemExit("lowered_flags.txt: a start flag is not in the list")
     out = struct.pack("<4s3I", b"TFSY", VERSION, len(bools), len(keys))
     out += struct.pack("<%dI" % len(bools), *bools) + struct.pack("<%dQ" % len(keys), *keys) + classes
+    out += struct.pack("<I%dI" % len(start), len(start), *start)
     folder = os.path.join(a.out, "netplay")
     os.makedirs(folder, exist_ok=True)
     with open(os.path.join(folder, "sync.bin"), "wb") as f:
         f.write(out)
-    print("sync_list: %d flags, %d opened-for-good keys; %d one-off, %d the player's own" % (
-        len(bools), len(keys), classes.count(1), classes.count(2)), flush=True)
+    print("sync_list: %d flags, %d opened-for-good keys; %d one-off, %d the player's own, %d going down (%d start flags)" % (
+        len(bools), len(keys), classes.count(1), classes.count(2), classes.count(3), len(start)), flush=True)
 
 
 if __name__ == "__main__":
