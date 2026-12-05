@@ -1,0 +1,408 @@
+/* ((Triforce) NetPlay, draft) The co-op client: one connection to a Triforce co-op server (its own repository, Triforce CoOp
+   Server; the protocol is netplay_proto.h, the same file there). The overlay's NetPlay tab sets the server's address and port,
+   the lobby's name and password and the player's name, and connects (MkwVkHost netplay, hos_netplay); a thread of its own
+   says HELLO and JOIN, then at the network tick (NP_TICK_HZ) sends Link's pose, and reads what the server relays: who is in
+   the lobby, their poses, the lobby's save chunks. Nothing of theirs is shown in the game yet (the puppets come next).
+   netplay.txt beside the game keeps the fields but the password */
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+typedef SOCKET NpSock;
+#define NP_BAD INVALID_SOCKET
+#define np_poll WSAPoll
+#define np_close closesocket
+#define NP_BLOCKED() (WSAGetLastError() == WSAEWOULDBLOCK || WSAGetLastError() == WSAEINPROGRESS)
+#endif
+#include "hos_paths.h"   /* (hos_game_path_a, and windows.h) */
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#ifndef _WIN32
+#include <errno.h>
+#include <fcntl.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+typedef int NpSock;
+#define NP_BAD (-1)
+#define np_poll poll
+#define np_close close
+#define NP_BLOCKED() (errno == EINPROGRESS || errno == EAGAIN || errno == EWOULDBLOCK)
+#endif
+
+#include "../gpu/vk/vk_api.h"
+#include "netplay_proto.h"
+
+void hos_log(const char *fmt, ...);
+int64_t hos_now_ns(void);
+int oot_link_pose(float pos[3], float rot[9]);   /* host/vr_game.c */
+int oot_childhood(void);                          /* host/radial_menu_game.c */
+
+static const int caps[HOS_NETPLAY_FIELDS] = {128, 8, NP_NAME + 1, NP_PASSWORD + 1, NP_NAME + 1};
+static char fields[HOS_NETPLAY_FIELDS][NP_PASSWORD + 1 > 128 ? NP_PASSWORD + 1 : 128];
+static SRWLOCK lock = SRWLOCK_INIT;
+static volatile LONG state, want, running, loaded;
+static char status[192] = "Not connected.";
+
+typedef struct {
+    int in;
+    char name[NP_NAME + 1];
+    NpPose pose;
+    uint32_t poses;
+} Peer;
+static Peer peers[NP_MAX_PLAYERS + 1];
+static char lobby_now[NP_NAME + 1];
+static int my_id, ping_ms = -1;
+static uint32_t chunks_in;
+
+static void set_status(int st, const char *fmt, ...) {
+    char line[sizeof status];
+    va_list a;
+    va_start(a, fmt);
+    vsnprintf(line, sizeof line, fmt, a);
+    va_end(a);
+    AcquireSRWLockExclusive(&lock);
+    const int same = !strcmp(line, status);
+    snprintf(status, sizeof status, "%s", line);
+    ReleaseSRWLockExclusive(&lock);
+    InterlockedExchange(&state, st);
+    if (!same) hos_log("netplay: %s", line);
+}
+
+static void settings_path(char *out, size_t cap) {
+    char root[MAX_PATH];
+    hos_game_path_a(root, sizeof root);
+    char *b = strrchr(root, '\\'), *f = strrchr(root, '/'), *slash = b > f ? b : f;
+    if (slash) slash[1] = 0;
+    snprintf(out, cap, "%snetplay.txt", slash ? root : "");
+}
+
+static const char *const keys[HOS_NETPLAY_FIELDS] = {"address", "port", "lobby", NULL, "name"};
+
+static void load(void) {   /* (under lock) */
+    snprintf(fields[HOS_NETPLAY_ADDRESS], 128, "127.0.0.1");
+    snprintf(fields[HOS_NETPLAY_PORT], 8, "%d", NP_DEFAULT_PORT);
+    snprintf(fields[HOS_NETPLAY_NAME], NP_NAME + 1, "Player");
+    char path[MAX_PATH + 16], line[256];
+    settings_path(path, sizeof path);
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    while (fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        char *eq = strchr(line, '=');
+        if (!eq) continue;
+        *eq = 0;
+        for (int i = 0; i < HOS_NETPLAY_FIELDS; i++)
+            if (keys[i] && !strcmp(line, keys[i])) snprintf(fields[i], (size_t)caps[i], "%s", eq + 1);
+    }
+    fclose(f);
+}
+
+static void save(void) {   /* (under lock) */
+    char path[MAX_PATH + 16];
+    settings_path(path, sizeof path);
+    FILE *f = fopen(path, "w");
+    if (!f) return;
+    for (int i = 0; i < HOS_NETPLAY_FIELDS; i++)
+        if (keys[i]) fprintf(f, "%s=%s\n", keys[i], fields[i]);
+    fclose(f);
+}
+
+/* ---- the connection's thread ---- */
+typedef struct {
+    NpSock fd;
+    uint8_t in[NP_HEADER + NP_MAX_PAYLOAD];
+    size_t in_n;
+} Conn;
+
+static int send_all(NpSock fd, const uint8_t *p, size_t n) {
+    while (n) {
+        const long w = (long)send(fd, (const char *)p, (int)n, 0);
+        if (w > 0) {
+            p += w, n -= (size_t)w;
+            continue;
+        }
+        if (w < 0 && NP_BLOCKED()) {
+            struct pollfd pf = {fd, POLLOUT, 0};
+            if (np_poll(&pf, 1, 1000) <= 0) return 0;
+            continue;
+        }
+        return 0;
+    }
+    return 1;
+}
+
+static int send_frame(NpSock fd, uint8_t type, const void *p, size_t n) {
+    uint8_t buf[NP_HEADER + NP_MAX_PAYLOAD];
+    if (n > NP_MAX_PAYLOAD) return 0;
+    buf[0] = (uint8_t)n, buf[1] = (uint8_t)(n >> 8), buf[2] = type;
+    if (n) memcpy(buf + NP_HEADER, p, n);
+    return send_all(fd, buf, NP_HEADER + n);
+}
+
+static void lobby_line(void) {
+    char who[160] = "";
+    for (int i = 1; i <= NP_MAX_PLAYERS; i++)
+        if (peers[i].in && i != my_id) {
+            if (who[0]) strncat(who, ", ", sizeof who - strlen(who) - 1);
+            strncat(who, peers[i].name, sizeof who - strlen(who) - 1);
+        }
+    char ping[24] = "";
+    if (ping_ms >= 0) snprintf(ping, sizeof ping, " (%d ms)", ping_ms);
+    set_status(HOS_NETPLAY_IN_LOBBY, "In lobby '%s'%s: %s.", lobby_now, ping, who[0] ? who : "nobody else yet");
+}
+
+static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the connection ends */
+    switch (type) {
+    case NP_WELCOME: return 1;
+    case NP_JOINED: {
+        if (n < NP_NAME + 2) return 0;
+        memset(peers, 0, sizeof peers);
+        memcpy(lobby_now, p, NP_NAME), lobby_now[NP_NAME] = 0;
+        my_id = p[NP_NAME];
+        const int count = p[NP_NAME + 1];
+        if (n < (size_t)(NP_NAME + 2 + count * (1 + NP_NAME))) return 0;
+        for (int k = 0; k < count; k++) {
+            const uint8_t *e = p + NP_NAME + 2 + k * (1 + NP_NAME);
+            if (e[0] && e[0] <= NP_MAX_PLAYERS) peers[e[0]].in = 1, memcpy(peers[e[0]].name, e + 1, NP_NAME);
+        }
+        lobby_line();
+        return 1;
+    }
+    case NP_PEER_IN:
+        if (n == 1 + NP_NAME && p[0] && p[0] <= NP_MAX_PLAYERS) {
+            memset(&peers[p[0]], 0, sizeof peers[p[0]]);
+            peers[p[0]].in = 1, memcpy(peers[p[0]].name, p + 1, NP_NAME);
+            hos_log("netplay: %s joined", peers[p[0]].name);
+            lobby_line();
+        }
+        return 1;
+    case NP_PEER_OUT:
+        if (n == 1 && p[0] && p[0] <= NP_MAX_PLAYERS && peers[p[0]].in) {
+            hos_log("netplay: %s left (%u poses had come)", peers[p[0]].name, peers[p[0]].poses);
+            peers[p[0]].in = 0;
+            lobby_line();
+        }
+        return 1;
+    case NP_ERROR: {
+        char text[160];
+        const size_t t = n > 1 ? (n - 1 < sizeof text - 1 ? n - 1 : sizeof text - 1) : 0;
+        memcpy(text, p + 1, t), text[t] = 0;
+        set_status(HOS_NETPLAY_FAILED, "The server refused: %s.", t ? text : "no reason given");
+        return 0;
+    }
+    case NP_PONG:
+        if (n == 4) {
+            const uint32_t sent = (uint32_t)(p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24);
+            ping_ms = (int)((uint32_t)(hos_now_ns() / 1000000) - sent);
+            lobby_line();
+        }
+        return 1;
+    case NP_POSE:
+        if (n == 1 + sizeof(NpPose) && p[0] && p[0] <= NP_MAX_PLAYERS && peers[p[0]].in) {
+            memcpy(&peers[p[0]].pose, p + 1, sizeof(NpPose));
+            peers[p[0]].poses++;
+        }
+        return 1;
+    case NP_SAVE: chunks_in++; return 1;   /* (kept nowhere yet: the save sync comes next) */
+    default: return 1;
+    }
+}
+
+static NpSock dial(const char *host, const char *port) {
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_UNSPEC, hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(host, port, &hints, &res) || !res) return NP_BAD;
+    NpSock fd = NP_BAD;
+    for (struct addrinfo *a = res; a && fd == NP_BAD && InterlockedCompareExchange(&want, 1, 1); a = a->ai_next) {
+        fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+        if (fd == NP_BAD) continue;
+#ifdef _WIN32
+        u_long nb = 1;
+        ioctlsocket(fd, FIONBIO, &nb);
+#else
+        fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+#endif
+        int ok = !connect(fd, a->ai_addr, (int)a->ai_addrlen);
+        if (!ok && NP_BLOCKED()) {
+            struct pollfd pf = {fd, POLLOUT, 0};
+            for (int waited = 0; waited < 5000 && !ok && InterlockedCompareExchange(&want, 1, 1); waited += 100) {
+                if (np_poll(&pf, 1, 100) > 0) {
+                    int err = 0;
+                    socklen_t el = sizeof err;
+                    getsockopt(fd, SOL_SOCKET, SO_ERROR, (char *)&err, &el);
+                    ok = !err;
+                    break;
+                }
+            }
+        }
+        if (!ok) np_close(fd), fd = NP_BAD;
+    }
+    freeaddrinfo(res);
+    if (fd != NP_BAD) {
+        const int on = 1;
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (const char *)&on, sizeof on);
+    }
+    return fd;
+}
+
+static DWORD WINAPI net_main(void *arg) {
+    (void)arg;
+    char host[128], port[8], lobby[NP_NAME + 1], pass[NP_PASSWORD + 1], name[NP_NAME + 1];
+    AcquireSRWLockShared(&lock);
+    snprintf(host, sizeof host, "%s", fields[HOS_NETPLAY_ADDRESS]), snprintf(port, sizeof port, "%s", fields[HOS_NETPLAY_PORT]);
+    snprintf(lobby, sizeof lobby, "%s", fields[HOS_NETPLAY_LOBBY]), snprintf(pass, sizeof pass, "%s", fields[HOS_NETPLAY_PASSWORD]);
+    snprintf(name, sizeof name, "%s", fields[HOS_NETPLAY_NAME]);
+    ReleaseSRWLockShared(&lock);
+    my_id = 0, ping_ms = -1, chunks_in = 0, lobby_now[0] = 0;
+    memset(peers, 0, sizeof peers);
+    set_status(HOS_NETPLAY_CONNECTING, "Connecting to %s:%s...", host, port);
+    Conn c;
+    memset(&c, 0, sizeof c);
+    c.fd = dial(host, port);
+    if (c.fd == NP_BAD) {
+        if (InterlockedCompareExchange(&want, 1, 1)) set_status(HOS_NETPLAY_FAILED, "Could not reach %s:%s.", host, port);
+        else set_status(HOS_NETPLAY_OFF, "Not connected.");
+        InterlockedExchange(&running, 0);
+        return 0;
+    }
+    uint8_t hello[2 + NP_NAME] = {NP_PROTO_VERSION & 0xff, NP_PROTO_VERSION >> 8};
+    memcpy(hello + 2, name, strlen(name));
+    uint8_t join[NP_NAME + NP_PASSWORD];
+    memset(join, 0, sizeof join);
+    memcpy(join, lobby, strlen(lobby)), memcpy(join + NP_NAME, pass, strlen(pass));
+    int alive = send_frame(c.fd, NP_HELLO, hello, sizeof hello) && send_frame(c.fd, NP_JOIN, join, sizeof join);
+    if (alive) set_status(HOS_NETPLAY_CONNECTING, "Joining lobby '%s' on %s:%s...", lobby, host, port);
+    int64_t next_tick = hos_now_ns(), next_ping = next_tick + 1000000000LL;
+    uint32_t tick = 0;
+    while (alive && InterlockedCompareExchange(&want, 1, 1)) {
+        struct pollfd pf = {c.fd, POLLIN, 0};
+        const int r = np_poll(&pf, 1, 20);
+        if (r > 0 && (pf.revents & (POLLIN | POLLHUP | POLLERR))) {
+            const long got = (long)recv(c.fd, (char *)c.in + c.in_n, (int)(sizeof c.in - c.in_n), 0);
+            if (got <= 0 && !(got < 0 && NP_BLOCKED())) {
+                if (InterlockedCompareExchange(&state, 0, 0) != HOS_NETPLAY_FAILED) set_status(HOS_NETPLAY_FAILED, "The server closed the connection.");
+                break;
+            }
+            if (got > 0) c.in_n += (size_t)got;
+            size_t at = 0;
+            while (alive && c.in_n - at >= NP_HEADER) {
+                const size_t n = c.in[at] | (size_t)c.in[at + 1] << 8;
+                if (n > NP_MAX_PAYLOAD) {
+                    set_status(HOS_NETPLAY_FAILED, "The server sent a frame too large.");
+                    alive = 0;
+                    break;
+                }
+                if (c.in_n - at < NP_HEADER + n) break;
+                alive = on_frame(c.in[at + 2], c.in + at + NP_HEADER, n);
+                at += NP_HEADER + n;
+            }
+            memmove(c.in, c.in + at, c.in_n - at);
+            c.in_n -= at;
+        }
+        const int64_t now = hos_now_ns();
+        if (alive && my_id && now >= next_tick) {   /* (the network tick: Link's pose) */
+            next_tick += 1000000000LL / NP_TICK_HZ;
+            if (next_tick < now) next_tick = now;
+            NpPose pose;
+            memset(&pose, 0, sizeof pose);
+            if (oot_link_pose(pose.pos, pose.rot)) {
+                pose.tick = tick++, pose.age = oot_childhood() ? 1 : 0;
+                alive = send_frame(c.fd, NP_POSE, &pose, sizeof pose);
+            }
+        }
+        if (alive && now >= next_ping) {
+            next_ping = now + 2000000000LL;
+            const uint32_t ms = (uint32_t)(now / 1000000);
+            const uint8_t p[4] = {(uint8_t)ms, (uint8_t)(ms >> 8), (uint8_t)(ms >> 16), (uint8_t)(ms >> 24)};
+            alive = send_frame(c.fd, NP_PING, p, 4);
+        }
+    }
+    if (!InterlockedCompareExchange(&want, 1, 1)) {
+        send_frame(c.fd, NP_LEAVE, NULL, 0);
+        set_status(HOS_NETPLAY_OFF, "Not connected.");
+    } else if (InterlockedCompareExchange(&state, 0, 0) != HOS_NETPLAY_FAILED) set_status(HOS_NETPLAY_FAILED, "The connection was lost.");
+    np_close(c.fd);
+    InterlockedExchange(&want, 0);
+    InterlockedExchange(&running, 0);
+    return 0;
+}
+
+static void start(void) {
+#ifdef _WIN32
+    static int wsa;
+    if (!wsa) {
+        WSADATA d;
+        if (WSAStartup(MAKEWORD(2, 2), &d)) {
+            set_status(HOS_NETPLAY_FAILED, "The network could not be started.");
+            return;
+        }
+        wsa = 1;
+    }
+#endif
+    for (int i = 0; i < 50 && InterlockedCompareExchange(&running, 1, 1); i++) Sleep(10);   /* (the last one ending) */
+    if (InterlockedCompareExchange(&running, 1, 1)) return;
+    AcquireSRWLockShared(&lock);
+    const int ready = fields[HOS_NETPLAY_ADDRESS][0] && atoi(fields[HOS_NETPLAY_PORT]) > 0 && fields[HOS_NETPLAY_LOBBY][0] &&
+                      fields[HOS_NETPLAY_NAME][0];
+    ReleaseSRWLockShared(&lock);
+    if (!ready) {
+        set_status(HOS_NETPLAY_FAILED, "Fill in the server's address and port, a lobby name and your name first.");
+        return;
+    }
+    InterlockedExchange(&want, 1);
+    InterlockedExchange(&running, 1);
+    HANDLE t = CreateThread(NULL, 0, net_main, NULL, 0, NULL);
+    if (t) CloseHandle(t);
+    else InterlockedExchange(&running, 0), InterlockedExchange(&want, 0), set_status(HOS_NETPLAY_FAILED, "No thread for the connection.");
+}
+
+/* MkwVkHost netplay: the NetPlay tab's fields, its Connect, and the line under it; the state (HOS_NETPLAY_*) */
+int hos_netplay(int op, int field, char *text, int capacity) {
+    if (!InterlockedCompareExchange(&loaded, 1, 1)) {
+        AcquireSRWLockExclusive(&lock);
+        if (!loaded) load(), InterlockedExchange(&loaded, 1);
+        ReleaseSRWLockExclusive(&lock);
+    }
+    const int valid = field >= 0 && field < HOS_NETPLAY_FIELDS;
+    switch (op) {
+    case HOS_NETPLAY_GET:
+        if (valid && text && capacity > 0) {
+            AcquireSRWLockShared(&lock);
+            snprintf(text, (size_t)capacity, "%s", fields[field]);
+            ReleaseSRWLockShared(&lock);
+        }
+        break;
+    case HOS_NETPLAY_SET:
+        if (valid && text) {
+            AcquireSRWLockExclusive(&lock);
+            snprintf(fields[field], (size_t)caps[field], "%s", text);
+            if (keys[field]) save();
+            ReleaseSRWLockExclusive(&lock);
+        }
+        break;
+    case HOS_NETPLAY_CONNECT: start(); break;
+    case HOS_NETPLAY_DISCONNECT:
+        if (InterlockedCompareExchange(&running, 1, 1)) InterlockedExchange(&want, 0);
+        else set_status(HOS_NETPLAY_OFF, "Not connected.");
+        break;
+    case HOS_NETPLAY_STATUS:
+        if (text && capacity > 0) {
+            AcquireSRWLockShared(&lock);
+            snprintf(text, (size_t)capacity, "%s", status);
+            ReleaseSRWLockShared(&lock);
+        }
+        break;
+    default: break;
+    }
+    return (int)InterlockedCompareExchange(&state, 0, 0);
+}

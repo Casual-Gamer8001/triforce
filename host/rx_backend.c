@@ -63,6 +63,7 @@ const char *hos_mic_name(int index);
 void hos_mic_select(int mode, const char *name, int index);
 int hos_mic_test(int enabled, int *levels);   /* ((Triforce) 20: the Test microphone row) */
 int hos_prompts_live_parts(void);   /* ((Triforce) 23: prompts.c) */
+int hos_netplay(int op, int field, char *text, int capacity);   /* ((Triforce) 33: netplay.c) */
 int hos_reset_binding(int button);   /* ((Triforce) 23: nn_hid.c, the Controls page's per-control reset) */
 int hos_rebind_control(int set, int button, int slot, int code, uint64_t approved, uint64_t *conflicts);
 int hos_binding_is_default(int button);
@@ -447,6 +448,7 @@ static const MkwVkHost vk_host = {
     hos_prompts_live_parts,   /* ((Triforce) 23: the button prompts' live part, host/prompts.c) */
     hos_reset_binding, hos_rebind_control, hos_binding_is_default,   /* ((Triforce) 23: the Controls page, host/nn_hid.c) */
     hos_nvn_call_lr,   /* ((Triforce, 12-03) host/nvn_native.c: the readbacks read late by call site */
+    hos_netplay,   /* ((Triforce) 33: the NetPlay tab, host/netplay.c */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */

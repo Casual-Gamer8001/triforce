@@ -145,6 +145,7 @@ uint64_t oot_link_c107(void) {
 }
 int vr_game_rd(uint64_t a, void *out, size_t n) { return rd(a, out, n); }
 uint64_t oot_link_actor(void) { return player(); }
+int oot_link_pose(float pos[3], float rot[9]) { return player_pos(pos) && player_rot(rot); }   /* (host/netplay.c: his place, his rotation by rows) */
 uint64_t oot_link_component(int n) {   /* (host/oot_shield_button.c: component 109, the shield's aim) */
     const uint64_t actor = player(), components = actor ? rd_ptr(actor + 0x270) : 0;
     return components ? rd_ptr(components + (uint64_t)n * 8) : 0;

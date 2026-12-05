@@ -60,6 +60,18 @@ void hos_mouse_give_back(int32_t dx, int32_t dy) {
 /* ---- the free mouse, for the Insert menu (gpu/vk/vk_api.h MkwVkPointer): set on the main thread, read on the renderer's ---- */
 static volatile LONG ptr_x, ptr_y, ptr_in, ptr_held, ptr_pressed, ptr_wheel;   /* (x, y in window units; wheel in 1/120 notches) */
 static volatile int menu_open;   /* (WM_APP + 8: the menu's state, as the window last heard it) */
+int rx_option(int id, int otherwise);
+void rx_option_set(int id, int value);
+static void typed_utf8(const char *t) {   /* ((Triforce) SDL's UTF-8 text to code points for the menu) */
+    const unsigned char *p = (const unsigned char *)t;
+    while (*p) {
+        unsigned cp = *p++;
+        int more = cp >= 0xF0 ? 3 : cp >= 0xE0 ? 2 : cp >= 0xC0 ? 1 : 0;
+        if (more) cp &= 0x3F >> more;
+        for (; more && (*p & 0xC0) == 0x80; more--) cp = cp << 6 | (*p++ & 0x3F);
+        if (!more && cp >= 0x20 && cp != 0x7F) rx_option_set(HOS_OPT_TEXT_CHAR, (int)cp);
+    }
+}
 static void *window;
 int hos_mouse_pointer(MkwVkPointer *out) {
     memset(out, 0, sizeof *out);
@@ -333,9 +345,17 @@ void hos_display_loop(void) {
             refresh_asked = GetTickCount();
             __atomic_store_n(&refresh_now, hos_sdl_refresh_mhz(window), __ATOMIC_RELAXED);
         }
+        /* ((Triforce) text typed while the menu wants it (a NetPlay field, the Mods search), as host/display.c's typed_text:
+           characters as code points, 8 Backspace, 127 Ctrl+Backspace; Enter, Esc and Tab stay the menu's keys) */
+        const int text_on = menu_open && rx_option(HOS_OPT_TEXT_WANTED, 0);
+        static int text_was;
+        if (text_on != text_was) text_was = text_on, hos_sdl_text_input(window, text_on);
         if (hos_sdl_wait_event(&e, 4)) {
             do {
                 switch (e.type) {
+                case HOS_SDL_EV_TEXT:
+                    if (text_on) typed_utf8(e.text);
+                    break;
                 case HOS_SDL_EV_QUIT:
                 case HOS_SDL_EV_CLOSE:
                     rx_close_asked();   /* (a start still preparing the shaders keeps what it made) */
@@ -373,6 +393,7 @@ void hos_display_loop(void) {
                         mouse_capture(0);
                     }
                     if (!e.repeat && ((scancode == 67 && !(mod & 0x0FC3)) || (scancode == 40 && (mod & 0x300)))) set_fullscreen(!fullscreen);   /* F10, Alt+Enter (Triforce: F11 is off) */
+                    if (text_on && scancode == 42) rx_option_set(HOS_OPT_TEXT_CHAR, (mod & 0x00C0) ? 127 : 8);   /* ((Triforce) Backspace, Ctrl+Backspace) */
                     break;
                 }
                 case HOS_SDL_EV_MOUSE_DOWN:

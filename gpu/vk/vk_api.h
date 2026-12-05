@@ -26,8 +26,9 @@ extern "C" {
    the sword seen in his hand). 27: (Triforce VR) the grab's and push's calls (grips, grab_hands, item_shape, hand_bones,
    phys_shapes) in MkwVkXr. 28: room_shot in MkwVkXr (the VR room, on the vr-debug branch). 29: (Triforce VR) MkwVkXr as
    27 again, the room out. 30: (Triforce VR) fingers in MkwVkXr. 31: (Triforce VR) held_by
-   to sling_held in MkwVkXr. 32: (Triforce) the radial menus' table (radial_menu) at MkwVkRenderer's end */
-#define MKWVK_API_VERSION 32
+   to sling_held in MkwVkXr. 32: (Triforce) the radial menus' table (radial_menu) at MkwVkRenderer's end. 33: (Triforce)
+   netplay at MkwVkHost's end (the NetPlay tab) */
+#define MKWVK_API_VERSION 33
 enum { HOS_OPT_CHEAT_HEARTS = 32, HOS_OPT_CHEAT_FLIGHT, HOS_OPT_CHEAT_ACTION, HOS_OPT_CHEAT_CAMERA };
 /* (hookshot) the Motion page's rows (host/pad_sdl.c reads them, vk_replay.cpp's option answers them): Motion controls on
    or off, the horizontal's and the vertical's sensitivity in percent, each turned around, and the deadzone (0 to 2) */
@@ -554,7 +555,14 @@ typedef struct MkwVkHost {
     /* ((Triforce, 12-03) the return address in the game of the NVN call this thread is in (its InvalidateMappedRange: the
        readbacks read late by call site, RX_VK_READBACK_LATE_SITES); 0 outside one (host/nvn_native.c) */
     uint64_t (*nvn_call_lr)(void);
+    /* ((Triforce) 33) the NetPlay tab (host/netplay.c hos_netplay): HOS_NETPLAY_GET or _SET a field's text (HOS_NETPLAY_ADDRESS
+       and on), _CONNECT, _DISCONNECT, _STATUS (the connection's line into text); every op answers the state, HOS_NETPLAY_OFF
+       and on */
+    int (*netplay)(int op, int field, char *text, int capacity);
 } MkwVkHost;
+enum { HOS_NETPLAY_GET, HOS_NETPLAY_SET, HOS_NETPLAY_CONNECT, HOS_NETPLAY_DISCONNECT, HOS_NETPLAY_STATUS };
+enum { HOS_NETPLAY_ADDRESS, HOS_NETPLAY_PORT, HOS_NETPLAY_LOBBY, HOS_NETPLAY_PASSWORD, HOS_NETPLAY_NAME, HOS_NETPLAY_FIELDS };
+enum { HOS_NETPLAY_OFF, HOS_NETPLAY_CONNECTING, HOS_NETPLAY_IN_LOBBY, HOS_NETPLAY_FAILED };
 
 /* ((Triforce, version 22) one completed temporal upscale's camera jitter sample: the scene's width and height and the jitter
    sequence's length, together; all zero while no upscaler jitters (host/rx_backend.c hos_dlss_jitter_clip) */

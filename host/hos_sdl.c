@@ -28,6 +28,7 @@ static struct {
         *PollEvent, *GetWindowSize, *LoadPNG, *SetWindowIcon, *DestroySurface, *GetWindowDisplay, *GetCurrentDisplayMode;
     void *GetDisplays, *GetDisplayName;   /* ((Triforce) optional: every display, hos_sdl_displays) */
     void *ShowSimpleMessageBox;           /* ((Triforce, 11-24) optional: hos_sdl_message_box) */
+    void *StartTextInput, *StopTextInput; /* ((Triforce) optional: text typed into the menu, hos_sdl_text_input) */
     /* sound */
     void *OpenAudioDevice, *PauseAudioDevice, *OpenAudioDeviceStream, *ResumeAudioStreamDevice, *PutAudioStreamData;
     /* controllers */
@@ -96,6 +97,8 @@ static int get_all(HMODULE m, int three) {
     *(FARPROC *)&f.PadProduct = GetProcAddress(m, three ? "SDL_GetGamepadProduct" : "SDL_GameControllerGetProduct");
     *(FARPROC *)&f.PadSteamHandle = GetProcAddress(m, three ? "SDL_GetGamepadSteamHandle" : "SDL_GameControllerGetSteamHandle");
     *(FARPROC *)&f.SetHintPriority = GetProcAddress(m, "SDL_SetHintWithPriority");
+    *(FARPROC *)&f.StartTextInput = GetProcAddress(m, "SDL_StartTextInput");
+    *(FARPROC *)&f.StopTextInput = GetProcAddress(m, "SDL_StopTextInput");
     /* ((Triforce) 11-20) a controller's type and name by its place in the list, for the instruments left out (pad_kind.h) */
     *(FARPROC *)&f.JoyTypeOf = GetProcAddress(m, three ? "SDL_GetJoystickTypeForID" : "SDL_JoystickGetDeviceType");
     *(FARPROC *)&f.PadNameOf = GetProcAddress(m, three ? "SDL_GetGamepadNameForID" : "SDL_GameControllerNameForIndex");
@@ -327,6 +330,13 @@ static void read_event(const uint8_t *raw, HosSdlEvent *e) {
             memcpy(&e->mod, raw + 32, 2), e->repeat = raw[37];
             break;
         case 0x20c: e->type = HOS_SDL_EV_MOUSE_ENTER; break;
+        case 0x303: {   /* ((Triforce) SDL_TextInputEvent: the text's pointer at 24) */
+            const char *t;
+            memcpy(&t, raw + 24, sizeof t);
+            e->type = HOS_SDL_EV_TEXT;
+            if (t) snprintf(e->text, sizeof e->text, "%s", t);
+            break;
+        }
         case 0x400:   /* (SDL_MouseMotionEvent: x and y at 28 and 32, xrel and yrel at 36 and 40, floats) */
             e->type = HOS_SDL_EV_MOUSE_MOTION;
             memcpy(&e->x, raw + 28, 4), memcpy(&e->y, raw + 32, 4);
@@ -360,6 +370,10 @@ static void read_event(const uint8_t *raw, HosSdlEvent *e) {
         memcpy(i, raw + 16, 4), e->scancode = i[0];
         memcpy(&e->mod, raw + 24, 2), e->repeat = raw[13];
         break;
+    case 0x303:   /* ((Triforce) SDL_TextInputEvent: the text at 12, 32 bytes) */
+        e->type = HOS_SDL_EV_TEXT;
+        memcpy(e->text, raw + 12, sizeof e->text - 1);
+        break;
     case 0x400:   /* (SDL_MouseMotionEvent: x and y at 20 and 24, xrel and yrel at 28 and 32, whole pixels) */
         e->type = HOS_SDL_EV_MOUSE_MOTION;
         memcpy(i, raw + 20, 8), e->x = (float)i[0], e->y = (float)i[1];
@@ -386,6 +400,12 @@ int hos_sdl_wait_event(HosSdlEvent *e, int timeout_ms) {
                                  : CALL(int (*)(void *, int), WaitEventTimeout)(raw, timeout_ms) != 0;
     if (got) read_event(raw, e);
     return got;
+}
+void hos_sdl_text_input(void *window, int on) {
+    void *fn = on ? f.StartTextInput : f.StopTextInput;
+    if (!fn) return;
+    if (version == 3) ((_Bool (*)(void *))fn)(window);
+    else ((void (*)(void))fn)();
 }
 int hos_sdl_poll_event(HosSdlEvent *e) {
     _Alignas(8) uint8_t raw[128];

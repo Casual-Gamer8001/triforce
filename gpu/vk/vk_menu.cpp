@@ -157,8 +157,9 @@ enum MenuTab {
     TAB_AUDIO = 2,
     TAB_CONTROLS = 3,
     TAB_SYSTEM = 4,
-    TAB_DEBUG = 5,   // (the OoT debug tools of #785 and the developer's rows, a tab of their own)
-    TAB_COUNT = 6,
+    TAB_NETPLAY = 5,   // ((Triforce) co-op online: the server, the lobby, Connect (host/netplay.c))
+    TAB_DEBUG = 6,   // (the OoT debug tools of #785 and the developer's rows, a tab of their own)
+    TAB_COUNT = 7,
     TAB_MOTION = TAB_COUNT,   // (hookshot: not a tab of the strip, the Motion page that the Controls tab's Motion row
                               // opens: one past the strip's tabs, so a tab added before TAB_COUNT moves it along)
     TAB_VRPAGE = TAB_MOTION + 1,   // ((Triforce VR) the VR Controls page that the Controls tab's VR Controls row opens)
@@ -1895,6 +1896,14 @@ bool is_ach_row(const Row& r) { return r.tab == TAB_SYSTEM && !r.value && !strcm
      n64_rules::kSpec[n64_rules::row].step, text, help, nullptr, false, true}
 
 constexpr char kUseWindowSize[] = "Use current window size";
+// ((Triforce) the NetPlay tab (host/netplay.c, MkwVkHost netplay): the fields typed into as the Output width is (net_edit),
+// Connect, and the connection's line under the help of every row of the tab (net_status)
+constexpr char kNetAddress[] = "Server address";
+constexpr char kNetPort[] = "Port";
+constexpr char kNetLobby[] = "Lobby name";
+constexpr char kNetPassword[] = "Lobby password";
+constexpr char kNetName[] = "Player name";
+constexpr char kNetConnect[] = "Connection";
 Row rows[] = {
     // ---- Display ----
     MENU_HEADING(TAB_DISPLAY, "Screen"),
@@ -2666,6 +2675,21 @@ Row rows[] = {
      "Moves your eyes forward or back from Link's face.", nullptr, false, true, -1, false, "vr_eye_forward"},
     {TAB_VRSET, "Cutscene height", &opts.vr_event_up, -50, 50, 1, tx_cm_signed,
      "Moves your eyes up or down from the game's own cutscene camera.", nullptr, false, true, -1, false, "vr_event_up"},
+    // ---- ((Triforce) NetPlay: co-op online (host/netplay.c). The fields are typed into: select one and type, Enter keeps it,
+    // Esc leaves it as it was ----
+    MENU_HEADING(TAB_NETPLAY, "Server"),
+    {TAB_NETPLAY, kNetAddress, nullptr, 0, 0, 0, nullptr,
+     "The co-op server's address: an IP address or a host name. Select it and type; Enter keeps it, Esc leaves it as it was."},
+    {TAB_NETPLAY, kNetPort, nullptr, 0, 0, 0, nullptr, "The co-op server's port (27620 unless its host chose another)."},
+    MENU_HEADING(TAB_NETPLAY, "Lobby"),
+    {TAB_NETPLAY, kNetLobby, nullptr, 0, 0, 0, nullptr,
+     "The lobby to join. The first player to join a name makes that lobby, with their password; the others give the same name "
+     "and password."},
+    {TAB_NETPLAY, kNetPassword, nullptr, 0, 0, 0, nullptr,
+     "The lobby's password. Not saved: type it again each time the game starts."},
+    {TAB_NETPLAY, kNetName, nullptr, 0, 0, 0, nullptr, "Your name, as the other players see it."},
+    MENU_HEADING(TAB_NETPLAY, "Connection"),
+    {TAB_NETPLAY, kNetConnect, nullptr, 0, 0, 0, nullptr, "Joins the lobby on the server, or leaves it."},
     // ---- Debug: the tools' switch, the tools themselves below it while they are on (cheat: menu_tick does what they do),
     // then the developer's rows ----
     {TAB_DEBUG, "Show physics shapes", &opts.vr_phys_show, 0, 1, 1, tx_onoff,
@@ -3009,6 +3033,13 @@ std::atomic<bool> size_text_wanted{false};
 std::vector<int> size_typed;   // (code points typed for the two rows, under mods_typed_mu)
 int* size_edit = nullptr;      // (the row typed into now, nullptr none)
 std::string size_text;         // (its digits so far)
+// ((Triforce) the NetPlay tab's fields typed into, as the Output width and height: while one is selected the keyboard's
+// characters are its (net_text_wanted); the first, or Confirm, starts from its text, Backspace takes one off, Ctrl+Backspace
+// clears, Enter keeps it (host netplay SET), Esc leaves it as it was)
+std::atomic<bool> net_text_wanted{false};
+std::vector<int> net_typed;   // (under mods_typed_mu)
+int net_edit = -1;            // (the field typed into now, HOS_NETPLAY_*; -1 none)
+std::string net_text;
 float mods_kbd_box[4] = {0, 0, 0, 0};   // (the on-screen keyboard's box as last drawn, pixels: x0 y0 x1 y1)
 // (the keyboard: four rows of ten keys, the letters shown capital and typed small, and a row of Space, Delete, Clear, Search)
 const char* const kKbdRows[4] = {"1234567890", "qwertyuiop", "asdfghjkl'", "zxcvbnm-.&"};
@@ -4563,8 +4594,8 @@ float scroll_at[TAB_SIM_TURF + 1];   // (the first row shown, eased toward the s
                                 // the Controls page: kControlsSlot, then the Remembered page)
 constexpr int kControlsSlot = TAB_PAGE;
 int wheel_rows[TAB_SIM_TURF + 1];   // (the mouse wheel's notches since the last drawing, a slot each: scroll_rows scrolls by them)
-int scrolled_to[TAB_SIM_TURF + 1] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};   // (the selection scroll_rows last brought into view)
-static_assert(TAB_SIM_TURF + 1 == 13, "scrolled_to: a slot for each tab, each page a row opens, the Controls page, the Remembered page and the Simulated turf page");
+int scrolled_to[TAB_SIM_TURF + 1] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};   // (the selection scroll_rows last brought into view)
+static_assert(TAB_SIM_TURF + 1 == 14, "scrolled_to: a slot for each tab, each page a row opens, the Controls page, the Remembered page and the Simulated turf page");
 float scroll_want[TAB_SIM_TURF + 1];   // (where scroll_at is going: the wheel moves it, a new selection too)
 // ((Triforce) the page slider: the scroll bar beside a list (scroll_bar), taken by the mouse. The owner: "I want you to make
 // that accessible for mouse. So when a player clicks that, it should be able to move up or down. How a normal touch slider
@@ -5067,7 +5098,7 @@ void action_cell(ui::Ctx& c, ImVec2 a, ImVec2 b, const std::string& word, bool s
 /// with more than five). sel: the one shown, -1 the game's own. game: "Game" in front of ours, inside the game's Options
 /// screen. hit: the mouse's places noted
 void draw_tabs(ui::Ctx& c, int sel, bool game, bool hit) {
-    static const char* const ours[TAB_COUNT] = {"Display", "Graphics", "Audio", "Controls", "System", "Debug"};
+    static const char* const ours[TAB_COUNT] = {"Display", "Graphics", "Audio", "Controls", "System", "NetPlay", "Debug"};
     const float s = c.s, hh = banner_h(c);
     // (Triforce) the strip's entries in their order: the game's own (-1), ours to System, Debug when shown (Mods is not one:
     // it is an entry of its own under the game's System list and the title's, kModsRowPage)
@@ -5133,6 +5164,25 @@ void draw_tabs(ui::Ctx& c, int sel, bool game, bool hit) {
     }
 }
 
+/// ((Triforce) the NetPlay tab: a row's field (HOS_NETPLAY_*), -1 none; the field's text and the connection's state from the host
+int net_field(const Row& r) {
+    return r.name == kNetAddress ? HOS_NETPLAY_ADDRESS : r.name == kNetPort ? HOS_NETPLAY_PORT : r.name == kNetLobby ? HOS_NETPLAY_LOBBY
+         : r.name == kNetPassword ? HOS_NETPLAY_PASSWORD : r.name == kNetName ? HOS_NETPLAY_NAME : -1;
+}
+bool net_usable() { return host && host->netplay; }
+std::string net_get(int field) {
+    char t[160] = "";
+    if (net_usable()) host->netplay(HOS_NETPLAY_GET, field, t, (int)sizeof t);
+    return t;
+}
+int net_state() { return net_usable() ? host->netplay(HOS_NETPLAY_STATUS, 0, nullptr, 0) : HOS_NETPLAY_OFF; }
+std::string net_status() {
+    char t[192] = "NetPlay is not available in this build.";
+    if (net_usable()) host->netplay(HOS_NETPLAY_STATUS, 0, t, (int)sizeof t);
+    return t;
+}
+size_t net_cap(int field) { return field == HOS_NETPLAY_ADDRESS ? 127 : field == HOS_NETPLAY_PORT ? 5 : field == HOS_NETPLAY_PASSWORD ? 63 : 31; }
+
 /// A row's value cell over va..vb, as the options' list draws it and (Triforce) the tuning bar (draw_tune_bar): a mod's cheat, a
 /// debug tool, a page, a slider, a toggle's halves or a choice. *t0, *t1: a slider's track; returns where a toggle's halves meet
 /// (0: none), for the mouse
@@ -5161,7 +5211,17 @@ float row_value_cell(ui::Ctx& c, const Row& r, ImVec2 va, ImVec2 vb, bool select
     } else if (!r.value) {   // (a page, or Restart and Quit: Confirm until the second press)
         const bool ends = false;
         if (pending == &r) choice_cell(c, va, vb, "Press again", selected, false, false);
-        else if (r.name == kTestMic && mic_testing) {   // ((Triforce) 11-24: the level after the gain, both figures in words)
+        else if (const int nf = net_field(r); nf >= 0) {   // ((Triforce) a NetPlay field: its text, a caret while typed into)
+            std::string v = net_edit == nf ? net_text : net_get(nf);
+            if (nf == HOS_NETPLAY_PASSWORD) v.assign(v.size(), '*');
+            if (net_edit == nf) v += "_";
+            else if (v.empty()) v = nf == HOS_NETPLAY_PASSWORD ? "None" : "Not set";
+            choice_cell(c, va, vb, v, selected, false, false, !net_usable());
+        } else if (r.name == kNetConnect) {
+            const int st = net_state();
+            action_cell(c, va, vb, st == HOS_NETPLAY_IN_LOBBY ? "Leave" : st == HOS_NETPLAY_CONNECTING ? "Cancel" : "Connect", selected,
+                        !net_usable());
+        } else if (r.name == kTestMic && mic_testing) {   // ((Triforce) 11-24: the level after the gain, both figures in words)
             char level[48];
             snprintf(level, sizeof level, "%d%% > %d%%", std::clamp(mic_levels[0], 0, 1000) / 10, std::clamp(mic_levels[1], 0, 1000) / 10);
             slider_cell(c, va, vb, level, std::clamp(mic_levels[1], 0, 1000), selected, &t0, &t1);
@@ -5200,7 +5260,7 @@ void draw_tune_bar(ui::Ctx& c) {
     const int count = tab_row_count(cur_tab), sel = tab_selected[cur_tab];
     if (count <= 0) return;
     const Row& r = rows[tab_row_to_global(cur_tab, std::clamp(sel, 0, count - 1))];
-    static const char* const names[TAB_COUNT] = {"Display", "Graphics", "Audio", "Controls", "System", "Debug"};
+    static const char* const names[TAB_COUNT] = {"Display", "Graphics", "Audio", "Controls", "System", "NetPlay", "Debug"};
     const char* tab = cur_tab == TAB_MOTION ? "Motion" : cur_tab == TAB_N64 ? "N64 Classic" : cur_tab < TAB_COUNT ? names[cur_tab] : "";
     // (the bar: the caption plate, 3000 x 330 units, its foot 60 units over the screen's)
     const ImVec2 a = ui::at(c, -1500, -1080 + 390), b = ui::at(c, 1500, -1080 + 60);
@@ -5253,6 +5313,8 @@ void draw_options(ui::Ctx& c) {
     const Row& selr = rows[tab_row_to_global(cur_tab, sel)];
     const char* hint = selr.value && selr.hint ? selr.hint(*selr.value, -1) : nullptr;
     if (selr.name == kTestMic) hint = mic_test_line();   // ((Triforce) 11-24: what the test shows now)
+    const std::string net_line = selr.tab == TAB_NETPLAY ? net_status() : std::string();   // ((Triforce) the connection, on every NetPlay row)
+    if (!net_line.empty()) hint = net_line.c_str();
     const std::string share_hint = share_row(selr) ? share_line(share_row(selr)) : std::string();   // (Triforce: what the host did)
     if (!share_hint.empty()) hint = share_hint.c_str();
     const int sel_cheat = mod_cheat_slot(selr.name);   // (Triforce: a mod's cheat: the mod it is from, or why it cannot be switched)
@@ -9747,7 +9809,8 @@ int menu_hud_option(int id) {
     }
 }
 int menu_text_wanted() {   // ((Triforce) the Mods screen's search; the Output width and height rows' digits)
-    return mods_text_wanted.load(std::memory_order_relaxed) || size_text_wanted.load(std::memory_order_relaxed) ? 1 : 0;
+    return mods_text_wanted.load(std::memory_order_relaxed) || size_text_wanted.load(std::memory_order_relaxed) ||
+                   net_text_wanted.load(std::memory_order_relaxed) ? 1 : 0;
 }
 int menu_bug_shot() { return bugshot_state(); }
 
@@ -10250,7 +10313,7 @@ static bool bridge_row(int i) {
     return rows[i].value && !rows[i].heading && rows[i].cheat < 0 && rows[i].tab != TAB_HIDDEN && row_shown(i);
 }
 static void bridge_fill(int i, MkwVkSetting* out) {
-    static const char* const tabs[] = {"display", "graphics", "audio", "controls", "system", "debug", "motion", "controls",
+    static const char* const tabs[] = {"display", "graphics", "audio", "controls", "system", "netplay", "debug", "motion", "controls",
                                        "display", "display", "controls",   // ((Triforce VR) VR Controls, 3D Settings, VR Settings, then Controls)
                                        "graphics", "graphics", "hidden"};   // (N64 Classic's and Simulated turf's pages: Graphics)
     static_assert(sizeof tabs / sizeof tabs[0] == TAB_HIDDEN + 1, "a name for each MenuTab");
@@ -10836,6 +10899,8 @@ void menu_tick() {
         // ((Triforce) but the Output width and height rows' digits, while one of them is selected: size_edit)
         if (size_text_wanted.load(std::memory_order_relaxed) && size_typed.size() < 64)
             size_typed.insert(size_typed.end(), mods_typed.begin(), mods_typed.end());
+        if (net_text_wanted.load(std::memory_order_relaxed) && net_typed.size() < 256)   // ((Triforce) a NetPlay field selected)
+            net_typed.insert(net_typed.end(), mods_typed.begin(), mods_typed.end());
         mods_typed.clear();
     }
     const menu_sound::State sound_before = sound_state();   // ((Triforce) the options' own sounds: told at this tick's end)
@@ -11871,6 +11936,47 @@ void menu_tick() {
             }
             size_text_wanted.store(size_row, std::memory_order_relaxed);
         }
+        {   // ((Triforce) the NetPlay tab's fields typed into (net_edit), as the Output width's above
+            const int tc = tab_row_count(cur_tab), si = std::min(tab_selected[cur_tab], tc - 1);
+            const Row* nr = tc > 0 && si >= 0 ? &rows[tab_row_to_global(cur_tab, si)] : nullptr;
+            const int nf = nr && net_usable() ? net_field(*nr) : -1;
+            if (net_edit >= 0 && net_edit != nf) net_edit = -1, net_text.clear(), changed = true;
+            std::vector<int> typed;
+            {
+                std::lock_guard<std::mutex> g(mods_typed_mu);
+                typed.swap(net_typed);
+            }
+            if (nf >= 0 && net_edit < 0 && press[7]) net_edit = nf, net_text = net_get(nf), press[7] = false, changed = true;
+            for (int cp : nf >= 0 ? typed : std::vector<int>()) {
+                const bool ok = nf == HOS_NETPLAY_PORT ? cp >= '0' && cp <= '9' : cp >= 0x20 && cp <= 0x7e;
+                if (ok) {
+                    if (net_edit < 0) net_edit = nf, net_text = net_get(nf);
+                    if (net_text.size() < net_cap(nf)) net_text += (char)cp;
+                    changed = true;
+                } else if (cp == 8 && net_edit >= 0) {
+                    if (!net_text.empty()) net_text.pop_back();
+                    changed = true;
+                } else if (cp == 127 && net_edit >= 0) {
+                    net_text.clear(), changed = true;
+                }
+            }
+            if (net_edit >= 0) {
+                if (press[7]) {   // (Enter: kept)
+                    host->netplay(HOS_NETPLAY_SET, net_edit, const_cast<char*>(net_text.c_str()), (int)net_text.size() + 1);
+                    net_edit = -1, net_text.clear(), changed = true;
+                } else if (press[5]) {   // (Esc: as it was)
+                    net_edit = -1, net_text.clear(), changed = true;
+                }
+                press[1] = press[2] = press[3] = press[4] = press[5] = press[7] = press[8] = press[9] = false;
+                tab_left = tab_right = false;
+            }
+            net_text_wanted.store(nf >= 0, std::memory_order_relaxed);
+            static std::string net_seen;   // (the connection's line changing on its own: drawn again)
+            if (cur_tab == TAB_NETPLAY) {
+                std::string now = net_status();
+                if (now != net_seen) net_seen.swap(now), changed = true;
+            }
+        }
         // ((Triforce, 11-26) the options' Apply, its guide's key, button or click, while a row waits for it (draw_options): the
         // game's 3D and the upscaler made again at the next frame. Its sound the settings' Select, which a tick that changed
         // nothing on the page would not name)
@@ -11936,6 +12042,12 @@ void menu_tick() {
         }
         else if (press[7] && reshade_menu::act(r.name)) press[7] = false, changed = true;   // ((Triforce) 11-24: Compare, Rescan)
         // ((Triforce) 11-24) the Test microphone row: on and off again (mic_test_tick tells the host)
+        else if (press[7] && (r.name == kNetConnect || net_field(r) >= 0)) {   // ((Triforce) NetPlay: join, or leave or stop trying)
+            if (r.name == kNetConnect && net_usable())
+                host->netplay(net_state() == HOS_NETPLAY_OFF || net_state() == HOS_NETPLAY_FAILED ? HOS_NETPLAY_CONNECT : HOS_NETPLAY_DISCONNECT,
+                              0, nullptr, 0);
+            press[7] = false, changed = true;
+        }
         else if (press[7] && r.name == kTestMic) {
             if (opts.mic != 0 && host && host->mic_test) mic_testing = !mic_testing;
             press[7] = false, changed = true;
