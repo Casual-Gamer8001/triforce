@@ -47,6 +47,8 @@ void hos_log(const char *fmt, ...);
 int64_t hos_now_ns(void);
 int oot_link_pose(float pos[3], float rot[9]);   /* host/vr_game.c */
 int oot_childhood(void);                          /* host/radial_menu_game.c */
+int hos_oot_discord_map(char *out, size_t cap);   /* (the map Link is in: the Discord status's) */
+int hos_oot_discord_state(int *event, int *loading, int *child);
 
 #define PASSWORD_CAP 64
 static const int caps[HOS_NETPLAY_FIELDS] = {128, 8, NP_NAME + 1, PASSWORD_CAP, NP_NAME + 1};
@@ -64,6 +66,7 @@ typedef struct {
 static Peer peers[NP_MAX_PLAYERS + 1];
 static char lobby_now[NP_NAME + 1];
 static int my_id, ping_ms = -1;
+static uint32_t audience;   /* (the players in our scene, bit 1 << id: none, no poses sent) */
 static uint32_t chunks_in;
 
 static void set_status(int st, const char *fmt, ...) {
@@ -193,6 +196,7 @@ static void lobby_line(void) {
         if (peers[i].in && i != my_id) {
             if (who[0]) strncat(who, ", ", sizeof who - strlen(who) - 1);
             strncat(who, peers[i].name, sizeof who - strlen(who) - 1);
+            if (audience & (1u << i)) strncat(who, " (here)", sizeof who - strlen(who) - 1);
         }
     char ping[24] = "";
     if (ping_ms >= 0) snprintf(ping, sizeof ping, " (%d ms)", ping_ms);
@@ -257,6 +261,9 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
         set_status(HOS_NETPLAY_CONNECTING, "Making lobby '%.*s'...", NP_NAME, (const char *)conn.join);
         return send_frame(conn.fd, NP_CREATE, create, sizeof create);
     }
+    case NP_AUDIENCE:
+        if (n == 4) audience = (uint32_t)(p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24), lobby_line();
+        return 1;
     case NP_SAVE: chunks_in++; return 1;   /* (kept nowhere yet: the save sync comes next) */
     default: return 1;
     }
@@ -308,7 +315,9 @@ static DWORD WINAPI net_main(void *arg) {
     snprintf(lobby, sizeof lobby, "%s", fields[HOS_NETPLAY_LOBBY]), snprintf(pass, sizeof pass, "%s", fields[HOS_NETPLAY_PASSWORD]);
     snprintf(name, sizeof name, "%s", fields[HOS_NETPLAY_NAME]);
     ReleaseSRWLockShared(&lock);
-    my_id = 0, ping_ms = -1, chunks_in = 0, lobby_now[0] = 0;
+    my_id = 0, ping_ms = -1, chunks_in = 0, lobby_now[0] = 0, audience = 0;
+    uint32_t scene_sent = 0;
+    int scene_told = 0;
     memset(peers, 0, sizeof peers);
     memset(&conn, 0, sizeof conn);
     char where[160];
@@ -371,12 +380,22 @@ static DWORD WINAPI net_main(void *arg) {
             conn.in_n -= at;
         }
         const int64_t now = hos_now_ns();
-        if (alive && my_id && now >= next_tick) {   /* (the network tick: Link's pose) */
+        if (alive && my_id && now >= next_tick) {   /* (the network tick: our scene when it changed; Link's pose while anyone shares it) */
             next_tick += 1000000000LL / NP_TICK_HZ;
             if (next_tick < now) next_tick = now;
+            char map[96] = "";
+            int event = 0, loading = 0, child = 1;
+            const int known = hos_oot_discord_map(map, sizeof map) && hos_oot_discord_state(&event, &loading, &child) && !loading;
+            const uint32_t sc = known && map[0] ? np_scene_id(map) : 0;
+            if (!scene_told || sc != scene_sent) {
+                const uint8_t m[4] = {(uint8_t)sc, (uint8_t)(sc >> 8), (uint8_t)(sc >> 16), (uint8_t)(sc >> 24)};
+                alive = send_frame(conn.fd, NP_SCENE, m, 4);
+                scene_sent = sc, scene_told = 1;
+                hos_log("netplay: our scene: %s", sc ? map : "none (the title or a load)");
+            }
             NpPose pose;
             memset(&pose, 0, sizeof pose);
-            if (oot_link_pose(pose.pos, pose.rot)) {
+            if (alive && audience && sc && oot_link_pose(pose.pos, pose.rot)) {
                 pose.tick = tick++, pose.age = oot_childhood() ? 1 : 0;
                 alive = send_frame(conn.fd, NP_POSE, &pose, sizeof pose);
             }
