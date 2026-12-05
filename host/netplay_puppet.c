@@ -49,7 +49,9 @@ void hos_netplay_gear_local(const char g[][64], int kinds);
 #define DELETE_FN 0x800c6490ULL
 #define PLAY_FN 0x802222a0ULL
 #define SYNC_FN 0x83adec10ULL
-#define EQUIP_FN 0x82e17b20ULL  /* (wear a named piece: EquipmentUser, slot kind, &char *, 2, -1, 1, 0) */   /* (ExecuteASSyncPartialAnimation's: actor, from slot, to slot, 0, 0) */
+#define EQUIP_FN 0x82e17b20ULL  /* (wear a named piece: EquipmentUser, slot kind, &char *, 2, -1, 1, 0) */
+#define UNEQUIP_ARMOR_FN 0x810cceb0ULL   /* (take armor off: EquipmentUser, armor index (kind 7 to 10: 0 to 3), 0; 0 refused) */
+#define HAIR_BACK_FN 0x804d8240ULL       /* (the hair as it was without a head piece: EquipmentUser) */   /* (ExecuteASSyncPartialAnimation's: actor, from slot, to slot, 0, 0) */
 #define MANAGER_AT 0x84eb1888ULL
 #define DEFAULT_STRING_AT 0x84c9dad0ULL
 #define SLOTS (NP_MAX_PLAYERS + 1)   /* (a slot per player id; slot 0 the test actor) */
@@ -65,7 +67,10 @@ typedef struct {
     int phase, age, cmd_turn[CMD_SLOTS];
     char cmd[CMD_SLOTS][CMD_CAP];   /* (the command last played on each slot) */
     char strs[NA_STRS][NA_STR];     /* (the blackboard's strings last put on it) */
-    char worn[GEAR_KINDS][64];      /* (what it was given to wear, by equip slot kind) */
+    char worn[GEAR_KINDS][64];      /* (what it was last given to wear, by equip slot kind) */
+    int64_t gear_at[GEAR_KINDS];    /* (when each kind was last asked for) */
+    int gear_tries[GEAR_KINDS];     /* (asks for the piece now wanted: 3 at most, never an actor made each second for ever) */
+    int64_t off_since[GEAR_KINDS];  /* (its player has not worn what it wears since; 0 not) */
     int gear_frames;
     int64_t asked_at, said_at, failed_at;
     float pos[3], rot[9];   /* (where it is shown now) */
@@ -269,26 +274,6 @@ static void apply_anim(Ctx *c, Slot *s, const NetAnim *a) {
         }
 }
 
-/* a player's gear put on their puppet: each piece that differs from what it was given, worn with the game's equip call (its
-   name kept in the puppet's block). Not boots yet: wearing them sets a saved flag of this game's own. Nothing taken off yet */
-static void apply_gear(Ctx *c, Slot *s, int id) {
-    static const uint8_t kinds[] = {0, 6, 7, 8, 10, 3, 4, 13, 14, 15, 16, 17};
-    char want[GEAR_KINDS][64];
-    if (++s->gear_frames % 10 || !hos_netplay_peer_gear(id, want, GEAR_KINDS)) return;
-    const uint64_t comps = ld64(s->actor + 0x270), eu = comps ? ld64(comps + 0x200) : 0;
-    if (!eu) return;
-    for (size_t k = 0; k < sizeof kinds; k++) {
-        const int kind = kinds[k];
-        if (!want[kind][0] || !strcmp(want[kind], s->worn[kind])) continue;
-        snprintf(s->worn[kind], sizeof s->worn[kind], "%s", want[kind]);
-        const uint64_t text = s->block + B_GEAR + 0x40 * (uint64_t)kind, cell = s->block + B_GEAR_PTRS + 8 * (uint64_t)kind;
-        snprintf((char *)GP(text), 0x40, "%s", want[kind]);
-        memcpy(GP(cell), &text, 8);
-        const uint64_t r = call7(c, EQUIP_FN, eu, (uint64_t)kind, cell, 2, (uint64_t)-1, 1, 0);
-        hos_log("netplay: puppet %d wears %s in slot kind %d (returned %#llx)", id, want[kind], kind, (unsigned long long)r);
-    }
-}
-
 /* the game's equip slot kind (its 18: 0 Weapon, 1 SubWeapon, 2 ThirdWeapon, 3 Sheath, 4 Quiver, 5 Bow, 6 Shield, 7 to 10 the
    head, upper, lower and hand armor, 11 Tool, 12 SubTool, 13 to 16 the accessories, 17 Extra) of each of the EquipmentUser's
    slots as Link's hold his pieces (seen on young Link: sword 0, shield 4, a head piece 8, the sheath 12, the Ocarina 16, the
@@ -306,6 +291,57 @@ static void read_gear(uint64_t actor, char out[GEAR_KINDS][64]) {
         if (!name || !ok(name, 1) || ld32(a + 0x2c) != 4) continue;
         const int kind = k < 24 ? slot_kind[k] : -1;
         if (kind >= 0) snprintf(out[kind], 64, "%s", (const char *)GP(name));
+    }
+}
+
+/* a player's gear put on their puppet: each piece its slots do not hold (read back from the puppet itself, so a piece the
+   game did not take, as when several are asked for at once, is asked for again) worn with the game's equip call, its name
+   kept in the puppet's block; one try a second for each kind. Not boots yet: wearing them sets a saved flag of this game's own.
+   Nothing taken off yet */
+static void apply_gear(Ctx *c, Slot *s, int id) {
+    static const uint8_t kinds[] = {0, 6, 7, 8, 10, 3, 4, 13, 14, 15, 16, 17};
+    char want[GEAR_KINDS][64], has[GEAR_KINDS][64];
+    if (++s->gear_frames % 10 || !hos_netplay_peer_gear(id, want, GEAR_KINDS)) return;
+    const uint64_t comps = ld64(s->actor + 0x270), eu = comps ? ld64(comps + 0x200) : 0;
+    if (!eu) return;
+    read_gear(s->actor, has);
+    const int64_t now = hos_now_ns();
+    for (size_t k = 0; k < sizeof kinds; k++) {   /* (a piece its player no longer wears: off) */
+        const int kind = kinds[k];
+        if (want[kind][0] || !has[kind][0]) {
+            s->off_since[kind] = 0;
+            continue;
+        }
+        if (!s->off_since[kind]) s->off_since[kind] = now;
+        if (kind >= 7 && kind <= 10) {   /* (armor: the game's own take-off, as its save's path does when a flag is "") */
+            const uint64_t r = call5(c, UNEQUIP_ARMOR_FN, eu, (uint64_t)(kind - 7), 0, 0, 0);
+            if (kind == 7) call5(c, HAIR_BACK_FN, eu, 0, 0, 0, 0);
+            hos_log("netplay: puppet %d takes off %s (slot kind %d, returned %#llx)", id, has[kind], kind, (unsigned long long)r);
+            s->worn[kind][0] = 0, s->off_since[kind] = 0;
+        } else if (now - s->off_since[kind] > 1500000000LL) {   /* (no take-off known: made again without it; not for a quick swap) */
+            hos_log("netplay: puppet %d: %s taken off: the puppet is made again without it", id, has[kind]);
+            drop(c, s, id, "a piece taken off");
+            return;
+        }
+    }
+    for (size_t k = 0; k < sizeof kinds; k++) {
+        const int kind = kinds[k];
+        if (strcmp(s->worn[kind], want[kind])) s->gear_tries[kind] = 0;   /* (another piece wanted: its own 3 tries) */
+        if (!want[kind][0] || !strcmp(want[kind], has[kind]) || now - s->gear_at[kind] < 1000000000LL) continue;
+        if (s->gear_tries[kind] >= 3) {
+            if (s->gear_tries[kind]++ == 3) hos_log("netplay: puppet %d: %s not taken in slot kind %d after 3 tries: left", id, want[kind], kind);
+            continue;
+        }
+        s->gear_at[kind] = now, s->gear_tries[kind]++;
+        const uint64_t text = s->block + B_GEAR + 0x40 * (uint64_t)kind, cell = s->block + B_GEAR_PTRS + 8 * (uint64_t)kind;
+        snprintf((char *)GP(text), 0x40, "%s", want[kind]);
+        memcpy(GP(cell), &text, 8);
+        const uint64_t r = call7(c, EQUIP_FN, eu, (uint64_t)kind, cell, 2, (uint64_t)-1, 1, 0);
+        if (strcmp(s->worn[kind], want[kind]))
+            hos_log("netplay: puppet %d wears %s in slot kind %d (returned %#llx)", id, want[kind], kind, (unsigned long long)r);
+        else
+            hos_log("netplay: puppet %d: %s again in slot kind %d (the last one was not taken)", id, want[kind], kind);
+        snprintf(s->worn[kind], sizeof s->worn[kind], "%s", want[kind]);
     }
 }
 
@@ -402,6 +438,7 @@ void hos_netplay_frame(Ctx *c) {
         if (s->phase == FREE) {
             s->age = age;
             memset(s->cmd, 0, sizeof s->cmd), memset(s->strs, 0, sizeof s->strs), memset(s->worn, 0, sizeof s->worn);
+            memset(s->gear_at, 0, sizeof s->gear_at), memset(s->gear_tries, 0, sizeof s->gear_tries), memset(s->off_since, 0, sizeof s->off_since);
             ask(c, s, i, age ? "NetPuppet_Child" : "NetPuppet_Adult", p.pos, p.rot);
             continue;
         }
