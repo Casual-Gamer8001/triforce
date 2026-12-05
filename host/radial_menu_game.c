@@ -149,6 +149,11 @@ static int worn_flag(uint32_t hash) {
     uint8_t b = 0;
     return e && oot_data_rd(gw(), e + 0x16, &b, 1) && (b & 1);
 }
+/* ((Triforce) NetPlay) our own Link's worn flags, for what he is seen wearing (host/netplay_puppet.c read_gear): 1 the head's
+   piece worn, 2 the boots, 4 the Stone of Agony got, 8 the stone on */
+int hos_oot_worn_bits(void) {
+    return worn_flag(WORN_HEAD) | worn_flag(WORN_BOOT) << 1 | worn_flag(AGONY_EQUIP) << 2 | worn_flag(AGONY_ACTIVE) << 3;
+}
 static void worn_set(Ctx *c, uint32_t hash, int on) {
     A64Fn set = a64_lookup(0x806a2b20ULL);
     const uint64_t mgr = oot_data_gdm(gw());
