@@ -61,10 +61,11 @@ static char status[192] = "Not connected.";
 typedef struct {
     int in;
     char name[NP_NAME + 1];
-    NpPose pose;
+    float pos[3], rot[9];   /* (where they are, as their last motion said) */
+    int age, appeared;      /* (their look, as their last appearance said) */
     uint32_t poses;
     int64_t pose_at;   /* (when the last pose came, hos_now_ns) */
-    NetAnim anim;      /* (what drives their animation, as NP_ANIM keeps it) */
+    NetAnim anim;      /* (what drives their animation, as their motions keep it) */
 } Peer;
 static Peer peers[NP_MAX_PLAYERS + 1];
 static SRWLOCK peers_lock = SRWLOCK_INIT;   /* (the poses, read by the game's thread: hos_netplay_peer_pose) */
@@ -254,12 +255,25 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
             lobby_line();
         }
         return 1;
-    case NP_POSE:
-        if (n == 1 + sizeof(NpPose) && p[0] && p[0] <= NP_MAX_PLAYERS && peers[p[0]].in) {
+    case NP_APPEAR:
+        if (n >= 1 + sizeof(NpAppear) && p[0] && p[0] <= NP_MAX_PLAYERS && peers[p[0]].in) {
             AcquireSRWLockExclusive(&peers_lock);
-            memcpy(&peers[p[0]].pose, p + 1, sizeof(NpPose));
-            peers[p[0]].poses++, peers[p[0]].pose_at = hos_now_ns();
+            peers[p[0]].age = p[2] ? 1 : 0, peers[p[0]].appeared = 1;
             ReleaseSRWLockExclusive(&peers_lock);
+        }
+        return 1;
+    case NP_MOTION:
+        if (n >= 1 + sizeof(NpMotion) && p[0] && p[0] <= NP_MAX_PLAYERS && peers[p[0]].in) {
+            NpMotion m;
+            memcpy(&m, p + 1, sizeof m);
+            AcquireSRWLockExclusive(&peers_lock);
+            Peer *e = &peers[p[0]];
+            memcpy(e->pos, m.pos, sizeof e->pos), np_rows_of(m.rot, e->rot);
+            e->poses++, e->pose_at = hos_now_ns();
+            const int good = n == 1 + sizeof m || na_decode(&e->anim, p + 1 + sizeof m, n - 1 - sizeof m);
+            ReleaseSRWLockExclusive(&peers_lock);
+            static int said;
+            if (!good && said++ < 5) hos_log("netplay: an animation from %s did not read", e->name);
         }
         return 1;
     case NP_CREATE_ASK: {   /* (no such lobby yet: made, with the password's verifier) */
@@ -270,15 +284,6 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
     }
     case NP_AUDIENCE:
         if (n == 4) audience = (uint32_t)(p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24), lobby_line();
-        return 1;
-    case NP_ANIM:
-        if (n > 1 && p[0] && p[0] <= NP_MAX_PLAYERS && peers[p[0]].in) {
-            AcquireSRWLockExclusive(&peers_lock);
-            const int good = na_decode(&peers[p[0]].anim, p + 1, n - 1);
-            ReleaseSRWLockExclusive(&peers_lock);
-            static int said;
-            if (!good && said++ < 5) hos_log("netplay: an animation from %s did not read", peers[p[0]].name);
-        }
         return 1;
     case NP_SAVE: chunks_in++; return 1;   /* (kept nowhere yet: the save sync comes next) */
     default: return 1;
@@ -336,6 +341,7 @@ static DWORD WINAPI net_main(void *arg) {
     int scene_told = 0;
     static NetAnim sent, now_anim;   /* (the animation last sent, and now; this connection's alone) */
     uint32_t told_all = 0;
+    int appear_told = 0, appear_age = 0;
     int64_t whole_at = 0;
     memset(&sent, 0, sizeof sent);
     AcquireSRWLockExclusive(&peers_lock), memset(peers, 0, sizeof peers), ReleaseSRWLockExclusive(&peers_lock);
@@ -413,25 +419,32 @@ static DWORD WINAPI net_main(void *arg) {
                 scene_sent = sc, scene_told = 1;
                 hos_log("netplay: our scene: %s", sc ? map : "none (the title or a load)");
             }
-            NpPose pose;
-            memset(&pose, 0, sizeof pose);
-            if (alive && audience && sc) {   /* (the animation: what changed, or all of it for someone new and every 3 s) */
+            if (alive && sc) {   /* (how we look: when it changed, and once on joining) */
+                const int age = oot_childhood() ? 1 : 0;
+                if (!appear_told || age != appear_age) {
+                    const NpAppear a = {1, (uint8_t)age, 0, 0};
+                    alive = send_frame(conn.fd, NP_APPEAR, &a, sizeof a);
+                    appear_told = 1, appear_age = age;
+                }
+            }
+            NpMotion m;
+            float rows[9];
+            if (alive && audience && sc && oot_link_pose(m.pos, rows)) {   /* (where we are, and what changed in the animation) */
+                uint8_t buf[NP_MAX_PAYLOAD];
+                np_quat_of(rows, m.rot), m.tick = tick++;
+                memcpy(buf, &m, sizeof m);
+                size_t len = sizeof m;
                 AcquireSRWLockShared(&peers_lock);
                 now_anim = anim_local;
                 ReleaseSRWLockShared(&peers_lock);
-                if (now_anim.valid) {
+                if (now_anim.valid) {   /* (all of it for someone new in the scene, and every 3 s) */
                     const int whole = !sent.valid || (audience & ~told_all) || now - whole_at > 3000000000LL;
-                    uint8_t buf[NP_MAX_PAYLOAD];
-                    const size_t len = na_encode(&now_anim, &sent, whole, buf, sizeof buf);
-                    const int changed = len > 13;   /* (the header, five zero counts and no vector: nothing new) */
-                    if (len && (whole || changed)) alive = send_frame(conn.fd, NP_ANIM, buf, len);
+                    const size_t alen = na_encode(&now_anim, &sent, whole, buf + len, sizeof buf - len);
+                    if (alen && (whole || alen > 13)) len += alen;   /* (13: the header, five zero counts, no vector: nothing new) */
                     sent = now_anim;
                     if (whole) told_all = audience, whole_at = now;
                 }
-            }
-            if (alive && audience && sc && oot_link_pose(pose.pos, pose.rot)) {
-                pose.tick = tick++, pose.age = oot_childhood() ? 1 : 0;
-                alive = send_frame(conn.fd, NP_POSE, &pose, sizeof pose);
+                alive = send_frame(conn.fd, NP_MOTION, buf, len);
             }
         }
         if (alive && now >= next_ping) {
@@ -498,12 +511,14 @@ int hos_netplay_peer_anim(int id, NetAnim *out) {
     return has;
 }
 
-/* host/netplay_puppet.c, the game's thread: a player's newest pose and when it came (1), 0 none */
-int hos_netplay_peer_pose(int id, NpPose *out, int64_t *at) {
+/* host/netplay_puppet.c, the game's thread: a player's newest place, their age, and when the place came (1); 0 none yet (no
+   motion, or no appearance: a puppet waits for both) */
+int hos_netplay_peer_pose(int id, float pos[3], float rot[9], int *age, int64_t *at) {
     if (id < 1 || id > NP_MAX_PLAYERS) return 0;
     AcquireSRWLockShared(&peers_lock);
-    const int has = peers[id].in && peers[id].poses && InterlockedCompareExchange(&state, 0, 0) == HOS_NETPLAY_IN_LOBBY;
-    if (has) *out = peers[id].pose, *at = peers[id].pose_at;
+    const Peer *e = &peers[id];
+    const int has = e->in && e->poses && e->appeared && InterlockedCompareExchange(&state, 0, 0) == HOS_NETPLAY_IN_LOBBY;
+    if (has) memcpy(pos, e->pos, 12), memcpy(rot, e->rot, 36), *age = e->age, *at = e->pose_at;
     ReleaseSRWLockShared(&peers_lock);
     return has;
 }

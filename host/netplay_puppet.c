@@ -36,7 +36,7 @@ uint64_t oot_link_actor(void);
 int oot_link_pose(float pos[3], float rot[9]);
 int hos_oot_discord_map(char *out, size_t cap);
 int hos_oot_discord_state(int *event, int *loading, int *child);
-int hos_netplay_peer_pose(int id, NpPose *out, int64_t *at);   /* host/netplay.c */
+int hos_netplay_peer_pose(int id, float pos[3], float rot[9], int *age, int64_t *at);   /* host/netplay.c */
 int hos_netplay_anim_wanted(void);
 void hos_netplay_anim_local(const NetAnim *a);
 int hos_netplay_peer_anim(int id, NetAnim *out);
@@ -140,11 +140,11 @@ static void drop(Ctx *c, Slot *s, int i, const char *why) {
 }
 
 /* each frame: toward the newest pose, a third of the way (20 poses a second shown smooth at 60 frames) */
-static void ease(Slot *s, const NpPose *p) {
-    for (int k = 0; k < 3; k++) s->pos[k] += (p->pos[k] - s->pos[k]) * 0.35f;
-    const float d = fabsf(p->pos[0] - s->pos[0]) + fabsf(p->pos[1] - s->pos[1]) + fabsf(p->pos[2] - s->pos[2]);
-    if (d > 8.0f) memcpy(s->pos, p->pos, sizeof s->pos);   /* (a warp or a void-out: there at once) */
-    memcpy(s->rot, p->rot, sizeof s->rot);
+static void ease(Slot *s, const float pos[3], const float rot[9]) {
+    for (int k = 0; k < 3; k++) s->pos[k] += (pos[k] - s->pos[k]) * 0.35f;
+    const float d = fabsf(pos[0] - s->pos[0]) + fabsf(pos[1] - s->pos[1]) + fabsf(pos[2] - s->pos[2]);
+    if (d > 8.0f) memcpy(s->pos, pos, sizeof s->pos);   /* (a warp or a void-out: there at once) */
+    memcpy(s->rot, rot, sizeof s->rot);
 }
 
 static uint64_t as_ctl(uint64_t actor) {
@@ -314,9 +314,9 @@ void hos_netplay_frame(Ctx *c) {
         Slot *s = &slots[i];
         if (s->phase == ASKED) poll_asked(c, s, i);
         if (s->phase == LIVE && !alive(s)) s->phase = FREE, s->actor = 0;   /* (the game deleted it: made again) */
-        NpPose p;
+        struct { float pos[3], rot[9]; } p;
         int64_t at = 0;
-        int want;
+        int want, age = 0;
         if (i == 0) {   /* (the test actor, or the loopback's puppet) */
             int child = 1, ev = 0, ld = 0;
             hos_oot_discord_state(&ev, &ld, &child);
@@ -336,13 +336,12 @@ void hos_netplay_frame(Ctx *c) {
             }
             continue;
         }
-        want = hos_netplay_peer_pose(i, &p, &at) && now - at < 2000000000LL;
+        want = hos_netplay_peer_pose(i, p.pos, p.rot, &age, &at) && now - at < 2000000000LL;
         if (!want) {
             if (s->phase == LIVE || s->phase == ASKED) drop(c, s, i, "no poses for 2 s");
             if (s->phase == FAILED) s->phase = FREE;
             continue;
         }
-        const int age = p.age ? 1 : 0;
         if (s->phase == LIVE && s->age != age) drop(c, s, i, "another age");
         if (s->phase == FAILED && now - s->failed_at > 5000000000LL) s->phase = FREE;
         if (s->phase == FREE) {
@@ -352,7 +351,7 @@ void hos_netplay_frame(Ctx *c) {
             continue;
         }
         if (s->phase == LIVE) {
-            ease(s, &p);
+            ease(s, p.pos, p.rot);
             put_pose(s->actor, s->pos, s->rot);
             NetAnim an;
             if (hos_netplay_peer_anim(i, &an)) apply_anim(c, s, &an);
