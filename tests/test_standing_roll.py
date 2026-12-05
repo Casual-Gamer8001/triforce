@@ -76,11 +76,11 @@ def main():
 
     shield = (ROOT / "host" / "oot_shield_button.c").read_text(encoding="utf-8")
     hook = block(shield, "int hos_oot_roll_query(Ctx *c) {")
-    in_order(hook, ["if (inside || !g_roll_until || !c->x[0] || c->x[0] != vr_game_link_actor()) return 0;",
+    in_order(hook, ["if (inside || !g_roll_until || !c->x[0] || c->x[0] != oot_link_actor()) return 0;",
                     "const A64Fn fn = a64_lookup(0x8081c350ULL);", "c->x[2] |= 1;", "inside = 1;", "fn(c);", "inside = 0;",
                     "if (c->x[0] & 1) g_roll_until = 0;", "return 1;"], "hos_oot_roll_query")
     pad = block(shield, "void hos_oot_shield_pad(uint64_t *buttons, int32_t stick[4]) {")
-    in_order(pad, ["g_roll_until = 0;\n        return;",
+    in_order(pad, ["g_roll_until = 0;\n        shield_clip(0);\n        return;",
                    "if (zr_kept && play && !(now & PAD_ZL)) stick[0] = stick[1] = 0, guard = 1;",
                    'strncmp(st, "CrouchGuard", 11) && strncmp(st, "Rolling", 7)',
                    "if (zl_mine && !zr_kept) {",

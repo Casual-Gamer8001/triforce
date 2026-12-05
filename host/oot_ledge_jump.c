@@ -10,8 +10,8 @@
 
 int rx_option(int id, int otherwise);
 int hos_ini_option(const char *key, int otherwise);
-uint64_t vr_game_link_c107(void);
-uint64_t vr_game_link_actor(void);
+uint64_t oot_link_c107(void);
+uint64_t oot_link_actor(void);
 int vr_game_rd(uint64_t a, void *out, size_t n);
 
 #define FALL_SETTER_RET 0x80822044ULL
@@ -25,7 +25,7 @@ static int setting(void) {
 
 int hos_oot_ledge_jump(Ctx *c) {
     if (c->x[30] != FALL_SETTER_RET || !setting()) return 0;
-    const uint64_t actor = vr_game_link_actor(), c107 = vr_game_link_c107(), node = c->x[0];
+    const uint64_t actor = oot_link_actor(), c107 = oot_link_c107(), node = c->x[0];
     uint64_t p = 0, q = 0, a = 0, tp = 0;
     if (!actor || !c107 || !vr_game_rd(node + 8, &p, 8) || !p || !vr_game_rd(p + 8, &q, 8) || !q ||
         !vr_game_rd(q + 0x1f0, &a, 8) || a != actor)

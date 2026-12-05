@@ -1502,9 +1502,7 @@ static void spin_names_place(Ctx *c, int mirrored) {
 }
 /* the world pass's start (f_81501400, x0 the skeleton, x1..x2 its bones: its ranges may run on several workers): his
    locals mirrored before any of his worlds is made from them; the lock waited for, so no range reads them half done */
-static void shield_crouch(Ctx *c);   /* ((Triforce) below) */
 void hos_oot_world_pass(Ctx *c) {
-    shield_crouch(c);   /* ((Triforce) the Shield crouch: his last locals before his worlds, before the mirror) */
     if (!ma.parts) return;
     const uint64_t bones = c->x[0];
     int i = 0;
@@ -2229,123 +2227,6 @@ static void fingers_pose(Ctx *c, const MkwVkXr *x, int mirrored) {
             }
         }
     }
-}
-
-/* ---- ((Triforce) the Shield crouch (host/oot_shield_button.c hos_shield_crouching: the Shield button ZR's shield alone, the
-   Shield crouch row on, not the game's own CrouchGuard): the N64's crouch, the right leg ahead under the shield and the left
-   kneeling behind (cr_flex and the turns below; Leg_1 the thigh, Leg_2 the shin, Ankle; a child's as an adult's), and his hips
-   (Skl_Root) lowered by as much as the bend lifts the right ankle toward them (through Waist and the hips' own turn), less
-   cr_raise, so his front foot stays down. Made at the start of his skeleton's world pass (hos_oot_world_pass: the last of his locals before his worlds,
-   whatever passes posed them before), under a lock its other ranges wait for; each bone's own last write kept: one no longer
-   as written was posed again, and is the crouch's new base (the hips' lowering from the base legs), so a pass that posed some
-   of his bones again neither keeps the crouch from them nor bends them twice ---- */
-int hos_shield_crouching(void);
-uint64_t vr_game_link_actor(void);
-enum { CR_ROOT, CR_LEG1_L, CR_LEG2_L, CR_ANKLE_L, CR_LEG1_R, CR_LEG2_R, CR_ANKLE_R, CR_WAIST, CR_N };
-static const char *const cr_names[CR_N] = {"Skl_Root", "Leg_1_L", "Leg_2_L", "Ankle_L", "Leg_1_R", "Leg_2_R", "Ankle_R", "Waist"};
-static struct {
-    uint64_t actor, model, bones, slot[CR_N];
-    uint32_t id[CR_N];
-    int64_t checked;
-    int have;
-    float written[CR_N][12];   /* (each bone's local as last written here) */
-    Xf base[CR_N];             /* (each bone's local as last posed by the game) */
-} cr;
-static SRWLOCK cr_lock = SRWLOCK_INIT;
-/* the pose (degrees; [0] the left leg, kneeling behind, [1] the right, ahead under the shield; mirrored with Right handed Link):
-   each bone bent about its z (thigh, knee, ankle); the thigh then turned out about its y and twisted about x, its length; the
-   calf and the foot twisted about x, then about y. The hips go cr_raise higher than the front foot's bend asks */
-static const double cr_flex[2][3] = {{10, -75, 30}, {80, -90, 0}};
-static const double cr_thigh_out[2] = {20, 0}, cr_thigh_twist[2] = {-40, 0};
-static const double cr_twist[2][3] = {{0, -50, -35}, {0, 0, 0}}, cr_side[2][3] = {{0, 0, -5}, {0, 0, 0}};
-static const double cr_raise[2] = {0.15, 0.05};   /* (metres; adult, child) */
-int oot_childhood(void);
-static const double cr_front_thigh = 60, cr_front_knee[2] = {-60, -70};   /* (the right leg posed; adult, child; the hips still set by cr_flex's) */
-static const double cr_back_thigh[2] = {20, 10};   /* (the left thigh's bend; adult, child) */
-static void xf_rot(const Xf *l, double deg, int axis, Xf *o) {   /* (a local turned about its own axis: L * R) */
-    const double a = deg / 57.29578, co = cos(a), si = sin(a);
-    double rm[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
-    const int i = (axis + 1) % 3, j = (axis + 2) % 3;
-    rm[i][i] = co, rm[i][j] = -si, rm[j][i] = si, rm[j][j] = co;
-    *o = *l;
-    for (int r = 0; r < 3; r++)
-        for (int k = 0; k < 3; k++) o->m[r][k] = l->m[r][0] * rm[0][k] + l->m[r][1] * rm[1][k] + l->m[r][2] * rm[2][k];
-}
-static void crouch_bone(const Xf *l, int leg, int joint, double flex, Xf *o) {   /* (joint 0 thigh, 1 knee, 2 ankle) */
-    Xf t, u;
-    xf_rot(l, flex, 2, &t);
-    if (joint == 0) xf_rot(&t, cr_thigh_out[leg], 1, &u), xf_rot(&u, cr_thigh_twist[leg], 0, o);
-    else xf_rot(&t, cr_twist[leg][joint], 0, &u), xf_rot(&u, cr_side[leg][joint], 1, o);
-}
-static void xf_point(const Xf *x, const double p[3], double o[3]) {
-    for (int r = 0; r < 3; r++) o[r] = x->m[r][0] * p[0] + x->m[r][1] * p[1] + x->m[r][2] * p[2] + x->m[r][3];
-}
-/* how far the bend lifts a leg's ankle toward the hips, upward in the model: the ankle's place through the thigh and the shin,
-   before and after, in Waist's parent (the hips), then turned by Waist and the hips */
-static double crouch_lift(const Xf *l1, const Xf *l2, const Xf *an, const Xf *w, const Xf *root, int leg) {
-    Xf t1, t2;
-    crouch_bone(l1, leg, 0, cr_flex[leg][0], &t1), crouch_bone(l2, leg, 1, cr_flex[leg][1], &t2);
-    const double at[3] = {an->m[0][3], an->m[1][3], an->m[2][3]};
-    double p[3], before[3], after[3], d[3], dw[3];
-    xf_point(l2, at, p), xf_point(l1, p, before);
-    xf_point(&t2, at, p), xf_point(&t1, p, after);
-    for (int r = 0; r < 3; r++) d[r] = after[r] - before[r];
-    for (int r = 0; r < 3; r++) dw[r] = w->m[r][0] * d[0] + w->m[r][1] * d[1] + w->m[r][2] * d[2];
-    return root->m[1][0] * dw[0] + root->m[1][1] * dw[1] + root->m[1][2] * dw[2];
-}
-static void cr_read(Ctx *c, int b, float out[12]) {   /* (a bone's local as 12 floats, 4 columns of 3) */
-    for (int i = 0; i < 12; i++) out[i] = ld_f(c, cr.slot[b] + 0x20 + (uint64_t)(i / 3) * 16 + (uint64_t)(i % 3) * 4);
-}
-static void shield_crouch(Ctx *c) {
-    if (!hos_shield_crouching()) {
-        cr.have = 0;
-        return;
-    }
-    const uint64_t actor = vr_game_link_actor();
-    if (!actor || !plausible(actor, 0x330)) return;
-    const int64_t now = hos_now_ns();
-    if (actor != cr.actor || now - cr.checked > 500000000LL) {   /* (his model and bones, again now and then: a level frees them) */
-        const uint64_t model = vr_call(c, 0x80994de0ULL, actor, 0, 0, 0);
-        cr.checked = now;
-        if (model != cr.model || actor != cr.actor) {
-            memset(cr.slot, 0, sizeof cr.slot), cr.bones = 0, cr.have = 0;
-            cr.actor = actor, cr.model = model;
-            for (int i = 0; model && i < CR_N; i++)
-                if (bone_id(c, model, cr_names[i], &cr.id[i])) cr.slot[i] = bone_slot(c, model, cr.id[i]);
-            if (model && cr.slot[CR_ROOT]) {   /* (the skeleton his hips are in: the world pass's x0) */
-                const uint64_t inst = recomp_load64(c, recomp_load64(c, recomp_load64(c, model + 0x28) + (int16_t)(cr.id[CR_ROOT] & 0xffff) * 8));
-                cr.bones = plausible(inst + 0xf8, 8) ? recomp_load64(c, inst + 0xf8) : 0;
-            }
-        }
-    }
-    if (!cr.model || !cr.bones || c->x[0] != cr.bones) return;
-    for (int b = CR_ROOT; b <= CR_ANKLE_R; b++)
-        if (!cr.slot[b]) return;
-    if (!cr.slot[CR_WAIST]) return;
-    AcquireSRWLockExclusive(&cr_lock);
-    int any = 0;
-    for (int b = CR_ROOT; b <= CR_ANKLE_R; b++) {   /* (posed again since: the new base) */
-        float now_l[12];
-        cr_read(c, b, now_l);
-        if (!cr.have || memcmp(now_l, cr.written[b], sizeof now_l)) xf_load(c, cr.slot[b] + 0x20, &cr.base[b]), any = 1;
-    }
-    if (any) {
-        Xf w, o;
-        const int child = oot_childhood() ? 1 : 0;
-        xf_load(c, cr.slot[CR_WAIST] + 0x20, &w);
-        o = cr.base[CR_ROOT];
-        /* (the front foot, the right, kept down; the hips cr_raise above that) */
-        o.m[1][3] -= crouch_lift(&cr.base[CR_LEG1_R], &cr.base[CR_LEG2_R], &cr.base[CR_ANKLE_R], &w, &cr.base[CR_ROOT], 1) - cr_raise[child];
-        bone_write(c, cr.model, cr.id[CR_ROOT], o.m);
-        for (int b = CR_LEG1_L; b <= CR_ANKLE_R; b++) {
-            const int leg = b >= CR_LEG1_R, joint = (b - CR_LEG1_L) % 3;
-            crouch_bone(&cr.base[b], leg, joint, b == CR_LEG1_L ? cr_back_thigh[child] : b == CR_LEG1_R ? cr_front_thigh : b == CR_LEG2_R ? cr_front_knee[child] : cr_flex[leg][joint], &o);
-            bone_write(c, cr.model, cr.id[b], o.m);
-        }
-        for (int b = CR_ROOT; b <= CR_ANKLE_R; b++) cr_read(c, b, cr.written[b]);
-        cr.have = 1;
-    }
-    ReleaseSRWLockExclusive(&cr_lock);
 }
 
 void hos_oot_after_anim(Ctx *c) {

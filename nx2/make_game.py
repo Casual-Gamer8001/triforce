@@ -2289,6 +2289,21 @@ def vr_texts(out, romfs):
         print("VR's texts made (vr_text/)", flush=True)
 
 
+def add_anims(out, romfs):
+    """((Triforce) animations added to Link (scripts/add_anims: the team's recipes in to_inject/, none of the game's): made from
+    this game's own clips into <out>/add_anims; host/mods.c serves them under everything else. Without them, Link plays the game's own"""
+    tool = os.path.join(ROOT, "scripts", "add_anims", "add_anims.py")
+    folder = os.path.join(out, "add_anims")
+    shutil.rmtree(folder, ignore_errors=True)
+    if not os.path.exists(tool) or importlib.util.find_spec("zstandard") is None:
+        return
+    if run(PY + [tool, out, "--romfs", romfs], check=False, output=sys.stderr):
+        shutil.rmtree(folder, ignore_errors=True)
+        print("the added animations were not made: Link plays the game's own", flush=True)
+    else:
+        print("added animations made (add_anims/)", flush=True)
+
+
 class Prompts:
     """The button prompts of other controllers (host/prompts.c): the game's icon font and textures redrawn per controller by
     nx2/prompt_assets.py, with fontTools. It took 87 s at the end of every build and every update, with nothing else
@@ -3531,6 +3546,7 @@ def main(a=None):
     # (hookshot) the button prompts of other controllers (host/prompts.c): the game's icon font redrawn per controller, with fontTools.
     # Without it the game shows its own icons. (Triforce: drawn since the game files were read, or kept: class Prompts)
     prompts.finish()
+    add_anims(out, romfs)   # (before VR's texts: their size tables are made over its)
     vr_texts(out, romfs)   # ((Triforce VR) VR's texts, from the prompts' text archive: after them
     icon = os.path.join(ROOT, "assets", "triforce.png")
     if LINUX and os.path.exists(icon):   # (the window's icon: host/posix/display_sdl.c)

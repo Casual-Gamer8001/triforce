@@ -404,6 +404,8 @@ def size_table(game, romfs, langs, over=None):
     game_name = next(n for n in os.listdir(os.path.join(game_romfs(game), "System", "Resource")) if n.endswith(".rsizetable.zs"))
     src = os.path.join(over, "System", "Resource", game_name) if over else ""
     if not os.path.exists(src):
+        src = os.path.join(game, "add_anims", "romfs", "System", "Resource", game_name)   # ((Triforce) the added animations' room)
+    if not os.path.exists(src):
         src = os.path.join(game, "prompts", "rsizetable.zs")
     if not os.path.exists(src):
         src = os.path.join(game_romfs(game), "System", "Resource", game_name)

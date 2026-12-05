@@ -139,13 +139,13 @@ static int oot_paused(void) {
 int vr_game_paused(void) { return oot_paused(); }
 /* ((Triforce) host/oot_b_extra.c: Link's component 107 (his states, his action masks), 0 when he is not there; and whether
    the game is in free play: not paused, no event (a conversation, a cutscene, an item got), Link not in a scripted state */
-uint64_t vr_game_link_c107(void) {
+uint64_t oot_link_c107(void) {
     const uint64_t actor = player(), components = actor ? rd_ptr(actor + 0x270) : 0;
     return components ? rd_ptr(components + 107 * 8) : 0;
 }
 int vr_game_rd(uint64_t a, void *out, size_t n) { return rd(a, out, n); }
-uint64_t vr_game_link_actor(void) { return player(); }
-uint64_t vr_game_link_component(int n) {   /* (host/oot_shield_button.c: component 109, the shield's aim) */
+uint64_t oot_link_actor(void) { return player(); }
+uint64_t oot_link_component(int n) {   /* (host/oot_shield_button.c: component 109, the shield's aim) */
     const uint64_t actor = player(), components = actor ? rd_ptr(actor + 0x270) : 0;
     return components ? rd_ptr(components + (uint64_t)n * 8) : 0;
 }

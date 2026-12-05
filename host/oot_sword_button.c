@@ -24,7 +24,7 @@
 
 int rx_option(int id, int otherwise);
 int hos_ini_option(const char *key, int otherwise);
-uint64_t vr_game_link_c107(void);   /* host/vr_game.c */
+uint64_t oot_link_c107(void);   /* host/vr_game.c */
 int vr_game_free_play(void);
 int vr_session_on(void);
 int vr_game_rd(uint64_t a, void *out, size_t n);
@@ -75,7 +75,7 @@ static int log_on(void) {
 
 /* Link's state now (component 107's +0x244), "" when he is not there */
 static void link_state(char out[48]) {
-    const uint64_t c107 = vr_game_link_c107();
+    const uint64_t c107 = oot_link_c107();
     out[0] = 0;
     if (c107 && readable(c107 + 0x244, 47)) memcpy(out, GP(c107 + 0x244), 47);
     out[47] = 0;
@@ -99,7 +99,7 @@ static int put_away_ready_at(uint64_t c107) {
         if (!base[o - 1] && !memcmp(base + o, "CommonUpper", 12)) return 1;
     return 0;
 }
-static int put_away_ready(void) { return put_away_ready_at(vr_game_link_c107()); }
+static int put_away_ready(void) { return put_away_ready_at(oot_link_c107()); }
 
 /* f_80223b70, Link's A action chosen: run, then none while the put-away is ready is PutIn */
 int hos_oot_put_away_action(Ctx *c) {
@@ -108,7 +108,7 @@ int hos_oot_put_away_action(Ctx *c) {
     static __thread int inside;
     if (inside || !setting()) return g_prompt = 0;
     const uint64_t c107 = c->x[0];
-    if (!c107 || c107 != vr_game_link_c107()) return 0;
+    if (!c107 || c107 != oot_link_c107()) return 0;
     const A64Fn fn = a64_lookup(0x80223b70ULL);
     if (!fn) return 0;
     inside = 1;
@@ -179,7 +179,7 @@ static void mirror_side_slash(void) {
     static int put = -1;   /* (the kind last put here, this attack) */
     static int file = -1;
     if (file < 0) file = hos_ini_option("right_handed_link", 0);
-    const uint64_t c107 = vr_game_link_c107();
+    const uint64_t c107 = oot_link_c107();
     if (!rx_option(HOS_OPT_RIGHT_HANDED, file) || !c107 || !readable(c107 + 0x1780, 4) || !readable(c107 + 0x244, 12)) {
         put = -1;
         return;

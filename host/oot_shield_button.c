@@ -56,9 +56,9 @@ int hos_sword_button_b(void);   /* host/oot_sword_button.c */
 #define PAD_ZR (1ull << 9)
 void vr_game_zl_split(int on);   /* host/vr_game.c */
 void vr_game_lock_button(int held);
-uint64_t vr_game_link_component(int n);
-uint64_t vr_game_link_actor(void);
-uint64_t vr_game_link_c107(void);
+uint64_t oot_link_component(int n);
+uint64_t oot_link_actor(void);
+uint64_t oot_link_c107(void);
 void vr_game_strafe(void);
 #include <math.h>
 #define STATUS_SETUP_RET 0x8341630cULL
@@ -161,7 +161,7 @@ void hos_oot_agony_place(Ctx *c) {
            127.5 lower and 2.5 further left at 720p: 3 of the layout's units to a pixel) */
         /* (the Assignable+Navi D-pad's up: from its right, about 35 left and 45 up at 720p) */
         const int zr = setting(), cbtn = hos_rstick_c(), up = !cbtn && hos_dpad_navi();
-        float dx = cbtn ? (zr ? 3156.0f : 3148.5f) : up ? -106.0f : 0.0f, dy = cbtn ? (zr ? 354.0f : -28.5f) : up ? 136.0f : 0.0f;
+        float dx = cbtn ? (zr ? 3165.0f : 3157.5f) : up ? -106.0f : 0.0f, dy = cbtn ? (zr ? 354.0f : -28.5f) : up ? 136.0f : 0.0f;
         if (cbtn) {   /* (her own move as the plan has it, her D-pad's when she is not noted) */
             float nx, ny;
             if (!hos_wide_ui_moved(g_navi_node, &nx, &ny)) nx = side[0], ny = side[1];
@@ -275,7 +275,7 @@ int hos_oot_stance_mirror(Ctx *c) {
     static int file = -1;
     if (file < 0) file = hos_ini_option("right_handed_link", 0);
     if (inside || !rx_option(HOS_OPT_RIGHT_HANDED, file)) return 0;
-    const uint64_t c107 = vr_game_link_c107(), actor = vr_game_link_actor(), c109 = vr_game_link_component(109);
+    const uint64_t c107 = oot_link_c107(), actor = oot_link_actor(), c109 = oot_link_component(109);
     const A64Fn fn = a64_lookup(0x80c225d0ULL);
     {
         static int told;
@@ -303,7 +303,7 @@ int vr_game_poke(uint64_t a, const void *from, size_t n);
 /* f_80156ae0, an actor's new transform (x0 the actor, x1 the 3x4 by rows): Link's kept at the crouched stab's place */
 void hos_oot_stab_hold(Ctx *c) {
     if (!g_stab_hold) return;
-    const uint64_t c107 = vr_game_link_c107();
+    const uint64_t c107 = oot_link_c107();
     if (!c107 || c->x[0] != ld64(c107 + 0x18)) return;
     const float x = g_stab_at[0], z = g_stab_at[2];
     vr_game_poke(c->x[1] + 0xc, &x, 4), vr_game_poke(c->x[1] + 0x2c, &z, 4);
@@ -313,7 +313,7 @@ void hos_oot_stab_hold(Ctx *c) {
    roll's window, run forced; the window closed once it says yes (w0 1: the roll starts) */
 int hos_oot_roll_query(Ctx *c) {
     static __thread int inside;
-    if (inside || !g_roll_until || !c->x[0] || c->x[0] != vr_game_link_actor()) return 0;
+    if (inside || !g_roll_until || !c->x[0] || c->x[0] != oot_link_actor()) return 0;
     const A64Fn fn = a64_lookup(0x8081c350ULL);
     if (!fn) return 0;
     c->x[2] |= 1;
@@ -335,14 +335,13 @@ static int crouch_setting(void) {
 /* host/vr_body.c's crouch, after every model's late bone pass: the shield alone with Shield crouch on, Link not in the game's
    own crouching guard (the child's Hylian Shield's, CrouchGuard); made at each pad read */
 static volatile int g_crouch;
-int hos_shield_crouching(void) { return g_crouch; }
 
 /* f_82ea25b0, the player camera's update: with the lock-on alone (ZL, no stance), run with Link's ZL held bit on for its call, so
    it turns behind him as with the game's ZL */
 int hos_oot_shield_camera(Ctx *c) {
     static __thread int inside;
     if (inside || !g_lock_alone) return 0;
-    const uint64_t c107 = vr_game_link_c107(), held = ld64(c107 + 0x50);
+    const uint64_t c107 = oot_link_c107(), held = ld64(c107 + 0x50);
     const A64Fn fn = a64_lookup(0x82ea25b0ULL);
     if (!c107 || !fn || !readable(held, 1)) return 0;
     uint8_t *h = (uint8_t *)GP(held);
@@ -386,7 +385,7 @@ static void shield_aim(int32_t stick[4], const int32_t from[2]) {
     at = now;
     const int32_t cam[2] = {from[0], from[1]};
     stick[2] = cam[0], stick[3] = cam[1];   /* (the camera: the stick as the game's right, its own way) */
-    const uint64_t c109 = vr_game_link_component(109), actor = vr_game_link_actor();
+    const uint64_t c109 = oot_link_component(109), actor = oot_link_actor();
     if (!c109 || !readable(c109 + 0x430, 12) || !readable(actor + 0x328, 36)) { g_aim_on = 0; return; }
     const float *w = (const float *)GP(c109 + 0x430);
     if (!isfinite(w[0]) || !isfinite(w[1]) || !isfinite(w[2])) { g_aim_on = 0; return; }   /* (the shield down) */
@@ -416,13 +415,62 @@ int hos_oot_shield_aim(Ctx *c) {
     inside = 1;
     fn(c);
     inside = 0;
-    if (obj && ld64(obj + 0x18) == vr_game_link_actor()) aim_write(ld64(obj + 0xfe0), ld64(obj + 0x18));
+    if (obj && ld64(obj + 0x18) == oot_link_actor()) aim_write(ld64(obj + 0xfe0), ld64(obj + 0x18));
     return 1;
 }
 
 /* The controller as the game is about to read it (host/nn_hid.c npad_states), before the radial menus' */
 static volatile int g_zl_held;   /* (ZL held at the last read, before the lock-on's split takes it: hos_shield_zl_held) */
 int hos_shield_zl_held(void) { return g_zl_held; }
+/* ((Triforce) the Shield crouch's own clip, ShieldCrouch: the game's shield stance with the legs crouched (scripts/add_anims, its name
+   last in Link's ASB's string pool). The stance's SkelAnim node, the one naming LockOn_Wait_ShieldGuard, names it while he
+   crouches and the game's again after: the name is read as the clip plays. Link's ASB: his component 8, +0x78, +0x10 (each
+   checked by its vtable), +8. Without the clip (an ASB without the name), the game's stance */
+#define CLIP_NAME "ShieldCrouch"
+static int guest_ok(uint64_t a, uint64_t n) { return a >= HOS_HEAP_BASE && hos_guest_range(a, n); }
+static uint64_t gld64(uint64_t a) { return guest_ok(a, 8) ? *(const uint64_t *)GP(a) : 0; }
+static uint32_t gld32(uint64_t a) { return guest_ok(a, 4) ? *(const uint32_t *)GP(a) : 0; }
+static uint32_t pool_find(const uint8_t *pool, uint32_t size, const char *name) {   /* (its offset in the pool, 0 none) */
+    const size_t n = strlen(name) + 1;
+    for (uint32_t i = 1; i + n <= size; i++)
+        if (!pool[i - 1] && !memcmp(pool + i, name, n)) return i;
+    return 0;
+}
+static void shield_clip(int on) {
+    static uint64_t asb, slot;
+    static uint32_t game, mine;
+    const uint64_t actor = oot_link_actor(), comps = actor ? gld64(actor + 0x270) : 0, c8 = comps ? gld64(comps + 8 * 8) : 0;
+    const uint64_t bind = gld64(c8) == 0x84c7a9a8ULL ? gld64(c8 + 0x78) : 0, res = gld64(bind) == 0x84c49bf0ULL ? gld64(bind + 0x10) : 0;
+    const uint64_t a = gld64(res) == 0x84c49eb8ULL ? gld64(res + 8) : 0;
+    if (!a || !guest_ok(a, 0x64) || memcmp(GP(a), "ASB \x1b\x04\0\0", 8)) return;
+    if (a != asb) {   /* (his ASB, new: an age change, a level's load) */
+        asb = a, slot = 0;
+        const uint32_t pool = gld32(a + 0x3c), size = gld32(a + 0x60), els = gld32(a + 0x14), el = gld32(a + 0x18);
+        if (!guest_ok(a + pool, size) || !guest_ok(a + el, (uint64_t)els * 0x24)) return;
+        const uint8_t *p = (const uint8_t *)GP(a + pool);
+        const size_t n = sizeof CLIP_NAME;
+        if (size <= n || p[size - n - 1] || memcmp(p + size - n, CLIP_NAME, n)) return;
+        mine = size - (uint32_t)n, game = pool_find(p, size, "LockOn_Wait_ShieldGuard");
+        for (uint32_t i = 0; game && i < els; i++) {
+            const uint64_t e = a + el + (uint64_t)i * 0x24;
+            if (*(const uint16_t *)GP(e) != 3) continue;
+            const uint32_t prm = *(const uint32_t *)GP(e + 8);
+            if (!guest_ok(a + prm, 8)) continue;
+            const uint32_t v = *(const uint32_t *)GP(a + prm + 4);
+            if (!(*(const uint32_t *)GP(a + prm) & 0x80000000u) && (v == game || v == mine)) {
+                slot = a + prm + 4;
+                break;
+            }
+        }
+        if (getenv("HOS_SHIELD_BUTTON_LOG"))
+            hos_log("shield button: Link's ASB at %#llx: the crouch's clip %s", (unsigned long long)a, slot ? "found" : "not there");
+    }
+    if (!slot) return;
+    uint32_t *v = (uint32_t *)GP(slot);
+    const uint32_t want = on ? mine : game;
+    if (*v != want && (*v == game || *v == mine)) *v = want;
+}
+
 void hos_oot_shield_pad(uint64_t *buttons, int32_t stick[4]) {
     static uint64_t last;
     static int zr_kept, zl_mine;   /* (ZR's press the shield's; ZL's the lock-on's alone) */
@@ -442,6 +490,7 @@ void hos_oot_shield_pad(uint64_t *buttons, int32_t stick[4]) {
         zr_kept = 0, last = now, g_own_right_set = 0, g_aim_on = 0;
         g_guard_alone = g_lock_alone = g_crouch = g_stab_hold = 0;
         g_roll_until = 0;
+        shield_clip(0);
         return;
     }
     vr_game_zl_split(1);
@@ -465,7 +514,7 @@ void hos_oot_shield_pad(uint64_t *buttons, int32_t stick[4]) {
         shield_aim(stick, hos_rstick_c() ? left : right);
     } else g_aim_on = 0;
     {   /* (not in the game's own CrouchGuard, nor while the standing roll rolls him) */
-        const uint64_t c107 = guard ? vr_game_link_c107() : 0;
+        const uint64_t c107 = guard ? oot_link_c107() : 0;
         const char *st = c107 && readable(c107 + 0x244, 12) ? (const char *)GP(c107 + 0x244) : NULL;
         crouch = st && crouch_setting() && strncmp(st, "CrouchGuard", 11) && strncmp(st, "Rolling", 7);
     }
@@ -473,7 +522,7 @@ void hos_oot_shield_pad(uint64_t *buttons, int32_t stick[4]) {
         static int begun;
         static char attack_state[24];
         const uint64_t t = (uint64_t)hos_now_ns(), attack = PAD_Y | (hos_sword_button_b() ? PAD_B : 0);
-        const uint64_t c107 = vr_game_link_c107(), actor = c107 ? ld64(c107 + 0x18) : 0;
+        const uint64_t c107 = oot_link_c107(), actor = c107 ? ld64(c107 + 0x18) : 0;
         if (crouch && (fresh & attack) && !stab_until && readable(actor + 0x31c, 12))
             stab_until = t + STAB_NS, begun = 0, memcpy(g_stab_at, GP(actor + 0x31c), sizeof g_stab_at);
         if (stab_until && (!crouch || t >= stab_until)) stab_until = 0;
@@ -509,7 +558,7 @@ void hos_oot_shield_pad(uint64_t *buttons, int32_t stick[4]) {
         const int64_t t = hos_now_ns();
         if (fresh & PAD_A) {
             a_kept = 0;
-            const uint64_t c107 = vr_game_link_c107(), actor = c107 ? ld64(c107 + 0x18) : 0, yaw_at = c107 ? ld64(c107 + 0x90) : 0;
+            const uint64_t c107 = oot_link_c107(), actor = c107 ? ld64(c107 + 0x18) : 0, yaw_at = c107 ? ld64(c107 + 0x90) : 0;
             const int held = guard || (now & PAD_ZL) != 0;   /* (the shield alone, ZL, or both: never with nothing held) */
             const int still = (int64_t)left[0] * left[0] + (int64_t)left[1] * left[1] < (int64_t)8000 * 8000;
             if (play && !stab && held && still && readable(c107 + 0x244, 12) && readable(c107 + 0x1850, 4) &&
@@ -536,5 +585,6 @@ void hos_oot_shield_pad(uint64_t *buttons, int32_t stick[4]) {
         const int swapped = hos_oot_jump_swapped > 0;
         if (!(swapped && hos_sword_button_b())) *buttons &= ~(swapped ? PAD_B : 1ull << 2);
     }
+    shield_clip(crouch);
     g_guard_alone = guard, g_lock_alone = lock, g_crouch = crouch, g_stab_hold = stab;
 }
