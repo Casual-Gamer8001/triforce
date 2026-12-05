@@ -1,0 +1,121 @@
+"""NetPlay's shared world flags: the game data a lobby shares, listed at build time from this game's own
+GameData/GameDataList: python sync_list.py <out> --romfs <romfs>
+
+Shared: the Bools saved in progress.sav (SaveFileIndex 0) that live past a scene and a minigame (ResetTypeValue without bits
+1 and 2), and the Bool64bitKeys of things opened for good (ResetTypeValue 24: chests and the like; 88 and 280 come back, 25
+goes with the scene). Not shared, as the player's own: PlayerStatus' members (age, what he wears), IsGet's (what he has had:
+the items' sync takes them with the pouch) and the flags named in PERSONAL (Navi's hints, the menus' first-time guides).
+The flags the game lowers again itself (lowered_flags.txt) keep their place with a class: 1 once (a one-off, sent to the
+same map), 2 own (never shared); 0 is shared progress.
+Output <out>/netplay/sync.bin, little-endian: "TFSY", u32 version, u32 bools, u32 keys, the bools' name hashes (u32,
+ascending), the keys (u64, ascending), a u8 class for each (the bools', then the keys'). host/netplay_save.c reads it; every
+game of a lobby must have the same one (its digest goes first)."""
+import argparse
+import os
+import struct
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path[:0] = [HERE, os.path.join(ROOT, "scripts", "add_anims"), os.path.join(ROOT, "nx2"), os.path.join(ROOT, "scripts", "vr_text")]
+import add_anims  # noqa: E402
+import byml  # noqa: E402
+import ctrlguide  # noqa: E402
+
+LIST = "GameData/GameDataList.Product.110.byml.zs"
+VERSION = 2
+CLASSES = {"once": 1, "own": 2}
+OWN_STRUCTS = ("PlayerStatus", "IsGet")
+PERSONAL = (
+    "Navi_Ban", "Sequence_IsChildhood", "Sequence_IsChildEnteringDreamWorld", "Sequence_IsDisablePouchSyncEquipment",
+    "Sequence_IsNoPlayShieldHylianNaviHintEvent", "UI_IsFinishChallengeMenuOpenEvent", "UI_IsNeedOpenPlusMenuBootActionGuide",
+    "UI_IsNeedOpenPlusMenuEquipActionGuide", "UI_IsNeedOpenPlusMenuHeadActionGuide", "UI_IsNeedOpenPlusMenuItemActionGuide",
+    "UI_IsNeedOpenShortCutActionGuide", "NaviChat_Cancel_HorseRaceClear", "NaviChat_Gerudo_2214_Talked", "NaviChat_Serious_Time",
+    "NaviHelp_SageOfForest_Step02_1", "NaviHelp_SageOfForest_Step02_2", "NaviHint_Disp_FieldHint_01",
+    "NaviHint_Field_ShieldGuide_Now", "NaviHint_Shield_Hylian_PlayedEventFlow", "NaviRepeat_Minigame_DampeRace_End",
+)
+# (the first-time hints of each enemy and boss: NaviHint_<kind>_<name>_FirstTime_HasRead)
+HINTS = {
+    "DungeonBoss": "Dodongo Ganon",
+    "Enemy": "Amos Anubis BabyDodongo Bari Barinade Beamos BigOcto Biri BongoBongo Bubble_Blue Bubble_Green_Big Bubble_Green "
+             "Bubble_Red Bubble_White CrazyFloorTile DarkLink DeadHand DekubabaWithered Dekubaba Dinolfos Dodongo "
+             "Dodongo_SpawnBabyDodongo DungeonBoss_PhantomGanon FireKeese FlareDancer_FireBody FlareDancer Floormaster "
+             "Floormaster_Little FlyingPot Freezard GerudoThief Gibdo GohmaEgg GohmaLarva Gohma Guay_Boss Guay Guay_Flock "
+             "IronKnuckle_Nabooru IronKnuckle_Silver Keese Keese_Ice Kotake Koume Leever_Big Leever LikeLike Lizalfos "
+             "MiddleBoss_Poe_Meg Moblin_Club Moblin Morpha Octorok Peahat_AircraftCarrier Peahat Peahat_Larva Poe_Amy Poe_Beth "
+             "Poe Poe_Flat Poe_Hyrule Poe_Joelle Poe_Sharp ReDead ScrubBrothers ScrubDeku Scrub_Business Scrub_Mad Shabom "
+             "ShellBlade SkullKid Skulltula Skullwalltula Spike Stalchild_Big Stalchild Stalfos Stinger Stinger_UnderWater "
+             "Tailpasaran Tektite_Blue Tektite_Red Tentacle_Red TorchSlug Twinrova Volvagia Wallmaster Wolfos Wolfos_White",
+}
+HINTS_MORE = ("NaviHint_DungeonBoss_Ganon_SecondHalfBattle_EvilEye_HasRead", "NaviHint_DungeonBoss_Ganon_SecondHalfBattle_Finish_HasRead",
+              "NaviHint_DungeonBoss_Ganon_SecondHalfBattle_FirstTime_HasRead",
+              "NaviHint_DungeonBoss_Ganon_SecondHalfBattle_Invincible_HasRead",
+              "NaviHint_Enemy_ScrubBrothers_FirstTime_HasRead_02", "NaviHint_Enemy_ScrubBrothers_FirstTime_HasRead_03")
+
+
+def lowered(path):
+    """lowered_flags.txt: {(key, value): class}"""
+    out = {}
+    with open(path) as f:
+        for n, line in enumerate(f, 1):
+            words = line.split("#", 1)[0].split()
+            if not words:
+                continue
+            if len(words) != 3 or words[0] not in CLASSES or words[1] not in ("b", "k"):
+                raise SystemExit("%s:%d: not 'once|own b|k value'" % (path, n))
+            out[(words[1] == "k", int(words[2], 0))] = CLASSES[words[0]]
+    return out
+
+
+def h(name):
+    return ctrlguide.murmur3(name.encode())
+
+
+def personal():
+    names = list(PERSONAL) + list(HINTS_MORE)
+    for kind, list_ in HINTS.items():
+        names += ["NaviHint_%s_%s_FirstTime_HasRead" % (kind, n) for n in list_.split()]
+    return {h(n) for n in names}
+
+
+def members(structs, top):
+    """the hashes a struct holds, its structs' too"""
+    seen, todo = set(), [h(top)]
+    while todo:
+        for m in structs.get(todo.pop(), {}).get("DefaultValue", ()):
+            v = int(m["Value"])
+            if v not in seen:
+                seen.add(v)
+                todo.append(v)
+    return seen
+
+
+def main():
+    a = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    a.add_argument("out")
+    a.add_argument("--romfs", required=True)
+    a = a.parse_args()
+    rom = add_anims.Romfs(a.romfs)
+    root, _ = byml.read(rom.read(LIST))
+    data = root["Data"]
+    structs = {int(e["Hash"]): e for e in data["Struct"]}
+    own = personal()
+    for s in OWN_STRUCTS:
+        own |= members(structs, s)
+    bools = sorted(int(e["Hash"]) for e in data["Bool"]
+                   if e.get("SaveFileIndex") == 0 and not e.get("ResetTypeValue", 0) & 3 and int(e["Hash"]) not in own)
+    keys = sorted(int(e["Hash"]) for e in data["Bool64bitKey"] if e.get("SaveFileIndex") == 0 and e.get("ResetTypeValue") == 24)
+    cls = lowered(os.path.join(HERE, "lowered_flags.txt"))
+    classes = bytes(cls.get((False, b), 0) for b in bools) + bytes(cls.get((True, k), 0) for k in keys)
+    out = struct.pack("<4s3I", b"TFSY", VERSION, len(bools), len(keys))
+    out += struct.pack("<%dI" % len(bools), *bools) + struct.pack("<%dQ" % len(keys), *keys) + classes
+    folder = os.path.join(a.out, "netplay")
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, "sync.bin"), "wb") as f:
+        f.write(out)
+    print("sync_list: %d flags, %d opened-for-good keys; %d one-off, %d the player's own" % (
+        len(bools), len(keys), classes.count(1), classes.count(2)), flush=True)
+
+
+if __name__ == "__main__":
+    main()

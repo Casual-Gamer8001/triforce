@@ -1,0 +1,13 @@
+# NetPlay: the progress flags the game lowers again itself, by class (scripts/netplay/sync_list.py bakes them into
+# netplay/sync.bin; host/netplay_save.c). A line: class, b (a Bool, its name's hash) or k (a Bool64bitKey), the value, then
+# what it is after a #.
+#   own   the player's own state (a conversation's): never shared
+#   once  a cutscene's or a trigger's, lowered again at once: sent as a one-off to the players in the same map
+# Players' games write the flags they see lowered that are in neither class to netplay/lowered.txt beside the game:
+# scripts/netplay/lowered_review.py <that file> lists the new ones in this file's form.
+own  b 0x0edf90c2  # KokiriForest_Npc_Kokiri_011_Child_Talk_LinkPosition_Under
+own  b 0x804893a5  # KokiriForest_Npc_Kokiri_011_Child_Talk_LinkPosition_Left
+own  b 0xf0fde374  # (unnamed) lowered with Kokiri_011's talk; unsure
+own  b 0x573ff74a  # (unnamed) lowered with Kokiri_011's talk; unsure
+own  b 0x46080375  # (unnamed) lowered with Kokiri_011's talk; unsure
+own  b 0x5f71843d  # (unnamed) lowered in Kokiri Forest; unsure

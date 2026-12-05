@@ -78,6 +78,18 @@ static NetAnim anim_local;   /* (our Link's, from the game's thread: hos_netplay
 static char gear_local[GEAR_KINDS][64];   /* (what our Link wears, by equip slot kind: hos_netplay_gear_local, under peers_lock) */
 static uint32_t chunks_in;
 
+/* the save's shared flags (host/netplay_save.c), as pages: ours from the game's thread, the lobby's merged copy from the
+   server; chunk 0 the list's digest (a lobby of another game build shares nothing), chunk 1 + page each page */
+#define SAVE_PAGES 511
+#define SAVE_PAGE 32
+static SRWLOCK save_lock = SRWLOCK_INIT;
+static uint8_t save_local[SAVE_PAGES][SAVE_PAGE], save_lobby[SAVE_PAGES][SAVE_PAGE];
+static int save_pages, save_other;
+static uint32_t save_digest, lobby_digest;   /* (lobby_digest 0: not heard yet) */
+#define FLAG_RING 64
+static NpFlagEvent flags_out[FLAG_RING], flags_in[FLAG_RING];   /* (one-offs: ours to send, others' to set; under save_lock) */
+static unsigned flags_out_r, flags_out_w, flags_in_r, flags_in_w;
+
 static void set_status(int st, const char *fmt, ...) {
     char line[sizeof status];
     va_list a;
@@ -209,7 +221,8 @@ static void lobby_line(void) {
         }
     char ping[24] = "";
     if (ping_ms >= 0) snprintf(ping, sizeof ping, " (%d ms)", ping_ms);
-    set_status(HOS_NETPLAY_IN_LOBBY, "In lobby '%s'%s: %s.", lobby_now, ping, who[0] ? who : "nobody else yet");
+    set_status(HOS_NETPLAY_IN_LOBBY, "In lobby '%s'%s: %s.%s", lobby_now, ping, who[0] ? who : "nobody else yet",
+               save_other ? " The save is not shared: another game build is in the lobby." : "");
 }
 
 static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the connection ends */
@@ -218,6 +231,9 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
     case NP_JOINED: {
         if (n < NP_NAME + 2) return 0;
         AcquireSRWLockExclusive(&peers_lock), memset(peers, 0, sizeof peers), ReleaseSRWLockExclusive(&peers_lock);
+        AcquireSRWLockExclusive(&save_lock), memset(save_lobby, 0, sizeof save_lobby), lobby_digest = 0, save_other = 0;
+        flags_out_r = flags_out_w, flags_in_r = flags_in_w;
+        ReleaseSRWLockExclusive(&save_lock);
         memcpy(lobby_now, p, NP_NAME), lobby_now[NP_NAME] = 0;
         my_id = p[NP_NAME];
         const int count = p[NP_NAME + 1];
@@ -308,7 +324,26 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
     case NP_AUDIENCE:
         if (n == 4) audience = (uint32_t)(p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24), lobby_line();
         return 1;
-    case NP_SAVE: chunks_in++; return 1;   /* (kept nowhere yet: the save sync comes next) */
+    case NP_EVENT:
+        if (n == 3 + sizeof(NpFlagEvent) && (p[1] | p[2] << 8) == NP_EV_FLAG) {   /* (another's one-off, in our scene) */
+            AcquireSRWLockExclusive(&save_lock);
+            if (flags_in_w - flags_in_r < FLAG_RING) memcpy(&flags_in[flags_in_w++ % FLAG_RING], p + 3, sizeof(NpFlagEvent));
+            ReleaseSRWLockExclusive(&save_lock);
+        }
+        return 1;
+    case NP_SAVE:   /* (the lobby's merged copy of a chunk) */
+        if (n >= 3) {
+            const unsigned k = p[1] | (unsigned)p[2] << 8;
+            const size_t dn = n - 3;
+            chunks_in++;
+            AcquireSRWLockExclusive(&save_lock);
+            if (k == 0 && dn == 4) memcpy(&lobby_digest, p + 3, 4);
+            else if (k >= 1 && k - 1 < SAVE_PAGES && dn == SAVE_PAGE) memcpy(save_lobby[k - 1], p + 3, SAVE_PAGE);
+            const int other = lobby_digest && save_digest && lobby_digest != save_digest;
+            ReleaseSRWLockExclusive(&save_lock);
+            if (other != save_other) save_other = other, lobby_line();
+        }
+        return 1;
     default: return 1;
     }
 }
@@ -398,6 +433,10 @@ static DWORD WINAPI net_main(void *arg) {
     }
     int64_t next_tick = hos_now_ns(), next_ping = next_tick + 1000000000LL;
     uint32_t tick = 0;
+    static uint8_t save_sent[SAVE_PAGES][SAVE_PAGE], save_now[SAVE_PAGES][SAVE_PAGE], save_has[SAVE_PAGES][SAVE_PAGE];
+    memset(save_sent, 0, sizeof save_sent);
+    int digest_told = 0;
+    int64_t next_save = next_tick;
     while (alive && InterlockedCompareExchange(&want, 1, 1)) {
         struct pollfd pf = {conn.fd, POLLIN, 0};
         const int r = np_poll(&pf, 1, 20);
@@ -488,6 +527,38 @@ static DWORD WINAPI net_main(void *arg) {
                 alive = send_frame(conn.fd, NP_MOTION, buf, len);
             }
         }
+        for (;;) {   /* (our one-offs, as they come) */
+            NpFlagEvent e;
+            AcquireSRWLockExclusive(&save_lock);
+            const int has = flags_out_r != flags_out_w;
+            if (has) e = flags_out[flags_out_r++ % FLAG_RING];
+            ReleaseSRWLockExclusive(&save_lock);
+            if (!has || !alive || !my_id) break;
+            uint8_t m[2 + sizeof e] = {NP_EV_FLAG & 0xff, NP_EV_FLAG >> 8};
+            memcpy(m + 2, &e, sizeof e);
+            alive = send_frame(conn.fd, NP_EVENT, m, sizeof m);
+        }
+        if (alive && my_id && now >= next_save) {   /* (the save: 4 times a second, the pages holding what the lobby lacks) */
+            next_save = now + 250000000LL;
+            AcquireSRWLockShared(&save_lock);
+            const uint32_t digest = save_digest, theirs = lobby_digest;
+            const int pages = save_pages;
+            memcpy(save_now, save_local, sizeof save_now), memcpy(save_has, save_lobby, sizeof save_has);
+            ReleaseSRWLockShared(&save_lock);
+            uint8_t m[2 + SAVE_PAGE];
+            if (digest && !digest_told) {
+                m[0] = m[1] = 0, memcpy(m + 2, &digest, 4);
+                alive = send_frame(conn.fd, NP_SAVE, m, 6), digest_told = 1;
+            }
+            for (int k = 0; alive && digest && theirs == digest && k < pages; k++) {
+                int news = 0;
+                for (int i = 0; i < SAVE_PAGE; i++) news |= save_now[k][i] & ~save_has[k][i];
+                if (!news || !memcmp(save_now[k], save_sent[k], SAVE_PAGE)) continue;
+                m[0] = (uint8_t)(k + 1), m[1] = (uint8_t)((k + 1) >> 8), memcpy(m + 2, save_now[k], SAVE_PAGE);
+                alive = send_frame(conn.fd, NP_SAVE, m, sizeof m);
+                memcpy(save_sent[k], save_now[k], SAVE_PAGE);
+            }
+        }
         if (alive && now >= next_ping) {
             next_ping = now + 2000000000LL;
             const uint32_t ms = (uint32_t)(now / 1000000);
@@ -533,6 +604,37 @@ static void start(void) {
     HANDLE t = CreateThread(NULL, 0, net_main, NULL, 0, NULL);
     if (t) CloseHandle(t);
     else InterlockedExchange(&running, 0), InterlockedExchange(&want, 0), set_status(HOS_NETPLAY_FAILED, "No thread for the connection.");
+}
+
+/* host/netplay_save.c, the game's thread: our pages of the save's shared flags; the lobby's (1), 0 while we are in no lobby
+   of the same list */
+void hos_netplay_save_local(uint32_t digest, const uint8_t *pages, int count) {
+    if (count < 0 || count > SAVE_PAGES) return;
+    AcquireSRWLockExclusive(&save_lock);
+    save_digest = digest, save_pages = count;
+    memcpy(save_local, pages, (size_t)count * SAVE_PAGE);
+    ReleaseSRWLockExclusive(&save_lock);
+}
+void hos_netplay_flag_out(const NpFlagEvent *e) {   /* (dropped while we are in no lobby) */
+    if (InterlockedCompareExchange(&state, 0, 0) != HOS_NETPLAY_IN_LOBBY) return;
+    AcquireSRWLockExclusive(&save_lock);
+    if (flags_out_w - flags_out_r < FLAG_RING) flags_out[flags_out_w++ % FLAG_RING] = *e;
+    ReleaseSRWLockExclusive(&save_lock);
+}
+int hos_netplay_flag_in(NpFlagEvent *e) {
+    AcquireSRWLockExclusive(&save_lock);
+    const int has = flags_in_r != flags_in_w;
+    if (has) *e = flags_in[flags_in_r++ % FLAG_RING];
+    ReleaseSRWLockExclusive(&save_lock);
+    return has;
+}
+int hos_netplay_save_lobby(uint32_t digest, uint8_t *pages, int count) {
+    if (count < 0 || count > SAVE_PAGES || InterlockedCompareExchange(&state, 0, 0) != HOS_NETPLAY_IN_LOBBY) return 0;
+    AcquireSRWLockShared(&save_lock);
+    const int same = lobby_digest == digest;
+    if (same) memcpy(pages, save_lobby, (size_t)count * SAVE_PAGE);
+    ReleaseSRWLockShared(&save_lock);
+    return same;
 }
 
 /* host/netplay_puppet.c, the game's thread: whether our Link's animation is wanted (in a lobby, someone in our scene); our

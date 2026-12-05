@@ -36,19 +36,38 @@ class F32:
         return "F32(%r)" % self.value
 
 
-def _strings(b, off):
-    n = struct.unpack_from("<I", b, off)[0] >> 8
-    offs = struct.unpack_from("<%dI" % n, b, off + 4)
+def _strings(b, off, e="<"):
+    n = struct.unpack_from(e + "I", b, off)[0] >> 8 if e == "<" else struct.unpack_from(">I", b, off)[0] & 0xFFFFFF
+    offs = struct.unpack_from(e + "%dI" % n, b, off + 4)
     return [b[off + o:b.index(b"\0", off + o)].decode("utf-8") for o in offs]
 
 
+class I64(int):
+    pass
+
+
+class U64(int):
+    pass
+
+
+class F64(float):
+    pass
+
+
 def read(b):
-    if b[:2] != b"YB":
-        raise ValueError("not a little-endian BYML")
-    version = struct.unpack_from("<H", b, 2)[0]
-    keys_off, strs_off, root = struct.unpack_from("<III", b, 4)
-    keys = _strings(b, keys_off) if keys_off else []
-    strs = _strings(b, strs_off) if strs_off else []
+    """the root and the version; a big-endian file ("BY") is read too (written back only as little-endian)"""
+    if b[:2] not in (b"YB", b"BY"):
+        raise ValueError("not a BYML")
+    e = "<" if b[:2] == b"YB" else ">"
+    version = struct.unpack_from(e + "H", b, 2)[0]
+    keys_off, strs_off, root = struct.unpack_from(e + "III", b, 4)
+    keys = _strings(b, keys_off, e) if keys_off else []
+    strs = _strings(b, strs_off, e) if strs_off else []
+    u32 = lambda o: struct.unpack_from(e + "I", b, o)[0]
+
+    def head(off):   # (type, count)
+        w = u32(off)
+        return (w & 0xFF, w >> 8) if e == "<" else (w >> 24, w & 0xFFFFFF)
 
     def value(t, raw):
         if t == 0xA0:
@@ -61,20 +80,31 @@ def read(b):
             return F32(raw)
         if t == 0xD3:
             return UInt(raw)
+        if t == 0xD4:
+            return I64(struct.unpack_from(e + "q", b, raw)[0])
+        if t == 0xD5:
+            return U64(struct.unpack_from(e + "Q", b, raw)[0])
+        if t == 0xD6:
+            return F64(struct.unpack_from(e + "d", b, raw)[0])
+        if t == 0xA1:
+            return bytes(b[raw + 4:raw + 4 + u32(raw)])
+        if t == 0xFF:
+            return None
         if t in (0xC0, 0xC1):
             return node(raw)
         raise ValueError("a BYML value of type %#x this reader does not take" % t)
 
     def node(off):
-        t, n = b[off], struct.unpack_from("<I", b, off)[0] >> 8
+        t, n = head(off)
         if t == 0xC0:
             vals = off + 4 + ((n + 3) & ~3)
-            return [value(b[off + 4 + i], struct.unpack_from("<I", b, vals + 4 * i)[0]) for i in range(n)]
+            return [value(b[off + 4 + i], u32(vals + 4 * i)) for i in range(n)]
         if t == 0xC1:
             out = {}
             for i in range(n):
-                k, v = struct.unpack_from("<II", b, off + 4 + 8 * i)
-                out[keys[k & 0xFFFFFF]] = value(k >> 24, v)
+                k, v = u32(off + 4 + 8 * i), u32(off + 8 + 8 * i)
+                ki, kt = (k & 0xFFFFFF, k >> 24) if e == "<" else (k >> 8, k & 0xFF)
+                out[keys[ki]] = value(kt, v)
             return out
         raise ValueError("a BYML container of type %#x this reader does not take" % t)
 

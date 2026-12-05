@@ -2318,6 +2318,9 @@ def netplay_puppets(out, romfs):
         print("NetPlay's puppets were not made: the other players are not shown", flush=True)
     else:
         print("NetPlay's puppets made (netplay/)", flush=True)
+    sync = os.path.join(ROOT, "scripts", "netplay", "sync_list.py")   # (the world flags a lobby shares: netplay/sync.bin)
+    if os.path.exists(sync) and run(PY + [sync, out, "--romfs", romfs], check=False, output=sys.stderr):
+        print("NetPlay's shared flags were not listed: a lobby shares no save", flush=True)
 
 
 class Prompts:

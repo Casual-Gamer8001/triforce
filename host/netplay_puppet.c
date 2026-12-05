@@ -42,6 +42,7 @@ void hos_netplay_anim_local(const NetAnim *a);
 int hos_netplay_peer_anim(int id, NetAnim *out);
 int hos_netplay_peer_gear(int id, char out[][64], int kinds);
 void hos_netplay_gear_local(const char g[][64], int kinds);
+void hos_netplay_save_frame(Ctx *c, int event, int64_t map, uint32_t scene);   /* host/netplay_save.c */
 
 #define CREATE_FN 0x80392a70ULL
 #define TAKE_FN 0x8038fbd0ULL
@@ -390,6 +391,7 @@ void hos_netplay_frame(Ctx *c) {
     }
     float link[3], link_rot[9];
     if (!oot_link_pose(link, link_rot) || now - map_since < 1000000000LL) return;   /* (the map steady a second first) */
+    hos_netplay_save_frame(c, event, map_since, np_scene_id(map_now));
     if (hos_netplay_anim_wanted()) {   /* (our Link's animation, for the network's tick) */
         NetAnim mine;
         const uint64_t me = oot_link_actor();
