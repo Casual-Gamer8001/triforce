@@ -44,6 +44,15 @@ def check_sources():
         "prepare: the preset is not the settle rule's, or is picked after the feature's reuse test"
     assert 'dlss_checks::settle_frames(getenv("RX_VK_DLSS_MODEL_SETTLE"))' in prepare, "prepare: no RX_VK_DLSS_MODEL_SETTLE"
     assert "dlss_checks::PresetSettle settle;" in dlss, "vk_dlss.cpp: the settle rule's state is not kept with the feature"
+    # ((Triforce) the quality mode the Render resolution row asks for: settled as the preset, before the reuse test, which a
+    # change of it fails; the row's own mode first among the scaled ones; kept with the feature)
+    mode = ("const unsigned mode_now = s.mode_settle.pick(wanted, s.feature_wanted, s.feature != nullptr, texture_frame_no(), "
+            "settle_frames);")
+    assert mode in prepare and prepare.index(mode) < prepare.index("const bool same_feature ="),         "prepare: the Render resolution row's quality mode is not settled before the feature's reuse test"
+    assert "dlss_checks::mode_wanted(resolution_scale())" in prepare, "prepare: the row's quality mode is not asked"
+    assert "s.feature_hdr == hdr && !other_mode;" in prepare, "prepare: another quality mode does not make the feature again"
+    assert prepare.index("order[n++] = asked[wanted < 5 ? wanted : 0];") < prepare.index("dlss_checks::mode_for(ranges"),         "prepare: the row's own mode is not first among the ranges"
+    assert "s.feature_wanted = wanted;" in prepare, "prepare: the feature's quality mode is not kept"
     # ((Triforce, 11-22, the performance audit's PRESENT-38) the mode is found by mode_for, with its slack unless the switch
     # says strict, and the feature there is is let go only after a mode took the size: a refused size keeps it
     order = [prepare.find(n) for n in (
@@ -62,6 +71,41 @@ def check_sources():
         "docs/development.md: RX_VK_DLSS_MODE_SLACK is not in the switches table"
     assert "`RX_VK_DLSS_MODEL_SETTLE=<frames>`" in (ROOT / "docs" / "development.md").read_text(encoding="utf-8"), \
         "docs/development.md: RX_VK_DLSS_MODEL_SETTLE is not in the switches table"
+
+    # ((Triforce) 12-02) the Frame generation row's NVIDIA DLSS method goes through the rule, with NGX's answer and Smooth Motion
+    menu = (ROOT / "gpu" / "vk" / "vk_menu.cpp").read_text(encoding="utf-8")
+    offered = menu[menu.index("bool dlssg_offered() {"):]
+    offered = offered[:offered.index("\n}\n")]
+    assert "dlss_checks::dlssg_offered(" in offered, "dlssg_offered: not the rule's"
+    assert "dlss_fg_available()" in offered and 'getenv("NVPRESENT_ENABLE_SMOOTH_MOTION")' in offered, \
+        "dlssg_offered: NGX's answer or the Smooth Motion switch is not read"
+    assert "dlss_checks::dlssg_offered(\n        linux_build," in offered, "dlssg_offered: the rule is not given linux_build"
+    for streamline in ("mkwvk::dlssg::built()", "mkwvk::dlssg::asked()"):   # (Streamline's answers: Windows only)
+        assert offered.count(streamline) == offered.count("!linux_build && " + streamline), \
+            "dlssg_offered: " + streamline + " outside the Windows side"
+    assert "dlss_why()" not in offered.replace("!linux_build && dev.device && dev.props.vendorID == 0x10DE && dlss_why() == DLSS_OK", ""), \
+        "dlssg_offered: dlss_why() outside the Windows side"
+    assert "dlss_checks::say_hidden_once(" in offered and "dlss_checks::hidden_by_smooth_motion(linux_build," in offered, \
+        "dlssg_offered: the log line is not by the rule"
+    assert "bool dlss_fg_available();" in (ROOT / "gpu" / "vk" / "vk_dlss.h").read_text(encoding="utf-8"), "vk_dlss.h: dlss_fg_available"
+    assert "bool dlss_fg_available()" in dlss, "vk_dlss.cpp: dlss_fg_available"
+    row = menu[menu.index("const char* hn_fg_method"):]
+    row = row[:row.index("\n}\n")]
+    assert "dlssg_note_wanted(variant)" in row and "dlss_checks::with_smooth_motion_note(" in row, "the row's hint: not by the rules"
+    note = menu[menu.index("bool dlssg_note_wanted(int variant) {"):]
+    assert note[:note.index("\n}\n")].count("dlss_checks::smooth_motion_note_wanted(") == 2, "dlssg_note_wanted: both builds go through the rule"
+    # (no line the hint can have, with the sentence, is cut: the longest string in hn_framegen_fsr4 and hn_framegen, a "%s" at
+    # most 20 characters, against the buffer's size)
+    texts = menu[menu.index("const char* hn_framegen_fsr4(int variant)"):menu.index("const char* hn_fg_method")]
+    literal = r'"(?:[^"\\]|\\.)*"'
+    longest = 0
+    for m in re.finditer(literal + r"(?:\s*" + literal + ")*", texts):
+        joined = "".join(re.findall(literal, m.group(0)))
+        longest = max(longest, len(re.sub(r"\\.", "x", joined[1:-1].replace('""', "")).replace("%s", "x" * 20)))
+    assert longest > 150, "the longest hint text was not found (%d)" % longest
+    size = int(re.search(r"static char with\[2\]\[(\d+)\]", row).group(1))
+    note_len = len(re.search(r'kSmoothMotionNote = "([^"]*)"', (ROOT / "gpu" / "vk" / "dlss_checks.h").read_text(encoding="utf-8")).group(1))
+    assert longest + note_len < size, "hn_fg_method: a buffer of %d cannot hold %d + %d and the NUL" % (size, longest, note_len)
 
 
 def main():

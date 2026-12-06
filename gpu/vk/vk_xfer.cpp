@@ -325,11 +325,16 @@ void copy_b2t(VkCommandBuffer cmd, NvnState& st, const nvn_p_copy_bt& p, bool to
     GprofSpan gp(cmd, to_image ? "xfer copy buffer->texture (with its barriers)" : "xfer copy texture->buffer (with its barriers)");
     gp.bytes = size;
     full_barrier(cmd);
+    // ((Triforce, 12-05) a depth or stencil texture in TRANSFER_DST_OPTIMAL or TRANSFER_SRC_OPTIMAL for the copy, home again after
+    // it (depth_layouts.h); a colour one, and every one with RX_VK_DEPTH_LAYOUTS=0, in GENERAL as before)
+    const VkImageLayout want = to_image ? VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    const DepthLayoutScope dl(cmd, s.tex, want);
+    const VkImageLayout layout = depth_layout_for(s.tex, want);
     if (to_image) {
-        vkCmdCopyBufferToImage(cmd, span.buffer, s.tex->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+        vkCmdCopyBufferToImage(cmd, span.buffer, s.tex->image, layout, 1, &c);
         texture_written(s.tex, "a buffer-to-texture copy");
     } else {
-        vkCmdCopyImageToBuffer(cmd, s.tex->image, VK_IMAGE_LAYOUT_GENERAL, span.buffer, 1, &c);
+        vkCmdCopyImageToBuffer(cmd, s.tex->image, layout, span.buffer, 1, &c);
         const uint64_t guest = host->gpu_guest(p.buf);
         if (guest) memory_stamp_gpu(guest, size);   // (textures over that memory are uploaded again)
         texture_gpu_wrote(p.buf, size);           // (and once the copy is done: the stamp came before it ran)
@@ -370,6 +375,15 @@ void copy_t2t(VkCommandBuffer cmd, NvnState& st, const nvn_p_copy_tt& p) {
     end_pass(cmd);
     GprofSpan gp(cmd, "xfer copy texture->texture (with its barriers)");
     full_barrier(cmd);
+    // ((Triforce, 12-05) a depth or stencil texture's side in TRANSFER_SRC_OPTIMAL or TRANSFER_DST_OPTIMAL, GENERAL for a copy
+    // between two parts of one image (one layout for both), home again after it (depth_layouts.h); colour ones in GENERAL as before.
+    // A BC3 side (below) is colour)
+    const bool one_image = s.tex == d.tex;
+    const VkImageLayout src_want = one_image ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    const VkImageLayout dst_want = one_image ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    const DepthLayoutScope src_dl(cmd, s.tex, src_want);
+    const DepthLayoutScope dst_dl(cmd, one_image ? nullptr : d.tex, dst_want);
+    const VkImageLayout src_layout = depth_layout_for(s.tex, src_want), dst_layout = depth_layout_for(d.tex, dst_want);
     const bool same_size = s.w == d.w && s.h == d.h && s.d == d.d;
     if (s.tex->bc != d.tex->bc || (s.tex->bc && !same_size)) {   // (big ASTC kept as BC3 on one side: vk_texture.cpp)
         bool done = false;
@@ -391,8 +405,7 @@ void copy_t2t(VkCommandBuffer cmd, NvnState& st, const nvn_p_copy_tt& p) {
                 bl.srcOffsets[1] = {s.x + (int32_t)s.w, s.y + (int32_t)s.h, s.z + (int32_t)s.d};
                 bl.dstOffsets[0] = offset(d);
                 bl.dstOffsets[1] = {d.x + (int32_t)d.w, d.y + (int32_t)d.h, d.z + (int32_t)d.d};
-                vkCmdBlitImage(cmd, s.tex->image, VK_IMAGE_LAYOUT_GENERAL, d.tex->image, VK_IMAGE_LAYOUT_GENERAL, 1, &bl,
-                               VK_FILTER_NEAREST);
+                vkCmdBlitImage(cmd, s.tex->image, src_layout, d.tex->image, dst_layout, 1, &bl, VK_FILTER_NEAREST);
                 done = true;
             }
         }
@@ -403,10 +416,10 @@ void copy_t2t(VkCommandBuffer cmd, NvnState& st, const nvn_p_copy_tt& p) {
     }
     if (s.tex->samples != VK_SAMPLE_COUNT_1_BIT && d.tex->samples == VK_SAMPLE_COUNT_1_BIT && same_size) {
         VkImageResolve rs{layers(s), offset(s), layers(d), offset(d), extent(s)};
-        vkCmdResolveImage(cmd, s.tex->image, VK_IMAGE_LAYOUT_GENERAL, d.tex->image, VK_IMAGE_LAYOUT_GENERAL, 1, &rs);
+        vkCmdResolveImage(cmd, s.tex->image, src_layout, d.tex->image, dst_layout, 1, &rs);
     } else if (same_size && size_compatible(s, d) && s.tex->samples == d.tex->samples) {
         VkImageCopy cp{layers(s), offset(s), layers(d), offset(d), extent(s)};
-        vkCmdCopyImage(cmd, s.tex->image, VK_IMAGE_LAYOUT_GENERAL, d.tex->image, VK_IMAGE_LAYOUT_GENERAL, 1, &cp);
+        vkCmdCopyImage(cmd, s.tex->image, src_layout, d.tex->image, dst_layout, 1, &cp);
     } else {   // scaled or converting: nearest, or linear when the game asked for it (colour only)
         // ((Triforce) what Vulkan allows a blit: BLIT_SRC/BLIT_DST, one format class on both sides, the same format for depth
         // or stencil, single-sampled images, and linear filtering only where the source format supports it; outside that
@@ -430,7 +443,7 @@ void copy_t2t(VkCommandBuffer cmd, NvnState& st, const nvn_p_copy_tt& p) {
         const bool linear = ((p.flags & NVN_COPY_FLAGS_LINEAR_FILTER_BIT) || d.down > s.down) && color &&
                             (tiling_features(s.tex->format) & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) &&
                             format_class(s.tex->format) == 0;
-        vkCmdBlitImage(cmd, s.tex->image, VK_IMAGE_LAYOUT_GENERAL, d.tex->image, VK_IMAGE_LAYOUT_GENERAL, 1, &bl,
+        vkCmdBlitImage(cmd, s.tex->image, src_layout, d.tex->image, dst_layout, 1, &bl,
                        linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
     }
     full_barrier(cmd);
@@ -467,7 +480,12 @@ void clear_tex(VkCommandBuffer cmd, NvnState& st, const nvn_p_clear_tex& p) {
             VkClearDepthStencilValue dv{};
             if (s.tex->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) dv.depth = p.c.f[0];
             if (s.tex->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) dv.stencil = (uint32_t)p.c.u[0];
-            vkCmdClearDepthStencilImage(cmd, s.tex->image, VK_IMAGE_LAYOUT_GENERAL, &dv, 1, &rng);
+            // ((Triforce, 12-05) in TRANSFER_DST_OPTIMAL for the clear, its contents dropped when it clears every level, layer and
+            // aspect, home again after it (depth_layouts.h); GENERAL with RX_VK_DEPTH_LAYOUTS=0)
+            const bool whole_image = depth_layouts::whole_image(rng.baseMipLevel, rng.levelCount, s.tex->levels, rng.baseArrayLayer,
+                                                                rng.layerCount, s.tex->layers, rng.aspectMask, s.tex->aspect);
+            const DepthLayoutScope dl(cmd, s.tex, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, whole_image);
+            vkCmdClearDepthStencilImage(cmd, s.tex->image, depth_layout_for(s.tex, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL), &dv, 1, &rng);
         }
     } else {   // (a region: a pass over that level and layer, and vkCmdClearAttachments)
         const nvn_view* v = p.has_view ? &p.view : nullptr;
@@ -497,7 +515,8 @@ void clear_tex(VkCommandBuffer cmd, NvnState& st, const nvn_p_clear_tex& p) {
             }
             VkRenderingAttachmentInfo a{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
             a.imageView = view;
-            a.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+            // ((Triforce, 12-05) a depth or stencil one is home (depth_layouts.h), where an attachment is; colour in GENERAL)
+            a.imageLayout = depth_layout_for(s.tex, depth_home_layout());
             a.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
             a.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
             VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};

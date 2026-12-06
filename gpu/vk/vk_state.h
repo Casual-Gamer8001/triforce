@@ -44,6 +44,7 @@ struct NvnState {
     int64_t copy_stride = 0;
     uint8_t cs_push[0x400]{};   // (hookshot) compute push constants (PushComputeConstants), c0 from 0x10
     uint32_t cs_push_n = 0;
+    uint32_t ui_tag = 0;         // ((Triforce) NOP_UI_TAG: 1 while the draws are a world-space UI's (a speech bubble); 0 at NOP_BEGIN
     uint32_t grid[3]{};          // the dispatch being made (compute programs read it from c0)
     uint64_t samples_passed = 0;
 };

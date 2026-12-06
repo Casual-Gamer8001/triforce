@@ -1084,11 +1084,16 @@ bool fsr3_upscale(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in, Vk
             // (RX_VK_FG_OWN_MOTION=0: the camera's alone, as vk_fsr3_inputs.cpp chain_motion; the stored draws let go then)
             static const bool camera_only = getenv("RX_VK_FG_OWN_MOTION") && atoi(getenv("RX_VK_FG_OWN_MOTION")) == 0;
             const int own = temporal_fsr3_motion(cmd, camera_only ? nullptr : &f);
+            fsr3_inputs::own_drawn(own);   // ((Triforce, 12-05) for the frame generators' 600-present lines)
             static bool told = false;
+            // ((Triforce, 12-05) the sizes too: at full size (Render resolution 100%, network 9dc98871eb7fc101) the scene and the
+            // output are one size, the owner's 2560x1440 from 2560x1440)
             if (own > 0 && !told)
                 told = true, logf("vk: fsr3 inputs: AMD FSR 3.1's frame interpolation has what moves by itself in its motion with "
-                                  "the game's own upscaler: %d draws drawn again over the camera's (frame %llu)",
-                                  own, (unsigned long long)f.frame);
+                                  "the game's own upscaler: %d draws drawn again over the camera's (frame %llu, the scene %ux%u, "
+                                  "the upscale's output %ux%u)",
+                                  own, (unsigned long long)f.frame, f.width, f.height, std::max(1u, out->width >> out_level),
+                                  std::max(1u, out->height >> out_level));
         }
         return false;
     }

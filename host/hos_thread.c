@@ -27,6 +27,11 @@
 #include <stdatomic.h>
 #include <unistd.h>
 #endif
+#if defined(__linux__) && !defined(__EMSCRIPTEN__)
+#include <sys/resource.h>   /* ((Triforce, 12-04) hos_thread_boost's nice: setpriority, RLIMIT_NICE */
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 
 struct HosThread {
     Ctx ctx;
@@ -57,6 +62,14 @@ struct HosThread {
        switched to a guest fiber */
     Ctx *volatile run_ctx;
     void *host_fiber;
+    /* ((Triforce, 12-05) for the stall reports (hos_thread_snapshot, nn_os_sync.c's mutex report): the host thread's id, and
+       the condition variable hos_cv_sleep sleeps on now (NULL: none) */
+    unsigned long host_tid;
+    const void *volatile sleep_cv;
+    /* ((Triforce, 12-05) what the thread waits on now, noted by the waits themselves (hos_wait_note: nn_os_sync.c's objects,
+       hos_svc.c's kernel waits): a kind and the guest address of the object; NULL: none */
+    const char *volatile wait_what;
+    volatile uint64_t wait_key;
 };
 
 /* The SDK's own mutexes (InternalCriticalSection) tag a lock word with the owner's handle, read from
@@ -84,6 +97,7 @@ int hos_trace;
 extern const uint64_t hos_thread_start_hook, hos_thread_exit_hook;   /* gen/hos_image.c */
 static _Thread_local HosThread *cur;
 static SRWLOCK threads_lock = SRWLOCK_INIT;
+static SRWLOCK thread_name_lock = SRWLOCK_INIT;   /* (a name being set and a copy of it being taken) */
 static HosThread *threads[1024];
 static int nthreads;
 static volatile LONG64 next_id = 0x50;
@@ -93,6 +107,11 @@ Ctx *hos_ctx(void) { return cur ? (cur->run_ctx ? cur->run_ctx : &cur->ctx) : NU
 uint64_t hos_thread_guest(HosThread *t) { return t->guest_tt; }
 uint64_t hos_thread_id(HosThread *t) { return t->id; }
 const char *hos_thread_name(HosThread *t) { return t->name; }
+void hos_thread_name_copy(HosThread *t, char *out, size_t cap) {
+    AcquireSRWLockShared(&thread_name_lock);
+    snprintf(out, cap, "%s", t->name);
+    ReleaseSRWLockShared(&thread_name_lock);
+}
 uint64_t *hos_tls_slots(HosThread *t) { return t->tls_slots; }
 /* The core a thread runs on. Most of TOTK's threads have no ideal core (-2, "use default") and a one-core affinity
    mask, so the mask decides; the engine keys per-core resources (its command memory arenas, for one) on
@@ -121,6 +140,28 @@ void hos_thread_boost(int level) {
     static int off = -1;
     if (off < 0) off = getenv("HOS_NO_PRIORITIES") != NULL;
     if (!off) SetThreadPriority(GetCurrentThread(), level >= 2 ? THREAD_PRIORITY_HIGHEST : THREAD_PRIORITY_ABOVE_NORMAL);
+#elif defined(__linux__)
+    /* ((Triforce, 12-04) #bug-tracker "Linux: occasional audio crackle" (v0.9.0 AppImage, RTX 3070: 159 late refills in 30 min,
+       "audio threads never raised above normal priority"). Windows raises the audio mixer's thread (nn_audio.c renderer_main);
+       host/posix's SetThreadPriority only lowers, so on Linux it stayed at nice 0 beside the game's busy threads. Its nice
+       is lowered here as far as the system lets an ordinary user (RLIMIT_NICE: -10 for the mixer, -5 for an above-normal
+       thread), and the log says what came of it once. HOS_NO_PRIORITIES=1: as before */
+    static int off = -1;
+    if (off < 0) off = getenv("HOS_NO_PRIORITIES") != NULL;
+    if (off) return;
+    const int want = level >= 2 ? -10 : -5;
+    struct rlimit rl;
+    int floor_nice = 0;   /* (RLIMIT_NICE n lets a thread go down to nice 20 - n) */
+    if (!getrlimit(RLIMIT_NICE, &rl) && rl.rlim_cur != RLIM_INFINITY && rl.rlim_cur > 20) floor_nice = 20 - (int)rl.rlim_cur;
+    else if (!getrlimit(RLIMIT_NICE, &rl) && rl.rlim_cur == RLIM_INFINITY) floor_nice = -20;
+    const int nice_to = want > floor_nice ? want : floor_nice;
+    const pid_t tid = (pid_t)syscall(SYS_gettid);
+    const int ok = nice_to < 0 && setpriority(PRIO_PROCESS, (id_t)tid, nice_to) == 0;
+    static int said;
+    if (!said++)
+        hos_log("linux: a time-critical thread (the audio mixer's) %s (asked nice %d; RLIMIT_NICE lets it go to %d: raise it in "
+                "/etc/security/limits.conf, e.g. \"@audio - nice -10\", for steadier sound)", ok ? "runs at a raised priority"
+                : "could not be raised", want, floor_nice);
 #else
     (void)level;
 #endif
@@ -131,6 +172,15 @@ int hos_cores(void) {
     if (!n) {
         const char *e = getenv("HOS_CORES");
         n = e && atoi(e) >= 1 && atoi(e) <= 8 ? atoi(e) : 6;   /* (mkw-recomp: a Switch 2 application's six) */
+        /* ((Triforce, 12-05) HOS_CORES=auto: 8 where the PC has 8 logical processors or more, else 6 (+12 % average fps and
+           +50 % 1 % lows measured on an 8-core i7-9700 elsewhere, with HOS_PROCESS_PRIORITY=1); for the lab, not the default) */
+        if (e && !strcmp(e, "auto")) {
+#if defined(_WIN32)
+            n = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) >= 8 ? 8 : 6;
+#elif defined(_SC_NPROCESSORS_ONLN)
+            n = sysconf(_SC_NPROCESSORS_ONLN) >= 8 ? 8 : 6;
+#endif
+        }
         if (!e && hos_game_cores()) n = hos_game_cores();   /* (totk_cores.c: the game set up for more cores) */
     }
     return n;
@@ -609,11 +659,20 @@ Ctx *hos_boot_main_thread(uint64_t stack_size) {
     __atomic_store_n(&t->serial, short_sleep_serial_name(t->name), __ATOMIC_RELAXED);
     DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &t->handle, 0, FALSE,
                     DUPLICATE_SAME_ACCESS);   /* a real handle, for the profiler */
+#if defined(_WIN32)
+    {   /* ((Triforce, 12-05) HOS_PROCESS_PRIORITY=1: the process above normal, so Windows' background threads do not take the
+           game's cores mid-frame (measured elsewhere with HOS_CORES=auto: 1 % lows 40 -> 61 fps); off by default, for the lab) */
+        const char *e = getenv("HOS_PROCESS_PRIORITY");
+        if (e && atoi(e) == 1 && !getenv("HOS_NO_PRIORITIES") && SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS))
+            hos_log("thread: the process runs above normal priority (HOS_PROCESS_PRIORITY=1)");
+    }
+#endif
     SetThreadDescription(GetCurrentThread(), L"MainThread");   /* (HOS_SAMPLE finds threads by it) */
     hos_thread_pin(t->handle, t->name);
     setup_guest(t);
     t->ctx.x[31] = (t->stack + stack_size) & ~15ULL;
     cur = t;
+    t->host_tid = (unsigned long)GetCurrentThreadId();   /* ((Triforce, 12-05) for the stall reports */
     track(t);
     hos_vcore_back();   /* (virtual cores: before any guest code) */
     hos_fpcr_start(&t->ctx);
@@ -660,6 +719,7 @@ static DWORD WINAPI thread_main(void *p) {
     HosThread *t = (HosThread *)p;
     hos_stack_guarantee();
     cur = t;
+    t->host_tid = (unsigned long)GetCurrentThreadId();   /* ((Triforce, 12-05) for the stall reports */
     Ctx *c = &t->ctx;
     hos_fpcr_start(c);
     c->x[0] = t->arg;
@@ -755,13 +815,17 @@ void hos_thread_destroy(HosThread *t) {
 }
 
 void hos_thread_set_name(HosThread *t, const char *name) {
-    snprintf(t->name, sizeof t->name, "%s", name);
-    __atomic_store_n(&t->serial, short_sleep_serial_name(t->name), __ATOMIC_RELAXED);
+    char copy[sizeof t->name];
+    snprintf(copy, sizeof copy, "%s", name);
+    AcquireSRWLockExclusive(&thread_name_lock);
+    snprintf(t->name, sizeof t->name, "%s", copy);
+    __atomic_store_n(&t->serial, short_sleep_serial_name(copy), __ATOMIC_RELAXED);
+    ReleaseSRWLockExclusive(&thread_name_lock);
     if (t->handle) {
         wchar_t w[48];
-        MultiByteToWideChar(CP_UTF8, 0, t->name, -1, w, 48);
+        MultiByteToWideChar(CP_UTF8, 0, copy, -1, w, 48);
         SetThreadDescription(t->handle, w);
-        hos_thread_pin(t->handle, t->name);
+        hos_thread_pin(t->handle, copy);
     }
 }
 
@@ -1758,6 +1822,68 @@ HLE(_ZN2nn2os13SwitchToFiberEPNS0_9FiberTypeE) {
     fiber_switch(c, to);
 }
 
+/* ((Triforce, 12-05) for the stall reports (hos.h). Read without a lock or the thread's leave: a running thread's registers may
+   be a call old, which a report can bear */
+unsigned long hos_thread_host_id(HosThread *t) { return t ? t->host_tid : 0; }
+uint64_t hos_thread_lr_now(HosThread *t) {
+    if (!t) return 0;
+    const Ctx *c = t->run_ctx;
+    return (c ? c : &t->ctx)->x[30];
+}
+uint64_t hos_fiber_of_ctx(const Ctx *c) {
+    HosFiber *f = c ? fiber_of_ctx((Ctx *)c) : NULL;
+    return f ? f->ft : 0;
+}
+uint64_t hos_thread_fiber_now(HosThread *t) { return t ? hos_fiber_of_ctx(t->run_ctx) : 0; }
+const void *hos_thread_sleep_cv(HosThread *t) { return t ? t->sleep_cv : NULL; }
+void hos_wait_note(const char *what, uint64_t key) {
+    HosThread *t = cur;
+    if (!t) return;
+    t->wait_key = key;
+    t->wait_what = what;
+}
+
+/* ((Triforce, 12-05) Every guest thread, one line each: its name, guest and host ids, the guest fiber it runs, where it is (the
+   lr of its last call out of lifted code, x0, and up to 8 return addresses of its frame chain from x29), what it waits on
+   (hos_wait_note: the kind of object and its guest address), whether it sleeps in hos_cv_sleep now (the nn::os waits), and
+   the virtual core it holds. For a stall: players' black screen at the start (v0.9.2) left only a mutex line in the log,
+   which a good start has too; this says what each thread waits on (mkw_glue.c's boot watch, nn_os_sync.c's mutex report).
+   Taken without stopping the threads, from the context each runs now (a guest fiber's while it runs one; hos_thread_dump
+   reads the thread's own); frames are read only from committed pages */
+void hos_thread_snapshot(const char *why) {
+    AcquireSRWLockShared(&threads_lock);
+    hos_log("threads: %d guest threads (%s)", nthreads, why);
+    for (int i = 0; i < nthreads; i++) {
+        HosThread *t = threads[i];
+        Ctx *rc = t->run_ctx;
+        const Ctx *c = rc ? rc : &t->ctx;
+        HosFiber *f = rc ? fiber_of_ctx(rc) : NULL;
+        char frames[160], fib[40], waits[96];
+        int n = 0;
+        frames[0] = 0;
+        uint64_t fp = c->x[29];
+        for (int k = 0; k < 8 && fp && !(fp & 15) && fp < HOS_GUEST_SPACE - 16 && n < (int)sizeof frames - 24; k++) {
+            MEMORY_BASIC_INFORMATION mbi;
+            if (!VirtualQuery(GP(fp), &mbi, sizeof mbi) || mbi.State != MEM_COMMIT) break;
+            n += snprintf(frames + n, sizeof frames - n, " %#llx", (unsigned long long)G64(fp + 8));
+            const uint64_t next = G64(fp);
+            if (next <= fp) break;
+            fp = next;
+        }
+        if (f) snprintf(fib, sizeof fib, " in guest fiber %#llx", (unsigned long long)f->ft);
+        else fib[0] = 0;
+        const void *sleeping = t->sleep_cv;
+        const char *what = t->wait_what;
+        if (what) snprintf(waits, sizeof waits, ", waits on %s %#llx", what, (unsigned long long)t->wait_key);
+        else waits[0] = 0;
+        hos_log("threads:   %s (id %#llx, host %lu)%s: lr %#llx x0 %#llx%s%s, core %d; frames:%s", t->name,
+                (unsigned long long)t->id, t->host_tid, fib, (unsigned long long)c->x[30], (unsigned long long)c->x[0], waits,
+                !sleeping ? "" : sleeping == hos_sync_waitany_cv() ? ", asleep in a WaitAny" : ", asleep in a wait",
+                t->vc_held - 1, n ? frames : " none");
+    }
+    ReleaseSRWLockShared(&threads_lock);
+}
+
 /* Every thread's kernel handle (the tag its SDK mutexes hold), for hos_kernel_dump. */
 void hos_thread_log_handles(void) {
     AcquireSRWLockShared(&threads_lock);
@@ -2231,8 +2357,11 @@ int hos_vcore_asked(void) {
    core is taken again (waiting for a core while holding it could stall the thread that will wake the next waiter),
    so callers see a spurious wake-up and look at their condition again, as they do anyway */
 int hos_cv_sleep(void *cv, void *lk, unsigned ms) {
+    HosThread *t = cur;
+    if (t) t->sleep_cv = cv;   /* ((Triforce, 12-05) what it sleeps on, for the stall reports */
     const int away = hos_vcore_away();
     const BOOL r = SleepConditionVariableSRW((PCONDITION_VARIABLE)cv, (PSRWLOCK)lk, ms, 0);
+    if (t) t->sleep_cv = NULL;
     if (away) {
         ReleaseSRWLockExclusive((PSRWLOCK)lk);
         hos_vcore_back();

@@ -353,14 +353,16 @@ bool make_work(State& s, VkCommandBuffer cmd, uint32_t w, uint32_t h) {
 }
 
 /// One pass: its pipeline, its bindings (views in the pass's order; a sampler for each sampled one), its push constants,
-/// and a barrier after it: the next reads what it stored
+/// and a barrier after it: the next reads what it stored. depth: ((Triforce, 12-05) the scene's depth view among them, bound
+/// read-only as its caller holds it (depth_layouts.h); the rest GENERAL)
 void pass(State& s, VkCommandBuffer cmd, int p, const VkImageView* views, const VkSampler* samplers, const void* push, uint32_t push_bytes,
-          uint32_t w, uint32_t h) {
+          uint32_t w, uint32_t h, VkImageView depth = VK_NULL_HANDLE) {
     const PassInfo& k = kPasses[p];
     VkDescriptorImageInfo info[4]{};
     VkWriteDescriptorSet wr[4]{};
     for (int i = 0; i < k.n; i++) {
-        info[i] = {k.type[i] == S ? samplers[i] : VK_NULL_HANDLE, views[i], VK_IMAGE_LAYOUT_GENERAL};
+        info[i] = {k.type[i] == S ? samplers[i] : VK_NULL_HANDLE, views[i],
+                   depth && views[i] == depth ? depth_read_layout() : VK_IMAGE_LAYOUT_GENERAL};
         wr[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         wr[i].dstBinding = (uint32_t)i, wr[i].descriptorCount = 1, wr[i].descriptorType = k.type[i], wr[i].pImageInfo = &info[i];
     }
@@ -468,7 +470,7 @@ void shafts_after(State& s, VkCommandBuffer cmd, const AoTune& tune, const Tempo
     static_assert(sizeof pc == 48);
     const VkImageView v[3] = {src, cam.depth, dst};
     const VkSampler sm[3] = {s.linear, s.nearest, VK_NULL_HANDLE};
-    pass(s, cmd, P_SHAFTS, v, sm, &pc, sizeof pc, w, h);
+    pass(s, cmd, P_SHAFTS, v, sm, &pc, sizeof pc, w, h, cam.depth);
 }
 
 /// ((Triforce, 11-23) Evil HD's ambient occlusion) Over the picture the passes above just stored into dst (its RGB9E5 words,
@@ -507,6 +509,9 @@ void ao_after(State& s, VkCommandBuffer cmd, VkImageView src, VkImageView dst, u
     // (the depth was last written as the scene's depth target)
     compute_after(cmd, VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
                   VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+    // ((Triforce, 12-05) and read-only for the occlusion's passes and the light shafts', home again after them (depth_layouts.h);
+    // GENERAL with RX_VK_DEPTH_LAYOUTS=0)
+    const DepthLayoutScope depth_read(cmd, cam.depth_texture, depth_read_layout());
     if (tune.on) {
         struct {
             float inv[2];
@@ -519,10 +524,10 @@ void ao_after(State& s, VkCommandBuffer cmd, VkImageView src, VkImageView dst, u
         static_assert(sizeof pc == 64);
         const VkImageView est[3] = {cam.depth, src, s.ao_image.view};
         const VkSampler est_samplers[3] = {s.nearest, s.nearest, VK_NULL_HANDLE};
-        pass(s, cmd, P_AO, est, est_samplers, &pc, sizeof pc, w, h);
+        pass(s, cmd, P_AO, est, est_samplers, &pc, sizeof pc, w, h, cam.depth);
         const VkImageView put[3] = {s.ao_image.view, cam.depth, dst};
         const VkSampler put_samplers[3] = {s.nearest, s.nearest, VK_NULL_HANDLE};
-        pass(s, cmd, P_AO_APPLY, put, put_samplers, &pc, sizeof pc, w, h);
+        pass(s, cmd, P_AO_APPLY, put, put_samplers, &pc, sizeof pc, w, h, cam.depth);
     }
     shafts_after(s, cmd, tune, cam, src, dst, w, h);
 }

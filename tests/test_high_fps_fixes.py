@@ -328,7 +328,7 @@ FLAGS_FRAMES = r"""
 #define FLAGS_AT (0x10000 + 16384 + 2200)
 static Ctx ctx;
 /* one game frame of step (60 / fps; no frame time given at a cap of 60) with the flag byte at flags: the job's phases as the game
-   calls them, the update on phase 1 when the gate runs it */
+   calls them, the update in phase 0 (its first module loop) unless the host skips it on a frame the gate held */
 static void frame(float step, int timed_now, uint8_t flags) {
     const float seconds = step / 60.0f;
     uint32_t b;
@@ -337,7 +337,7 @@ static void frame(float step, int timed_now, uint8_t flags) {
     memcpy(mem + 0x2010, &step, 4);
     mem[FLAGS_AT] = flags;
     for (uint32_t phase = 0; phase < 3; phase++)
-        if (hos_oot_sound_gate(&ctx, phase, 0x84c9e890ULL) && phase == 1) f_83373400(&ctx);
+        if (hos_oot_sound_gate(&ctx, phase, 0x84c9e890ULL) && phase == 0 && !hos_oot_sound_module_held(1)) f_83373400(&ctx);
     mem[FLAGS_AT] = 0;   /* (the battle manager clears them by the next frame) */
 }
 int main(void) {
@@ -373,9 +373,8 @@ def host_file_for_test(source):
 
 
 def hos_sound_functions(source):
-    """host/oot_high_fps.c's hos_oot_sound_* functions that return the float's bits (the step, and the seconds when there)"""
-    names = sorted(set(m.group(1) for m in re.finditer(r"^uint32_t (hos_oot_sound_\w+)\(", source, re.M)))
-    return "\n".join(block(source, "uint32_t %s(" % name) for name in names)
+    """host/oot_high_fps.c's two functions the music manager's update calls: the step's and the seconds' (floats' bits)"""
+    return "\n".join(block(source, "uint32_t %s(" % name) for name in ("hos_oot_sound_step", "hos_oot_sound_seconds"))
 
 
 def block(text, marker):

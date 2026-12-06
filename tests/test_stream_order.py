@@ -54,7 +54,7 @@ def check_draw(draw_src):
                     "if (!at.width || !at.height) SKIP_HERE();",
                     "const bool told = replay_hooks_told();", "if (!told && at.n && at.color[0] && at.depth) {",
                     "temporal_note_scene_draw(", "fsr3_inputs::note_scene_draw(", "cp = program_for(s,",
-                    "const bool pre_now = !told && at.n && at.color[0] && temporal_pre_point(at.color[0], cp->key, &pre_late);",
+                    "const bool pre_now = !told && !world_second_on && at.n && at.color[0] && temporal_pre_point(at.color[0], cp->key, &pre_late);",
                     "if (!told && !pre_retarget_on && at.n == 1 && at.color[0]) {", "temporal_pre_composite(",
                     "const char* skin = skin_check(s, p, d, at);"], "draw()")
     check(body.count("temporal_pre_point(") == 1 and body.count("temporal_note_scene_draw(") == 1,

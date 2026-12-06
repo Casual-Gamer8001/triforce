@@ -150,6 +150,9 @@ VkResult vkResetFences(int, uint32_t n, const VkFence* f) {
     s.signaled = false, s.resets++;
     return VK_SUCCESS;
 }
+// ((Triforce) the present-side waits timed (vk_replay.cpp gpu_timed): only the wait itself here)
+template <class F> auto gpu_timed(const char*, F f) { return f(); }
+void retire_swapchain() {}   // ((Triforce) the held image's chain let go before the remake: nothing to let go here
 bool create_swapchain(uint32_t, uint32_t) { return ++remakes, true; }
 void remake(int64_t free_at) {   // (a swapchain made again: its images new, the generation one more)
     for (auto& im : images) im = {false, free_at};

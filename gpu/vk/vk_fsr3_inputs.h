@@ -64,6 +64,9 @@ struct Frame {
     } own;
     /// ((Triforce, FG-4) the motion is the upscaler chain's (DLSS, FSR 4), what moves by itself drawn in it: chain_motion
     bool chain_motion = false;
+    /// ((Triforce, 12-05) the draws of what moves by itself drawn into this motion at the game's own upscale, for frame
+    /// generation alone (vk_fsr3.cpp fsr3_upscale, own_drawn): 0 none, the camera's motion alone
+    int own_draws = 0;
 };
 
 /// FSR 3.1 is asked for at all: its upscaler (the Upscaler row) or its frame interpolation (the Frame generation row). The
@@ -105,6 +108,10 @@ bool made_this_frame();
 /// motion. Before, frame generation had the camera's alone whatever the upscaler, and Link and what moves by itself were
 /// made as if they stood still. False when this frame's inputs are not there or not of that size, or RX_VK_FG_OWN_MOTION=0
 bool chain_motion(VkCommandBuffer cmd, VkImage motion, uint32_t width, uint32_t height);
+/// ((Triforce, 12-05) This frame's inputs, made at the game's own upscale for frame generation alone, had `draws` draws of what
+/// moves by itself drawn into their motion (vk_fsr3.cpp fsr3_upscale): kept in the frame (Frame::own_draws) for the frame
+/// generators' 600-present lines
+void own_drawn(int draws);
 
 /// FSR 3.1's upscaler drew this frame, rw x rh into dw x dh: the host's jitter follows FSR (jitter_size)
 void upscaled(uint32_t rw, uint32_t rh, uint32_t dw, uint32_t dh);

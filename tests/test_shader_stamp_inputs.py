@@ -20,7 +20,7 @@ assert len(body) == 3, "expected actual hash initialization, translator list and
 code = compile(ast.Module(body=body, type_ignores=[]), str(a.build_script), "exec")
 with tempfile.TemporaryDirectory(prefix="shader-stamp-bank-") as tmp:
     vk = Path(tmp) / "gpu/vk"
-    for rel in ("eden/a.cpp", "sirit/a.cpp", "compat/a.h", "vk_shader.cpp", "vk_bank.cpp", "vk_state.h", "vk_api.h", "vk_draw.cpp"):
+    for rel in ("eden/a.cpp", "sirit/a.cpp", "compat/a.h", "vk_shader.cpp", "vk_bank.cpp", "vk_state.h", "vk_fg_blended.h", "vk_api.h", "vk_draw.cpp"):
         f = vk / rel
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_bytes(b"authored input\n")

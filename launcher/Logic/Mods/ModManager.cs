@@ -261,11 +261,13 @@ public sealed class ModManager
 
     /// <summary>Moves a mod one place: later (it then wins over the mod it passes) or earlier. The folders of the mods folder are
     /// numbered anew, 01- 02- ..., each keeping its own name and its switch; a mod deeper down moves with the folder of the mods
-    /// folder it is in. False when it is at that end already.</summary>
+    /// folder it is in. False when it is at that end already. ((12-05) The launcher's own folders (LauncherOwn) are never
+    /// numbered and never move: they keep their names, after the numbered mods.)</summary>
     public bool Move(string mods, Mod mod, bool later)
     {
         Refuse(mods);
-        var tops = Mods.Tops(List(mods));
+        if (LauncherOwn(mod.Top)) return false;
+        var tops = Mods.Tops(List(mods)).Where(t => !LauncherOwn(t)).ToList();
         var at = tops.FindIndex(t => Same(t, mod.Top));
         if (at < 0) throw new ModsException(mod.Name + " is no longer in the mods folder.");
         var to = at + (later ? 1 : -1);
@@ -274,6 +276,17 @@ public sealed class ModManager
         Number(mods, tops);
         if (mod.Built) MarkChanged(Path.GetDirectoryName(Full(mods))!);
         return true;
+    }
+
+    /// <summary>((Triforce, 12-05) A folder of the mods folder the launcher names and finds by its name, which sorts it last with
+    /// its "~": the Character tab's colours (~Link colors, ~Linkle colors) and the Randomizer's seeds (~Randomizer &lt;seed&gt;), on or
+    /// off. A reorder numbered them ("05-~Link colors"): the launcher then lost them (the Character tab saw no colours, a new Apply
+    /// wrote a second folder) and the game no longer knew ~Link colors (host/mods.c gives way by that name). One a player numbered
+    /// by hand is theirs: it moves with the others.</summary>
+    public static bool LauncherOwn(string folder)
+    {
+        var (_, number, name) = Mods.Parse(folder);
+        return number == null && (name is LinkColors.ModFolder or LinkColors.LinkleFolder || name.StartsWith(Randomizer.Last + Randomizer.Prefix, StringComparison.Ordinal));
     }
 
     /// <summary>The folders, in this order, under the numbers 01- 02- ... (three digits from a hundred folders on): all of them or,

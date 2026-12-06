@@ -18,7 +18,16 @@ before. Both functions, compiled as C++, are run over pictures of a HUD pixel th
   - no HUD: the made frame untouched; the native HDR picture (pq): the HUD over it as it is;
   - a slow pan (changes behind the HUD near the picture's rounding) and then a turn: no T from the rounding;
   - a scene brighter than the frame's 1 behind the HUD: the presented pixel (the frame clamps it, the made frame too);
-  - a fit that is not one (the image's memory before it was written, NaN): started again.
+  - a fit that is not one (the image's memory before it was written, NaN, a w outside [0, 2]): started again;
+  - the remembered T: a known fit the HUD stops explaining (the menu over it, a fade) starts again but keeps its T in w
+    (1 + T; 0: none); where the remembered T explains a frame (the frame before's pair is there), even a still
+    scene's, the pixel is known again at once, with the layer's T and B right (a wrong T is caught by explains() on the first
+    frame with motion, before its layer is set); with a HUD the old T does not explain (it changed for real), no restore: it learns as a fresh pixel, and when known and reset again it remembers its new T;
+  - a pause (the menu, a loading zone, a cutscene) while frame generation stays on by the row: the fit is kept (the shader's
+    prev 0 reads it and does not touch it, and sets the layer from the kept T on the first frame after the pause, unless the
+    scene or the HUD is over 1 there; an unknown kept fit stays unknown), against a
+    new fit image (prev -1: started from nothing, several frames before T is known). vk_framegen.cpp hud_release(keep_fit)
+    keeps the fit image and the crop's size for the first, retires them for the second, and hud_layer says which.
 And the headers: fg_hud_layer_comp_spv.h and fg_hud_composite_comp_spv.h name the hash of the shader each was made from
 (first line), and with glslangValidator are its output byte for byte but glslang's version line. --write makes them.
 
@@ -39,7 +48,9 @@ RUN_ALL_ARGS = ["--cxx", "{cxx}", "--glslang", "{glslang}"]
 ROOT = Path(__file__).resolve().parents[1]
 SHADERS = ROOT / "gpu" / "vk" / "shaders"
 PAIRS = [(SHADERS / "fg_hud_layer.comp", SHADERS / "fg_hud_layer_comp_spv.h", "FG_HUD_LAYER_COMP_SPV"),
-         (SHADERS / "fg_hud_composite.comp", SHADERS / "fg_hud_composite_comp_spv.h", "FG_HUD_COMPOSITE_COMP_SPV")]
+         (SHADERS / "fg_hud_composite.comp", SHADERS / "fg_hud_composite_comp_spv.h", "FG_HUD_COMPOSITE_COMP_SPV"),
+         # ((Triforce) 12-02) the NGX frames' HUD overlay
+         (SHADERS / "ngx_fg_ui.comp", SHADERS / "ngx_fg_ui_comp_spv.h", "NGX_FG_UI_COMP_SPV")]
 
 
 def source_line(comp, var):
@@ -139,6 +150,13 @@ struct Run {
         s0 = s1, d0 = d1, have = true;
     }
 };
+
+// One pixel of fg_hud_layer.comp's main for a HUD pixel, as it reads and writes the fit image: pc_prev -1 the fit image is new
+// (its memory as made: started again), 0 no frame before and the fit kept (a pause), 1 the frame before's pictures are bound
+static void shader_pixel(int pc_prev, vec4& mem, vec3 s1, vec3 d1, vec3 s0, vec3 d0, vec4& layer) {
+    const bool prev = pc_prev > 0;
+    mem = hud_fit(s1, d1, s0, d0, prev, pc_prev < 0 ? vec4(0.0f) : mem, layer);
+}
 
 // What the made frame shows at a HUD pixel: its own scene m (the made frame's, moved) with this frame's HUD over it
 static vec3 made_pixel(const Run& r, vec3 m, vec3 shown) { return hud_over(frame(m), shown, r.layer, false); }
@@ -263,6 +281,142 @@ int main() {
     for (int i = 1; i < 6; i++) junk.frame_(scene_at(i), glow, glow_t);
     need(std::fabs(junk.layer.w - glow_t) < 0.03f, "a fit that was NaN: learned again", junk.layer.w, glow_t);
 
+    // A pause (the menu, a loading zone) with frame generation on by the row: the fit image is kept (prev 0), not made again
+    // (prev -1). First frame after it: no frame before, T unknown (the presented pixel), the fit read and left as it was.
+    // The next: known at once, where a new fit image needs frames to learn from
+    Run kept_run;
+    for (int i = 0; i < 6; i++) kept_run.frame_(scene_at(i), glow, glow_t);
+    need(kept_run.layer.w >= 0 && kept_run.fit.z >= 2.0f, "(the fit before the pause is known)", kept_run.layer.w, glow_t);
+    const vec4 before_pause = kept_run.fit;
+    vec4 mem_keep = before_pause, mem_new = before_pause, lay_keep, lay_new;
+    const vec3 sa = picture(scene_at(10)), da = picture(glow + glow_t * scene_at(10));
+    const vec3 sb = picture(scene_at(11)), db = picture(glow + glow_t * scene_at(11));
+    shader_pixel(0, mem_keep, sa, da, vec3(), vec3(), lay_keep);
+    shader_pixel(-1, mem_new, sa, da, vec3(), vec3(), lay_new);
+    need(lay_new.w < 0, "the first frame after a pause, a new fit: T unknown", lay_new.w, -1);
+    need(lay_keep.w >= 0 && std::fabs(lay_keep.w - glow_t) < 0.03f, "the first frame after a pause, a kept fit: T known",
+         lay_keep.w, glow_t);
+    need(mem_keep == before_pause, "prev 0: the fit kept as it was", mem_keep.z, before_pause.z);
+    need(mem_new == vec4(0.0f), "prev -1: the fit started again", mem_new.z, 0);
+    shader_pixel(1, mem_keep, sb, db, sa, da, lay_keep);
+    shader_pixel(1, mem_new, sb, db, sa, da, lay_new);
+    need(lay_keep.w >= 0 && std::fabs(lay_keep.w - glow_t) < 0.03f, "the next frame after a kept fit: T known at once",
+         lay_keep.w, glow_t);
+    need(lay_new.w < 0, "the next frame after a new fit: still unknown", lay_new.w, -1);
+    // (a HUD that changed in the pause fails explains() on that next frame: unknown, started again, then learned)
+    vec4 mem_chg = before_pause, lay_chg;
+    shader_pixel(0, mem_chg, sa, da, vec3(), vec3(), lay_chg);
+    shader_pixel(1, mem_chg, sb, picture(vec3(0.9f, 0.1f, 0.1f) + 0.2f * scene_at(11)), sa, da, lay_chg);
+    need(lay_chg.w < 0 && mem_chg.rgb() == vec3(0.0f), "a HUD changed in the pause: unknown, the fit started again (T kept)",
+         lay_chg.w, -1);
+
+    // The remembered T: a known fit the HUD stops explaining (the menu over it, the HUD fading back in, a screen fade) starts
+    // again, but keeps its T in w (1 + T; 0: none). When the old T explains a frame, the
+    // fit is known again at once
+    Run mem;
+    for (int i = 0; i < 6; i++) mem.frame_(scene_at(i), glow, glow_t);
+    const float t_known = see_through(mem.fit);
+    mem.frame_(scene_at(6), vec3(0.9f, 0.1f, 0.1f), 0.2f);   // (the menu over the HUD: not what T explains)
+    need(mem.layer.w < 0, "the HUD changed: unknown", mem.layer.w, -1);
+    need(mem.fit.rgb() == vec3(0.0f) && std::fabs(mem.fit.w - (1.0f + t_known)) < 1e-6f,
+         "a reset fit remembers T (w = 1 + T)", mem.fit.w, 1.0f + t_known);
+    mem.frame_(scene_at(7), glow, glow_t);   // (the HUD back, the pair spans the change: no restore)
+    need(mem.layer.w < 0, "the pair spanning the change: not restored, unknown", mem.layer.w, -1);
+    mem.frame_(scene_at(8), glow, glow_t);   // (the HUD as it was for two frames: the remembered T explains)
+    need(mem.layer.w >= 0 && std::fabs(mem.layer.w - glow_t) < 0.03f, "the HUD back as it was: known again at once",
+         mem.layer.w, glow_t);
+    need(far(mem.layer.rgb(), glow) < 0.03f, "and B right", mem.layer.x, glow.r);
+    need(std::fabs(mem.fit.w - (1.0f + t_known)) < 1e-6f, "and the memory kept", mem.fit.w, 1.0f + t_known);
+    // (the same pixel, directly: an unknown fit with T remembered, two frames of the same HUD over a moving scene)
+    {
+        const vec3 sa2 = picture(scene_at(1)), da2 = picture(glow + glow_t * scene_at(1));
+        const vec3 sb2 = picture(scene_at(2)), db2 = picture(glow + glow_t * scene_at(2));
+        vec4 m = vec4(0.0f, 0.0f, 0.0f, 1.0f + glow_t), lay;
+        shader_pixel(1, m, sb2, db2, sa2, da2, lay);
+        need(lay.w >= 0 && std::fabs(lay.w - glow_t) < 0.03f && far(lay.rgb(), glow) < 0.03f,
+             "a remembered T the change explains: known at once, T and B", lay.w, glow_t);
+        need(m.z >= 2.0f && std::fabs(see_through(m) - glow_t) < 0.03f, "and the fit known", m.z, 2);
+        // (little change behind the pixel: any T explains it, so the restore is a guess; a harmless one, since the layer over a
+        // still scene's made frame gives about d1 whatever T is, and explains() tests T before it is laid over a moving one)
+        vec4 m2 = vec4(0.0f, 0.0f, 0.0f, 1.0f + glow_t), lay2;
+        const vec3 sc = vec3(0.30f, 0.30f, 0.30f), sd = sc + vec3(0.01f, 0.01f, 0.01f);
+        shader_pixel(1, m2, picture(sd), picture(glow + glow_t * sd), picture(sc), picture(glow + glow_t * sc), lay2);
+        need(lay2.w >= 0 && std::fabs(lay2.w - glow_t) < 0.03f && far(lay2.rgb(), glow) < 0.03f && m2.z >= 2.0f &&
+             m2.w == 1.0f + glow_t, "little change behind the pixel, the remembered T explains the HUD: restored, known, layer right",
+             lay2.w, glow_t);
+        // (a still scene after a reset, the HUD unchanged: restored, known)
+        vec4 m4 = vec4(0.0f, 0.0f, 0.0f, 1.0f + glow_t), lay4;
+        const vec3 still_s = picture(scene_at(3)), still_d = picture(glow + glow_t * scene_at(3));
+        shader_pixel(1, m4, still_s, still_d, still_s, still_d, lay4);
+        need(lay4.w >= 0 && std::fabs(lay4.w - glow_t) < 0.03f && m4.z >= 2.0f, "a still scene, the HUD unchanged: restored, known",
+             lay4.w, glow_t);
+        // (a still scene, the HUD changed (brighter): the remembered T does not explain it: not restored, unknown)
+        vec4 m5 = vec4(0.0f, 0.0f, 0.0f, 1.0f + glow_t), lay5;
+        shader_pixel(1, m5, still_s, picture(1.5f * glow + glow_t * scene_at(3)), still_s, still_d, lay5);
+        need(lay5.w < 0 && m5.z < 2.0f, "a still scene, the HUD changed: not restored, unknown", lay5.w, -1);
+        // (restored in a still scene with a wrong T (the HUD's real T changed in the pause): the first frame with motion
+        // behind the pixel is never laid with it: unknown, the fit started again)
+        const float real_t = 0.7f;
+        vec4 m6 = vec4(0.0f, 0.0f, 0.0f, 1.0f + glow_t), lay6;
+        const vec3 still_d2 = picture(glow + real_t * scene_at(3));
+        shader_pixel(1, m6, still_s, still_d2, still_s, still_d2, lay6);
+        need(m6.z >= 2.0f, "(restored with the wrong T in the still scene)", m6.z, 2);
+        shader_pixel(1, m6, picture(scene_at(5)), picture(glow + real_t * scene_at(5)), still_s, still_d2, lay6);
+        need(lay6.w < 0 && m6.rgb() == vec3(0.0f) && m6.z < 2.0f,
+             "the wrong T, the first frame with motion: unknown, never laid", lay6.w, -1);
+        // (a HUD that really changed: the remembered T does not explain it: no restore, learned as a new pixel)
+        vec4 m3 = vec4(0.0f, 0.0f, 0.0f, 1.0f + glow_t), lay3;
+        const vec3 other(0.6f, 0.1f, 0.1f);
+        shader_pixel(1, m3, sb2, picture(other + 0.2f * scene_at(2)), sa2, picture(other + 0.2f * scene_at(1)), lay3);
+        need(lay3.w < 0 && m3.z == 1.0f, "a HUD the remembered T does not explain: no restore", lay3.w, -1);
+    }
+    // (it learns the new T as a fresh pixel would, and after being known and reset again, remembers the new T)
+    vec4 chg = vec4(0.0f, 0.0f, 0.0f, 1.0f + glow_t), chg_layer;
+    const vec3 other(0.6f, 0.1f, 0.1f);
+    for (int i = 0; i < 8; i++) {
+        const vec3 s_i = picture(scene_at(i)), d_i = picture(other + 0.2f * scene_at(i));
+        const vec3 s_p = picture(scene_at(i - 1)), d_p = picture(other + 0.2f * scene_at(i - 1));
+        shader_pixel(i ? 1 : 0, chg, s_i, d_i, s_p, d_p, chg_layer);
+    }
+    need(chg_layer.w >= 0 && std::fabs(chg_layer.w - 0.2f) < 0.03f, "the new T learned as a fresh pixel's", chg_layer.w, 0.2);
+    need(std::fabs(chg.w - (1.0f + glow_t)) < 1e-6f, "(the old memory kept while it learns)", chg.w, 1.0f + glow_t);
+    shader_pixel(1, chg, picture(scene_at(8)), picture(glow + glow_t * scene_at(8)), picture(scene_at(7)),
+                 picture(other + 0.2f * scene_at(7)), chg_layer);
+    need(chg_layer.w < 0 && chg.rgb() == vec3(0.0f) && std::fabs(chg.w - 1.2f) < 0.03f,
+         "known, then reset again: the new T remembered", chg.w, 1.2);
+
+    // A fit that is not one in w: out of [0, 2], NaN: started again (a kept fit, prev 0, shows it at once)
+    for (float w : {2.5f, -0.5f, std::nanf("")}) {
+        vec4 mw = vec4(0.11f, 0.2f, 5.0f, w), layw;
+        shader_pixel(0, mw, picture(scene_at(3)), picture(glow + glow_t * scene_at(3)), vec3(), vec3(), layw);
+        need(mw == vec4(0.0f) && layw.w < 0, "a fit whose w is out of range or NaN: started again", mw.w, 0);
+    }
+    {   // (w in range is accepted)
+        vec4 mw = vec4(0.11f, 0.2f, 5.0f, 2.0f), layw;
+        shader_pixel(0, mw, picture(scene_at(3)), picture(glow + glow_t * scene_at(3)), vec3(), vec3(), layw);
+        need(mw == vec4(0.11f, 0.2f, 5.0f, 2.0f), "a fit whose w is in range: kept", mw.w, 2);
+    }
+
+    // A kept fit on the first frame after a pause (prev 0): the layer is set from the kept T; a scene over 1 behind the
+    // pixel, or an unknown kept fit: unknown
+    {
+        Run k;
+        for (int i = 0; i < 6; i++) k.frame_(scene_at(i), glow, glow_t);
+        vec4 mk = k.fit, lay;
+        const vec3 sk = picture(scene_at(12));
+        shader_pixel(0, mk, sk, picture(glow + glow_t * scene_at(12)), vec3(), vec3(), lay);
+        need(lay.w >= 0 && std::fabs(lay.w - glow_t) < 0.03f && far(lay.rgb(), glow) < 0.03f,
+             "a kept fit, the first frame after a pause: the layer from the kept T", lay.w, glow_t);
+        need(mk == k.fit, "(the fit returned unchanged)", mk.z, k.fit.z);
+        vec4 mb = k.fit;
+        shader_pixel(0, mb, picture(vec3(1.3f, 0.5f, 0.4f)), picture(glow + glow_t * vec3(1.3f, 0.5f, 0.4f)), vec3(), vec3(),
+                     lay);
+        need(lay.w < 0, "a scene over 1 behind it, the first frame after a pause: unknown", lay.w, -1);
+        vec4 mu = vec4(0.0f, 0.0f, 1.0f, 0.0f);
+        shader_pixel(0, mu, sk, picture(glow + glow_t * scene_at(12)), vec3(), vec3(), lay);
+        need(lay.w < 0, "an unknown kept fit, the first frame after a pause: unknown", lay.w, -1);
+    }
+
     // The native HDR picture (pq): encoded already, the HUD over it as it is
     const vec4 l(0.2f, 0.1f, 0.0f, 0.5f);
     const vec3 hdr = hud_over(vec3(0.6f, 0.4f, 0.2f), vec3(0, 0, 0), l, true);
@@ -307,13 +461,36 @@ def main():
                              "python -I -B tests/test_fsr3fi_hud_layer.py --write" % (header.name, comp.name))
     layer = PAIRS[0][0].read_text(encoding="utf-8")
     over = PAIRS[1][0].read_text(encoding="utf-8")
-    if "hud_fit(s1, d1, s0, d0, prev, prev ? imageLoad(fit, g) : vec4(0.0), l);" not in block(layer, "void main()"):
-        raise SystemExit("fg_hud_layer.comp: main does not run hud_fit on the two frames' pictures")
-    # (main's shortcut for the pixels with no HUD, where hud_fit is not run: with no frame before their fit starts again
-    # too, or a pixel the HUD reaches later reads the image's memory as it was made)
-    if "if (pc.prev == 0) imageStore(fit, g, vec4(0.0));" not in block(layer, "void main()"):
-        raise SystemExit("fg_hud_layer.comp: main leaves the fit of a pixel with no HUD as it was when there is no frame "
-                         "before")
+    main = block(layer, "void main()")
+    # (shader_pixel in the fixture is these lines: prev 1 the frame before's pictures are bound, -1 a new fit image)
+    if "const bool prev = pc.prev > 0;" not in main or \
+            "hud_fit(s1, d1, s0, d0, prev, pc.prev < 0 ? vec4(0.0) : imageLoad(fit, g), l);" not in main:
+        raise SystemExit("fg_hud_layer.comp: main does not run hud_fit on the two frames' pictures, the fit read unless "
+                         "the fit image is new (prev -1)")
+    # (main's shortcut for the pixels with no HUD, where hud_fit is not run: with a new fit image their fit starts too, or
+    # a pixel the HUD reaches later reads the image's memory as it was made. No frame before alone (a pause) keeps it)
+    if "if (pc.prev < 0) imageStore(fit, g, vec4(0.0));" not in main:
+        raise SystemExit("fg_hud_layer.comp: main leaves the fit of a pixel with no HUD as it was when the fit image is "
+                         "new")
+    # (the host: vk_framegen.cpp. A pause keeps the fit image and its crop's size; a release for good retires both; the
+    # layer's pass says -1 for a new fit image, 0 for no frame before, 1 for a frame before)
+    fg_src = (ROOT / "gpu" / "vk" / "vk_framegen.cpp").read_text(encoding="utf-8")
+    rel = block(fg_src, "void hud_release(bool keep_fit)")
+    if "if (!keep_fit) hud_retire(hud.fit), hud.sw = hud.sh = 0;" not in rel:
+        raise SystemExit("vk_framegen.cpp: hud_release does not keep the fit and its crop's size when told to, and "
+                         "retire them when not")
+    if "hud_retire(hud.fit)" in rel.replace("if (!keep_fit) hud_retire(hud.fit)", "") or "hud.sw" in rel.replace(
+            "hud.sw = hud.sh = 0;", ""):
+        raise SystemExit("vk_framegen.cpp: hud_release lets go of the fit or its size where keep_fit does not decide it")
+    # ((Triforce, 12-05) framegen_idle releases FSR 3.1 and, unless NVIDIA DLSS frame generation is taking the picture
+    # without the HUD (its images kept then), the HUD's images: either way the fit is kept while frame generation is on)
+    idle = block(fg_src, "void framegen_idle(bool recorded)")
+    if "fsr3fi::release();" not in idle or "if (!dlssg_takes_hud()) hud_release(on);" not in idle:
+        raise SystemExit("vk_framegen.cpp: framegen_idle does not keep the HUD's fit while frame generation is on")
+    lay = block(fg_src, "bool hud_layer(VkCommandBuffer cmd")
+    if "const bool new_fit = !hud.fit.image;" not in lay or "new_fit ? -1 : hud.prev ? 1 : 0" not in lay or \
+            lay.index("const bool new_fit") > lay.index("hud_image(cmd, hud.fit"):
+        raise SystemExit("vk_framegen.cpp: hud_layer does not tell a new fit image (-1) from a kept one before it makes it")
     if "hud_over(m, texelFetch(shown, g, 0).rgb, l, pc.pq != 0)" not in block(over, "void main()"):
         raise SystemExit("fg_hud_composite.comp: main does not lay the HUD with hud_over")
     fixture = SHIM + "".join(cut(layer, f) for f in ("float see_through(", "bool known(", "bool explains(",

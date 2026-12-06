@@ -1,0 +1,111 @@
+#version 450
+// ((Triforce) 12-02, Linux) NVIDIA DLSS frame generation through NGX (vk_framegen.cpp ngx_ui, ngx_overlay): the picture without the HUD,
+// given to NGX as its backbuffer, and this frame's HUD laid over the frames NGX makes from it. The game draws its HUD into the same
+// picture as the scene, after its gameplay upscale; the renderer keeps a copy of that picture from just after the upscale
+// (framegen_hud_before), so whatever differs from it in the picture as presented is the HUD. hudless: the presented pixel where
+// there is no HUD, and under the HUD the copy from before it, encoded as the game's last pass encodes (sRGB; HDR Native: RenoDX's
+// output encoder, gamma correction, BT.709/P3 to BT.2020, the HUD's white in nits, PQ). NGX moves its backbuffer with the scene
+// and takes no UI of ours without its own HUD-less picture of the game (UI recomposition was inert, 2026-11-26), so a HUD left in
+// the backbuffer ghosts. The comparison is of the picture before the game's last pass (linear light), so it holds for PQ frames
+// too; the store's rgba8 is patched to the frames' format (sharpen_rules.h storage_format_patch).
+// Made with: glslangValidator -V --target-env vulkan1.3 --vn NGX_FG_UI_COMP_SPV -o ngx_fg_ui_comp_spv.h ngx_fg_ui.comp
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D frame;    // the game's frame as fg_copy cropped it (the frames' format)
+layout(binding = 1) uniform sampler2D before;   // the picture as the upscale left it, before the HUD
+layout(binding = 2) uniform sampler2D after;    // the picture as presented, the HUD on it
+layout(binding = 3, rgba8) uniform image2D hudless;   // (overlay, mode bit 6: a frame NGX made, read and written)
+// how see-through the HUD is (shaders/fg_hud_layer.comp, upstream's for FSR 3.1: B, the HUD's own colour, and T in its alpha;
+// T < 0 unknown), learned on the pictures before the game's last pass (linear light). Where T is known, this frame's HUD goes
+// over a made frame as upstream's fg_hud_composite.comp lays it: B + T * the made frame's scene, in linear light (the made frame
+// decoded: sRGB, or RenoDX's output encoder inverted), then encoded again. So the HUD's soft shadows and see-through backings
+// show the made scene instead of a halo of this frame's. (Composed in the encoded values instead, presented - T * encoded scene
+// + T * made, was only near right in sRGB and wrong in PQ, 2026-11-26.) Unknown: the presented pixel whole
+layout(binding = 4) uniform sampler2D layer;
+// (the crop's corner in the picture, and its size; white: the HUD's white in nits / 10000; mode: bit 0 PQ, bits 1-2 the gamma
+// correction (0 off, 1 2.2, 2 2.4), bits 3-4 the colour space (1 BT.709, 2 Display P3), bit 5 the layer is bound and this frame's,
+// bit 6 overlay: binding 3 is a frame NGX made, and this frame's HUD is laid over it)
+layout(push_constant) uniform P { ivec2 offset; ivec2 size; float white; int mode; } pc;
+
+float srgb1(float v) {
+    v = clamp(v, 0.0, 1.0);
+    return v <= 0.0031308 ? v * 12.92 : 1.055 * pow(v, 1.0 / 2.4) - 0.055;
+}
+vec3 srgb(vec3 v) { return vec3(srgb1(v.r), srgb1(v.g), srgb1(v.b)); }
+float srgb_enc_any(float v) {   // (sign kept, unclamped above 1: as RenoDX's GammaSafe)
+    const float a = abs(v);
+    const float e = a <= 0.0031308 ? a * 12.92 : 1.055 * pow(a, 1.0 / 2.4) - 0.055;
+    return sign(v) * e;
+}
+vec3 pq_encode(vec3 y) {
+    const float m1 = 0.1593017578125, m2 = 78.84375, c1 = 0.8359375, c2 = 18.8515625, c3 = 18.6875;
+    const vec3 p = pow(clamp(y, 0.0, 1.0), vec3(m1));
+    return pow((c1 + c2 * p) / (1.0 + c3 * p), vec3(m2));
+}
+float srgb_dec_any(float v) {   // (srgb_enc_any's inverse)
+    const float a = abs(v);
+    return sign(v) * (a <= 0.04045 ? a / 12.92 : pow((a + 0.055) / 1.055, 2.4));
+}
+float linear1(float v) { return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4); }
+vec3 linear(vec3 v) { return vec3(linear1(v.r), linear1(v.g), linear1(v.b)); }
+vec3 pq_decode(vec3 e) {
+    const float m1 = 0.1593017578125, m2 = 78.84375, c1 = 0.8359375, c2 = 18.8515625, c3 = 18.6875;
+    const vec3 p = pow(clamp(e, 0.0, 1.0), vec3(1.0 / m2));
+    return pow(max(p - c1, vec3(0.0)) / (c2 - c3 * p), vec3(1.0 / m1));
+}
+vec3 hdr_encode(vec3 c) {
+    const int gamma = (pc.mode >> 1) & 3, space = (pc.mode >> 3) & 3;
+    if (gamma != 0) {
+        const float g = gamma == 2 ? 2.4 : 2.2;
+        c = vec3(srgb_enc_any(c.r), srgb_enc_any(c.g), srgb_enc_any(c.b));
+        c = sign(c) * pow(abs(c), vec3(g));
+    }
+    // (column-major: mat3(col0, col1, col2))
+    const mat3 bt709_to_2020 = mat3(0.6274040, 0.0690970, 0.0163916,
+                                    0.3292820, 0.9195400, 0.0880132,
+                                    0.0433136, 0.0113612, 0.8955950);
+    const mat3 p3_to_2020 = mat3(0.7538330, 0.0457438, -0.0012103,
+                                 0.1985974, 0.9417772, 0.0176017,
+                                 0.0475696, 0.0124789, 0.9836086);
+    c = space == 2 ? p3_to_2020 * c : bt709_to_2020 * c;
+    return pq_encode(max(c, vec3(0.0)) * pc.white);
+}
+vec3 hdr_decode(vec3 e) {   // (hdr_encode's inverse: the made frame's scene back in the picture's linear light)
+    const int gamma = (pc.mode >> 1) & 3, space = (pc.mode >> 3) & 3;
+    vec3 c = pq_decode(e) / pc.white;
+    const mat3 bt2020_to_709 = mat3(1.6604903, -0.1245500, -0.0181511,
+                                    -0.5876391, 1.1328999, -0.1005787,
+                                    -0.0728516, -0.0083480, 1.1187299);
+    const mat3 bt2020_to_p3 = mat3(1.3435783, -0.0652974, 0.0028217,
+                                   -0.2821797, 1.0757879, -0.0195985,
+                                   -0.0613986, -0.0104904, 1.0167767);
+    c = space == 2 ? bt2020_to_p3 * c : bt2020_to_709 * c;
+    if (gamma != 0) {
+        const float g = gamma == 2 ? 2.4 : 2.2;
+        c = sign(c) * pow(abs(c), vec3(1.0 / g));
+        c = vec3(srgb_dec_any(c.r), srgb_dec_any(c.g), srgb_dec_any(c.b));
+    }
+    return c;
+}
+
+void main() {
+    const ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(g, pc.size))) return;
+    const ivec2 q = g + pc.offset;
+    const vec3 scene = texelFetch(before, q, 0).rgb;
+    if (scene == texelFetch(after, q, 0).rgb) {   // (no HUD here)
+        if ((pc.mode & 64) == 0) imageStore(hudless, g, vec4(texelFetch(frame, g, 0).rgb, 1.0));
+        return;
+    }
+    const vec3 enc = (pc.mode & 1) != 0 ? hdr_encode(scene) : srgb(scene);
+    if ((pc.mode & 64) == 0) {
+        imageStore(hudless, g, vec4(enc, 1.0));
+        return;
+    }
+    const vec4 l = (pc.mode & 32) != 0 ? texelFetch(layer, g, 0) : vec4(0.0, 0.0, 0.0, -1.0);
+    const float t = l.a;
+    const vec3 shown = texelFetch(frame, g, 0).rgb, made = imageLoad(hudless, g).rgb;
+    vec3 o = t < 0.0                ? shown
+             : (pc.mode & 1) != 0   ? hdr_encode(l.rgb + t * hdr_decode(made))
+                                    : srgb(l.rgb + t * linear(made));
+    imageStore(hudless, g, vec4(o, 1.0));
+}

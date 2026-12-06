@@ -38,6 +38,7 @@
 #include "shader_recompiler/ir_opt/oot_visual_workaround.h"
 #include "shader_recompiler/ir_opt/passes.h"
 #include "shader_recompiler/ir_opt/sim_turf_pool_pass.h"   // ((Triforce) simulated turf: sim_turf_pools)
+#include "shader_recompiler/ir_opt/lens_eye_pass.h"   // ((Triforce) the Lens of Truth's eye at the picture's shape)
 #include "flat_map.h"   // ((Triforce) the picks' table)
 #include "shader_recompiler/backend/bindings.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
@@ -58,6 +59,7 @@
 
 #include "vk_paths.h"
 #include "vk_internal.h"
+#include "vk_fg_blended.h"
 #include "program_readahead.h"   // (Triforce: programs read ahead of their first draw)
 #include "program_carry.h"   // (Triforce: the program cache over an update of the translator)
 #include "stage_code_cache.h"   // (Triforce: the stages' decoded code kept by their bytes)
@@ -138,6 +140,9 @@ struct Code {
     // 31:16; +0x5f the output topology, 1 points, 3 triangles)
     uint32_t mesh_threads = 0, payload_bytes = 0, max_vertices = 0, max_primitives = 0, topology = 0;
     bool header_only = false;       // a graphics header and no code (NVN2's per-primitive output map of a mesh program)
+    // (Triforce) fragment: the program asks to run after its depth and stencil tests (GLSL's layout(early_fragment_tests)):
+    // control section +0x5b. Set only in programs that write no depth (+0x58, +0x59 and +0x5f are set in those that do)
+    bool early_fragment_tests = false;
     uint8_t sph[sizeof(Shader::ProgramHeader)]{};
     bool ok = false;
     // ((Triforce) RX_VK_STAGE_CODE_LAZY) a stage read for the picks as its head (stage_head): whole false, its code not lowered
@@ -213,6 +218,7 @@ Code stage_head(const uint8_t* ctl, const uint8_t* area, uint32_t end) {
     std::memcpy(&st, ctl + 0x56, 2);
     c.key = code_key(ctl, area, end);
     c.stage = st;
+    c.early_fragment_tests = st == 1 && ctl[0x5b] != 0;
     if (st == 6 || st == 7) {
         uint32_t w58, w60;
         std::memcpy(&w58, ctl + 0x58, 4), std::memcpy(&w60, ctl + 0x60, 4);
@@ -811,6 +817,7 @@ struct Translation {
     std::string fallback_ops;
     std::unique_ptr<Pools> pools;
     Shader::IR::Program program;
+    bool lens_eye = false;   // ((Triforce) the Lens of Truth's eye, lens_eye_pass.h: its vertex program's ring follows)
     Translation() {
         auto& spare = spare_pools();
         if (spare.empty()) {
@@ -843,6 +850,8 @@ std::unique_ptr<Translation> translate(Env& env, bool graphics, bool one_exit = 
     t->program = Shader::Maxwell::TranslateProgram(t->pools->insts, t->pools->blocks, env, cfg, host_info());
     t->fallbacks = Shader::Optimization::TakeHandleFallbacks(t->fallback_ops);
     t->tables = Shader::Optimization::TakeHandleTables();
+    // ((Triforce) the Lens of Truth's eye at the picture's shape (lens_eye_pass.h): its fragment program, whichever pipeline draws it)
+    if (graphics && t->program.stage == Shader::Stage::Fragment && !Shader::Optimization::LensEyePass(t->program)) t->lens_eye = true;
     return t;
 }
 
@@ -1567,6 +1576,8 @@ uint32_t descriptor_handle(const NvnState& s, const Stage& st, const Shader::Tex
     if (d.has_secondary)
         h = h << d.shift_left | stage_cbuf_word(s, st, d.secondary_cbuf_index, d.secondary_cbuf_offset)
                                     << d.secondary_shift_left;
+    else if (d.shift_single_word)
+        h <<= d.shift_left;
     return h;
 }
 /// (hookshot) a storage image descriptor's handle word (its handle program's, read from a storage buffer)
@@ -2344,6 +2355,23 @@ bool carry_on() {
     return on;
 }
 
+// (Triforce) A fragment program runs after its depth and stencil tests (EarlyFragmentTests) when the game asks for it
+// (Code::early_fragment_tests), as the hardware does: the fragments the tests reject make no stores. Vulkan otherwise runs a
+// program that stores before its tests, and every fragment's stores counted. The camera fade's occluder test (80x44, one draw
+// an object, its fragments in front of Link counted with atomics) then counted the fence behind Link as in front of him, and
+// the game drew that fence after the fog, crisp against the warp's light (Phantom Ganon's room after the fight). Not for a
+// program that writes depth, which cannot be tested first. RX_VK_EARLY_FRAGMENT_TESTS=0: never, as before
+bool early_fragment_tests_on() {
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_EARLY_FRAGMENT_TESTS");
+        return !(e && e[0] == '0');
+    }();
+    return on;
+}
+bool fragment_tests_early(const Code& fs, bool stores_frag_depth) {
+    return fs.early_fragment_tests && !stores_frag_depth && early_fragment_tests_on();
+}
+
 uint64_t disk_stamp() {
     uint64_t h = 0xCBF29CE484222325ull;
     const auto add = [&h](const void* d, size_t n) {
@@ -2379,17 +2407,26 @@ uint64_t disk_stamp() {
         add(&no_f16, sizeof no_f16);
     }
     // (the records keep Shader::Info as it lies in memory: a cache written by another C++ library (the MSVC build's, then the
-    // llvm-mingw one's libc++) has other layouts, and reading it crashed at start. The library and the sizes, so it starts again)
-    const uint32_t abi[] = {(uint32_t)sizeof(Shader::Info), (uint32_t)sizeof(Program), (uint32_t)sizeof(std::vector<uint32_t>),
+    // llvm-mingw one's libc++) has other layouts, and reading it crashed at start. The library and the sizes, so it starts again.
+    // (Triforce) Only what a record holds as it lies: not Program's size, whose records are written field by field (put_head,
+    // inside the translation stamp), so a member for the running game no longer makes every player prepare every shader again)
+    const uint32_t abi[] = {(uint32_t)sizeof(Shader::Info), (uint32_t)sizeof(std::vector<uint32_t>),
 #if defined(_LIBCPP_VERSION)
                             1u, (uint32_t)_LIBCPP_VERSION
 #elif defined(_MSVC_STL_VERSION)
                             2u, (uint32_t)_MSVC_STL_VERSION
+#elif defined(_GLIBCXX_RELEASE)
+                            3u, (uint32_t)_GLIBCXX_RELEASE
 #else
                             3u, 0u
 #endif
     };
     add(abi, sizeof abi);
+    // ((Triforce) and early fragment tests left out, RX_VK_EARLY_FRAGMENT_TESTS=0: only then, so the default keeps one cache)
+    if (!early_fragment_tests_on()) {
+        const uint32_t no_early = 0x6e656674u;   // ("neft")
+        add(&no_early, sizeof no_early);
+    }
     // ((Triforce) and the simulated turf's lists as the game has them, RX_VK_SIM_TURF_POOLS=0: only then, so the default keeps one cache)
     if (!sim_turf_pools_on()) {
         const uint32_t no_sim_turf = 0x6e677270u;   // ("ngrp")
@@ -2399,21 +2436,27 @@ uint64_t disk_stamp() {
         // NaN guard, the matrix layout measured on this device. Without them a cache made on one GPU was used on another (a laptop's
         // integrated and dedicated GPUs), and RX_VK_NO_INVARIANT / RX_VK_NO_NAN_GUARD did nothing for programs already cached)
         using namespace Shader::Backend::SPIRV;
+        // ((Triforce) B through workgroup memory, vk_coopmat.cpp choose_staged_b)
+        const bool staged_b = mma_software && mma_software_staged_b && mma_software_full_subgroups;
         // (and the vendor fixes of the translation, vk_vendor.h: out-of-bounds fetches, NaN tests, the gather offset; and the
         // storage buffer tables searched in loops, global_table_loop)
-        const uint32_t flags = (position_invariant ? 1u : 0u) | (frag_nan_guard ? 2u : 0u) | (mma_software ? 4u : 0u) |
+        const uint32_t flags =(position_invariant ? 1u : 0u) | (frag_nan_guard ? 2u : 0u) | (mma_software ? 4u : 0u) |
                                (global_table_loop ? 8u : 0u) | (fetch_bounds ? 16u : 0u) | (nan_bits ? 32u : 0u) |
                                (profile().need_gather_subpixel_offset ? 64u : 0u) | (fetch_bounds_buffers ? 128u : 0u) |
                                (mesh_fallback_strict_fmul ? 256u : 0u) | (f32_add_subgroup ? 512u : 0u) |
                                // ((Triforce) and the mesh fallback's ways on Mesa's Intel driver: mma_layout.h)
                                (mesh_fallback_pages ? 2048u : 0u) | (mesh_fallback_global_attributes ? 4096u : 0u) |
                                (mesh_fallback_shared_warp ? 8192u : 0u) | (mesh_fallback_shared_warp_check ? 16384u : 0u) |
-                               (uint32_t)graphics_table_loads << 19 |   // ((Triforce) RX_VK_GP_TABLE)
-                               // ((Triforce) and the software multiplies' form, vk_coopmat.cpp choose_software_form: 0 for the loop, as before)
+                               (uint32_t)graphics_table_loads << 19 |   // ((Triforce) RX_VK_GP_TABLE: 0, 1 or 2, bits 19 and 20)
+                               // ((Triforce) and B through workgroup memory, bit 21, past graphics_table_loads' two; its limit below)
+                               (staged_b ? 1u << 21 : 0u) |
+                               // ((Triforce) and the software multiplies' form, vk_coopmat.cpp choose_software_form: 0 for the loop, as
+                               // before; 0 to 3, the Dot2 form's 3 the last that fits bits 22 and 23)
                                (mma_software ? mma_software_form << 22 | (mma_software_form && mma_software_quad ? 1u << 24 : 0u) : 0u) |
                                // ((Triforce) and the WMMA 16x16x16 tiles, RX_VK_MMA_WMMA16: vk_coopmat.cpp wmma16_init)
                                (mma_wmma16 ? 1u << 25 : 0u) | (mma_wmma16_fast ? 1u << 26 : 0u) | (mma_wmma16 && mma_wmma16_fused ? 1u << 27 : 0u);
         add(&flags, sizeof flags);
+        if (staged_b) add(&mma_software_staged_b, sizeof mma_software_staged_b);
         add(mma_order_a.data(), sizeof(uint32_t) * mma_order_a.size());
         add(mma_order_b.data(), sizeof(uint32_t) * mma_order_b.size());
         add(mma_order_c.data(), sizeof(uint32_t) * mma_order_c.size());
@@ -3721,6 +3764,15 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
                 fs = translate(fs_env, true);
                 questions += fs_env.texture_questions;
             }
+            if (fs && fs->lens_eye) {   // ((Triforce) the eye's ring narrowed with it: lens_eye_pass.h)
+                const char* swirl = nullptr;
+                const char* why = Shader::Optimization::LensEyeVertexPass(vs->program, &swirl);
+                static std::atomic<int> told{0};
+                if (told++ < 4)
+                    logf("vk: program %016llx: the Lens of Truth's eye at the picture's shape%s%s%s%s", (unsigned long long)p.key,
+                         why ? ", its ring left as the game's: " : ", its ring with it", why ? why : "",
+                         why ? "" : swirl ? ", its swirl left as the game's: " : ", its swirl too", why || !swirl ? "" : swirl);
+            }
             Shader::RuntimeInfo vrt{};
             Shader::RuntimeInfo frt{};
             if (!vs->program.info.stores[Shader::IR::Attribute::PointSize]) vrt.fixed_state_point_size = 1.0f;
@@ -3734,6 +3786,12 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
             // RX_VK_DLSS_CAPTURE=0: not (in the cache's stamp), the motion then the bones' (RX_VK_DLSS_ACTORS=bones)
             static const bool capture = !getenv("RX_VK_DLSS_CAPTURE") || atoi(getenv("RX_VK_DLSS_CAPTURE")) != 0;
             vrt.capture_position = capture;
+            // ((Triforce) RX_VK_FG_BLENDED_MOTION) an instanced draw's copies in one capture area: only the programs of vk_fg_blended.h's
+            // per-copy list (the arrows'), so every other program is translated as it always was. The list is fixed in the build and
+            // vk_fg_blended.h is in the translation stamp (nx2/build.py), so a changed list translates the cached programs again.
+            // RX_VK_FG_BLENDED_MOTION=0 does not reach this: the arrows' programs keep their per-copy store (a span of 0 there, which
+            // stores as without it) because a run-time switch cannot change a cached translation
+            vrt.capture_instances = capture && fgbm_per_copy_program(p.key);
             // Deku Tree web (#455): with DontInline, NVIDIA's compiled vertex shader substitutes the grid-origin
             // load result for the grid dimensions in the coordinate clamps. The SPIR-V names the right result.
             constexpr uint64_t kDekuWebVertexCode = 0xb449bcdb69b36a8aull;
@@ -3776,6 +3834,7 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
                 oot_visual(fs->program, fsc->key);
                 frag_probe(fs->program, p.key);
                 frt.previous_stage_stores = vs->program.info.stores;
+                frt.force_early_z = fragment_tests_early(*fsc, fs->program.info.stores_frag_depth);
                 for (int i = 0; i < 8; i++) frt.color_output_types[i] = static_cast<Shader::AttributeType>(color_types[i]);
                 static const bool nan_guard = !getenv("RX_VK_NAN_GUARD") || atoi(getenv("RX_VK_NAN_GUARD")) != 0;
                 if (nan_guard) {
@@ -4040,6 +4099,7 @@ void translate_mesh_into(Program& p, const NvnState& s, const Code* task, const 
             Shader::RuntimeInfo frt{};
             // (what the mesh program stores, and its per-primitive generics: Eden's MakeRuntimeInfo)
             frt.previous_stage_stores = mesh_t->program.info.stores;
+            frt.force_early_z = fragment_tests_early(*fsc, fs->program.info.stores_frag_depth);
             for (const u32 line : mesh_t->program.mesh.primitive_lines) {
                 const auto attribute = static_cast<Shader::IR::Attribute>(line);
                 if (!Shader::IR::IsGeneric(attribute)) continue;
@@ -4161,8 +4221,8 @@ const Program* mesh_program_locked(const NvnState& s, const uint8_t color_types[
     const std::vector<Code>& cs = codes_read(s);
     const MeshStages m = mesh_stages(cs);
     const Code *fsc = m.fs, *prim = m.prim, *task = m.task, *mesh = m.mesh;
-    static int logged;
-    if (logged++ < 6) log_program_stages(s, "mesh draw");
+    static int logged;   // (counted only while it logs: on every mesh draw it would overflow and log every draw again)
+    if (logged < 6 && ++logged) log_program_stages(s, "mesh draw");
     if (!mesh) return nullptr;
     const bool fallback = dev.uses_mesh_fallback(task != nullptr);
     const uint64_t key = mesh_key(task, *mesh, fsc, prim, color_types);
@@ -4669,11 +4729,15 @@ uint64_t program_cache_build_part() {
     uint64_t translator[2];
     program_carry::translator_words(carry_on(), kTranslationStamp, HOOKSHOT_SHADER_STAMP, translator);
     add(translator, sizeof translator);
-    const uint32_t abi[] = {(uint32_t)sizeof(Program), (uint32_t)sizeof(std::vector<uint32_t>),
+    // ((Triforce) disk_stamp's abi but Shader::Info's size, which this part outside the stamp may not name (the translation
+    // stamp holds it): not Program's size, whose records are written field by field)
+    const uint32_t abi[] = {(uint32_t)sizeof(std::vector<uint32_t>),
 #if defined(_LIBCPP_VERSION)
                             1u, (uint32_t)_LIBCPP_VERSION
 #elif defined(_MSVC_STL_VERSION)
                             2u, (uint32_t)_MSVC_STL_VERSION
+#elif defined(_GLIBCXX_RELEASE)
+                            3u, (uint32_t)_GLIBCXX_RELEASE
 #else
                             3u, 0u
 #endif

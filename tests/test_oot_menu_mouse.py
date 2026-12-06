@@ -16,7 +16,8 @@ lock, and is the mouse's at its next tick. On a
 list of the title's 60 x 60 marks a row is hit across the line and in the gaps between rows, and the wheel moves the
 focus down a row with the setter, without the pad. On the R button's item choice (a carousel) the wheel presses the
 D-pad's right (down) and left (up), a notch each, one after another, and the mouse is not freed (it stays the
-camera's). With the cursor hidden (R held counts as the pad in use) the wheel still moves a list, and moving the mouse
+camera's); it does so with none of its buttons focused too (as it opens: a carousel shows its choice so), and each of its
+frames tells the host it is shown (its mouse's motion then steers nothing: host/nn_hid.c). With the cursor hidden (R held counts as the pad in use) the wheel still moves a list, and moving the mouse
 points at nothing. A left press on a panel page is a click at its release, and none when the button was let go
 while the pointer was away (another window in front). Once frames go on with no menu holding the mouse, the window is
 told at once. (Triforce) A replay (HOS_INPUT_PLAY) gives the recording's menu choices, not the mouse's: a focus only to a
@@ -115,6 +116,8 @@ void rx_option_set(int id, int value) {
 int rx_option(int id, int otherwise) { return id == HOS_OPT_MODS_SELECTED ? mods_selected : otherwise; }
 int hos_save_files_on(void) { return 0; }   /* ((Triforce) no save files here: no Save Select under Mods (tests/test_save_files.py)) */
 int hos_mouse_wheel_take(void) { const int w = wheel_next; wheel_next = 0; return w; }   /* (the wheel only, mouse kept) */
+static int choice_shown;   /* (host/nn_hid.c: the item carousel's frames, told) */
+void hos_mouse_item_choice_shown(void) { choice_shown++; }
 int hos_mouse_game_pointer(int *x, int *y, int *w, int *h, uint32_t *pressed, int *wheel) {
     *x = ptr_x, *y = ptr_y, *w = 3840, *h = 2160, *pressed = pressed_next, *wheel = wheel_next;
     pressed_next = 0, wheel_next = 0;
@@ -391,6 +394,20 @@ int main(void) {
     wheel_next = -1;
     frame(choice, -300, 0);
     CHECK(!strcmp(taps, "0.000:RIGHT/60;"));
+    CHECK(choice_shown > 0);   /* (its frames told the host) */
+    /* The carousel opened again (Q, L held, or R) with none of its buttons focused, as it shows its choice on opening:
+       still the mouse's screen, the wheel turns it, and its frames tell the host */
+    clock_ns += 2000000000LL;
+    const uint64_t choice2 = screen_new(0x84c0d430ULL);
+    button_new(choice2, -300, 0, 200, 200), button_new(choice2, 300, 0, 200, 200);
+    choice_shown = 0;
+    frame(choice2, -300, 0);
+    CHECK(choice_shown == 1);
+    reset();
+    wheel_next = -1;
+    frame(choice2, -300, 0);
+    CHECK(!strcmp(taps, "0.000:RIGHT/60;") && focus_calls == 0);   /* down: right, a press */
+    wheel_next = 0;
 
     /* A panel page's click is at the release. Key Items: the left button pressed on the R sign and let go there is R */
     const uint64_t key_items = screen_new(0x84c07798ULL);
@@ -779,6 +796,14 @@ class OotMenuMouseTests(unittest.TestCase):
             self.assertEqual(build.returncode, 0, build.stderr)
             run = subprocess.run([str(binary)], text=True, capture_output=True, timeout=30)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+    def test_the_linux_tick_does_not_tell_the_host(self):
+        """(L1) Linux has no carousel wheel (host/posix/display_sdl.c's hos_mouse_wheel_take gives none), so its tick must
+        not tell the host of the carousel: the host would zero the mouse's stick there and leave it no way to steer."""
+        menu = (ROOT / "host" / "oot_menu.c").read_text(encoding="utf-8")
+        seen = menu[menu.index("static void item_choice_seen(uint64_t screen) {"):]
+        seen = seen[:seen.index("\n}\n")]
+        self.assertIn("#ifdef _WIN32\n    if (peek64(screen) == ITEM_CHOICE_VTABLE) hos_mouse_item_choice_shown();\n#endif", seen)
 
 
 if __name__ == "__main__":

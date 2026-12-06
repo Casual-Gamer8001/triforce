@@ -23,7 +23,10 @@ def check_source():
     if bind.count("writebacks.push_back(") != 2:
         raise SystemExit("gpu_buffer_bind queues a write-back outside the clip")
     # (the collection still leaves the same memory unstamped: the reason the mirror's copy there is stale)
-    if "if (only_gpu && cap_excl_page(guest)) continue;" not in src:
+    # ((Triforce, 12-05) the left-out page is told to the write-back diff's shadows (stamped) but still never stamped itself)
+    left_out = ("if (only_gpu && cap_excl_page(guest)) {\n                stamped.push_back(pages[i]);   "
+                "// (no capture takes it either: told as before)\n                continue;\n            }")
+    if "if (only_gpu && cap_excl_page(guest)) continue;" not in src and left_out not in src.replace("\r\n", "\n"):
         raise SystemExit("memory_collect_written's left-out pages changed: recheck wb_excl_clip.h")
     docs = (ROOT / "docs/development.md").read_text(encoding="utf-8")
     if "RX_VK_WB_EXCL_CLIP=0" not in docs:

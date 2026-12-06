@@ -85,7 +85,8 @@ def main():
     option = option[:option.index("};") + 2]
     check("id == 5 ? opts.text_speed" in option, "the host cannot see the menu's row (option 5)")
     check('"Text speed", &opts.text_speed, 0, 3, 1' in menu, "the Insert menu has no row for it")
-    check("hos_text_scale = text_scale(" in block(vi, "static void realtime_step("), "the scale is not set each present")
+    check("hos_text_scale = hos_text_read_aloud ? 1.0f : text_scale(" in block(vi, "static void realtime_step("),
+          "the scale is not set each present (the game's pace while the sages' words show: tests/test_text_read_aloud.py)")
 
     snippet = oot_patches.TEXT_NEW[len(oot_patches.TEXT_OLD):]
     fixture = r'''#include <stdint.h>

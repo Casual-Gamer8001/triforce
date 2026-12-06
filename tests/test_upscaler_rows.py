@@ -33,7 +33,8 @@ def main():
     # Display tab's Screen group's, before them all. The Window scaling filter is gone: the sizes choose it)
     order = ['"Output resolution", &opts.output_res', 'MENU_HEADING(TAB_GRAPHICS, "Upscaling")', '"Upscaler", &opts.dlss',
              '"DLSS model", &opts.dlss_model', '"Render resolution", &opts.resolution', '"Upscale before bloom", &opts.upscale_pre',
-             '"Sharpness", &opts.sharpness', 'MENU_HEADING(TAB_GRAPHICS, "Frame generation")', '"Frame generation", &merged.framegen',
+             '"Sharpness", &opts.sharpness', 'MENU_HEADING(TAB_GRAPHICS, "Frame generation")', '"Frame generation", &merged.fg_method',
+             '"Frame generation multiplier", &merged.fg_mult',
              'MENU_HEADING(TAB_GRAPHICS, "Frame rate & latency")', '"Frame pacing", &merged.pacing', '"Low latency", &merged.latency']
     at = [menu.find(row) for row in order]
     if -1 in at:
@@ -80,7 +81,8 @@ def main():
     if "r.hint(v, k)" not in measure:
         raise SystemExit("measure_help leaves the values' lines out: the help's room would jump as a value changes")
     for row, hint in (('"Upscaler", &opts.dlss', "hn_upscaler"), ('"DLSS model", &opts.dlss_model', "hn_dlss_model"), ('"Render resolution", &opts.resolution', "hn_resolution"),
-                      ('"Low latency", &merged.latency', "hn_latency"), ('"Frame generation", &merged.framegen', "hn_framegen_row")):
+                      ('"Low latency", &merged.latency', "hn_latency"), ('"Frame generation", &merged.fg_method', "hn_fg_method"),
+                      ('"Frame generation multiplier", &merged.fg_mult', "hn_fg_mult")):
         entry = menu[menu.index(row):]
         if hint not in entry[:entry.index("},")]:
             raise SystemExit("vk_menu.cpp: %s has no %s" % (row.split(",")[0], hint))

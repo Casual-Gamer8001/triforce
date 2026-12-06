@@ -1,0 +1,116 @@
+/* ((Triforce, 12-05) The seasonal layer: Christmas (html.season-xmas, set by season.js from the launcher's hello; Logic/Season.cs
+   says when). A layer on the look, not a recolor: the gold stays the accent, the pages keep their places and their type.
+   What it adds, all of it light and a few marks, no pictures of things:
+   - a winter night over the hall: a cold moonlit blue-violet at the top of every page's own background, fading into the
+     warm gold hall below (under the type, so nothing written changes color);
+   - the crest in its Santa hat (img/crest-xmas.png; its metal img/crest-xmas-gold.png for the Color scheme), larger in the
+     bar, with a warm candle light behind it, and "Merry Christmas" in the bar in the wordmark's engraved gold;
+   - the canvas of season.js: snow at three depths, snow settled along the bottom edge and dusted along the top, holiday
+     lights twinkling in swags along the top edge, warm lights in the upper corners, glints on the gold trim;
+   - crimson and pine beside the gold: the open tab's line runs crimson, gold and pine with a crimson diamond under it; Play
+     and Build stand in a soft crimson and gold glow (brighter when pointed at) with a crimson inner hairline; framed boxes
+     have pine corners with a crimson berry; a crimson and pine ribbon under Home's rule;
+   - a faint cold light at the window's corners, as frost on a pane. */
+:root { --crimson-rgb: 158, 22, 40; --crimson-hi-rgb: 214, 44, 62; --pine-rgb: 34, 104, 66; --pine-hi-rgb: 86, 160, 112; --candle-rgb: 255, 184, 102;
+  --night: linear-gradient(180deg, rgba(74, 86, 172, .30) 0%, rgba(56, 62, 134, .18) 16%, rgba(38, 38, 94, .08) 32%, rgba(20, 20, 60, 0) 50%); }
+
+/* the season's canvas (season.js): over the pages, under the sound panel (5), the details drawer (12), the bar (20) and the sheets (30) */
+#snow { position: absolute; left: 0; top: 0; width: 1280px; height: 800px; z-index: 4; pointer-events: none; display: none; }
+.season-xmas #snow { display: block; }
+
+/* ---- a winter night over the hall: each page's own background, the moonlit top first ---- */
+.season-xmas .scene .grade { background: var(--night),
+  radial-gradient(120% 90% at 72% 40%, rgba(10, 9, 8, 0) 30%, rgba(10, 9, 8, .55) 100%),
+  linear-gradient(90deg, rgba(10, 9, 8, .86) 0%, rgba(10, 9, 8, .55) 30%, rgba(10, 9, 8, .05) 60%),
+  linear-gradient(180deg, rgba(10, 9, 8, .55) 0%, rgba(10, 9, 8, 0) 18%, rgba(10, 9, 8, 0) 52%, rgba(10, 9, 8, .82) 74%, #0a0908 100%),
+  linear-gradient(180deg, rgba(var(--gold-warm-rgb), 0) 34%, rgba(var(--gold-warm-rgb), .06) 62%, rgba(var(--gold-warm-rgb), 0) 90%); }
+.season-xmas .hall { background: var(--night), radial-gradient(900px 560px at 50% -12%, #2a2112 0%, #15110b 42%, #0a0908 72%); }
+.season-xmas .stage { background: var(--night), #070605; }
+.season-xmas .reveal { background: var(--night), radial-gradient(1000px 620px at 50% 30%, #2a200f 0%, #120e09 48%, #070605 78%); }
+.season-xmas #s-char { background: var(--night),
+  radial-gradient(520px 600px at 360px 520px, rgba(var(--gold-warm-rgb), .16) 0%, rgba(var(--gold-warm-rgb), .05) 38%, rgba(0, 0, 0, 0) 70%),
+  radial-gradient(900px 760px at 360px 420px, #1d1710 0%, #110e0a 52%, var(--ink) 82%); }
+
+/* ---- the crest in its hat, larger in the bar: the triangle a little over its usual size, the hat rising over it ---- */
+.season-xmas .mark { width: 46px; height: 47px; margin: -10px -4px 0 -4px; background-image: url(img/crest-xmas.png); }
+.season-xmas .seal { background-image: url(img/crest-xmas.png); }
+/* (the Color scheme turns the metal alone: this crest's own mask) */
+.season-xmas.tint .mark::after, .season-xmas.tint .seal::after, .season-xmas.tint.noart .mini::after {
+  background-image: url(img/crest-xmas.png); -webkit-mask-image: url(img/crest-xmas-gold.png); mask-image: url(img/crest-xmas-gold.png); }
+.season-xmas.tint.noart .mini::after { background-size: 104px; -webkit-mask-size: 104px; mask-size: 104px; background-position: center 44%;
+  -webkit-mask-position: center 44%; mask-position: center 44%; }
+
+/* ---- a candle's light behind the crest: warm, low, breathing slowly (never a flicker); the working screens' crest (before
+   the game's own art is read) has it under it, still ---- */
+.season-xmas .mark::before { content: ''; position: absolute; left: 50%; top: 58%; width: 132px; height: 92px; margin: -46px 0 0 -66px; z-index: -1;
+  pointer-events: none; border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(var(--candle-rgb), .50), rgba(var(--candle-rgb), .20) 42%, rgba(var(--crimson-rgb), .08) 70%, rgba(var(--crimson-rgb), 0));
+  animation: candle 6.5s ease-in-out infinite; }
+.season-xmas.noart .mini { background-image: url(img/crest-xmas.png), radial-gradient(closest-side, rgba(var(--candle-rgb), .32), rgba(var(--candle-rgb), .12) 45%, rgba(var(--crimson-rgb), .05) 72%, rgba(var(--crimson-rgb), 0));
+  background-size: 104px, 320px 250px; background-position: center 44%, center 48%; background-repeat: no-repeat; }
+@keyframes candle { 0%, 100% { opacity: .78; transform: scale(.97); } 38% { opacity: 1; transform: scale(1.02); } 64% { opacity: .9; transform: scale(1); } }
+
+/* ---- the open tab: its line crimson, gold and pine, and under it a small crimson diamond ---- */
+.season-xmas .nav a.on { box-shadow: none; }
+.season-xmas .nav a.on::before { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; pointer-events: none;
+  background: linear-gradient(90deg, rgb(var(--crimson-hi-rgb)) 0%, rgb(var(--gold-rgb)) 38%, rgb(var(--gold-rgb)) 62%, rgb(var(--pine-hi-rgb)) 100%); }
+.season-xmas .nav a.on::after { content: ''; position: absolute; left: 50%; bottom: -7px; width: 7px; height: 7px; margin-left: -3.5px; transform: rotate(45deg);
+  background: rgb(var(--crimson-hi-rgb)); box-shadow: 0 0 0 1px rgba(var(--gold-rgb), .6), 0 0 9px rgba(var(--crimson-hi-rgb), .6); }
+
+/* ---- Play (and Build, Try again): a soft crimson and gold glow round the bar, breathing; brighter when pointed at or
+   focused; every gold bar's inner hairline crimson ---- */
+.season-xmas .playrow::before, .season-xmas .buildrow::before { content: ''; position: absolute; left: 50%; top: 50%; width: 540px; height: 176px; margin: -88px 0 0 -270px;
+  pointer-events: none; border-radius: 50%; opacity: .8; animation: wreath 5.5s ease-in-out infinite;
+  background: radial-gradient(closest-side, rgba(var(--crimson-hi-rgb), .7), rgba(var(--crimson-hi-rgb), .42) 40%, rgba(var(--crimson-rgb), .2) 60%, rgba(var(--gold-rgb), .08) 80%, rgba(var(--gold-rgb), 0)); filter: blur(4px); }
+@keyframes wreath { 0%, 100% { opacity: .72; } 50% { opacity: .92; } }
+.season-xmas .playrow[style*="static"] { position: relative !important; left: 0 !important; top: 0 !important; }   /* (the failed build's Try again: the light round its own row) */
+.season-xmas .playrow .orn, .season-xmas .buildrow .orn { position: relative; }   /* (over the light: in tree order after it) */
+.season-xmas .playrow:has(.play.off)::before, .season-xmas .buildrow:has(.play.off)::before { animation: none; opacity: .2; }
+.season-xmas .playrow:has(.play:not(.off):hover)::before, .season-xmas .buildrow:has(.play:not(.off):hover)::before,
+.season-xmas body.kb .playrow:has(.play.kf:not(.off))::before, .season-xmas body.kb .buildrow:has(.play.kf:not(.off))::before { animation: none; opacity: 1; }
+.season-xmas .play:not(.off)::before { box-shadow: inset 0 0 0 1px rgba(var(--crimson-rgb), .72); }
+.season-xmas .play:not(.off):hover::before, .season-xmas body.kb .play.kf:not(.off)::before { box-shadow: inset 0 0 0 1.5px rgba(var(--crimson-hi-rgb), .85); }
+/* (Home's own light under Play: warmer, and crimson when Play is pointed at) */
+.season-xmas #s-home .glow { background: rgba(var(--crimson-hi-rgb), .20); transition: background .3s ease; }
+.season-xmas #s-home:has(.play:not(.off):hover) .glow { background: rgba(var(--crimson-hi-rgb), .34); }
+
+/* ---- framed boxes (the side cards, the sheets): pine corners, a crimson berry at two of them ---- */
+.season-xmas .fbox { background-repeat: no-repeat; background-image:
+  radial-gradient(circle, rgb(var(--crimson-hi-rgb)) 0 2.2px, rgba(var(--crimson-hi-rgb), 0) 3.2px), radial-gradient(circle, rgb(var(--crimson-hi-rgb)) 0 2.2px, rgba(var(--crimson-hi-rgb), 0) 3.2px),
+  linear-gradient(rgb(var(--pine-hi-rgb)), rgb(var(--pine-hi-rgb))), linear-gradient(rgb(var(--pine-hi-rgb)), rgb(var(--pine-hi-rgb))),
+  linear-gradient(rgb(var(--pine-hi-rgb)), rgb(var(--pine-hi-rgb))), linear-gradient(rgb(var(--pine-hi-rgb)), rgb(var(--pine-hi-rgb))),
+  linear-gradient(rgb(var(--pine-hi-rgb)), rgb(var(--pine-hi-rgb))), linear-gradient(rgb(var(--pine-hi-rgb)), rgb(var(--pine-hi-rgb))),
+  linear-gradient(rgb(var(--pine-hi-rgb)), rgb(var(--pine-hi-rgb))), linear-gradient(rgb(var(--pine-hi-rgb)), rgb(var(--pine-hi-rgb)));
+  background-size: 10px 10px, 10px 10px, 18px 2px, 2px 18px, 18px 2px, 2px 18px, 18px 2px, 2px 18px, 18px 2px, 2px 18px;
+  background-position: 7px 7px, calc(100% - 7px) calc(100% - 7px), 0 0, 0 0, 100% 0, 100% 0, 0 100%, 0 100%, 100% 100%, 100% 100%; }
+
+/* ---- the ribbon: under Home's gold rule, a crimson hairline with pine at its heart ---- */
+.season-xmas .rule::after { content: ''; position: absolute; left: 0; right: 0; top: 4px; height: 1px; pointer-events: none;
+  background: linear-gradient(90deg, rgba(var(--crimson-rgb), 0), rgba(var(--crimson-hi-rgb), .8) 18%, rgba(var(--pine-hi-rgb), .75) 44%,
+    rgba(var(--pine-hi-rgb), .75) 56%, rgba(var(--crimson-hi-rgb), .8) 82%, rgba(var(--crimson-rgb), 0)); }
+
+/* ---- a cold light at the window's corners, as frost on a pane ---- */
+.season-xmas .win::after { content: ''; position: absolute; inset: 0; z-index: 4; pointer-events: none;
+  background: radial-gradient(farthest-corner at 50% 45%, rgba(210, 228, 255, 0) 62%, rgba(210, 228, 255, .035) 80%, rgba(222, 236, 255, .095) 100%); }
+
+/* ---- the season's greeting: under the wordmark beside the crest, in the display serif, a crimson and a pine diamond; and on
+   the first page, a line of its own in the wordmark's engraved gold ---- */
+.sline { display: none; }
+.season-xmas .brand { display: grid; grid-template-columns: auto auto; grid-template-rows: 28px 20px; column-gap: 12px; align-content: center; transform: translateY(3px); }
+.season-xmas .brand .mark { grid-row: 1 / 3; align-self: center; margin: 0 -4px; }
+.season-xmas .brand > span { grid-column: 2; align-self: end; line-height: 1; transform: translateY(1px); }
+.season-xmas .sline { grid-column: 2; align-self: start; display: flex; align-items: center; gap: 7px; margin-top: 4px; white-space: nowrap; font-style: normal; }
+.season-xmas .sline b { font-family: 'Cormorant Garamond', 'Palatino Linotype', Georgia, serif; font-style: italic; font-weight: 600; font-size: 16.5px;
+  letter-spacing: .02em; line-height: 1; color: rgb(var(--gold-hi-rgb)); text-shadow: 0 1px 6px rgba(0, 0, 0, .7); }
+.season-xmas .sline i { width: 5px; height: 5px; transform: rotate(45deg); background: rgb(var(--crimson-hi-rgb)); box-shadow: 0 0 6px rgba(var(--crimson-hi-rgb), .6); }
+.season-xmas .sline i + b + i { background: rgb(var(--pine-hi-rgb)); box-shadow: 0 0 6px rgba(var(--pine-hi-rgb), .55); }
+.season-xmas .welcome::after { content: 'Merry Christmas'; display: block; width: max-content; margin-top: 54px; padding: 22px 28px 4px 0;
+  border-top: 1px solid; border-image: linear-gradient(90deg, rgb(var(--crimson-hi-rgb)), rgb(var(--gold-rgb)) 42%, rgb(var(--pine-hi-rgb)) 78%, rgba(var(--pine-hi-rgb), 0)) 1;
+  font-family: 'Cormorant Garamond', 'Palatino Linotype', Georgia, serif; font-style: italic; font-weight: 700; font-size: 42px; line-height: 1.1;
+  background: linear-gradient(180deg, rgb(var(--gold-w1-rgb)) 20%, rgb(var(--gold-w2-rgb)) 50%, rgb(var(--gold-w3-rgb)) 62%, rgb(var(--gold-w4-rgb)) 96%);
+  -webkit-background-clip: text; background-clip: text; color: transparent; }
+
+@media (prefers-reduced-motion: reduce) {
+  .season-xmas .mark::before, .season-xmas .playrow::before, .season-xmas .buildrow::before { animation: none; }
+  .season-xmas .playrow::before, .season-xmas .buildrow::before { transition: none; }
+}

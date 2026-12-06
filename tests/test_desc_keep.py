@@ -81,6 +81,11 @@ def main():
     source = a.source.read_text(encoding="utf-8")
     check_build(source)
     keep = source[source.index("// ---- (Triforce) Per-binding descriptor reuse (desc_keep.h)"):source.index("void build_descriptors(")]
+    # ((Triforce) a depth comparison's texture is guarded where it is looked up, before it is kept: compare is in the kept key)
+    kept = block(source, "VkSampler kept_texture(")
+    need("if (compare) guard_depth_comparison(*view, *tex, last_view_format, handle);" in kept and
+         kept.index("guard_depth_comparison(") < kept.index("keep(*e, kTex, in,") and "(uint64_t)compare << 40" in kept,
+         "kept_texture: a depth comparison's view is not guarded before it is kept")
     fixture = (ROOT / "tests" / "desc_keep_test.cpp").read_text(encoding="utf-8").replace("/* KEEP */", keep)
     with tempfile.TemporaryDirectory(prefix="desc-keep-") as tmp:
         cpp, exe = Path(tmp) / "fixture.cpp", Path(tmp) / "fixture.exe"

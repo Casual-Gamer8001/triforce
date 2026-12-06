@@ -166,7 +166,8 @@ def check_source():
     main = block(fg, "void display_main() {")
     check(main.index("fg.jobs.pop_front();") < main.index("if (pace::display_yields()) fg.cv.notify_all();") < main.index("present_image("),
           "the next frame waits for the shown frames' presents, not for its job to be taken")
-    check("int framegen_multiplier() { return !framegen_on() ? 0 : opts.framegen == 1 ? -1 : multiplier(); }" in fg,
+    # ((Triforce, 12-05) the row's value as it runs (framegen_row_now: opts.framegen, or on Linux NVIDIA DLSS through NGX's own)
+    check("int framegen_multiplier() { return !framegen_on() ? 0 : framegen_row_now() == 1 ? -1 : multiplier(); }" in fg,
           "what a limit on presented frames is multiplied by changed")
 
 

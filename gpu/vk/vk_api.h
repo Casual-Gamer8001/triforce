@@ -21,8 +21,9 @@ extern "C" {
    bridge functions, frame_info to setting_set; MkwVkHost's prompts_live, reset_binding, rebind_control and binding_is_default
    at its end (the live button prompts, the Controls page's per-control reset and confirmed rebinds); MkwVkRenderer's
    jitter_sample, the camera jitter's one whole sample; MkwVkRenderer's nvn_program_created at its end, the load of a
-   program at its create call (RX_VK_LOAD=create). 25: all of them together */
-#define MKWVK_API_VERSION 25
+   program at its create call (RX_VK_LOAD=create). 25: all of them together. 26: MkwVkHost's ui_world at its end (frames are being
+   made: the host tags a speech bubble's draws, host/hos_ui_tag.h) */
+#define MKWVK_API_VERSION 26
 enum { HOS_OPT_CHEAT_HEARTS = 32, HOS_OPT_CHEAT_FLIGHT, HOS_OPT_CHEAT_ACTION, HOS_OPT_CHEAT_CAMERA };
 /* (hookshot) the Motion page's rows (host/pad_sdl.c reads them, vk_replay.cpp's option answers them): Motion controls on
    or off, the horizontal's and the vertical's sensitivity in percent, each turned around, and the deadzone (0 to 2) */
@@ -360,6 +361,10 @@ enum { HOS_OPT_FOV = 200, HOS_OPT_TEXT_SIZE, HOS_OPT_CAMERA_CENTERING, HOS_OPT_D
    UTF-8, 0 at its end (and a renderer without the text: the capture says the changes are not known). No new function, so
    MKWVK_API_VERSION stays */
 enum { HOS_OPT_BUG_SETTINGS = 286 };
+/* ((Triforce, 12-04) HOS_OPT_CAMERA_FOLLOW: the Controls tab's Camera follows again row, 0 the game's own (the camera stays where
+   the right stick put it until R3 or ZL), 1 to 4: it follows Link again 1, 2, 3 or 5 s after the stick was let go
+   (host/mouse_native.c camera_follow_again). No new function, so MKWVK_API_VERSION stays */
+enum { HOS_OPT_CAMERA_FOLLOW = 212 };
 
 /* (hookshot) the mouse over the window while it is free (not captured): the Insert menu's (host/display.c,
    host/posix/display_sdl.c). x and y: the cursor in the window's pixels, of a window width x height pixels (the
@@ -524,6 +529,9 @@ typedef struct MkwVkHost {
     /* ((Triforce, 12-03) the return address in the game of the NVN call this thread is in (its InvalidateMappedRange: the
        readbacks read late by call site, RX_VK_READBACK_LATE_SITES); 0 outside one (host/nvn_native.c) */
     uint64_t (*nvn_call_lr)(void);
+    /* ((Triforce) 26) the renderer says, each present, whether frames are being made and a world-space UI (a speech bubble) is to be
+       drawn into the HUD-free picture too (RX_VK_FG_WORLD_HUD): the host then tags the draws of such a pane (host/hos_ui_tag.c) */
+    void (*ui_world)(int on);
 } MkwVkHost;
 
 /* ((Triforce, version 22) one completed temporal upscale's camera jitter sample: the scene's width and height and the jitter

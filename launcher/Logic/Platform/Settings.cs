@@ -19,6 +19,8 @@ public static class SettingNames
     public const string MusicVolume = "MusicVolume", SoundVolume = "SoundVolume", Muted = "Muted";
     // (the page's Color scheme, "#rrggbb": LauncherColor)
     public const string Color = "Color";
+    // ((Triforce, 12-05) the OOTRR release the Randomizer page's Update button took, "version|tag|file|size|sha256": Ootrr.InUse)
+    public const string Ootrr = "Ootrr";
 }
 
 /// <summary>Where the settings are kept. Get/Set work on the settings; the Uninstall* calls on the Apps-list entry (Windows,

@@ -500,6 +500,19 @@ static void focus_entry(int i, uint64_t entry, uint64_t button, void *arg);   /*
 /* The mouse's state below is one, and the screens' updates run on several of the game's threads: one at a time (a
    frame the lock is busy is passed, not waited for); the focus hook's writes take it too */
 static SRWLOCK mouse_lock = SRWLOCK_INIT;
+/* ((Triforce) the wheel's page turns on the map screen's panel are the panel's, not the pad's queue: the one under way
+   and one waiting are the most there can be; the next press waits for the page to settle) */
+static int panel_pending;
+static int64_t panel_next_ns;
+static volatile LONG panel_cancel;
+static void panel_clear(void) { panel_pending = 0, panel_next_ns = 0; }
+/* (host/nn_hid.c, each pad read: close, B, Plus or Minus pressed, which can close the panel before its screen drops out of
+   the mouse's window: a waiting turn goes) */
+void hos_oot_menu_input(int close) {
+    static volatile LONG previous;
+    if (close && !InterlockedExchange(&previous, close)) InterlockedExchange(&panel_cancel, 1);
+    else if (!close) InterlockedExchange(&previous, 0);
+}
 static void mouse_tick_locked(Ctx *c, uint64_t screen);
 static int mods_entry_hit(float x, float y);   /* ((Triforce) below: the Mods entry under a list's last button) */
 static int quit_entry_hit(float x, float y);   /* ((Triforce, 11-19) and Quit under it, the System page's only */
@@ -522,6 +535,17 @@ static void mouse_tick(Ctx *c, uint64_t screen) {
    after the wheel */
 #define ITEM_CHOICE_VTABLE 0x84c0d430ULL
 int hos_mouse_wheel_take(void);   /* (display.c) */
+/* ((Triforce) every frame of the carousel told to the host (host/nn_hid.c): the captured mouse's motion is a pointing right
+   stick while L or R is held, and held over it ran the choice to the row's end, so while the carousel is shown the motion
+   steers nothing; the wheel turns it. Windows' alone: Linux has no carousel wheel (display_sdl.c's hos_mouse_wheel_take
+   gives none), so there the mouse still steers as it did */
+void hos_mouse_item_choice_shown(void);   /* (host/nn_hid.c) */
+static void item_choice_seen(uint64_t screen) {
+#ifdef _WIN32
+    if (peek64(screen) == ITEM_CHOICE_VTABLE) hos_mouse_item_choice_shown();
+#endif
+    (void)screen;   /* (no #else here: tests/test_oot_menu_linux_half.py splits the file at the first one) */
+}
 static void item_choice_tick(void) {
     static int64_t dpad_free_ns;   /* (when the last press queued here has been let go) */
     const int wheel = hos_mouse_wheel_take();
@@ -541,6 +565,12 @@ static void item_choice_tick(void) {
 }
 
 static void mouse_tick_locked(Ctx *c, uint64_t screen) {
+    /* ((Triforce) a waiting page turn of the panel's (the wheel's, below), once the page has settled) */
+    if (InterlockedExchange(&panel_cancel, 0) || panel_page(screen) < 0) panel_clear();
+    if (panel_page(screen) >= 0 && panel_pending && hos_now_ns() >= panel_next_ns) {
+        hos_hid_tap(panel_pending > 0 ? "0.00:L/75" : "0.00:R/75");
+        panel_pending = 0, panel_next_ns = hos_now_ns() + 300000000;
+    }
     /* a left press on a panel page, its click at the release (below) */
     static int ldown, ldrag, lx0, ly0, llx, lly;
     if (peek64(screen) == ITEM_CHOICE_VTABLE) {
@@ -612,7 +642,8 @@ static void mouse_tick_locked(Ctx *c, uint64_t screen) {
         if (map && (pressed & HOS_MOUSE_MIDDLE)) hos_hid_tap("0:Y/80");
         if (ldown) moved = 0;   /* (no hover while dragging) */
     }
-    /* the wheel: the pause menu's pages (L, R). Elsewhere it scrolls a list: the focus to the row shown last that way
+    /* the wheel: the pause menu's pages (L, R), and ((Triforce) 12-05) the panel's on Key Items (nothing else takes the
+       wheel there) or over its tab bar (y 900 up, on every page). Elsewhere it scrolls a list: the focus to the row shown last that way
        (the lowest for down), then the pad's down (up) a notch each, which moves the list on by a row as at its end;
        then the focus back to the row the mouse is over */
     static int64_t refocus_ns;
@@ -624,11 +655,25 @@ static void mouse_tick_locked(Ctx *c, uint64_t screen) {
         int n = 0;
         const int k = wheel < 0 ? -wheel : wheel;
         float at = 0;
-        int list = !keys, pan_off = keys;   /* (the wheel scrolls a list, or turns the pages; nothing on Key Items) */
+        int list = !keys, pan_off = keys;   /* (the wheel scrolls a list, or turns the pages) */
+        /* ((Triforce) The panel's pages: L or R a notch each (75 ms, as its tab clicks), 0.3 s apart (a press while a page
+           slides in is lost), at most its other two pages. With the cursor hidden (a pad in use) Key Items alone: a hidden
+           cursor's place is no point to aim with) */
+        const int panel_turn = page >= 0 && (keys || (!hidden && hit.y > 900 && hit.y < 1080));
+        if (panel_turn) {
+            const int dir = wheel > 0 ? 1 : -1;
+            if (now >= panel_next_ns && !panel_pending) {
+                hos_hid_tap(dir > 0 ? "0.00:L/75" : "0.00:R/75");
+                panel_next_ns = now + 300000000;
+                if (k > 1) panel_pending = dir;
+            } else if (!panel_pending) panel_pending = dir;
+            if (trace) hos_log("menu: panel page %d wheel %d: the pages (%s)", page, wheel, wheel > 0 ? "L" : "R");
+            list = 0, pan_off = 1;
+        }
         /* The Map page, anywhere: a dungeon's floors (the pad's up and down, a notch each) and the world map's zoom (the
            right stick, below): each view takes its own and lets the other be (the world map has nothing on the pad's up
            and down). The view shown is not known */
-        if (map) {
+        if (map && !panel_turn) {
             const char *dir = wheel > 0 ? "UP" : "DOWN";
             for (int i = 0; i < k && i < 4; i++)
                 n += snprintf(taps + n, sizeof taps - (size_t)n, "%s%.2f:%s/75", n ? "," : "", i * 0.25, dir);
@@ -1175,6 +1220,7 @@ void hos_oot_menu_tick(Ctx *c, uint64_t screen) {
     if (!screen) return;
     if (trace < 0) trace = getenv("HOS_MENU_TRACE") != NULL;
     oot_menu_screen_tick(peek64(screen));   /* ((Triforce) the screen's class, each frame it runs: oot_title_movie.h) */
+    item_choice_seen(screen);
     const int64_t now = hos_now_ns();
     AcquireSRWLockExclusive(&seen_lock);
     Seen *me = screen_seen(screen, now);
@@ -1228,7 +1274,10 @@ void hos_oot_menu_tick(Ctx *c, uint64_t screen) {
     }
     const Seen *front = NULL;
     for (int i = 0; i < (int)(sizeof seen / sizeof *seen); i++)
-        if (seen[i].screen && (seen[i].focus || now - seen[i].lost_ns < 500000000 || panel_page_vt(seen[i].vt) >= 0 || seen[i].options) &&
+        /* ((Triforce) the item carousel shows no focused button as it opens, so it never had the mouse and the wheel's notches
+           were dropped: it has it whenever it runs, as the panel's pages do) */
+        if (seen[i].screen && (seen[i].focus || now - seen[i].lost_ns < 500000000 || panel_page_vt(seen[i].vt) >= 0 || seen[i].options ||
+                               seen[i].vt == ITEM_CHOICE_VTABLE) &&
             seen[i].running && now - seen[i].seen_ns < 100000000 &&
             (!front || seen[i].first_ns > front->first_ns))   /* (its focus gone for under 0.5 s: a list's moment between rows) */
             front = &seen[i];
@@ -1243,7 +1292,10 @@ void hos_oot_menu_tick(Ctx *c, uint64_t screen) {
     none_since = front ? 0 : none_since ? none_since : now;
     const int focus_now = me->focus;
     const uint64_t vt_now = me->vt;
+    const int panel_front = front && panel_page_vt(front->vt) >= 0;
     ReleaseSRWLockExclusive(&seen_lock);
+    /* ((Triforce) cleared even when no screen has the mouse, so a turn cannot outlive the panel's close and a reopening) */
+    if (!panel_front || hos_input_movie_playing()) InterlockedExchange(&panel_cancel, 1);
     if (focus_now && hos_bench_on()) bench_menu(c, screen, vt_now);   /* ((Triforce, 11-19) benchmark mode: the start's screens) */
     else if (focus_now && hos_oot_autoload_wants()) autoload_menu(screen, vt_now);   /* ((Triforce) the Skip title screen row) */
     mods_call(c, &mods_now);
@@ -1268,6 +1320,7 @@ void hos_oot_menu_tick(Ctx *c, uint64_t screen) {
     if (screen == pause_screen_now()) InterlockedIncrement(&ticks);
 }
 #else
+void hos_oot_menu_input(int close) { (void)close; }
 /* HOS_OOT_MENU_NO_MOUSE (the tests' build): no mouse, Quit or Mods entry here. The game's own Options
    screen is named all the same, each frame it runs, so the options' tabs sit in it as on Windows: they are the only way
    to our options since the keys that opened them over the game went (gpu/vk/vk_menu.cpp overlay_allowed), and with this

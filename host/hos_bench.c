@@ -370,7 +370,9 @@ static double bench_finite(double v) { return v == v && v < 1e12 && v > -1e12 ? 
 /* the options that shape the frame rate, as the options file has them (beside the game: triforce_options.ini) */
 static void json_settings(FILE *out) {
     static const char *const keys[] = {"frame_rate_cap", "vsync", "fullscreen", "output_res", "resolution", "quality_preset",
-                                       "upscaling", "dlss", "dlss_model", "frame_generation", "dlss_frame_generation",
+                                       "upscaling", "dlss", "dlss_model", "frame_generation_method", "frame_generation_multiplier",
+                                       /* (a file not yet saved by this version has only the older keys) */
+                                       "frame_generation", "frame_generation_by", "dlss_frame_generation",
                                        "frame_pacing", "steady_frame_rate", "nvidia_reflex", "amd_anti-lag_2", "texture_detail",
                                        "texture_filtering", "anti-aliasing", "sharpness", "hdr", "replay_helper_threads"};
     char path[MAX_PATH];

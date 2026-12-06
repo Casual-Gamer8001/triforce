@@ -49,6 +49,10 @@ struct VkWriteDescriptorSet {{
     uint32_t dstBinding, descriptorCount, descriptorType;
     const VkDescriptorImageInfo* pImageInfo; const VkDescriptorBufferInfo* pBufferInfo; const VkBufferView* pTexelBufferView;
 }};
+// ((Triforce, 12-05) depth_layouts.h's view_word, as it is: a view's word, its layout folded in when it is not GENERAL (1))
+namespace depth_layouts {{
+inline uint64_t view_word(uint64_t view, int layout) {{ return layout == 1 ? view : view ^ ((uint64_t)(uint32_t)layout << 56); }}
+}}
 {old}
 {app}
 {same}
@@ -74,6 +78,10 @@ int main() {{
     CHECK(same(0) == 1);                             // (and kept: the same again)
     CHECK(same(1) == 1 && same(2) == 1);
     i[0].imageView = 80;
+    CHECK(same(1) == 0 && same(1) == 1);
+    i[0].imageLayout = 4;                            // ((Triforce, 12-05) the same view in another layout: pushed again)
+    CHECK(same(1) == 0 && same(1) == 1);
+    i[0].imageLayout = 1;
     CHECK(same(1) == 0 && same(1) == 1);
     t[0] = 90;
     CHECK(same(2) == 0 && same(2) == 1);

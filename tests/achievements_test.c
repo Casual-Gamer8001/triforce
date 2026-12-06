@@ -61,7 +61,7 @@ static void built_in(int print) {
     }
     CHECK(ach_key("") == 2166136261u && ach_key("a") == 0xe40c292cu);
     CHECK(list.a[0].icon == (1 | 1 << 4) && list.a[1].icon == 4 && list.a[24].icon == (6 | 7 << 4));   /* (sword green, a note, shield silver) */
-    CHECK(list.a[28].nconds == 4 && list.a[31].nconds == 2 && list.a[31].conds[1].least == 50 && list.a[34].icon == (6 | 3 << 4));   /* (the tunics and boots; the bombs; shield blue) */
+    CHECK(list.a[28].nconds == 4 && list.a[31].nconds == 2 && list.a[31].conds[1].least == 40 && list.a[34].icon == (6 | 3 << 4));   /* (the tunics and boots; the bombs; shield blue) */
 }
 
 static void form(void) {

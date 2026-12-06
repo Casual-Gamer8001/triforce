@@ -802,6 +802,7 @@ void cond_recheck_present() {
         switch (h.op) {
         case NOP_END: return;
         case NOP_BEGIN: case NOP_JUMP: case NOP_CALL: break;
+        case NOP_UI_TAG: break;   // ((Triforce) world-space UI marker: only the Vulkan renderer reads it)
         // ---- what the CPU sees ----
         case NOP_SIGNAL_EVENT: {
             const auto e = payload<nvn_p_signal>(a, avail);

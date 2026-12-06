@@ -21,6 +21,8 @@
 //
 // RX_VK_STUB_SAME_SIZE=0: the decline and the first network alone in the typed upscale, as before.
 // RX_VK_NO_UPSCALE_STUB still turns the whole stub off.
+//
+// ((Triforce, 12-05) fg_known below: frame generation's inputs at the same-size pass too. RX_VK_STUB_FG_INPUTS=0: as before.)
 #pragma once
 #include <cstdint>
 #include <cstdlib>
@@ -48,6 +50,17 @@ constexpr bool typed(bool gameplay, bool taau, bool on) {
 /// (the rule on) every gameplay network's
 constexpr bool warns(bool gameplay, bool taau, bool on) {
     return taau || (on && gameplay);
+}
+
+/// ((Triforce, 12-05) Whether the stub gives vk_fsr3.cpp fsr3_upscale a pass as the gameplay upscale it is (known), as
+/// vk_draw.cpp fsr3_stand_in gives the gameplay networks where they run: fi (frame generation's inputs alone are asked there,
+/// AMD FSR 3.1's frame interpolation or NGX's frame generation with no FSR 3.1 upscaling, and the pass is a gameplay network's:
+/// upscale_stub's fi_inputs) at a pass as large as its input, the rule on (RX_VK_STUB_FG_INPUTS). Not known, fsr3_upscale takes
+/// only a pass that scales up, so at Render resolution 100% (9dc98871eb7fc101 where it does not translate: an RX 580, older
+/// Intel) frame generation's inputs were never made and the renderer's own interpolation made every frame. A pass that scales
+/// up is given as before (not known: taken all the same), and so is every pass FSR 3.1 upscaling is given (fi false then)
+constexpr bool fg_known(bool fi, uint64_t out_area, uint64_t in_area, bool on) {
+    return on && fi && out_area == in_area && out_area != 0;
 }
 
 } // namespace stub_same_size

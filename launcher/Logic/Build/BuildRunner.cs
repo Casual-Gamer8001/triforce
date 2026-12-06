@@ -261,6 +261,7 @@ public sealed class BuildRunner
     void Finished(string folder, BuildRequest request)
     {
         ctx.Settings.GameFolder = folder;
+        if (request.IsUpdate) ShellIcons.AfterUpdateBuild(ctx);   // ((Triforce, 12-05) the game's exe has its release's crest)
         try { new ModManager(ctx).MarkBuilt(folder); } catch (Exception e) { ctx.Log.Write("mods: the build's mark could not be kept: " + e.Message); }
         var stages = Tracker.StageSeconds.Count > 0 ? (IReadOnlyDictionary<string, double>)Tracker.StageSeconds : Tracker.ReportedSteps;
         if (stages != null && stages.Count > 0) BuildHistory.RecordStages(ctx.WorkFolder, request.IsUpdate ? "update" : "build", stages);

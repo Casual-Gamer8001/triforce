@@ -102,7 +102,9 @@ TIMED_BOUNDARIES = {"vkQueueWaitIdle": "queue_idle", "vkDeviceWaitIdle": "device
 
 C_COMMENT_OR_STRING = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'', re.S)
 UI_RECORD_CALL = re.compile(r"\bui\s*::\s*record(?:_to)?\s*\(")
-NGX_RECORD_CALL = re.compile(r"\bNGX_VULKAN_\w+_EXT\s*\(")   # (NVIDIA NGX's create/evaluate: its own commands into cmd)
+# (NVIDIA NGX's create/evaluate: its own commands into cmd; ((Triforce) 12-02) DLSS frame generation's are NGX_VK_CREATE_DLSSG and
+# NGX_VK_EVALUATE_DLSSG, helpers of nvsdk_ngx_helpers_dlssg_vk.h that are not named NGX_VULKAN_*_EXT)
+NGX_RECORD_CALL = re.compile(r"\bNGX_(?:VULKAN_\w+_EXT|VK_(?:CREATE|EVALUATE)_DLSSG)\s*\(")
 FFX_RECORD_CALL = re.compile(r"\bl\s*\.\s*dispatch\s*\(")   # (AMD FidelityFX's ffxDispatch, through its loaded pointer: its own commands into cmd)
 XESS_RECORD_CALL = re.compile(r"\bl\s*\.\s*execute\s*\(")   # (Intel XeSS's xessVKExecute, through its loaded pointer: its own commands into cmd)
 OPAQUE_RECORD_CALL = re.compile(UI_RECORD_CALL.pattern + "|" + NGX_RECORD_CALL.pattern + "|" + FFX_RECORD_CALL.pattern + "|" +
@@ -260,6 +262,20 @@ def check_sources():
     problems += direct_unbounded(dlss, "vk_dlss.cpp", NGX_RECORD_CALL)
     if B_DIRECT_STMT in dlss and not direct_unbounded(dlss.replace(B_DIRECT_STMT, "", 1), "vk_dlss.cpp", NGX_RECORD_CALL):
         problems.append("the B_DIRECT check missed an NGX recording without its boundary")
+    # ((Triforce) 12-02) frame generation's create and evaluate are among the NGX calls, each after its own boundary and followed by
+    # note_work; control: the boundary before the last of them removed is caught
+    fg_calls = [m.start() for m in NGX_RECORD_CALL.finditer(blank_comments(dlss)) if "DLSSG" in m.group(0)]
+    if len(fg_calls) < 2:
+        problems.append("vk_dlss.cpp: fewer than two NGX_VK_*_DLSSG calls found: update NGX_RECORD_CALL")
+    else:
+        last_fg = dlss.rindex(B_DIRECT_STMT, 0, dlss.index("NGX_VK_EVALUATE_DLSSG("))
+        if not direct_unbounded(dlss[:last_fg] + dlss[last_fg + len(B_DIRECT_STMT):], "vk_dlss.cpp", NGX_RECORD_CALL):
+            problems.append("the B_DIRECT check missed a DLSS frame generation evaluate without its boundary")
+        clean = blank_comments(dlss)
+        for name in ("NGX_VK_CREATE_DLSSG(", "NGX_VK_EVALUATE_DLSSG("):
+            at = clean.index(name)
+            if "note_work(cmd);" not in clean[at:at + 200]:
+                problems.append("vk_dlss.cpp: %s is not followed by note_work(cmd)" % name[:-1])
     # (AMD FSR 4 records into cmd through ffxDispatch: after a B_DIRECT boundary; control: that boundary removed)
     fsr4 = (VK / "vk_fsr4.cpp").read_text(encoding="utf-8")
     problems += direct_unbounded(fsr4, "vk_fsr4.cpp", FFX_RECORD_CALL)

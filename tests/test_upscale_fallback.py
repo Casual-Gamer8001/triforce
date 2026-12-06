@@ -5,6 +5,11 @@ network that cannot run is stood in for at its input's size too, and both gamepl
 cases 9dc, 9dc-same, fd-same, same and 9dc-pipeline-failure, and all of them once more with RX_VK_STUB_SAME_SIZE=0 (as
 before: a same-size 9dc98871 declined, an upscaling one blitted). The rule's header is compiled with the function.
 
+(Triforce, 12-05; stub_same_size.h fg_known) With frame generation's inputs asked (fi-9dc-same, fi-fd-same, fi-9dc, fi-other) a
+gameplay network's same-size pass is given to fsr3_upscale known, after the scene's pass was ended, said once, and drawn as
+before; a pass that scales up, another program and FSR 3.1 upscaling's call (fsr3-9dc-same) are as before; with
+RX_VK_STUB_FG_INPUTS=0 none is known.
+
 python tests/test_upscale_fallback.py [--source gpu/vk/vk_draw.cpp] [--cxx clang++]
 Use --cxx g++ on Linux, or --cxx cl in a configured Visual Studio compiler shell. No SDK needed.
 """
@@ -109,6 +114,7 @@ bool override_view = false, movie = false, pipeline_ok = true;
 bool missing_storage = false, missing_sample = false, missing_linear = false;
 bool missing_input_view = false, missing_output_view = false;
 unsigned blits = 0, typed_calls = 0, views = 0, movie_calls = 0, writes = 0, gameplay_logs = 0, gameplay_warnings = 0;
+unsigned fi_lines = 0, hud_pictures = 0;   // ((Triforce, 12-05) the same-size pass's once line; the HUD mark's copies of the picture)
 struct {
     VkPhysicalDevice physical{};
 } dev;
@@ -139,7 +145,8 @@ void vkGetPhysicalDeviceFormatProperties(VkPhysicalDevice, VkFormat format, VkFo
     if (missing_linear && format == VK_FORMAT_E5B9G9R9_UFLOAT_PACK32)
         p->optimalTilingFeatures &= ~VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
 }
-void end_pass(VkCommandBuffer) {}
+unsigned end_passes = 0;   // ((Triforce, 12-05) how many, and how many before fsr3_upscale was asked: end_passes_at_fsr3)
+void end_pass(VkCommandBuffer) { end_passes++; }
 // (the temporal upscaler, off here: upscale_stub offers it the frame first, vk_draw.cpp temporal_rejected_network)
 bool temporal_wanted() { return false; }
 static bool temporal_rejected_network(VkCommandBuffer, uint64_t, Texture *, const nvn_tex *, Texture *, const nvn_tex *) {
@@ -151,6 +158,8 @@ bool dump_on() { return false; }
 void logf(const char *format, ...) {
     if (std::strstr(format, "gameplay RGB9E5 upscale uses the typed fallback"))
         gameplay_logs++;
+    if (std::strstr(format, "frame generation's inputs made at network"))   // ((Triforce, 12-05) the same-size pass's once line)
+        fi_lines++;
     if (std::strstr(format, "gameplay RGB9E5 upscale unavailable"))
         gameplay_warnings++;
 }
@@ -186,22 +195,38 @@ VkImageView texture_view(Texture *t, const nvn_tex *, const nvn_view *v, VkImage
 bool fsr3_on = false;
 unsigned fsr3_calls = 0;
 bool fsr3_wanted() { return fsr3_on; }
-// ((Triforce) 11-24) AMD FSR 3.1's frame interpolation asked (the Frame generation by row): off here, so the pass is as before;
-// its HUD copy of the stub's picture (a null picture: nothing) and the draw state its redraws disturb
-namespace fsr3fi { unsigned frames_wanted() { return 0; } }
-void framegen_hud_before(VkCommandBuffer, Texture* picture, uint32_t) { assert(!picture); }
+// ((Triforce) 11-24) AMD FSR 3.1's frame interpolation asked (the Frame generation by row): off here unless the case says
+// ("fi-": 12-05), so the pass is as before; its HUD copy of the stub's picture (a null picture: nothing; with it asked, the
+// picture the stub drew) and the draw state its redraws disturb
+bool fi_on = false;
+namespace fsr3fi { unsigned frames_wanted() { return fi_on ? 1u : 0u; } }
+bool framegen_ngx_makes() { return false; }
+bool framegen_ngx_failed() { return false; }
+void framegen_hud_before(VkCommandBuffer, Texture* picture, uint32_t) {
+    assert(!picture || (fi_on && picture == &dst && writes == 1));
+    hud_pictures += picture != nullptr;
+}
+// ((Triforce, 12-05) frame generation's inputs made this frame: as the real fsr3_upscale would have made them, for the once line)
+namespace fsr3_inputs { bool made_this_frame() { return fi_on; } }
 // ((Triforce) the ReShade preset row Off: no picture kept for it (vk_draw.cpp stub_picture_written)
 namespace reshade { struct Off { template <class T> bool load(T) const { return false; } }; Off enabled; }
 void stub_picture_written(VkCommandBuffer cmd, Texture* hud, Texture*) { framegen_hud_before(cmd, hud, 0); }
 bool last_dyn_valid = true, last_desc_valid = true, last_vb_valid = true;
 unsigned long long last_pipeline = 0;   // (VK_NULL_HANDLE is a plain number here)
 struct { bool on = false; } vertex_set, last_ib;
+// ((Triforce, 12-05) known: the pass given as the gameplay upscale it is (stub_same_size.h fg_known), for frame generation's
+// inputs alone, never for FSR 3.1 upscaling. The real one draws nothing for frame generation alone: false then, the picture
+// drawn by the stub after it)
+bool fsr3_known = false;
+unsigned end_passes_at_fsr3 = 0;
 bool fsr3_upscale(VkCommandBuffer, uint64_t, bool known, Texture *in, VkImageView in_view, Texture *out, VkImageView out_view,
                   uint32_t level) {
-    assert(lock_depth == 0 && !known && in == &src && out == &dst && in_view == (VkImageView)101 &&
-           out_view == (VkImageView)102 && level == 0);
+    assert(lock_depth == 0 && in == &src && out == &dst && in_view == (VkImageView)101 &&
+           out_view == (VkImageView)102 && level == 0 && writes == 0);
+    assert(!known || (fi_on && !fsr3_on));
+    fsr3_known = known, end_passes_at_fsr3 = end_passes;
     fsr3_calls++;
-    return true;
+    return fsr3_on && (known || out->width > in->width);   // (as its rule: a pass not known only when it scales up)
 }
 /* ((Triforce, 11-26) the RGBA16F scene's squared upscale (vk_draw.cpp wide_upscale): no picture here is RGBA16F */
 static bool wide_upscale(VkCommandBuffer, VkImageView, Texture *, uint32_t, uint64_t, const char *, bool) { return false; }
@@ -229,7 +254,11 @@ int main(int argc, char **argv) {
     const std::string mode = argv[1];
     // ((Triforce, 11-22, GPUWORK-21) "off": run with RX_VK_STUB_SAME_SIZE=0, where everything is as it was before the rule)
     const bool rule = !(argc == 3 && std::string(argv[2]) == "off");
-    const bool same = mode == "same" || mode == "9dc-same" || mode == "fd-same";
+    // ((Triforce, 12-05) "fi-": frame generation's inputs asked (AMD FSR 3.1's frame interpolation, no FSR 3.1 upscaling);
+    // "fsr3-9dc-same": FSR 3.1 upscaling at the 100% network's pass. "fgoff": run with RX_VK_STUB_FG_INPUTS=0)
+    const bool fg_off = argc == 3 && std::string(argv[2]) == "fgoff";
+    const bool same = mode == "same" || mode == "9dc-same" || mode == "fd-same" || mode == "fi-9dc-same" || mode == "fi-fd-same" ||
+                      mode == "fsr3-9dc-same";
     uint64_t key = 0x0775215f8da720e6ull;
     destination.gpu = 20;
     destination.d.format = 63;
@@ -256,6 +285,12 @@ int main(int argc, char **argv) {
         key = 0xfd029a317a9a4b94ull;
     if (mode.compare(0, 3, "9dc") == 0)
         key = 0x9dc98871eb7fc101ull;
+    if (mode == "fi-9dc-same" || mode == "fi-9dc" || mode == "fsr3-9dc-same")
+        key = 0x9dc98871eb7fc101ull;
+    if (mode == "fi-fd-same")
+        key = 0xfd029a317a9a4b94ull;
+    if (mode.compare(0, 3, "fi-") == 0)
+        fi_on = true;
     if (same) {   // (the output as large as the input: the network of Render resolution 100%)
         destination.d.width = 64, destination.d.height = 32;
         dst.width = 64, dst.height = 32;
@@ -272,7 +307,7 @@ int main(int argc, char **argv) {
         missing_input_view = true;
     if (mode == "null-output-view" || mode == "fd-null-output-view")
         missing_output_view = true;
-    if (mode == "fsr3")
+    if (mode == "fsr3" || mode == "fsr3-9dc-same")
         fsr3_on = true;
     NvnState state;
     state.tex[5][0] = 1;
@@ -302,6 +337,22 @@ int main(int argc, char **argv) {
         }
         assert(writes == 1);
         assert(gameplay_logs == (mode == "fd" ? 1u : 0u) && gameplay_warnings == 0);
+    } else if (mode == "fi-9dc-same" || mode == "fi-fd-same" || mode == "fi-9dc") {
+        // ((Triforce, 12-05) frame generation's inputs asked: fsr3_upscale once, outside the lock and after the scene's pass was
+        // ended, the network known at its same-size pass alone (RX_VK_STUB_FG_INPUTS=0: never), that said once; the picture
+        // drawn after it as before (the typed upscale, or with RX_VK_STUB_SAME_SIZE=0 the blit) and its HUD copy kept)
+        const bool want_known = same && !fg_off;
+        assert(fsr3_calls == 1 && fsr3_known == want_known && end_passes_at_fsr3 == 1 && writes == 1 && hud_pictures == 1);
+        assert(rule ? typed_calls == 1 && views == 4 && blits == 0 : typed_calls == 0 && views == 2 && blits == 1);
+        assert(fi_lines == (want_known ? 1u : 0u));
+    } else if (mode == "fi-other") {
+        // (another program, no gameplay network: frame generation's inputs are not asked of it, nothing known or said)
+        assert(fsr3_calls == 0 && hud_pictures == 0 && fi_lines == 0 && typed_calls == 1 && views == 2 && writes == 1);
+    } else if (mode == "fsr3-9dc-same") {
+        // (FSR 3.1 upscaling at the 100% network's pass: given not known and with no pass ended, as before, refused there as
+        // before, and the picture drawn by the typed upscale)
+        assert(fsr3_calls == 1 && !fsr3_known && end_passes_at_fsr3 == 0 && typed_calls == 1 && views == 4 && writes == 1 &&
+               hud_pictures == 0 && fi_lines == 0);
     } else if (mode == "fsr3") {
         assert(fsr3_calls == 1 && views == 2 && typed_calls == 0 && blits == 0);
     } else if (mode == "movie") {
@@ -357,6 +408,7 @@ def main():
     env = os.environ.copy()
     env.pop('RX_VK_NO_UPSCALE_STUB', None)
     env.pop('RX_VK_STUB_SAME_SIZE', None)
+    env.pop('RX_VK_STUB_FG_INPUTS', None)
     # ((Triforce, 11-22, GPUWORK-21) the rule's hooks, and its switch read once)
     for line in ('static const bool same_size = stub_same_size::on(getenv("RX_VK_STUB_SAME_SIZE"));',
                  'if (!stub_same_size::sized(out_area, in_area, gameplay, same_size))',
@@ -387,12 +439,16 @@ def main():
                  'fd-no-e5-linear', 'fd-null-input-view', 'fd-null-output-view', '9dc',
                  'pipeline-failure', 'no-storage', 'no-e5-sample', 'no-e5-linear',
                  'null-input-view', 'null-output-view', 'fsr3',
-                 '9dc-same', 'fd-same', 'same', '9dc-pipeline-failure')   # ((Triforce, 11-22, GPUWORK-21))
+                 '9dc-same', 'fd-same', 'same', '9dc-pipeline-failure',   # ((Triforce, 11-22, GPUWORK-21))
+                 'fi-9dc-same', 'fi-fd-same', 'fi-9dc', 'fi-other', 'fsr3-9dc-same')   # ((Triforce, 12-05))
         for case in cases:
             subprocess.run([str(exe), case], env=env, check=True)
         # (and all of them as before the rule: RX_VK_STUB_SAME_SIZE=0)
         for case in cases:
             subprocess.run([str(exe), case, 'off'], env={**env, 'RX_VK_STUB_SAME_SIZE': '0'}, check=True, stdout=subprocess.DEVNULL)
+        # ((Triforce, 12-05) and frame generation's inputs as before at the same-size pass: RX_VK_STUB_FG_INPUTS=0)
+        for case in ('fi-9dc-same', 'fi-fd-same', 'fi-9dc'):
+            subprocess.run([str(exe), case, 'fgoff'], env={**env, 'RX_VK_STUB_FG_INPUTS': '0'}, check=True, stdout=subprocess.DEVNULL)
         # (the rule itself)
         rule = tmp / 'rule.cpp'
         rule.write_text(RULE, encoding='utf-8')

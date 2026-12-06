@@ -465,6 +465,7 @@ public:
     u32 mesh_fallback_indirect_input_member_index{};
     /// (hookshot) RuntimeInfo::capture_position: the push block's capture members, the vertex index and a vec4 pointer type
     bool wants_capture{};
+    bool wants_capture_instances{};   ///< RuntimeInfo::capture_instances, with wants_capture
     u32 capture_address_member_index{};
     u32 capture_first_member_index{};
     u32 capture_count_member_index{};

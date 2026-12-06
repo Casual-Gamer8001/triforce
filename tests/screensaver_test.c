@@ -127,6 +127,8 @@ static int64_t hos_now_ns(void) { return 0; }
 static void gm_mouse_moved(HWND w) { (void)w; unexpected(); }
 /* (the timer asks in play too: a cursor shown is left alone) */
 static int gm_cursor_shown(void) { return 1; }
+static void __attribute__((unused)) gm_idle_tick(HWND w) { (void)w; }   /* (the idle delay's rule: tests/test_cursor_hidden_in_play.py) */
+static void __attribute__((unused)) gm_focus_changed(int focused) { (void)focused; }
 static void game_menu_press(LPARAM lp, LONG bit) { (void)lp; (void)bit; unexpected(); }
 static void menus_mouse(HWND w, int insert_open, int game_open) { (void)w; (void)insert_open; (void)game_open; unexpected(); }
 static void gm_cursor_off(HWND w) { (void)w; unexpected(); }

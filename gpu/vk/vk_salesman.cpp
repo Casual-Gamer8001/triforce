@@ -719,7 +719,11 @@ bool load(const std::string& romfs, std::string* why) {
     if (!a2 || !a3) logf("salesman: a joyful animation was not found (%d %d)", a2, a3);
     // (the mask, shipped beside the game: TFMM, its place on the head bone, its mesh; its PNGs)
     {
+#ifdef _WIN32
         const std::string dir = mods::game_folder_path() + "\\triforce_assets\\";
+#else
+        const std::string dir = mods::game_folder_path() + "/triforce_assets/";
+#endif
         FILE* f = fopen((dir + "majora_mask.bin").c_str(), "rb");
         std::vector<unsigned char> raw;
         if (f) {

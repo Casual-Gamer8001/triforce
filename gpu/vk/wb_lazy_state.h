@@ -83,7 +83,11 @@ struct Choice {
     int mode;
     const char* why;
 };
-inline Choice choose(const char* env, bool row, bool windows, bool amd, bool mirrors) {
+/// ((Triforce, 12-05) arc_a: Intel's Arc A-series (Alchemist, 0x56xx) on Windows, where the row alone does not turn it on either:
+/// two A770 players on 101.9175, with the GPU's own float add on (the sky's light sums fixed), still crashed in Intel's driver
+/// (igvk64.dll, a write near address 0 in vkCmdPushDescriptorSetKHR on the recorder thread) when Navi first talks to Link, with
+/// it on; the one who also set RX_VK_LAZY_WB=0 plays through. RX_VK_LAZY_WB=1 turns it on there)
+inline Choice choose(const char* env, bool row, bool windows, bool amd, bool mirrors, bool arc_a = false) {
     const bool set = env && *env;
     const int asked = set ? std::clamp(atoi(env), 0, 2) : row ? 1 : 0;
     if (!asked) return {0, set ? "RX_VK_LAZY_WB=0 is set" : "the Debug tab's row is off"};
@@ -93,6 +97,9 @@ inline Choice choose(const char* env, bool row, bool windows, bool amd, bool mir
     if (amd)
         return {0, "the Debug tab's row is on, but it stays off on AMD's driver, where NX2navi's ended games in play "
                    "(RX_VK_LAZY_WB=1 turns it on there)"};
+    if (arc_a)
+        return {0, "the Debug tab's row is on, but it stays off on Intel's Arc A-series, where games crashed in Intel's driver "
+                   "with it (RX_VK_LAZY_WB=1 turns it on there)"};
     return {1, "the Debug tab's row is on"};
 }
 

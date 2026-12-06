@@ -36,6 +36,7 @@ def main():
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include "depth_layouts.h"
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr,"FAIL:%d %s\n",__LINE__,#x); std::exit(1); } } while (0)
 struct Texture {
     VkImage image=(VkImage)1; VkImageType type=VK_IMAGE_TYPE_2D; VkFormat format=VK_FORMAT_R8G8B8A8_UNORM;
@@ -67,6 +68,11 @@ void end_pass(VkCommandBuffer) {}
 void full_barrier(VkCommandBuffer) {}
 struct GprofSpan { GprofSpan(VkCommandBuffer,const char*) {} };
 void texture_written(Texture* t) { t->gpu_written=true; }
+// ((Triforce, 12-05) the depth layouts' (vk_texture.h): this check clears colour and BC images, which stay in GENERAL)
+bool is_depth_texture(const Texture* t) { return t && (t->aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)); }
+VkImageLayout depth_home_layout() { return VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL; }
+VkImageLayout depth_layout_for(const Texture* t, VkImageLayout want) { return is_depth_texture(t) ? want : VK_IMAGE_LAYOUT_GENERAL; }
+struct DepthLayoutScope { DepthLayoutScope(VkCommandBuffer, const Texture* t, VkImageLayout, bool = false) { CHECK(!is_depth_texture(t)); } };
 ''' + "\n".join(block(texture, m) for m in ("unsigned view_level(", "unsigned image_level(", "unsigned view_layer(")) + r'''
 TextureAttachment texture_attachment(Texture* t,const nvn_tex*,const nvn_view* view) {
     selected_mip=image_level(t,view_level(view)); first_layer=view_layer(view);
@@ -148,7 +154,7 @@ int main() {
         flags = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"] if args.sanitize else []
         subprocess.run([args.cxx,"-std=c++20","-O1","-Wall","-Werror",
                         "-Wno-missing-field-initializers",*flags,
-                        "-I"+str(args.headers),str(cpp),"-o",str(exe)],check=True)
+                        "-I"+str(args.headers),"-I"+str(ROOT/"gpu"/"vk"),str(cpp),"-o",str(exe)],check=True)
         subprocess.run([str(exe)],check=True,timeout=10)
 
 

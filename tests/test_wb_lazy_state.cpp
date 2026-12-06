@@ -543,6 +543,12 @@ void choice() {
     }
     expect(std::strstr(choose(nullptr, true, true, true, true).why, "RX_VK_LAZY_WB=1") != nullptr,
            "choice: the AMD line names the switch that turns it on");
+    // ((Triforce, 12-05) Intel's Arc A-series: as AMD's driver, the row alone leaves it off, the switch turns it on)
+    expect(choose(nullptr, true, true, false, true, true).mode == 0, "choice: the row alone leaves it off on Arc A-series");
+    expect(choose("1", false, true, false, true, true).mode == 1, "choice: RX_VK_LAZY_WB=1 turns it on on Arc A-series");
+    expect(choose(nullptr, true, true, false, true, false).mode == 1, "choice: other GPUs keep the row's on");
+    expect(std::strstr(choose(nullptr, true, true, false, true, true).why, "RX_VK_LAZY_WB=1") != nullptr,
+           "choice: the Arc A-series line names the switch that turns it on");
 }
 
 } // namespace

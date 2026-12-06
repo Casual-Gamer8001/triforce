@@ -37,6 +37,7 @@ PREFIX = r'''#include <algorithm>
 namespace framegen_rows = mkwvk::framegen_rows;
 constexpr int kMaxMult = 8;
 struct { int framegen = 1; } opts;
+int framegen_row_now() { return opts.framegen; }   /* ((Triforce) 12-02: the effective row; the options row here) */
 static int refresh_mhz = 60000;
 int display_refresh_mhz() { return refresh_mhz; }
 '''

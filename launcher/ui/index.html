@@ -1,6 +1,6 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><title>Triforce</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<link rel="stylesheet" href="ui.css"><link rel="stylesheet" href="theme.css"><link rel="stylesheet" href="v3.css"><link rel="stylesheet" href="proto.css"><link rel="stylesheet" href="app.css"><link rel="stylesheet" href="char.css"></head>
+<link rel="stylesheet" href="ui.css"><link rel="stylesheet" href="theme.css"><link rel="stylesheet" href="v3.css"><link rel="stylesheet" href="proto.css"><link rel="stylesheet" href="app.css"><link rel="stylesheet" href="char.css"><link rel="stylesheet" href="season.css"></head>
 <body>
 <div id="fit"><div class="win" id="win">
 
@@ -102,7 +102,7 @@
 <div style="position:absolute;left:64px;top:96px"><div class="cont" style="position:static;width:auto"><div class="eb" id="randoEb">Shuffle the items &#183; every seed can be finished</div><h1 style="font-size:54px">Randomizer</h1></div></div>
 <div class="settabs" id="randoTabs"></div>
 <div class="set rset" id="rando"></div>
-<div class="rside"><div class="benchcard fbox rcard" id="randoCard"></div><div class="rtip fbox" id="randoTip"></div></div>
+<div class="rside"><div class="benchcard fbox rcard" id="randoCard"></div><div class="rupd fbox" id="randoUpd"></div><div class="rtip fbox" id="randoTip"></div></div>
 </section>
 
 <!-- ============ CHARACTER (char.js + char3d.js; launcher/App/Backend.Character.cs) ============ -->
@@ -152,8 +152,9 @@
 <div class="play sm" style="width:220px" data-f id="applyBtn" data-act="benchapply">Apply</div></div></div></div>
 </section>
 
-<!-- ============ shared: the bar, the sound panel, the sheet ============ -->
-<div class="bar" id="bar"><div class="brand flair"><div class="mark"></div><span>Triforce</span></div>
+<!-- ============ shared: the season's snow (season.js), the bar, the sound panel, the sheet ============ -->
+<canvas id="snow" width="1280" height="800"></canvas>
+<div class="bar" id="bar"><div class="brand flair"><div class="mark"></div><span>Triforce</span><em class="sline"><i></i><b>Merry Christmas</b><i></i></em></div>
 <div class="nav" id="nav"><a data-f data-go="home">Play</a><a data-f data-go="mods">Mods</a><a data-f data-go="rando">Randomizer</a><a data-f data-go="char">Character</a><a data-f data-go="saves">Saves</a><a data-f data-go="settings">Settings</a></div>
 <div class="grow"></div><div class="state" id="pill"></div>
 <div class="spk on" id="spk" data-f data-act="vol"><svg viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4.5 4.5 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11"/></svg></div>
@@ -172,6 +173,7 @@
 <div id="protonote"><b>Preview</b> · a stand-in answers instead of the launcher: nothing here touches your game · <u style="cursor:pointer" id="jumpBtn">jump to a screen (F2)</u></div>
 <div id="jump"></div>
 <script src="demo.js"></script>
+<script src="season.js"></script>
 <script src="app.js"></script>
 <script src="rando.js"></script>
 <script src="char3d.js"></script>

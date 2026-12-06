@@ -27,6 +27,8 @@ public static class Linkle
     public const string Signature = "model/npc_kokiri_wc_002.player_linkle_child.bfres.zs";
 
     const string ChildModel = "Model/Npc_Kokiri_WC_002.Player_Linkle_Child.bfres.zs";
+    /// <summary>((Triforce, 12-05) Her iris maps, as her mod names them.</summary>
+    public const string ChildIris = "Mt_Feather_Player_Child_Alb", AdultIris = "Mt_EyeIris_Linkle_Adult_Alb";
     const string AdultModel = "Model/Player_Adult.Player_Adult.bfres.zs";
 
     /// <summary>Her parts (ids as Link's where they mean the same, so a look can dress either).</summary>
@@ -44,6 +46,7 @@ public static class Linkle
         new("boots", "Boots", "Leather", "adult", "", "#5b3f26"),
         new("gloves", "Gloves", "Leather", "adult", "", "#7a5534"),
         new("hair", "Hair", "Hair", "child,adult", "", "#e0b84a"),
+        new("eyes", "Eyes", "Eyes", "child,adult", "", "#0e4459"),   // ((Triforce, 12-05) one colour for both ages, as Link's
         new("navi", "Liri", "Navi", "child,adult", "", "#d8e070"),
     };
 
@@ -82,6 +85,12 @@ public static class Linkle
         [("adult", "kokiri_belt")] = new[] { new LinklePiece("Mt_Leater_Upper_Player_Adult_Alb", new ColorBand(20, 50, 0.2f, 0.04f, 0.45f)) },
         [("adult", "boots")] = new[] { new LinklePiece("Mt_Boots_Player_Adult_Alb", Brown) },
         [("adult", "gloves")] = new[] { new LinklePiece("Mt_Glove_Player_Adult_Alb", Brown) },
+        // ((Triforce, 12-05) her eyes: the iris maps her models' Mt_Eye_Inner read first, her mod's own pictures, dyed whole (the
+        // pupil and the dark around the iris keep their darkness, as OOTRR's eyes part does Link's): young, the mod's
+        // Mt_Feather_Player_Child_Alb (BC1, its iris under that name); adult (and her Goron and Zora outfits),
+        // Mt_EyeIris_Linkle_Adult_Alb (BC7)
+        [("child", "eyes")] = new[] { new LinklePiece(ChildIris, ColorBand.All) },
+        [("adult", "eyes")] = new[] { new LinklePiece(AdultIris, ColorBand.All) },
         [("child", "navi")] = new[] { new LinklePiece("Npc_Liri_Wings_Alb.00", new ColorBand(48, 88, 0.12f)) },
         [("adult", "navi")] = new[] { new LinklePiece("Npc_Liri_Wings_Alb.00", new ColorBand(48, 88, 0.12f)) },
         // (adult hair: the game's own Mt_Hairs_Player_Adult_Alb, dyed by the colour tool: LinkColors)
@@ -103,7 +112,8 @@ public static class Linkle
     {
         try
         {
-            return mods.ListGame(game, true).FirstOrDefault(m => m.Info?.GameBananaId == GameBananaId || m.Files.Contains(Signature));
+            // ((Triforce, 12-05) never her colours' folder, which may carry her young model too)
+            return mods.ListGame(game, true).FirstOrDefault(m => !LinkColors.IsColorsFolder(m.Folder) && (m.Info?.GameBananaId == GameBananaId || m.Files.Contains(Signature)));
         }
         catch (Exception) { return null; }
     }

@@ -80,6 +80,8 @@ sealed class FakeServer : IDisposable
 {
     readonly TcpListener listener;
     readonly Dictionary<string, (byte[] Body, string Type, int Status)> routes = new();
+    /// <summary>((Triforce, 12-05) more header lines for a path's answers (GitHub's rate limit headers).</summary>
+    readonly Dictionary<string, string> headers = new();
     readonly CancellationTokenSource stop = new();
     public int Requests;
     public readonly List<string> Seen = new();
@@ -98,6 +100,10 @@ sealed class FakeServer : IDisposable
         lock (routes) routes[path] = (body, type, status);
     }
     public void Add(string path, string text, string type = "application/json", int status = 200) => Add(path, Encoding.UTF8.GetBytes(text), type, status);
+    public void Header(string path, string name, string value)
+    {
+        lock (routes) headers[path] = (headers.TryGetValue(path, out var h) ? h : "") + name + ": " + value + "\r\n";
+    }
 
     async Task Loop()
     {
@@ -135,12 +141,13 @@ sealed class FakeServer : IDisposable
             }
             (byte[] Body, string Type, int Status) r;
             bool found;
-            lock (routes) found = routes.TryGetValue(path, out r);
+            string? more;
+            lock (routes) { found = routes.TryGetValue(path, out r); headers.TryGetValue(path, out more); }
             if (!found) r = (Encoding.UTF8.GetBytes("not found"), "text/plain", 404);
             var etag = "\"v" + r.Body.Length + "\"";
             var body = r.Body;
             var status = r.Status;
-            var extra = "ETag: " + etag + "\r\n";
+            var extra = "ETag: " + etag + "\r\n" + (more ?? "");
             if (from > 0 && status == 200 && (ifRange == null || ifRange == etag))
             {
                 if (from >= body.Length) { status = 416; body = Array.Empty<byte>(); }
