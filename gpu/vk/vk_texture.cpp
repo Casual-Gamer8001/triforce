@@ -70,6 +70,7 @@
 #include "astc_bc_policy.h"
 #include "astc_opaque.h"
 #include "tex_bc1.h"
+#include "np_tint.h"   // ((Triforce) NetPlay's puppets' colours
 #include "touch_quick.h"
 #include "tex_warm.h"      // (Triforce: textures made and uploaded ahead in light frames, texture_warm_step)
 #include "file_whole.h"    // ((Triforce, 11-22, TEX-23) the list of what was drawn, saved whole: warm_list_save)
@@ -3058,15 +3059,16 @@ bool upload_inner(Texture& tex, const Ranges* dirty) {
     }
     // ((Triforce, 11-21, TEX-14) a new ASTC texture's first upload: its blocks hashed once, whole or its first part
     // (layer_split.h passes a range), and a finalized one with the same blocks looked for: reuse_upload above)
-    if (tex.astc && !tex.uploaded && !tex.blocks_hash && astc_reuse_mode() != astc_reuse::kOff && reuse_upload(tex, total))
+    if (tex.astc && !tex.np_tint && !tex.uploaded && !tex.blocks_hash && astc_reuse_mode() != astc_reuse::kOff && reuse_upload(tex, total))
         return up_route = UP_ASTC, true;
-    if (tex.astc && (up_route = UP_ASTC, upload_astc_gpu(tex, total, dirty))) return true;
+    // ((Triforce) a NetPlay puppet's texture to tint (np_tint.h): on the CPU, where its texels are seen after the decode)
+    if (tex.astc && !tex.np_tint && (up_route = UP_ASTC, upload_astc_gpu(tex, total, dirty))) return true;
     up_route = UP_CPU;
     if (tex.bc) return false;   // (no CPU path into BC3)
     // (the GPU's unswizzle reads guest memory as it is: not where the capture kept the storage as it was at its submit.
     // ((Triforce, 11-17) neither it nor the all-zero clear below for an upload recorded into an earlier segment's init command
     // buffer (UploadRedirect, tl_up_redirect): upload_reads_live said neither takes it, and this keeps it so)
-    if (!tl_up_redirect && !(tex.gpu < (1ull << 40) && memory_has_shadow(tex.gpu, total)) && upload_unswizzle_gpu(tex, total, dirty))
+    if (!tex.np_tint && !tl_up_redirect && !(tex.gpu < (1ull << 40) && memory_has_shadow(tex.gpu, total)) && upload_unswizzle_gpu(tex, total, dirty))
         return up_route = UP_GPU, true;
     const bool linear = nvn_tex_is_linear(&tex.d);
     int widen_from = 0;
@@ -3262,6 +3264,8 @@ bool upload_inner(Texture& tex, const Ranges* dirty) {
                     Tegra::Texture::ASTC::DecompressSerial(std::span<const uint8_t>(blocks, block_bytes), g.w, px_h, g.d,
                                                            (u32)tex.block_w, (u32)tex.block_h,
                                                            std::span<uint8_t>(out, (size_t)g.w * px_h * g.d * 4));
+                    np_tint::Entry tint;   // ((Triforce) a NetPlay puppet's texture: tinted, np_tint.h)
+                    if (tex.np_tint && np_tint::entry(tex.np_tint, &tint)) np_tint::apply(tint, out, (size_t)g.w * px_h * g.d);
                 } else if (widen_from) {
                     widen_rows(out, blocks, (size_t)g.tw * th * g.td, src_bpb, out_bpb, widen_alpha(src_vf));
                 }
@@ -3722,6 +3726,14 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
         return nullptr;
     }
     x.samples = d.samples > 1 ? (VkSampleCountFlagBits)d.samples : VK_SAMPLE_COUNT_1_BIT;
+    if (astc && x.levels >= 1 && x.type == VK_IMAGE_TYPE_2D) {   // ((Triforce) a NetPlay puppet's texture to tint: its mark, np_tint.h
+        const LevelGeo g = level_geo(x, x.levels - 1);
+        std::vector<uint8_t> scratch;
+        if (g.offset + 16 <= x.guest_size)
+            if (const uint8_t* b = guest_bytes(x.gpu + g.offset, 16, scratch)) x.np_tint = np_tint::id_of(b);
+        if (x.np_tint) logf("vk: texture %#llx %ux%u: a NetPlay puppet's, tinted %u as decoded", (unsigned long long)x.gpu, x.width,
+                            x.height, x.np_tint);
+    }
     {   // (decoded ASTC as BC3: 2D, at most the scratch's size; from blocks of 6 x 6 texels up (2.25 bits a texel or
         // less: BC3's 8 keep what they have) from 2 MB as RGBA8 (RX_VK_ASTC_BC_MB), the finer ones (UI, characters)
         // only from 64 MB)
@@ -3767,7 +3779,7 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
         }();
         static const bool rgba8_instead = getenv("RX_VK_UNEVEN_RGBA8") != nullptr;
         // (one whose levels the texture detail left out is BC3 all the same: a copy into a level it lacks is left out)
-        const bool bc_candidate = astc && !(x.skip && x.layers == 1 && !by_detail) && x.type == VK_IMAGE_TYPE_2D &&
+        const bool bc_candidate = astc && !x.np_tint && !(x.skip && x.layers == 1 && !by_detail) && x.type == VK_IMAGE_TYPE_2D &&
                                   x.samples == VK_SAMPLE_COUNT_1_BIT && x.width <= kBcDim && x.height <= kBcDim &&
                                   px * x.layers * 4 >= min_bytes;
         if (bc_candidate && uneven && amd_fix) {

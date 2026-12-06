@@ -363,6 +363,10 @@ enum { HOS_OPT_LEDGE_JUMP = 440 };
 /* ((Triforce) HOS_OPT_AIM_VIEW: the Aim view row, with R Stick Mode C Buttons (1 First person, the default: aiming a ranged item
    looks from Link's eyes, ZL held its third person; 0 Third person, the game's own: host/vr_game.c aim_fp_camera) */
 enum { HOS_OPT_AIM_VIEW = 441 };
+/* ((Triforce) NetPlay's puppets' colours, option_set only, gpu/vk/np_tint.h: HOS_OPT_NP_TINT_BYTE the next byte of a tint (r, g, b),
+   HOS_OPT_NP_TINT_SAID the bytes so far are the tint of that id (a texture whose last level's first block marks it). 900 on: the
+   game's own options count up from below) */
+enum { HOS_OPT_NP_TINT_BYTE = 900, HOS_OPT_NP_TINT_SAID };
 /* (Triforce) More rows of how the game plays (gpu/vk/vk_menu.cpp; 200 to 239 are theirs), each an option: what the row is
    set to, the game's own at its default. HOS_OPT_FOV: the System tab's Field of view row, percent of the game's own vertical
    angle in play, 50 to 150, 100 the game's own (host/oot_fov.c). HOS_OPT_TEXT_SIZE: its Text size row, 0 the game's own

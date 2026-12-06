@@ -168,7 +168,7 @@ def main():
           "our hands are not read by the clock, out of the pause menu, not while dressing")
     check("read_hands(me, hands, sizeof hands)" in scan and "hos_netplay_hands_local(hands, hands_n)" in scan,
           "our hands are not read with the gear and given to netplay.c")
-    check("put_hands(c, s, 0, hands, hands_n, hands_seq)" in frame, "the loopback's puppet does not hold what Link holds")
+    check("put_hands(c, s, i, hands, hands_n, hands_seq)" in frame, "the loopback's puppets do not hold what Link holds (each by its own slot)")
     check(re.search(r"const size_t hn = hos_netplay_peer_hands\(i, hb, sizeof hb, &seq\);[^\n]*\n\s*if \(hn\) put_hands", frame),
           "a player's puppet is given hands from a build that sends none")
 

@@ -17,6 +17,7 @@
 #include "hos.h"
 #include "hos_paths.h"
 #include "netplay_proto.h"
+#include "../gpu/vk/vk_api.h"   /* (HOS_OPT_NP_TINT_*) */
 #include "../third_party/zstd/lib/zstd.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -474,6 +475,31 @@ static int pack_model(const uint8_t *pack, size_t n, const char *age, char *fmdb
 }
 
 /* (the models being made, and the texture names they share) */
+/* ---- colours (TEST: HOS_NETPLAY_TINT_TEST=RRGGBB, the adult tunic of every character's puppet): a texture of a puppet's own
+   is marked for the renderer (gpu/vk/np_tint.h) in its last level's first block, an ASTC void-extent block of the colour 'NP'
+   'TI' <id>; the renderer tints it as it decodes it, by the tint the host named for that id (HOS_OPT_NP_TINT_*) */
+static int tint_mark(uint8_t *bntx, size_t n, const char *name, unsigned id) {
+    uint8_t *brti = NULL;
+    for (size_t i = 0; !brti && i + 4 <= n && i < 0x10000; i++) if (!memcmp(bntx + i, "BRTI", 4)) brti = bntx + i;   /* (no memmem on Windows) */
+    if (!brti || (size_t)(brti - bntx) + 0x78 > n) return 0;
+    const uint32_t kind = u32(brti + 0x1c) >> 8, levels = u16(brti + 0x16);
+    const uint64_t table = (uint64_t)u32(brti + 0x70) | (uint64_t)u32(brti + 0x74) << 32;
+    if (kind < 0x2d || kind > 0x3a || !levels || table + 8ull * levels > n) return 0;   /* (ASTC alone) */
+    const uint8_t *e = bntx + table + 8ull * (levels - 1);
+    const uint64_t last = (uint64_t)u32(e) | (uint64_t)u32(e + 4) << 32;
+    if (last + 16 > n) return 0;
+    const uint8_t mark[16] = {0xfc, 0xfd, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x4e, 0x50, 0x49, 0x54, (uint8_t)id, (uint8_t)(id >> 8), 0xff, 0xff};
+    memcpy(bntx + last, mark, 16);
+    hos_log("netplay: %s marked for tint %u (its last level at %#llx)", name, id, (unsigned long long)last);
+    return 1;
+}
+void rx_option_set(int id, int value);   /* (host/rx_backend.c: the renderer's options) */
+static void tint_say(unsigned id, unsigned rgb) {   /* (the game's thread: a tint's colour to the renderer) */
+    rx_option_set(HOS_OPT_NP_TINT_BYTE, (int)(rgb >> 16 & 0xff)), rx_option_set(HOS_OPT_NP_TINT_BYTE, (int)(rgb >> 8 & 0xff));
+    rx_option_set(HOS_OPT_NP_TINT_BYTE, (int)(rgb & 0xff)), rx_option_set(HOS_OPT_NP_TINT_SAID, (int)id);
+    hos_log("netplay: tint %u is #%06x", id, rgb);
+}
+
 typedef struct { uint8_t *d; size_t n; } Loaded;
 typedef struct { int c; const char *mod, *out_dir; Loaded *models; int nmodels, textures, unique; } TexWalk;
 static void take_texture(TexWalk *w, const char *file) {   /* (file: <name>.bntx.zs in the mod's Tex) */
@@ -1073,7 +1099,9 @@ static int room_for(int c, int child) {
     const int64_t now = hos_now_ns();
     if (!at || now - at > 1000000000LL) at = now, ram = ram_free();
     const uint64_t need = baked[c].need[child ? 1 : 0], game = game_free;
-    const int ok = (ram == ~0ull || ram >= need + ROOM_RAM_SPARE) && (game == ~0ull || game >= need + ROOM_GAME_SPARE);
+    static int off = -1;   /* (HOS_NETPLAY_ROOM=0, a test: never refused) */
+    if (off < 0) off = getenv("HOS_NETPLAY_ROOM") && atoi(getenv("HOS_NETPLAY_ROOM")) == 0;
+    const int ok = off || ((ram == ~0ull || ram >= need + ROOM_RAM_SPARE) && (game == ~0ull || game >= need + ROOM_GAME_SPARE));
     static int told[NCHARS][2][2];   /* (each answer said once a character and age) */
     if (!told[c][child ? 1 : 0][ok]++) {
         char g[24] = "?";
@@ -1082,6 +1110,38 @@ static int room_for(int c, int child) {
                 characters[c].id, (unsigned long long)(need >> 20), (unsigned long long)(ram >> 20), g, ok ? "" : ": shown as our own Link");
     }
     return ok;
+}
+
+/* (TEST: HOS_NETPLAY_TINT_TEST=RRGGBB[,RRGGBB...], a colour for each loopback puppet in turn (host/netplay_puppet.c: slot 0, then
+   the last slots): the slot's own copy of its character's adult tunic texture, under a name of the slot's own and marked with a
+   tint of the slot's, and the slot's own copy of the model naming it) */
+static void slot_tint(int c, int child, int slot, int g, const char *project) {
+    const char *t = getenv("HOS_NETPLAY_TINT_TEST");
+    unsigned cols[4];
+    int nc = 0;
+    for (const char *q = t; q && *q && nc < 4; q = strchr(q, ',') ? strchr(q, ',') + 1 : NULL) sscanf(q, "%x", &cols[nc++]);
+    const int k = slot == 0 ? 0 : SLOTS - slot;
+    if (!t || child || k < 0 || k >= nc) return;
+    Baked *b = &baked[c];
+    char base[64], name[64], dir[MAX_PATH], src[MAX_PATH], dst[MAX_PATH], rel[200];
+    snprintf(base, sizeof base, "~%c_Vest_Player_Adult_Alb", characters[c].tag);
+    const int idx = slot * GENS + g;
+    static const char digits[] = "0123456789abcdefghijklmnopqrstuvwxyz";
+    snprintf(name, sizeof name, "%c%c%s", idx < 36 ? '~' : '^', digits[idx % 36], base + 2);   /* (the same length: the slot's own) */
+    if (!game_dir(dir, sizeof dir)) return;
+    snprintf(src, sizeof src, "%snetplay_chars/%s/Tex/%s.bntx.zs", dir, characters[c].id, base);
+    size_t tn = 0, mn = 0;
+    uint8_t *tex = read_zs(src, &tn), *model = tex ? read_zs(b->age[child].model, &mn) : NULL;
+    const unsigned id = 100 + (unsigned)idx;
+    if (tex && model && rename_in(model, mn, base, name) && rename_in(tex, tn, base, name) && tint_mark(tex, tn, name, id)) {
+        snprintf(dst, sizeof dst, "%snetplay_chars/slots/Tex/%s.bntx.zs", dir, name);
+        make_dirs(dst);
+        if (write_zs(dst, tex, tn)) snprintf(rel, sizeof rel, "Tex/%s.bntx.zs", name), alias(rel, dst);
+        snprintf(dst, sizeof dst, "%snetplay_chars/slots/%s.bfres.zs", dir, project);
+        if (write_zs(dst, model, mn)) snprintf(rel, sizeof rel, "Model/%s.%s.bfres.zs", project, b->age[child].fmdb), alias(rel, dst);
+        tint_say(id, cols[k]);
+    } else hos_log("netplay: puppet %d: no tunic of %s's to tint (%s)", slot, characters[c].id, src);
+    free(tex), free(model);
 }
 
 /* host/netplay_puppet.c, the game's thread: the actor to make for slot's puppet of that age playing hero ("link", "" or an
@@ -1123,6 +1183,7 @@ const char *hos_netplay_char_actor(int slot, int child, const char *hero) {
         char own[200], host[MAX_PATH];   /* (the model's own animations, <project>.anim, under the slot's name) */
         snprintf(own, sizeof own, "Model/%s.anim.bfres.zs", b->age[child].project);
         if (mod_or_game(b->mod, own, host, sizeof host)) snprintf(rel, sizeof rel, "Model/%s.anim.bfres.zs", project), alias(rel, host);
+        slot_tint(c, child, slot, g, project);
         bound[child][slot][g] = c + 1;
         hos_log("netplay: puppet %d shows %s as %s", slot, characters[c].id, names[child][slot][g]);
     }

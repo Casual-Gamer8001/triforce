@@ -780,16 +780,22 @@ void hos_netplay_frame(Ctx *c) {
         struct { float pos[3], rot[9]; } p;
         int64_t at = 0;
         int want, age = 0;
-        if (i == 0) {   /* (the test actor, or the loopback's puppet) */
+        /* (the loopback's puppets: slot 0's, and with HOS_NETPLAY_GHOSTS=<n> (a test, up to 4) more in the last slots, a row beside
+           him, 1.2 m apart) */
+        static const float ghost_x[4] = {1.2f, -1.2f, 2.4f, -2.4f};
+        static int ghosts = -1;
+        if (ghosts < 0) ghosts = getenv("HOS_NETPLAY_GHOSTS") ? atoi(getenv("HOS_NETPLAY_GHOSTS")) : 1, ghosts = ghosts < 1 ? 1 : ghosts > 4 ? 4 : ghosts;
+        const int gk = i == 0 ? 0 : loop && i > SLOTS - ghosts ? SLOTS - i : -1;
+        if (gk >= 0) {   /* (the test actor, or a loopback's puppet) */
             int child = 1, ev = 0, ld = 0;
             hos_oot_discord_state(&ev, &ld, &child);
             const char *hero0 = ghost ? ghost : hos_netplay_char_local();
-            const char *name = loop ? puppet_actor(0, child, hero0) : test_name;
+            const char *name = loop ? puppet_actor(i, child, hero0) : test_name;
             snprintf(s->hero, sizeof s->hero, "%s", loop ? hero0 : "");
             if (loop && s->phase == LIVE && strcmp(s->made_as, name)) drop(c, s, i, "its character is ready");
             want = name && *name && now - map_since > 3000000000LL;
             if (want && s->phase == FREE) {
-                memcpy(p.pos, link, sizeof p.pos), p.pos[0] += loop ? 1.5f : 2.0f, memcpy(p.rot, link_rot, sizeof p.rot);
+                memcpy(p.pos, link, sizeof p.pos), p.pos[0] += loop ? ghost_x[gk] : 2.0f, memcpy(p.rot, link_rot, sizeof p.rot);
                 memset(s->cmd, 0, sizeof s->cmd), memset(s->strs, 0, sizeof s->strs), memset(s->worn, 0, sizeof s->worn);
                 memset(s->gear_at, 0, sizeof s->gear_at), memset(s->gear_tries, 0, sizeof s->gear_tries), memset(s->off_since, 0, sizeof s->off_since);
                 s->hands_seq = 0, s->hands_at = 0, memset(s->hand_at, 0, sizeof s->hand_at), memset(s->hand_tries, 0, sizeof s->hand_tries);
@@ -797,12 +803,12 @@ void hos_netplay_frame(Ctx *c) {
             }
             if (s->phase == LIVE) {
                 if (loop) {   /* (beside him wherever he goes, as he faces, and wearing and holding what he does) */
-                    memcpy(s->pos, link, sizeof s->pos), s->pos[0] += 1.5f, memcpy(s->rot, link_rot, sizeof s->rot);
+                    memcpy(s->pos, link, sizeof s->pos), s->pos[0] += ghost_x[gk], memcpy(s->rot, link_rot, sizeof s->rot);
                     s->age = child;
                     loopback(c, s, child);
-                    apply_gear(c, s, 0, g);
+                    apply_gear(c, s, i, g);
                     if (s->phase != LIVE) continue;   /* (made again without a piece) */
-                    put_hands(c, s, 0, hands, hands_n, hands_seq);
+                    put_hands(c, s, i, hands, hands_n, hands_seq);
                 }
                 put_pose(s->actor, s->pos, s->rot);
             }

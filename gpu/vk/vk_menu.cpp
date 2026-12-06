@@ -74,6 +74,7 @@
 #include "perf_stats.h"       // (Triforce: the performance overlay's frame times)
 #include "perf_machine.h"     // (Triforce: and the machine's numbers, sampled on a thread of their own)
 #include "vk_renodx.h"    // (renodx_built: the RenoDX rows only in a build with its shaders)
+#include "np_tint.h"      // ((Triforce) NetPlay's puppets' colours: the host's tints, option_set)
 #include "vk_reflex.h"
 #include "vk_antilag.h"
 #include "upscaler_rows.h"
@@ -10403,6 +10404,7 @@ void menu_option_set(int id, int value) {
     }
     // (Triforce: the achievements, named by the host once this renderer answers, and each one earned as it is:
     // host/achievements.c, one call at a time)
+    if (id == HOS_OPT_NP_TINT_BYTE || id == HOS_OPT_NP_TINT_SAID) return np_tint::option(id, value, HOS_OPT_NP_TINT_BYTE, HOS_OPT_NP_TINT_SAID);
     if (id == HOS_OPT_ACH_TEXT) return ach_list.text(value);
     if (id == HOS_OPT_ACH_ADD) return ach_list.add(value);
     if (id == HOS_OPT_ACH_COUNT) {
