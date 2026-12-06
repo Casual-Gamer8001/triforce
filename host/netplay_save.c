@@ -381,7 +381,7 @@ static void heard(void) {
 
 /* ours the lobby has not: a flag up, a key, a down flag lowered (offer), a quest further, a value's change (all: our whole
    save, a seed). 1 all queued, 0 not (no room: the rest next time) */
-static int tell(const uint8_t offer[MAX_PAGES][PAGE], int all) {
+static int tell_lobby(const uint8_t offer[MAX_PAGES][PAGE], int all) {
     static uint8_t out[8 << 10];
     static uint32_t pending[1500];
     size_t n = 0;
@@ -588,7 +588,7 @@ void hos_netplay_save_frame(Ctx *c, int event, int64_t map, uint32_t scene) {
         return;
     }
     case P_SEED:
-        if (tell((const uint8_t (*)[PAGE])offer, 1)) hos_netplay_save_seeded(session), phase = P_LIVE;
+        if (tell_lobby((const uint8_t (*)[PAGE])offer, 1)) hos_netplay_save_seeded(session), phase = P_LIVE;
         return;
     case P_MIRROR: {
         if (event) return;
@@ -607,7 +607,7 @@ void hos_netplay_save_frame(Ctx *c, int event, int64_t map, uint32_t scene) {
         phase = P_MIRROR, phase_at = now;
         return;
     }
-    tell((const uint8_t (*)[PAGE])offer, 0);
+    tell_lobby((const uint8_t (*)[PAGE])offer, 0);
     static int64_t next_apply;
     if (!event && now >= next_apply) next_apply = now + 250000000LL, apply(c, gdm, 0, now);   /* (4 times a second) */
     static int64_t said;
