@@ -22,6 +22,7 @@
   const still = matchMedia('(prefers-reduced-motion: reduce)');
   const QUIET = ['playing', 'brun'];   // (nothing drawn: the game is running, the benchmark)
   const NO_SNOW = ['char'];            // (no flakes over the model's colors)
+  const MIN_MS = 1000 / 60 - 2;        // (the least time between two drawings: a 60 Hz screen still draws every refresh)
   let on = false, raf = 0, idle = 0, lastT = 0, since = 0, ratio = 0, cleared = true;
   let flakes = null, sp = null, lights = null, corners = null, glint = null;
 
@@ -134,6 +135,9 @@
       return;
     }
     request();
+    // ((Triforce, 12-06) at most about 60 drawings a second: on a 144 to 360 Hz screen every refresh redrew the whole canvas
+    // for snow that moves a few pixels a second)
+    if (lastT && t - lastT < MIN_MS) return;
     const dt = lastT ? Math.min(0.1, (t - lastT) / 1000) : 0; lastT = t; since += dt;
     g.setTransform(ratio, 0, 0, ratio, 0, 0);
     g.clearRect(0, 0, W, H);

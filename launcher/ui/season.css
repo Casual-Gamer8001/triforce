@@ -48,7 +48,10 @@
   animation: candle 6.5s ease-in-out infinite; }
 .season-xmas.noart .mini { background-image: url(img/crest-xmas.png), radial-gradient(closest-side, rgba(var(--candle-rgb), .32), rgba(var(--candle-rgb), .12) 45%, rgba(var(--crimson-rgb), .05) 72%, rgba(var(--crimson-rgb), 0));
   background-size: 104px, 320px 250px; background-position: center 44%, center 48%; background-repeat: no-repeat; }
-@keyframes candle { 0%, 100% { opacity: .78; transform: scale(.97); } 38% { opacity: 1; transform: scale(1.02); } 64% { opacity: .9; transform: scale(1); } }
+/* ((Triforce, 12-06) its light only, never its size: the crest sits in the bar, the window's drag area (app-region), and a
+   transform animated there made WebView2 send the drag area to the launcher's window thread on every frame (18-22% of a
+   core at 165 Hz, nothing with this animation stopped). Players' launchers stopped taking clicks with 0.9.3) */
+@keyframes candle { 0%, 100% { opacity: .78; } 38% { opacity: 1; } 64% { opacity: .9; } }
 
 /* ---- the open tab: its line crimson, gold and pine, and under it a small crimson diamond ---- */
 .season-xmas .nav a.on { box-shadow: none; }
