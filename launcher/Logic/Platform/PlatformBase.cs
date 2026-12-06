@@ -33,6 +33,7 @@ public abstract class PlatformBase : IPlatform
     public abstract string ShortcutPath(ShortcutPlace place);
     public abstract void CreateShortcut(ShortcutPlace place, Shortcut shortcut);
     public abstract void RemoveShortcuts();
+    public virtual void IconsChanged(IReadOnlyList<string> paths, bool all) { }
 
     public void OpenFolder(string folder)
     {

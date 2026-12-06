@@ -38,6 +38,25 @@ int main() {
     CHECK(where(0, -1, 1024) == Where::Near && where(1024, -1, 1024) == Where::Near && where(1025, -1, 1024) == Where::Far);
     CHECK(where(600, 500, 50) == Where::Far);
     CHECK(worth(1, 3) && !worth(1, 4) && worth(34, 100) && !worth(33, 100) && !worth(0, 0) && worth(5, 5));
+    // (12-05) the builder's walk: nearest first from the draws (the order's start before they are placed), within the window,
+    // each place once; one claimed by another passed over; the front moving on skips what is behind it
+    CHECK(build_window(nullptr) == 1024 && build_window("0") == 0 && build_window("64") == 64);
+    {
+        Walk w(10);
+        CHECK(w.size() == 10 && w.next(-1, 3) == 0 && w.next(-1, 3) == 1);
+        CHECK(w.claim(2) && !w.claim(2) && w.done(2));
+        CHECK(w.next(-1, 3) == 3 && w.next(-1, 3) == -1);       // (2 claimed, 4 beyond the window of 3 from 0)
+        CHECK(w.next(6, 2) == 6 && w.next(6, 2) == 7 && w.next(6, 2) == 8 && w.next(6, 2) == -1);
+        CHECK(w.next(6, 100) == 9 && w.next(6, 100) == -1);     // (clamped to the order's end)
+        CHECK(!w.done(4) && !w.done(5));                        // (behind the draws: never made)
+        CHECK(!w.claim(-1) && !w.claim(10) && !w.done(-1));
+        w.reopen(7);
+        CHECK(!w.done(7) && w.claim(7) && w.next(0, 100) == -1);  // (reopened: another's; the walk never goes back)
+    }
+    {
+        Walk none;
+        CHECK(none.size() == 0 && none.next(-1, 1024) == -1 && !none.claim(0));
+    }
     std::printf("ok\n");
     return 0;
 }
@@ -99,6 +118,24 @@ def main():
     need("vkCreateGraphicsPipelines" not in om and "build_graphics(" not in om, "the count builds something")
     docs = (ROOT / "docs/development.md").read_text(encoding="utf-8")
     need("`RX_VK_PIPE_AHEAD=<places>`" in docs, "docs/development.md: the switches table has no RX_VK_PIPE_AHEAD row")
+    # (12-05) the builder: begun from the presents, once; nothing while the RAM is low or short or at the bounds; each place
+    # once (the draws' and the read-ahead's claims); the switch read once and in the table
+    need('static const int64_t w = pipe_ahead::build_window(getenv("RX_VK_PIPE_BUILD_AHEAD"));' in block(draw, "int64_t ahead_build_window() {"),
+         "the builder's window is not RX_VK_PIPE_BUILD_AHEAD, read once")
+    need("ahead_start();" in block(draw, "void pipelines_release_tick(uint64_t presents) {"), "the presents do not begin the builder")
+    st = block(draw, "void ahead_start() {")
+    ordered(st, ["if (tried || !pipe_order_used.load(std::memory_order_relaxed)) return;", "tried = true;",
+                 "if (!ahead_build_window() || warm_level() < 2 || !gpl_wanted() || !gpl_ask_only()) return;",
+                 "std::thread(ahead_main).detach();"], "the builder is not begun once, with the order and the warm's links")
+    am = block(draw, "void ahead_main() {")
+    ordered(am, ["bool room = !memory_ram_low() && !memory_ram_short();",
+                 "room = pipe_order_links.size() < pipe_order::kLinksMax && gpl_warm_only.size() + 4 <= warm_libs_most();",
+                 "place = ahead_walk.next(front, window);", "program_find(s.prog, s.variant)", "ahead_walk.reopen(place);",
+                 "warm_variant(*const_cast<Program*>(p), in, {s.rec}, true, &place);"],
+            "the builder does not wait for the RAM and the bounds, or does not make each place by the warm")
+    need("ahead_walk.claim(pipe_order_index.at(key))" in om, "order_met does not mark the place a draw met")
+    need("if (ahead_claim(e.place))" in block(draw, "void pipelines_warm("), "the read-ahead's warm makes places the builder made")
+    need("`RX_VK_PIPE_BUILD_AHEAD=<places>`" in docs, "docs/development.md: the switches table has no RX_VK_PIPE_BUILD_AHEAD row")
     print("PASS: the pipelines first drawn are counted by their place against where the draws are (RX_VK_PIPE_AHEAD); nothing built")
 
 

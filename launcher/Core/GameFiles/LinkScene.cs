@@ -146,7 +146,7 @@ public sealed class LinkScene
                 var tex = Textures(mat, kind, name => src.Exists("Tex/" + name + ".bntx.zs"));
                 if (source == "body" && rename != null)
                     foreach (var k in tex.Keys.ToList())
-                        if ((string?)tex[k] is { } nm && rename.TryGetValue(nm, out var to)) tex[k] = to;
+                        if (tex[k] is JsonValue jv && jv.TryGetValue<string>(out var nm) && rename.TryGetValue(nm, out var to)) tex[k] = to;
                 var part = new JsonObject
                 {
                     ["name"] = s.Name, ["mat"] = mat.Name, ["src"] = source, ["kind"] = kind,
@@ -291,8 +291,15 @@ public sealed class LinkScene
     }
 
     /// <summary>A part's textures by role: alb (colour), nrm (normal map), ao, mask (alpha cut), lut (a colour ramp read
-    /// by a grey map: young Link's hair has no colour map of its own), eye (iris|sclera|mask composited here).</summary>
+    /// by a grey map: young Link's hair has no colour map of its own); an eye's alb is its iris map, with sclera, irismask and
+    /// iris (the material's iris size).</summary>
     const string AdultHair = "Mt_Hairs_Player_Adult";
+
+    /// <summary>((Triforce, 12-05) Mt_Eye_Inner's iris size, by its name's hash (these files keep hashes, not names): the game reads
+    /// the iris mask and the cornea's depth map at (uv - 0.5) * size + 0.5, so a larger size is a smaller iris. Young Link 1.92,
+    /// adult Link 1.3, Linkle 1.1; the eye's wet film (Mt_Eye_Outer) carries the same value for its cornea on most characters,
+    /// and the characters with 0 (a Zora, a townsman) have the iris's middle over the whole eye.</summary>
+    public const ulong IrisSize = 0x3851331d68fbd697;
 
     static Dictionary<string, JsonNode?> Textures(BfresMaterial mat, string kind, Func<string, bool> exists)
     {
@@ -304,11 +311,21 @@ public sealed class LinkScene
         var o = new Dictionary<string, JsonNode?>();
         if (kind == "eye")
         {
-            var iris = t.FirstOrDefault(x => x.Contains("Iris", StringComparison.Ordinal) && x.EndsWith("_Alb", StringComparison.Ordinal));
-            var sclera = t.FirstOrDefault(x => x.Contains("Sclera", StringComparison.Ordinal) && x.EndsWith("_Alb", StringComparison.Ordinal));
-            var mask = t.FirstOrDefault(x => x.Contains("Mask", StringComparison.Ordinal) && x.EndsWith("_Gn3", StringComparison.Ordinal));
-            if (iris != null && sclera != null && mask != null) o["alb"] = "eye:" + iris + "|" + sclera + "|" + mask;
-            else if (t.FirstOrDefault(x => x.Contains("_Alb", StringComparison.Ordinal)) is { } own) o["alb"] = own;   // (Linkle's eyes: a picture of their own)
+            // ((Triforce, 12-05) the eye as the game draws it, on the page (char3d.js): the sclera over the whole eye, and the iris
+            // map inside the iris mask's circle, both read at the material's own iris size. The iris map is the material's first
+            // colour map that is not the sclera's (Link's Eye_Inner_Iris_CmnTex_Chara_Eye_Alb, Linkle's own pictures, whatever
+            // their names), so a recoloured iris map reaches the eye by its own name. Before, one composite at one fixed scale
+            // made young Link's eye all iris: his eye's UVs hold about 1.5 times the eyeball adult Link's do, and the game
+            // makes his iris that much smaller (1.92 against 1.3))
+            var sclera = t.FirstOrDefault(x => x.Contains("Sclera", StringComparison.Ordinal) && Is(x, "_Alb"));
+            var iris = t.FirstOrDefault(x => x != sclera && Is(x, "_Alb"));
+            var mask = t.FirstOrDefault(x => x.Contains("Mask", StringComparison.Ordinal) && Is(x, "_Gn3"));
+            if (iris != null) o["alb"] = iris;
+            if (iris != null && sclera != null && mask != null)
+            {
+                o["sclera"] = sclera; o["irismask"] = mask;
+                o["iris"] = mat.Param(IrisSize, 1f);
+            }
             return o;
         }
         if (kind == "glint") { if (First("_Emc") is { } emc) o["alb"] = emc; return o; }
@@ -344,18 +361,10 @@ public sealed class LinkScene
 
     // ---------------- textures ----------------
 
-    /// <summary>A texture for the page: (width, height, RGBA8), its channel sources applied, box-shrunk to at most max wide.
-    /// "eye:iris|sclera|mask" composites an eye; any other name is Tex/&lt;name&gt;.bntx.zs. Null when the game has no such file.</summary>
+    /// <summary>A texture for the page: (width, height, RGBA8), its channel sources applied, box-shrunk to at most max wide:
+    /// Tex/&lt;name&gt;.bntx.zs. Null when the game has no such file.</summary>
     public static (int W, int H, byte[] Rgba)? Texture(IGameSource src, Zs zs, string name, int max = MaxTexture)
     {
-        if (name.StartsWith("eye:", StringComparison.Ordinal))
-        {
-            var p = name[4..].Split('|');
-            if (p.Length != 3) return null;
-            var iris = Texture(src, zs, p[0], 512); var sclera = Texture(src, zs, p[1], 512); var mask = Texture(src, zs, p[2], 512);
-            if (iris == null || sclera == null || mask == null) return null;
-            return Eye(iris.Value, sclera.Value, mask.Value);
-        }
         var path = "Tex/" + name + ".bntx.zs";
         if (!src.Exists(path)) return null;
         var b = new Bntx(zs.Unpack(path));
@@ -383,36 +392,5 @@ public sealed class LinkScene
                     o[(y * nw + x) * 4 + c] = (byte)((src[(y0 * w + x0) * 4 + c] + src[(y0 * w + x1) * 4 + c] + src[(y1 * w + x0) * 4 + c] + src[(y1 * w + x1) * 4 + c] + 2) >> 2);
                 }
         return (o, nw, nh);
-    }
-
-    /// <summary>The eye as one picture: the sclera, with the iris inside the mask's circle (the iris map spans the circle at
-    /// IrisScale of its own width).</summary>
-    static (int, int, byte[]) Eye((int W, int H, byte[] Rgba) iris, (int W, int H, byte[] Rgba) sclera, (int W, int H, byte[] Rgba) mask)
-    {
-        const float IrisScale = 2.85f;
-        int w = sclera.W, h = sclera.H;
-        var o = new byte[w * h * 4];
-        for (var y = 0; y < h; y++)
-            for (var x = 0; x < w; x++)
-            {
-                float u = (x + .5f) / w, v = (y + .5f) / h;
-                var m = Sample(mask, u, v, 0) / 255f;
-                float iu = .5f + (u - .5f) * IrisScale, iv = .5f + (v - .5f) * IrisScale;
-                for (var c = 0; c < 3; c++)
-                {
-                    var s = Sample(sclera, u, v, c);
-                    var i = Sample(iris, iu, iv, c);
-                    o[(y * w + x) * 4 + c] = (byte)Math.Clamp(s + (i - s) * m + .5f, 0, 255);
-                }
-                o[(y * w + x) * 4 + 3] = 255;
-            }
-        return (w, h, o);
-    }
-
-    static float Sample((int W, int H, byte[] Rgba) t, float u, float v, int c)
-    {
-        var x = Math.Clamp((int)(u * t.W), 0, t.W - 1);
-        var y = Math.Clamp((int)(v * t.H), 0, t.H - 1);
-        return t.Rgba[(y * t.W + x) * 4 + c];
     }
 }

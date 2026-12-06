@@ -29,7 +29,8 @@ def main():
     a = p.parse_args()
     source = (ROOT / "gpu" / "vk" / "vk_framegen.cpp").read_text(encoding="utf-8")
     gate = source[source.index("bool framegen_on("):source.index("bool framegen_on(") + 400]
-    if "framegen_wanted(opts.framegen" not in gate:
+    if "framegen_wanted(framegen_row_now()" not in gate:   # ((Triforce) 12-02: the effective row, NVIDIA DLSS included
+
         raise SystemExit("presents still run the interpolation while the menu has it off")
     fn = block(source, "bool framegen_wanted(")
     fixture = r'''#include <cstdint>

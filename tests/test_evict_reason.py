@@ -30,7 +30,9 @@ VK = ROOT / "gpu" / "vk"
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 
 BLOCK_HEAD = '    static const bool stale_flush = evict_reason::flush_stale(getenv("RX_VK_EVICT_STALE_FLUSH"));\n'
-BATCHES = "    {   // (the write-backs: batches of up to 64 textures or ~512 MB of staging memory, each one submission and one wait)\n"
+# ((Triforce) where the write-backs begin: the retiring copies (RX_VK_EVICT_WRITEBACK_WAIT=0, evict_retire.h), else the
+# waited batches, the default)
+BATCHES = "    if (!evict_writeback_wait()) {   // ((Triforce, RX_VK_EVICT_WRITEBACK_WAIT=0) their copies with this present's uploads: retire_finish\n"
 
 HARNESS = r'''
 #include <cstdarg>

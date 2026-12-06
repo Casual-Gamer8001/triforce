@@ -49,6 +49,7 @@
 #include "shaders/fg_fine_synth_comp_spv.h"
 #include "shaders/fg_flow_comp_spv.h"
 #include "shaders/fg_half_comp_spv.h"
+#include "shaders/ngx_fg_ui_comp_spv.h"   // ((Triforce) 12-02: NGX DLSS frame generation's picture without the HUD, ngx_ui)
 #include "shaders/fg_hud_comp_spv.h"   // ((Triforce) AMD FSR 3.1's interpolation source with the HUD marked: hud_source)
 #include "shaders/fg_hud_composite_comp_spv.h"   // ((Triforce) the HUD over FSR 3.1's made frames: fsr3fi_frames)
 #include "shaders/fg_hud_layer_comp_spv.h"   // ((Triforce) how see-through the HUD is: hud_layer)
@@ -62,6 +63,8 @@
 #include "shaders/hdr_encode_comp_spv.h"
 #include "shaders/colour_vision_comp_spv.h"   // ((Triforce) shaders/colour_vision.comp: the Colour vision correction row)
 #include "colour_vision.h"
+#include "vk_dlss.h"   // ((Triforce) 12-02: dlss_fg_frame)
+#include "dlss_checks.h"   // ((Triforce) 12-02: effective_framegen, ngx_makes)
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
 #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION   // (older Windows SDKs lack it: Windows 10 1803 and later take it)
@@ -218,9 +221,46 @@ int auto_cap() {
     const int hz = (display_refresh_mhz() + 500) / 1000;
     return std::clamp(hz > 0 ? (hz + 29) / 30 : 2, 2, 4);
 }
+}  // namespace
+#ifndef _WIN32
+/// ((Triforce) 12-02) NVIDIA Smooth Motion is on for this run (NVPRESENT_ENABLE_SMOOTH_MOTION, read once; the menu hides DLSS by the same rule)
+static bool ngx_smooth_motion() {
+    static const bool on = dlss_checks::smooth_motion_on(getenv("NVPRESENT_ENABLE_SMOOTH_MOTION"));
+    return on;
+}
+#endif
+// ((Triforce) 12-02, Linux) The row's value for the frames: NVIDIA DLSS (opts.dlssg) zeroes opts.framegen, so the NGX choice and the
+// fallback after its failure are the multiplier here (dlss_checks.h effective_framegen). Windows: Streamline's, as before
+int framegen_row_now() {
+#ifdef _WIN32
+    return opts.framegen;
+#else
+    if (opts.framegen != 0 || opts.dlssg < 1) return opts.framegen;
+    const bool smooth = ngx_smooth_motion(), failed = dlss_fg_failed();
+    if (!smooth && !failed && !dlss_fg_available()) return opts.framegen;   // (not offered here: Off, as the row shows)
+    return dlss_checks::effective_framegen(opts.framegen, opts.dlssg, smooth || failed ? 0 : dlss_fg_max_frames(), failed, smooth);
+#endif
+}
+bool framegen_ngx_makes() {
+#ifdef _WIN32
+    return false;
+#else
+    if (opts.dlssg < 1 || ngx_smooth_motion()) return false;   // (before NGX is asked anything)
+    return dlss_checks::ngx_makes(opts.framegen, opts.dlssg, dlss_fg_available(), dlss_fg_failed(), false);
+#endif
+}
+bool framegen_ngx_failed() {
+#ifdef _WIN32
+    return false;
+#else
+    return opts.framegen == 0 && opts.dlssg >= 1 && dlss_fg_failed();
+#endif
+}
+namespace {
 int multiplier() {   // (the Insert menu; 1 Auto (its most); the game's frames alone at 0)
-    if (opts.framegen == framegen_rows::FSR4) return 2;   // (Triforce: AMD FSR 4, the row's last choice: one made frame)
-    return opts.framegen == 1 ? auto_cap() : std::clamp(opts.framegen, 1, kMaxMult);
+    const int row = framegen_row_now();
+    if (row == framegen_rows::FSR4) return 2;   // (Triforce: AMD FSR 4, the row's last choice: one made frame)
+    return row == 1 ? auto_cap() : std::clamp(row, 1, kMaxMult);
 }
 /// Auto: the display's refreshes in the game frame's interval (last, now], next the first not given a frame yet (moved
 /// past them). Each one's place between the two game frames in t (1: this one) and its time in at; most of them at the
@@ -392,7 +432,7 @@ bool init() {
         return undo();
     }
     fg.failed = false;
-    if (opts.framegen == 1)
+    if (framegen_row_now() == 1)
         logf("vk: frame interpolation ready: Auto, a frame for each of the display's refreshes (%d Hz; up to %d a game frame)",
              (display_refresh_mhz() + 500) / 1000, multiplier());
     else
@@ -836,13 +876,13 @@ bool framegen_wanted(int menu_value, int allow) {
     return allow && menu_value >= 1;   // (1: Auto)
 }
 
-int framegen_multiplier() { return !framegen_on() ? 0 : opts.framegen == 1 ? -1 : multiplier(); }
+int framegen_multiplier() { return !framegen_on() ? 0 : framegen_row_now() == 1 ? -1 : multiplier(); }
 
 bool framegen_on() {
     static const int allow = !getenv("RX_VK_FRAMEGEN") || atoi(getenv("RX_VK_FRAMEGEN")) != 0;
     // (Triforce: not beside NVIDIA DLSS frame generation, whose frames go in at the present itself: vk_dlssg.cpp)
     // ((Triforce VR) nor while VR runs: the headset takes the game's own frames, each with the camera it was drawn from)
-    return framegen_wanted(opts.framegen, allow) && !dev.offscreen && !fg.failed && !dlssg::active() && !vk_xr_active();
+    return framegen_wanted(framegen_row_now(), allow) && !dev.offscreen && !fg.failed && !dlssg::active() && !vk_xr_active();
 }
 
 // Ultrawide's menus (the Insert menu's Ultrawide menus): which of nx2/oot_wide.py's keep-list screens keep the whole picture, told
@@ -1298,10 +1338,20 @@ bool hudless_formats() {   // (hl.mu held)
 }
 }  // namespace
 
+namespace {
+/// ((Triforce) NVIDIA DLSS frame generation through Streamline, vk_dlssg.h) Whether it is given the picture from before the
+/// HUD now: its switch on (RX_VK_DLSSG_HUDLESS), frames being made (dlssg::multiplier: not paused, not off) and the Insert
+/// menu closed. Its frames are not this file's (framegen_on is false while it runs): the picture is made at the present, in
+/// the form the swapchain image has it (framegen_hudless_for_dlssg)
+bool dlssg_takes_hud() { return dlssg::active() && dlssg::hudless_wanted() && dlssg::multiplier() > 1 && !menu_is_open(); }
+} // namespace
+
 void framegen_hud_before(VkCommandBuffer cmd, Texture* picture, uint32_t level);
 void framegen_hudless_note(VkCommandBuffer cmd, Texture* out, uint32_t level) {
     // ((Triforce) 11-24) the Frame generation by row at AMD FSR 3.1: the same picture, copied for its HUD mark instead (hud_source)
-    if (fsr3fi::frames_wanted()) return framegen_hud_before(cmd, out, level);
+    // ((Triforce) and for NVIDIA DLSS frame generation's picture without the HUD, while it makes frames: dlssg_takes_hud)
+    // ((Triforce) 12-02, Linux) or NVIDIA DLSS frame generation through NGX: the same copy, for its picture without the HUD (ngx_ui)
+    if (fsr3fi::frames_wanted() || dlssg_takes_hud() || framegen_ngx_makes()) return framegen_hud_before(cmd, out, level);
     if (!cmd || !out || !out->image || !fsr4fg::frames_wanted() || hudless_off()) return;   // (the row elsewhere: nothing)
     if (present_native_pq.load(std::memory_order_relaxed)) return;   // (HDR Native: the renderer's own makes the frame)
     std::lock_guard lk(hl.mu);
@@ -1467,7 +1517,27 @@ struct HudState {
     std::vector<Dead> dead;   // (images replaced, freed once the GPU is past them)
     bool told = false;
     uint64_t marked = 0;                // (presents given to FSR 3.1 with the HUD marked: its 600-present line)
+    // ((Triforce) NVIDIA DLSS frame generation through Streamline, framegen_hudless_for_dlssg: the frame's crop copied as
+    // framegen_record copies it (frame, with the HUD passes' own nearest sampler where frame generation's is not made), and
+    // the picture without the HUD in the swapchain image's form (bb: its size and format). sl_unused: the last present could
+    // not use a copy before the HUD, so framegen_hud_before makes none until one can)
+    Pipe frame_copy;
+    VkSampler nearest = VK_NULL_HANDLE;
+    bool sl_failed = false, frame_failed = false, bb_failed = false, sl_unused = false, sl_told = false;
+    Img frame, bb;
+    VkFormat bb_format = VK_FORMAT_UNDEFINED;
+    uint32_t frame_w = 0, frame_h = 0, bb_w = 0, bb_h = 0;
+    // ((Triforce) 12-02, Linux) NVIDIA DLSS frame generation through NGX: its picture without the HUD, and the pass that lays the HUD
+    // over each frame it made (shaders/ngx_fg_ui.comp, ngx_ui, ngx_overlay)
+    Pipe ngx_pipe;
+    VkFormat ngx_pipe_format = VK_FORMAT_UNDEFINED, ngx_format = VK_FORMAT_UNDEFINED;
+    bool ngx_failed = false, ngx_told = false;
+    Img ngx_hudless;                    // (the crop of the picture before the HUD in the frames' format: NGX's backbuffer)
+    bool ngx_has_hudless = false;       // (this present's made: ngx_fg_frames gives it)
+    struct { int32_t x0, y0, w, h; float white; int32_t mode; } ngx_pc{};   // (this present's pass: ngx_overlay's too)
+    int ngx_k = 0;
 } hud;
+
 
 void hud_retire(Img& i) {
     if (i.image) hud.dead.push_back({texture_frame_no(), vk_retirement_value(), i});
@@ -1491,12 +1561,32 @@ bool hud_image(VkCommandBuffer cmd, Img& i, uint32_t w, uint32_t h, VkFormat f, 
     to_general(cmd, i.image);
     return true;
 }
-/// FSR 3.1's frame interpolation off for a while (framegen_idle): the HUD's images let go too, once the GPU is past them
-void hud_release() {
+/// (Triforce) The nearest sampler of the HUD passes: frame generation's (init), else, while NVIDIA DLSS frame generation makes
+/// the frames and this file's never started, one of the HUD's own (hud.nearest, hud.mu held). Null: none could be made
+VkSampler hud_nearest() {
+    if (fg.nearest) return fg.nearest;
+    if (!hud.nearest) {
+        VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+        si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        si.maxLod = 0.25f;
+        if (vkCreateSampler(dev.device, &si, nullptr, &hud.nearest) != VK_SUCCESS) hud.nearest = VK_NULL_HANDLE;
+    }
+    return hud.nearest;
+}
+/// FSR 3.1's frame interpolation off for a while (framegen_idle): the HUD's images let go too, once the GPU is past them.
+/// keep_fit: frame generation is still on by the row (a pause: the menu, a loading zone, a cutscene), so the HUD layer's fit is
+/// kept, with the crop it is for: an unchanged HUD is known again at once after the pause (a changed one fails explains() and
+/// starts again). The fit is the learned layer shared by every frame generator that lays the HUD over its made frames
+/// (hud_layer), so a back end that reuses hud_layer gets the same keep
+void hud_release(bool keep_fit) {
     std::lock_guard lk(hud.mu);
     for (int i = 0; i < 2; i++) hud_retire(hud.before[i]), hud_retire(hud.after[i]);
-    hud_retire(hud.fit), hud_retire(hud.layer), hud_retire(hud.source), hud_retire(hud.hudless);
-    hud.format = VK_FORMAT_UNDEFINED, hud.pw = hud.ph = hud.sw = hud.sh = 0;
+    if (!keep_fit) hud_retire(hud.fit), hud.sw = hud.sh = 0;
+    hud_retire(hud.layer), hud_retire(hud.source), hud_retire(hud.hudless), hud_retire(hud.ngx_hudless);
+    hud.ngx_has_hudless = false;   // (ngx_format stays: the kept fit is for it)
+    hud_retire(hud.frame), hud_retire(hud.bb);   // ((Triforce) DLSS frame generation's: made again when it takes the HUD again
+    hud.frame_w = hud.frame_h = hud.bb_w = hud.bb_h = 0, hud.bb_format = VK_FORMAT_UNDEFINED;
+    hud.format = VK_FORMAT_UNDEFINED, hud.pw = hud.ph = 0;
     hud.picture = VK_NULL_HANDLE, hud.tex = nullptr, hud.fresh = hud.prev = hud.ready = hud.layered = false;
     hud_free_dead();
 }
@@ -1531,6 +1621,7 @@ bool hud_layer(VkCommandBuffer cmd, int x0, int y0, uint32_t w, uint32_t h) {
         return false;
     }
     const VkImageUsageFlags rw = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    const bool new_fit = !hud.fit.image;   // (made just now below, or kept through a pause)
     if (!hud_image(cmd, hud.fit, w, h, VK_FORMAT_R16G16B16A16_SFLOAT, rw) ||
         !hud_image(cmd, hud.layer, w, h, VK_FORMAT_R16G16B16A16_SFLOAT, rw)) {
         hud.layer_failed = true;
@@ -1538,7 +1629,9 @@ bool hud_layer(VkCommandBuffer cmd, int x0, int y0, uint32_t w, uint32_t h) {
         return false;
     }
     const int k = hud.k, j = hud.prev ? k ^ 1 : k;   // (no frame before: this frame's bound in its place, not read)
-    const int32_t pc[5] = {x0, y0, (int32_t)w, (int32_t)h, hud.prev ? 1 : 0};
+    // (prev -1: the fit image is new, its memory as made, every pixel's fit starts. 0: no frame before but the fit is kept, from
+    // before a pause (hud_release). 1: the frame before's pictures are bound)
+    const int32_t pc[5] = {x0, y0, (int32_t)w, (int32_t)h, new_fit ? -1 : hud.prev ? 1 : 0};
     pass(cmd, hud.fit_pipe,
          {{hud.before[k].view, fg.nearest},
           {hud.after[k].view, fg.nearest},
@@ -1553,18 +1646,29 @@ bool hud_layer(VkCommandBuffer cmd, int x0, int y0, uint32_t w, uint32_t h) {
     return true;
 }
 
-/// This present's interpolation source with the HUD marked (hud.source), from the game's frame cropped into fg.frames[cur]
-/// (at x0, y0 of the presented picture, sw x sh): when the picture was copied after its upscale this frame and is the
-/// presented picture's size. False: the frame as it is, the HUD guessed. And its HUD layer (hud_layer: hud.layered)
-bool hud_source(VkCommandBuffer cmd, int cur, uint32_t sw, uint32_t sh, int x0, int y0, uint32_t w, uint32_t h) {
+/// This present's interpolation source with the HUD marked (hud.source), from the game's frame cropped into frame (RGBA8:
+/// framegen_record's fg.frames[cur], or DLSS frame generation's hud.frame; at x0, y0 of the presented picture, sw x sh): when
+/// the picture was copied after its upscale this frame and is the presented picture's size. False: the frame as it is, the HUD
+/// guessed. And its HUD layer (hud_layer: hud.layered). ((Triforce) dlssg: for NVIDIA DLSS frame generation through
+/// Streamline, which needs the picture without the HUD alone (hud.hudless): no FSR 3.1 asked, no HUD layer)
+bool hud_source(VkCommandBuffer cmd, VkImageView frame, uint32_t sw, uint32_t sh, int x0, int y0, uint32_t w, uint32_t h,
+                bool dlssg = false) {
     std::lock_guard lk(hud.mu);
     hud_free_dead();
     hud.ready = hud.layered = false;
     const bool fresh = hud.fresh;
     hud.fresh = false;
     const int k = hud.k;
+    // (the captured picture the presented texture's size, or (Triforce) a smaller one that is exactly the crop at the texture's
+    // origin: an Output resolution below the window's (2048x1152 in a 2560x1440 one) has the upscale's picture smaller than the
+    // texture presented, and with only the first the HUD was never marked there, so the hearts, the map and the area's name
+    // moved with the made frames' scene)
+    const bool covers_present = hud.pw == sw && hud.ph == sh;
+    const bool covers_crop = x0 == 0 && y0 == 0 && hud.pw == w && hud.ph == h;
     // (the picture destroyed since its copy, or another image now: nothing to copy from)
-    if (!fresh || hud.failed || !hud.picture || !hud.tex || hud.pw != sw || hud.ph != sh || !fsr3fi::frames_wanted() ||
+    // ((Triforce) DLSS frame generation's HUD-less picture only for the whole presented texture: not at a reduced Output resolution)
+    if (!fresh || hud.failed || !hud.picture || !hud.tex || !(dlssg ? covers_present : covers_present || covers_crop) ||
+        (!dlssg && !fsr3fi::frames_wanted()) ||
         texture_destroyed_since(hud.tex_id, hud.tex_noted) || hud.tex->image != hud.picture)
         return hud.prev = false;
     if (!hud.init) {
@@ -1581,7 +1685,7 @@ bool hud_source(VkCommandBuffer cmd, int cur, uint32_t sw, uint32_t sh, int x0, 
         hud.sw = w, hud.sh = h, hud.prev = false;
     }
     const VkImageUsageFlags rw = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-    if (!hud_image(cmd, hud.after[k], sw, sh, hud.format, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT) ||
+    if (!hud_image(cmd, hud.after[k], hud.pw, hud.ph, hud.format, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT) ||
         !hud_image(cmd, hud.source, w, h, VK_FORMAT_R8G8B8A8_UNORM, rw | VK_IMAGE_USAGE_TRANSFER_SRC_BIT) ||
         !hud_image(cmd, hud.hudless, w, h, VK_FORMAT_R8G8B8A8_UNORM, rw | VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) {
         hud.failed = true;
@@ -1590,25 +1694,26 @@ bool hud_source(VkCommandBuffer cmd, int cur, uint32_t sw, uint32_t sh, int x0, 
     }
     full_barrier(cmd);   // (the picture's last writes and reads, and the last readers of this source)
     const VkImageCopy c{{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0},
-                        {sw, sh, 1}};
+                        {hud.pw, hud.ph, 1}};   // (the picture's own size: the presented texture's, or the crop's)
     vkCmdCopyImage(cmd, hud.picture, VK_IMAGE_LAYOUT_GENERAL, hud.after[k].image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
     full_barrier(cmd);
     // (pq 0: the picture is linear, sRGB-encoded under the HUD by fg_hud.comp. HDR Native's PQ picture never comes here:
     // vk_fsr3fi.cpp frames_wanted)
     const int32_t pc[5] = {x0, y0, (int32_t)w, (int32_t)h, 0};
+    const VkSampler nearest = hud_nearest();
     pass(cmd, hud.mask,
-         {{fg.frames[cur].view, fg.nearest},
-          {hud.before[k].view, fg.nearest},
-          {hud.after[k].view, fg.nearest},
+         {{frame, nearest},
+          {hud.before[k].view, nearest},
+          {hud.after[k].view, nearest},
           {hud.source.view, VK_NULL_HANDLE},
           {hud.hudless.view, VK_NULL_HANDLE}},
          w, h, pc, sizeof pc);
     if (!hud.told) {
         hud.told = true;
         logf("vk: fsr3fi: the HUD marked for it: what the game drew over its picture after the upscale (%ux%u, format %d)",
-             sw, sh, (int)hud.format);
+             hud.pw, hud.ph, (int)hud.format);
     }
-    hud.layered = hudless_wanted() && hud_layer(cmd, x0, y0, w, h);
+    hud.layered = !dlssg && hudless_wanted() && hud_layer(cmd, x0, y0, w, h);
     hud.prev = hud.layered;   // (a fit uses the pair before only if its layer ran)
     hud.k ^= 1;
     hud.marked++;
@@ -1623,20 +1728,40 @@ bool fsr_given = false;
 std::atomic<int> last_maker{0};
 } // namespace
 
+/// ((Triforce, 12-05) RX_VK_FG_WORLD_HUD alone, whoever makes the frames: on by default, =0 off. The HUD-free copy (hud.before)
+/// is made for NVIDIA DLSS frame generation's picture without the HUD too (dlssg_takes_hud) and kept when the Frame generation
+/// row moves to AMD FSR 3.1, where the speech bubbles' second draw renders into it (framegen_world_target): so its colour
+/// attachment usage follows the switch, not which generator made the copy)
+static bool framegen_world_hud_switch() {
+    static const bool want = [] {
+        const char* e = getenv("RX_VK_FG_WORLD_HUD");
+        return !(e && *e && atoi(e) == 0);
+    }();
+    return want;
+}
+
 void framegen_hud_before(VkCommandBuffer cmd, Texture* picture, uint32_t level) {
     if (!cmd || !picture || level || !picture->image || picture->samples != VK_SAMPLE_COUNT_1_BIT || picture->levels != 1 ||
         picture->layers != 1 || picture->type != VK_IMAGE_TYPE_2D ||
-        (picture->format != VK_FORMAT_B10G11R11_UFLOAT_PACK32 && picture->format != VK_FORMAT_R16G16B16A16_SFLOAT) ||
-        !framegen_on() || !fsr3fi::frames_wanted())
+        (picture->format != VK_FORMAT_B10G11R11_UFLOAT_PACK32 && picture->format != VK_FORMAT_R16G16B16A16_SFLOAT))
         return;
+    // ((Triforce) for AMD FSR 3.1's HUD mark, or for NVIDIA DLSS frame generation's picture without the HUD: dlssg_takes_hud)
+    const bool dlssg = dlssg_takes_hud();
+    // ((Triforce) 12-02, Linux) or NVIDIA DLSS frame generation through NGX, given the picture without the HUD too (ngx_ui)
+    if (!dlssg && (!framegen_on() || !(fsr3fi::frames_wanted() || framegen_ngx_makes()))) return;
     std::lock_guard lk(hud.mu);
     if (hud.failed) return;
     if (hud.format != picture->format || hud.pw != picture->width || hud.ph != picture->height) {
         for (int i = 0; i < 2; i++) hud_retire(hud.before[i]), hud_retire(hud.after[i]);
         hud.format = picture->format, hud.pw = picture->width, hud.ph = picture->height, hud.prev = false;
     }
+    // ((Triforce) DLSS frame generation's present could not use the copy (framegen_hudless_for_dlssg: a reduced Output
+    // resolution, HDR Native, ...): none, until a present can. The picture's size is kept above all the same, so that present
+    // sees a picture of a new size)
+    if (dlssg && hud.sl_unused) return;
     Img& before = hud.before[hud.k];   // (this frame's: the frame before's, at k ^ 1, is the HUD layer's)
-    if (!hud_image(cmd, before, hud.pw, hud.ph, hud.format, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)) {
+    if (!hud_image(cmd, before, hud.pw, hud.ph, hud.format, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                                                                         (framegen_world_hud_switch() ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT : 0u))) {   // (the bubbles' second draw's target: only with RX_VK_FG_WORLD_HUD, so off the image is upstream's)
         hud.failed = true;
         logf("vk: fsr3fi: the HUD mask's copy (%ux%u) was not made: the HUD guessed", hud.pw, hud.ph);
         return;
@@ -1650,7 +1775,145 @@ void framegen_hud_before(VkCommandBuffer cmd, Texture* picture, uint32_t level) 
     hud.fresh = true;
 }
 
+// ((Triforce) NVIDIA DLSS frame generation through Streamline's picture from before the HUD (vk_dlssg.h dlssg::hudless), for
+// this game frame's present, recorded into cmd after the picture's own copy into the swapchain image: the game's picture
+// (view, sw x sh, its crop) copied as framegen_record copies it (hud.frame), the picture without the HUD made from it as for
+// AMD FSR 3.1 (hud_source's mask pass: the presented frame's own pixels wherever the game drew nothing over its picture, the
+// copy from before the HUD under it), then taken the way the picture itself just went into the swapchain image: the window's
+// scale (framegen_scale), the HDR pass where hdr_pass (framegen_hdr), into the picture's place rx, ry, rw x rh of an image of
+// the swapchain's size and format (hud.bb, black beside it), in VK_IMAGE_LAYOUT_GENERAL. True: *image and *out_view hold it.
+// False: none this present (DLSS-G not making frames, RX_VK_DLSSG_HUDLESS=0, the Insert menu open; no copy before the HUD
+// since the last present: a menu, a movie; a picture of another size than the presented one: a reduced Output resolution;
+// HDR Native's picture, which the HUD's passes do not take)
+bool framegen_hudless_for_dlssg(VkCommandBuffer cmd, VkImageView view, uint32_t sw, uint32_t sh, const int crop[4], uint32_t rx,
+                                uint32_t ry, uint32_t rw, uint32_t rh, uint32_t full_w, uint32_t full_h, VkFormat full_format,
+                                bool hdr_pass, VkImage* image, VkImageView* out_view) {
+    if (!dlssg_takes_hud()) {   // (no copy is made for it then, framegen_hud_before; one made before is not this frame's)
+        std::lock_guard lk(hud.mu);
+        return hud.fresh = false;
+    }
+    const PresentSourceRect source = present_source_rect(sw, sh, crop);
+    const VkDescriptorType S = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, I = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    const VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;   // (the HUD passes' frame: fg_hud.comp, as framegen_record's copy)
+    const uint32_t w = source.w, h = source.h;
+    const bool pq = present_native_pq.load(std::memory_order_relaxed);
+    {
+        std::lock_guard lk(hud.mu);
+        hud_free_dead();   // (the copies retired by framegen_hud_before at a new size while none were used: hud_source frees
+                           // them too, but does not run then)
+        if (hud.frame_w != w || hud.frame_h != h) {   // (a new size: tried again)
+            hud_retire(hud.frame);
+            hud.frame_w = w, hud.frame_h = h, hud.frame_failed = false;
+        }
+        if (hud.bb_w != full_w || hud.bb_h != full_h || hud.bb_format != full_format) {
+            hud_retire(hud.bb);
+            hud.bb_w = full_w, hud.bb_h = full_h, hud.bb_format = full_format, hud.bb_failed = false;
+        }
+        // (what keeps this present from using a copy before the HUD, and the next ones until it changes: no view of the
+        // picture, HDR Native's picture, an image not made at this size, a copy that is not the presented picture's size (a
+        // reduced Output resolution). framegen_hud_before makes none meanwhile (sl_unused). Either way a copy left from
+        // before is not this frame's)
+        hud.sl_unused = !view || !w || !h || !rw || !rh || !full_w || !full_h || pq || hud.failed || hud.sl_failed ||
+                        hud.frame_failed || hud.bb_failed || (hud.pw && (hud.pw != sw || hud.ph != sh));
+        if (hud.sl_unused || !hud.fresh) return hud.fresh = false;   // (not fresh: no copy before the HUD this frame)
+        const VkSampler nearest = hud_nearest();
+        if (!nearest || (!hud.frame_copy.pipe && !make_pipe(hud.frame_copy, FG_COPY_COMP_SPV, sizeof FG_COPY_COMP_SPV, {S, I}, 16))) {
+            hud.sl_failed = true, hud.fresh = false;
+            logf("vk: dlssg: the picture without the HUD: its sampler or copy pass was not made: none given");
+            return false;
+        }
+        if (!hud_image(cmd, hud.frame, w, h, format, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)) {
+            hud.frame_failed = true, hud.fresh = false;
+            logf("vk: dlssg: the frame's copy for the picture without the HUD (%ux%u) was not made: none given at this size", w, h);
+            return false;
+        }
+        full_barrier(cmd);   // (the picture's copy into the swapchain image; the last present's reads of this copy)
+        const int32_t pc[4] = {(int32_t)source.x, (int32_t)source.y, (int32_t)w, (int32_t)h};
+        pass(cmd, hud.frame_copy, {{view, nearest}, {hud.frame.view, VK_NULL_HANDLE}}, w, h, pc, sizeof pc);
+    }
+    if (!hud_source(cmd, hud.frame.view, sw, sh, (int)source.x, (int)source.y, w, h, true)) return false;
+    {
+        std::lock_guard lk(hud.mu);
+        if (!hud_image(cmd, hud.bb, full_w, full_h, full_format,
+                       VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)) {
+            hud.bb_failed = true;
+            logf("vk: dlssg: the picture without the HUD's image (%ux%u, format %d) was not made: none given at this size", full_w,
+                 full_h, (int)full_format);
+            return false;
+        }
+        if (!hud.sl_told) {
+            hud.sl_told = true;
+            logf("vk: dlssg: the picture without the HUD made at each present: the game's %ux%u, its HUD marked against the "
+                 "copy from before it (%ux%u), taken into a %ux%u image of the swapchain's format %d", w, h, hud.pw, hud.ph, full_w,
+                 full_h, (int)full_format);
+        }
+    }
+    full_barrier(cmd);   // (the mask pass's writes; Streamline's copy of hud.bb at the last present)
+    if (rx || ry || rw != full_w || rh != full_h) {   // (the bars beside the picture, as the swapchain image has them)
+        const VkClearColorValue black{{0.0f, 0.0f, 0.0f, 1.0f}};
+        const VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        vkCmdClearColorImage(cmd, hud.bb.image, VK_IMAGE_LAYOUT_GENERAL, &black, 1, &range);
+        full_barrier(cmd);
+    }
+    // (as vk_replay.cpp present_image takes the picture: the scale pass, then the HDR pass, else the picture as it is)
+    const VkImage scaled = framegen_scale(cmd, hud.hudless.view, hud.hudless.image, w, h, nullptr, rw, rh);
+    const VkImage hdr_image = !hdr_pass ? VK_NULL_HANDLE
+                              : scaled  ? framegen_hdr(cmd, framegen_scaled_view(), rw, rh, nullptr, rw, rh)
+                                        : framegen_hdr(cmd, hud.hudless.view, w, h, nullptr, rw, rh);
+    const VkImage from = hdr_image ? hdr_image : scaled ? scaled : hud.hudless.image;
+    const bool taken = hdr_image || scaled;
+    full_barrier(cmd);
+    VkImageBlit b{};   // (as vk_replay.cpp blit_crop_to_rect)
+    b.srcSubresource = b.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    b.srcOffsets[1] = {(int)(taken ? rw : w), (int)(taken ? rh : h), 1};
+    b.dstOffsets[0] = {(int)rx, (int)ry, 0};
+    b.dstOffsets[1] = {(int)(rx + rw), (int)(ry + rh), 1};
+    vkCmdBlitImage(cmd, from, VK_IMAGE_LAYOUT_GENERAL, hud.bb.image, VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_LINEAR);
+    full_barrier(cmd);   // (before Streamline's copy of it, recorded into cmd next)
+    *image = hud.bb.image, *out_view = hud.bb.view;
+    return true;
+}
+
 int framegen_maker() { return last_maker.load(std::memory_order_relaxed); }
+
+// ((Triforce) RX_VK_FG_WORLD_HUD, on by default; =0: upstream's frames exactly) A world-space UI pane (an NPC's speech bubble) the host
+// tagged (host/hos_ui_tag.h) is drawn a second time into the picture without the HUD (hud.before at k, what framegen_hud_before
+// copied), so the learned HUD layer reads it as scene (after != before only where the HUD is) and it moves with the made frames.
+// Only where that picture exists: the Frame generation by row at AMD FSR 3.1, or NVIDIA DLSS through NGX (framegen_hud_before)
+bool framegen_world_hud_on() {
+    // ((Triforce) 12-02) also where NVIDIA DLSS frame generation through NGX makes the frames: it is given the picture without the HUD
+    // too (ngx_ui), so the tagged pieces drawn into it move with its made frames. Off where no frames are made
+    return framegen_world_hud_switch() && framegen_on() && (fsr3fi::frames_wanted() || framegen_ngx_makes());
+}
+bool framegen_blended_motion_on() {
+    static const bool want = [] {
+        const char* e = getenv("RX_VK_FG_BLENDED_MOTION");
+        return !(e && *e && atoi(e) == 0);
+    }();
+    return want && framegen_on() && fsr3fi::frames_wanted();
+}
+/// (the draws the replay saw tagged, and the ones it drew a second time: a game run's log tells "tags packed, none drawn" (the host's
+/// line "world UI: ... packed") from working. Logged at 1, and then every 4096th)
+void world_ui_note_tagged() {
+    static std::atomic<uint64_t> n{0};
+    const uint64_t k = n.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (k == 1 || k % 4096 == 0) logf("vk: world-space UI: %llu tagged draws reached the replay", (unsigned long long)k);
+}
+void world_ui_note_second() {
+    static std::atomic<uint64_t> n{0};
+    const uint64_t k = n.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (k == 1 || k % 4096 == 0) logf("vk: world-space UI: %llu draws made a second time into the picture without the HUD", (unsigned long long)k);
+}
+bool framegen_world_target(const Texture* picture, VkImageView* view) {
+    if (!picture || !view || !framegen_world_hud_on()) return false;
+    std::lock_guard lk(hud.mu);
+    // (the picture copied this present, and this draw's own target: only then the copy is the HUD-free picture to draw into)
+    if (hud.failed || !hud.fresh || hud.tex != picture || hud.tex_id != picture->id || hud.picture != picture->image) return false;
+    const Img& b = hud.before[hud.k];
+    if (!b.image || !b.view) return false;
+    *view = b.view;
+    return true;
+}
 
 /// ((Triforce) 11-24, the Frame generation by row) A set's made frames by AMD FSR 3.1's frame interpolation (vk_fsr3fi.h),
 /// from this frame's colour and the scene's depth and motion (vk_fsr3_inputs.h): made frame i at t[i] between the frame before
@@ -1663,17 +1926,24 @@ int fsr3fi_frames(VkCommandBuffer cmd, OutSet& set, int cur, uint32_t uw, uint32
                   const int* slot, int count) {
     // (every 600 presents asked: how many sets FSR made, and how many it left to the renderer's own and why)
     static uint64_t asked = 0, made = 0, no_inputs = 0, own_motion = 0, marked_before = 0, layers_before = 0;
+    static uint64_t own_native = 0, own_native_draws = 0;   // ((Triforce, 12-05) the game's own upscale's: Frame::own_draws)
     if (++asked % 600 == 0) {
         logf("vk: fsr3fi: of the last 600 presents %llu made by FSR 3.1, %llu without its inputs (the renderer's own made "
-             "them); %llu with the upscaler chain's motion; %llu with the HUD marked, %llu with its HUD layer",
+             "them); %llu with the upscaler chain's motion, %llu with what moves by itself drawn in at the game's own upscale "
+             "(%.0f draws a frame); %llu with the HUD marked, %llu with its HUD layer",
              (unsigned long long)made, (unsigned long long)no_inputs, (unsigned long long)own_motion,
+             (unsigned long long)own_native, own_native ? (double)own_native_draws / (double)own_native : 0.0,
              (unsigned long long)(hud.marked - marked_before), (unsigned long long)(hud.layers - layers_before));
-        made = no_inputs = own_motion = 0, marked_before = hud.marked, layers_before = hud.layers;
+        made = no_inputs = own_motion = own_native = own_native_draws = 0, marked_before = hud.marked, layers_before = hud.layers;
     }
     if (fg.format != VK_FORMAT_R8G8B8A8_UNORM) return 0;   // ((Triforce, FG-5) HDR Native's 10-bit frames: its passes take RGBA8)
     fsr3_inputs::Frame f;
     if (!fsr3_inputs::take(f)) return no_inputs++, 0;
     own_motion += f.chain_motion;
+    own_native += f.own_draws > 0, own_native_draws += (uint64_t)std::max(0, f.own_draws);
+    // ((Triforce) the tagged UI pieces (speech bubbles, recorded in the HUD stage of this frame) draw their own motion
+    // into f.motion now, after that stage and before the generator reads it; nothing is added without such pieces)
+    (void)temporal_fsr3_ui_motion(cmd, f);
     fsr3fi::Inputs in;
     in.color = fg.frames[cur].view;
     in.color_image = fg.frames[cur].image;
@@ -1723,6 +1993,181 @@ int fsr3fi_frames(VkCommandBuffer cmd, OutSet& set, int cur, uint32_t uw, uint32
         logf("vk: fsr3fi: AMD FSR 3.1 makes %d frame(s) between each two of the game's (%ux%u, its depth and motion %ux%u)",
              count, uw, uh, f.width, f.height);
     }
+    return count;
+}
+
+/// ((Triforce) 12-02, Linux) The picture without the HUD for NVIDIA DLSS frame generation through NGX (hud.ngx_hudless): this
+/// frame's crop with the HUD taken out, in the frames' format, from the picture before the game's HUD and as presented (the
+/// copies framegen_hud_before and this make), as hud_source does for FSR 3.1. NGX is given it as its backbuffer, and this frame's
+/// HUD is laid over each made frame (ngx_overlay) by the learned layer (hud_layer, shared with FSR 3.1): NGX moves its backbuffer
+/// with the scene. False: none this present (no gameplay upscale: a menu, a movie; a format whose encoding is not known here; or
+/// not made), and NGX moves the HUD with the scene.
+bool ngx_ui(VkCommandBuffer cmd, int cur, uint32_t sw, uint32_t sh, int x0, int y0, uint32_t w, uint32_t h) {
+    std::lock_guard lk(hud.mu);
+    hud_free_dead();
+    const bool fresh = hud.fresh;
+    hud.fresh = false;
+    hud.ngx_has_hudless = false;
+    const int k = hud.k;
+    const VkFormat f = fg.format;
+    // (encoded under the HUD as the frames are: 8-bit sRGB, or HDR Native's PQ as RenoDX's output encoder writes it (its gamma
+    // correction, colour space and the HUD's white). Other encodings (RGBA16F, HDR Native without RenoDX, RenoDX's Vanilla colour
+    // space) are not known here: dlss_checks.h overlay_srgb, overlay_pq)
+    const bool pq = f == VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+    if (!fresh || hud.failed || hud.ngx_failed || !hud.picture || !hud.tex || hud.pw != sw || hud.ph != sh ||
+        texture_destroyed_since(hud.tex_id, hud.tex_noted) || hud.tex->image != hud.picture ||
+        !(f == VK_FORMAT_R8G8B8A8_UNORM || (pq && renodx_chosen() && opts.rdx_space != 0)))
+        return hud.prev = false;   // (the HUD layer's fit has no frame before next time)
+    if (hud.ngx_pipe_format != f) {   // (its rgba8 store patched to the frames' format, as make_format_pipes does)
+        drop_pipe(hud.ngx_pipe);
+        hud.ngx_pipe_format = f;
+        std::vector<uint32_t> spv(NGX_FG_UI_COMP_SPV, NGX_FG_UI_COMP_SPV + sizeof NGX_FG_UI_COMP_SPV / 4);
+        if (pq && (sharpen_rules::storage_format_patch(spv, sharpen_rules::kSpvRgba8, sharpen_rules::kSpvRgb10A2) < 1 ||
+                   !sharpen_rules::spv_require_capability(spv, sharpen_rules::kSpvCapStorageImageExtendedFormats)))
+            spv.clear();
+        const VkDescriptorType S = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, I = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        if (spv.empty() || !make_pipe(hud.ngx_pipe, spv.data(), spv.size() * 4, {S, S, S, I, S}, sizeof hud.ngx_pc)) {
+            hud.ngx_failed = true, hud.prev = false;
+            logf("vk: NGX DLSS frame generation: its HUD pass was not made (format %d): the HUD moves with the scene", (int)f);
+            return false;
+        }
+    }
+    if (hud.ngx_format != f || hud.sw != w || hud.sh != h) {   // (the HUD layer's fit is the crop's: started again)
+        hud_retire(hud.ngx_hudless), hud_retire(hud.fit), hud_retire(hud.layer);
+        hud.ngx_format = f, hud.sw = w, hud.sh = h, hud.prev = false;
+    }
+    if (!hud_image(cmd, hud.after[k], sw, sh, hud.format, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT) ||
+        !hud_image(cmd, hud.ngx_hudless, w, h, f, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)) {
+        hud.ngx_failed = true, hud.prev = false;
+        logf("vk: NGX DLSS frame generation: its HUD images (%ux%u) were not made: the HUD moves with the scene", w, h);
+        return false;
+    }
+    full_barrier(cmd);   // (the picture's last writes, and NGX's last read of the picture without the HUD)
+    const VkImageCopy c{{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0},
+                        {sw, sh, 1}};
+    vkCmdCopyImage(cmd, hud.picture, VK_IMAGE_LAYOUT_GENERAL, hud.after[k].image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+    full_barrier(cmd);
+    // (how see-through the HUD is, learned from frame to frame as for FSR 3.1: the shared hud_layer, with its fit kept through a pause)
+    const bool layered = hud_layer(cmd, x0, y0, w, h);
+    if (layered) full_barrier(cmd);
+    hud.ngx_pc = {x0, y0, (int32_t)w, (int32_t)h, (float)opts.rdx_ui_white / 10000.0f,
+                  (pq ? 1 : 0) | (std::clamp(opts.rdx_gamma, 0, 2) << 1) | (std::clamp(opts.rdx_space, 0, 2) << 3) | (layered ? 32 : 0)};
+    hud.ngx_k = k;
+    pass(cmd, hud.ngx_pipe,
+         {{fg.frames[cur].view, fg.nearest},
+          {hud.before[k].view, fg.nearest},
+          {hud.after[k].view, fg.nearest},
+          {hud.ngx_hudless.view, VK_NULL_HANDLE},
+          {layered ? hud.layer.view : hud.before[k].view, fg.nearest}},   // (not read unless layered)
+         w, h, &hud.ngx_pc, sizeof hud.ngx_pc);
+    hud.ngx_has_hudless = true;
+    hud.prev = layered;   // (the next frame's fit uses this pair: the copies alternate, as hud_source's)
+    hud.k ^= 1;
+    if (!hud.ngx_told) {
+        hud.ngx_told = true;
+        logf("vk: NGX DLSS frame generation: given the picture without the HUD (what the game drew over its picture after the "
+             "upscale, %ux%u, format %d; the frames' format %d), the HUD laid over its made frames", sw, sh, (int)hud.format, (int)f);
+    }
+    return true;
+}
+
+/// ((Triforce) 12-02, Linux) Lays this frame's HUD over a frame NGX made (out, the crop's size, the frames' format) with ngx_ui's
+/// pass in its overlay mode (mode bit 6): NGX was given the picture without the HUD. Run after ngx_ui, in the same present
+void ngx_overlay(VkCommandBuffer cmd, int cur, const Img& out) {
+    std::lock_guard lk(hud.mu);
+    auto pc = hud.ngx_pc;
+    pc.mode |= 64;
+    const int k = hud.ngx_k;
+    pass(cmd, hud.ngx_pipe,
+         {{fg.frames[cur].view, fg.nearest},
+          {hud.before[k].view, fg.nearest},
+          {hud.after[k].view, fg.nearest},
+          {out.view, VK_NULL_HANDLE},
+          {(pc.mode & 32) ? hud.layer.view : hud.before[k].view, fg.nearest}},
+         (uint32_t)pc.w, (uint32_t)pc.h, &pc, sizeof pc);
+}
+
+/// ((Triforce) 12-02, Linux) The set's made frames by NVIDIA DLSS frame generation through NGX itself (vk_dlss.h dlss_fg_frame),
+/// from this frame's picture and the scene's depth, motion and camera (vk_fsr3_inputs.h). Given every present it can be, with
+/// none to make too (no frame before, a new history), so the next set has its history. count: the made frames wanted (m - 1);
+/// hudless: ngx_ui made this present's picture without the HUD. Returns how many it made into set.frame[0..count-1]: count or 0
+/// (FSR 3.1 or the renderer's own then). Threaded rendering: dlss_fg_frame records into cmd between the recorder's B_DIRECT
+/// boundary and note_work, on the thread that records this present, the same with threaded rendering on or off
+int ngx_fg_frames(VkCommandBuffer cmd, OutSet& set, int cur, uint32_t uw, uint32_t uh, int count, bool blend, bool hudless) {
+    static bool given_before = false;   // (the present before was given to NGX: its history follows on)
+    static uint64_t asked = 0, made = 0, no_inputs = 0, histories = 0, failed = 0, with_hud = 0;
+    static uint64_t own_native = 0;   // ((Triforce, 12-05) given what moves by itself in the motion at the game's own upscale)
+    if (++asked % 600 == 0) {
+        logf("vk: NGX DLSS frame generation: of the last 600 presents %llu made by NGX (%llu with the HUD laid over), %llu new "
+             "histories, %llu without the scene's depth and motion, %llu failed (the other maker made those); %llu with what "
+             "moves by itself drawn in at the game's own upscale",
+             (unsigned long long)made, (unsigned long long)with_hud, (unsigned long long)histories,
+             (unsigned long long)no_inputs, (unsigned long long)failed, (unsigned long long)own_native);
+        made = no_inputs = histories = failed = with_hud = own_native = 0;
+    }
+    const int max = dlss_fg_max_frames();
+    // (RGBA8, or HDR Native's A2B10G10R10 / RGBA16F: NGX is told the picture is HDR)
+    const bool format_ok = fg.format == VK_FORMAT_R8G8B8A8_UNORM || fg.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 ||
+                           fg.format == VK_FORMAT_R16G16B16A16_SFLOAT;
+    if (max <= 0 || count < 1 || count > max || !format_ok) {
+        static int told = -1;
+        const int key = max <= 0 ? 0 : !format_ok ? 1 : 2;
+        if (key != told)
+            told = key, logf("vk: NGX DLSS frame generation does not make these frames (%s): the other maker does",
+                             key == 0 ? "not available here" : key == 1 ? "the frames' format is not one it takes"
+                                                                         : "more made frames than NGX can make");
+        given_before = false;
+        return 0;
+    }
+    fsr3_inputs::Frame f;
+    if (!fsr3_inputs::take(f) || !f.depth_image || !f.motion_image) {
+        no_inputs++;
+        given_before = false;
+        return 0;
+    }
+    // (the tagged UI pieces (speech bubbles, recorded in the HUD stage of this frame) draw their own motion into f.motion now,
+    // after that stage and before NGX reads it: the same call as fsr3fi_frames'; nothing is added without such pieces)
+    (void)temporal_fsr3_ui_motion(cmd, f);
+    own_native += f.own_draws > 0;
+    DlssFgFrame in;
+    in.color = fg.frames[cur].image, in.color_view = fg.frames[cur].view, in.color_format = fg.format;
+    if (hudless) in.color = hud.ngx_hudless.image, in.color_view = hud.ngx_hudless.view;   // (the HUD laid over below)
+    in.width = uw, in.height = uh;
+    in.depth_image = f.depth_image, in.motion_image = f.motion_image, in.depth = f.depth, in.motion = f.motion;
+    in.render_w = f.width, in.render_h = f.height;
+    std::memcpy(in.projection, f.projection, sizeof in.projection);
+    std::memcpy(in.clip_to_prev, f.clip_to_prev, sizeof in.clip_to_prev);
+    std::memcpy(in.view, f.view, sizeof in.view);
+    in.jitter[0] = f.jitter[0], in.jitter[1] = f.jitter[1];
+    in.near_plane = f.camera.near_plane, in.far_plane = f.camera.far_plane, in.fov_y = f.camera.fov_y;
+    in.flip_depth = f.camera.flip_depth;
+    in.hdr = fg.format != VK_FORMAT_R8G8B8A8_UNORM;
+    in.reset = f.reset || !blend || !given_before;
+    given_before = true;
+    fsr_given = true;   // (its HUD images in use this present: framegen_idle lets them go by this)
+    full_barrier(cmd);
+    if (in.reset) {   // (its history alone: a frame is made, into the set's first image, and not shown)
+        histories++;
+        if (!dlss_fg_frame(cmd, in, 1, 1, set.frame[0].image, set.frame[0].view)) failed++, given_before = false;
+        full_barrier(cmd);
+        return 0;
+    }
+    for (int k = 1; k <= count; k++) {
+        if (!dlss_fg_frame(cmd, in, count, k, set.frame[k - 1].image, set.frame[k - 1].view)) {
+            failed++;
+            given_before = false;
+            full_barrier(cmd);
+            return 0;
+        }
+        full_barrier(cmd);
+        if (hudless) ngx_overlay(cmd, cur, set.frame[k - 1]);
+    }
+    made++;
+    with_hud += hudless;
+    static int told = 0;
+    if (told < count)
+        told = count, logf("vk: NGX DLSS frame generation makes %d frame(s) between each two of the game's (%ux%u%s, its "
+                           "depth and motion %ux%u)", count, uw, uh, in.hdr ? " HDR" : "", f.width, f.height);
     return count;
 }
 
@@ -1831,12 +2276,13 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
     // above): the menu runs on the display thread while this one waited for a set, and a step up of the row in that wait
     // had the game's frame copied into an image never made, which crashed in the driver (framegen_rows.h set_multiplier))
     const int cur = fg.cur, prev = cur ^ 1;
+    const int frow = framegen_row_now();   // ((Triforce) 12-02: NVIDIA DLSS's own row (opts.dlssg), 2x once NGX failed)
     int m = framegen_rows::set_multiplier(multiplier(), fg.mult);
     // ((Triforce, 11-21, the upscaler audit's UPS-05) RX_VK_FRAMEGEN_REFRESH=1: a fixed multiplier (2x to 8x) makes no more
     // frames than the display's refreshes that fall in one frame of the game (framegen_refresh.h): the owner's 5x on 165 Hz
     // showed 331 frames a second, half of them never on the screen. Off unless set; never more than the sets' frames (m)
     static const bool refresh_cap = framegen_refresh::on(getenv("RX_VK_FRAMEGEN_REFRESH"));
-    if (refresh_cap && opts.framegen >= 2 && opts.framegen <= kMaxMult) {
+    if (refresh_cap && frow >= 2 && frow <= kMaxMult) {
         const int row = m;
         m = framegen_refresh::frames(m, fg.game_ns, framegen_refresh::period_ns(display_refresh_mhz()));
         static int told = 0;
@@ -1860,11 +2306,14 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
     // ((Triforce) 11-24, the Frame generation by row at AMD FSR 3.1: its source with the HUD marked, and the picture without the
     // HUD, read by fsr3fi_frames below. Whether FSR 3.1 is asked is read once here, for the whole set)
     const bool fsr_asked = fsr3fi::frames_wanted() != 0 && fg.format == VK_FORMAT_R8G8B8A8_UNORM;
-    if (fsr_asked) hud_source(cmd, cur, sw, sh, x0, y0, uw, uh);
+    if (fsr_asked) hud_source(cmd, fg.frames[cur].view, sw, sh, x0, y0, uw, uh);
+    // ((Triforce) 12-02, Linux) NVIDIA DLSS frame generation's picture without the HUD (ngx_ui), when it makes this set's frames below
+    const bool ngx_asked = !fsr_asked && frow >= 2 && frow <= kMaxMult && framegen_ngx_makes();
+    const bool ngx_hudless = ngx_asked && ngx_ui(cmd, cur, sw, sh, x0, y0, uw, uh);
     set->made = 0;
     set->shown = -1;
     set->by_time = false;   // ((Triforce) 11-24: a reused set; only a fixed multiplier's below sets it)
-    if (opts.framegen == 1) {   // (Auto: a frame for each of the display's refreshes, at its own time)
+    if (frow == 1) {   // (Auto: a frame for each of the display's refreshes, at its own time)
         const int mhz = display_refresh_mhz();
         const int64_t period = (int64_t)(1e12 / (mhz > 0 ? mhz : 60000));
         float t[kMaxMult];
@@ -1915,7 +2364,7 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
     // (Triforce) The row's AMD FSR 4: AMD's library makes that one frame where it can. It is given every frame, one with
     // nothing before it too (its history starts there); at a new history it makes none and none is blended in its place
     bool none = false;
-    if (opts.framegen == framegen_rows::FSR4) {
+    if (frow == framegen_rows::FSR4) {
         const framegen_rows::Made by_fsr4 = fsr4_frame(cmd, *set, cur, uw, uh, sequence, blend);
         set->made = blend && by_fsr4 == framegen_rows::MADE ? 1 : 0;
         // ((Triforce, FG-2) a new history, or no picture without the HUD this frame: the game's frame alone, never the
@@ -1925,7 +2374,13 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
     // ((Triforce) 11-24) the Frame generation by row at AMD FSR 3.1 (vk_fsr3fi.h): the set's made frames at k/m, 1/2 at 2x, 1/3
     // and 2/3 at 3x. Given every present it is asked, with none to make too (nothing to blend from), so the next set has its
     // history; any it does not make stays with the interpolation below. (It was the 2x midpoint alone, RX_VK_FSR_FG=1)
-    int maker = opts.framegen == framegen_rows::FSR4 && set->made ? kMakerAmd : kMakerNone;
+    int maker = frow == framegen_rows::FSR4 && set->made ? kMakerAmd : kMakerNone;
+    // ((Triforce) 12-02, Linux) NVIDIA DLSS frame generation through NGX: its made frames, the HUD laid over each. One it does not
+    // make (a new history, a failure: it is off for the session then) stays with FSR 3.1 or the renderer's own below
+    if (set->made == 0 && !none && m > 1 && ngx_asked) {
+        const int ngx_n = ngx_fg_frames(cmd, *set, cur, uw, uh, m - 1, blend, ngx_hudless);
+        if (ngx_n == m - 1 && blend) set->made = ngx_n, maker = kMakerNgx;
+    }
     if (set->made == 0 && !none && m > 1 && fsr_asked) {
         float made_t[kMaxMult];
         int made_slot[kMaxMult];
@@ -1981,6 +2436,7 @@ void framegen_idle(bool recorded) {
     static framegen_idle::Counts counts;
     static const bool keep = getenv("RX_VK_FG_KEEP") && atoi(getenv("RX_VK_FG_KEEP")) != 0;
     const bool on = framegen_on();
+    if (host && host->ui_world) host->ui_world(framegen_world_hud_on() ? 1 : 0);   // (each present: the host tags a speech bubble's draws)
     bool have_hudless;
     {
         std::lock_guard lk(hl.mu);
@@ -1990,9 +2446,14 @@ void framegen_idle(bool recorded) {
     // by recorded: a set the renderer's own made leaves them unused. Let go with its HUD's images, once the GPU is past them
     const bool fsr_used = std::exchange(fsr_given, false);
     framegen_idle::Present p{on, recorded, fsr4fg::frames_wanted(), fg.w != 0, have_hudless};
-    p.fsr_wanted = on && fsr3fi::frames_wanted(), p.fsr_used = fsr_used;
+    p.fsr_wanted = on && (fsr3fi::frames_wanted() || framegen_ngx_makes()), p.fsr_used = fsr_used;   // ((Triforce) 12-02: NGX's HUD images the same)
     const framegen_idle::Release go = framegen_idle::step(counts, p, keep);
-    if (go.fsr) fsr3fi::release(), hud_release();
+    // ((Triforce) the HUD's images kept while NVIDIA DLSS frame generation takes the picture without the HUD: go.fsr holds
+    // every present once FSR 3.1 has been off a while, and they would be made again at each)
+    if (go.fsr) {
+        fsr3fi::release();
+        if (!dlssg_takes_hud()) hud_release(on);
+    }
     if (!go.shared && !go.hudless) return;
     {   // (as ensure_size: the display thread done with the sets, then every queue idle)
         std::unique_lock lk(fg.mu);

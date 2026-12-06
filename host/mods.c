@@ -34,8 +34,17 @@ static uint64_t hash_str(const char *s) {
     for (; *s; s++) h = (h ^ (uint8_t)*s) * 0x100000001b3ull;
     return h;
 }
+/* (the key of a RomFS path: lower case, '/' for '\\', and one '/' for a run of them. The audio thread opens a stream as
+   "Voice/Resource//Stream/x.bwav": a loose RomFS takes that, as Windows does, and a mod's file must be found the same (a
+   mod's streamed .bwav, voice lines and music, was never found: the game's own played)) */
 static void lower_slash(char *s) {
-    for (; *s; s++) *s = *s == '\\' ? '/' : (char)tolower((unsigned char)*s);
+    char *const start = s, *w = s;
+    for (; *s; s++) {
+        const char c = *s == '\\' ? '/' : (char)tolower((unsigned char)*s);
+        if (c == '/' && w > start && w[-1] == '/') continue;
+        *w++ = c;
+    }
+    *w = 0;
 }
 static const char *last_sep(const char *s) {   /* (a host path: '\' on Windows, '/' from host/posix) */
     const char *b = strrchr(s, '\\'), *f = strrchr(s, '/');
@@ -48,6 +57,17 @@ static Entry *find(const char *key) {
         if (!strcmp(table[i].key, key)) return &table[i];
     }
 }
+/* ((Triforce, 12-04) #bug-tracker "Crashed When Equipping Zora's Tunic" (v0.9.1, Playable Linkle + the launcher's Character
+   tab): the Character tab's "~Link colors" sorts last, so its recoloured copy of the game's own Link (Model/Player_Adult...
+   .bfres, the tunics' textures) went over Playable Linkle's model; with the rest of Linkle's files around it the game wrote
+   through a null pointer as the Zora Tunic went on. A file another mod carries now stays that mod's: the colours give way
+   (those parts keep the other mod's look), counted and logged after the scan */
+static int link_colors_path(const char *host) {
+    const char *m = strstr(host, "~Link colors");
+    return m && m > host && (m[-1] == 92 || m[-1] == '/') && (m[12] == 92 || m[12] == '/');   /* (92: a backslash) */
+}
+static int colors_gave_way;
+static char colors_first[160];
 static void put(const char *key, const char *host, uint64_t size, int is_dir) {
     if ((table_n + 1) * 2 > table_cap) {   /* (grow: rehash) */
         Entry *old = table;
@@ -66,6 +86,10 @@ static void put(const char *key, const char *host, uint64_t size, int is_dir) {
     }
     size_t i = hash_str(key) & (table_cap - 1);
     while (table[i].key && strcmp(table[i].key, key)) i = (i + 1) & (table_cap - 1);
+    if (table[i].key && !is_dir && !table[i].is_dir && link_colors_path(host) && !link_colors_path(table[i].host)) {
+        if (!colors_gave_way++) snprintf(colors_first, sizeof colors_first, "%s", key);
+        return;   /* (the other mod's file stays: above) */
+    }
     if (!table[i].key) table[i].key = _strdup(key), table_n++;
     else free(table[i].host);
     table[i].host = _strdup(host);
@@ -311,6 +335,9 @@ static void mods_scan(void) {
             hos_log("mods: %s: %d RomFS files", mods[i].name, files);
     }
     hos_log("mods: %d mods from %s: %zu RomFS entries", nmods, root, table_n);
+    if (colors_gave_way)
+        hos_log("mods: ~Link colors (the launcher's Character tab) gave way to another mod in %d files, the first %s: those parts keep "
+                "that mod's look", colors_gave_way, colors_first);
 }
 
 /* ((Triforce VR) VR's texts and HUD hints: vr_text/<scheme>/romfs beside the game, laid out as a mod's romfs (the text tools'

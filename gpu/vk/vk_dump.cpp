@@ -365,7 +365,11 @@ void dump_image(VkCommandBuffer cmd, Texture* tex, uint32_t level, uint32_t laye
         const VkBufferImageCopy c{0, 0, 0, {(VkImageAspectFlags)(raw_9e5 ? VK_IMAGE_ASPECT_COLOR_BIT : VK_IMAGE_ASPECT_DEPTH_BIT), level,
                                             std::min(layer, tex->layers - 1), 1}, {0, 0, 0},
                                   {it.w, it.h, 1}};
-        vkCmdCopyImageToBuffer(cmd, tex->image, VK_IMAGE_LAYOUT_GENERAL, it.buffer, 1, &c);
+        {   // ((Triforce, 12-05) a depth texture in TRANSFER_SRC_OPTIMAL for the copy, home again after it (depth_layouts.h; end_pass
+            // took the pass's depth target home before its dump); GENERAL with RX_VK_DEPTH_LAYOUTS=0 and for the RGB9E5 one)
+            const DepthLayoutScope dl(cmd, tex, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            vkCmdCopyImageToBuffer(cmd, tex->image, depth_layout_for(tex, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL), it.buffer, 1, &c);
+        }
         host_read_barrier(cmd);
         full_barrier(cmd);
         items.push_back(std::move(it));

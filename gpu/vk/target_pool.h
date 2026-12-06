@@ -25,6 +25,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <deque>
+#include <utility>
 
 namespace target_pool {
 
@@ -54,6 +56,53 @@ inline size_t trim_most(int tier, bool floor_kept) { return tier > 0 && !floor_k
 /// its shape was taken from the pool lately
 inline bool idle_out(uint64_t now, uint64_t since, uint64_t idle, bool taken_before) {
     return now - since > (taken_before ? std::max(idle, kIdleTaken) : idle);
+}
+
+// ---- (Triforce, RX_VK_TARGET_POOL_HOLD, off unless set) a shape the game asks for again and again keeps its images ----
+// The waits above let an image go after 8 presents unused (120 for a shape taken before), and the take by size
+// (RX_VK_TARGET_REUSE_MEMORY) may give its memory to another shape after one. But the frame's fixed targets (the 384 x 384
+// depth, the 960 x 540 set, the bloom chain) come back: when the game moves its scratch heap they are made new, 10-40 in one
+// present, each a stall. The hold keeps, for a shape asked for in 3 presents of the last 128, as many images as one present
+// of those 128 asked for at most, however long they wait, and no take by size gets them. A shadow map's side of its own
+// (asked for once) has none and goes as before. The kept images stay inside the pool's bound, and the tiers by the VRAM in
+// use halve or empty the pool as before. (Measured elsewhere at 4K on an RTX 4070 SUPER: frames over 20 ms in the Market
+// 50 / 58 -> 21 / 30, new render-target images about 5,500 -> 3,800, the VRAM peak the same.) It changes what the pool lets
+// go and when: off unless RX_VK_TARGET_POOL_HOLD is set, for the lab to measure here first.
+
+/// What the pool knows of how often one shape (pool key) was asked for, over a window of `window` presents
+struct Demand {
+    static constexpr uint64_t kWindow = 128, kPresents = 3;
+    uint64_t recent[kPresents] = {};   // (the last presents it was asked for in, a ring)
+    uint32_t head = 0, filled = 0;     // (filled: how many of the ring are set, up to kPresents)
+    std::deque<std::pair<uint64_t, uint32_t>> peaks;   // (a present and how many were asked for in it: presents rising, counts falling)
+
+    /// A target of the shape is made at present `now` (served by the pool or not)
+    void asked(uint64_t now, uint64_t window = kWindow) {
+        uint32_t count = 1;
+        if (!peaks.empty() && peaks.back().first == now) count += peaks.back().second, peaks.pop_back();
+        else recent[head] = now, head = (head + 1) % kPresents, filled += filled < kPresents;
+        while (!peaks.empty() && peaks.back().second <= count) peaks.pop_back();
+        while (!peaks.empty() && now - peaks.front().first > window) peaks.pop_front();
+        peaks.push_back({now, count});
+    }
+    /// How many of its images the pool keeps at present `now`: the most one present of the window asked for, once the shape was
+    /// asked for in kPresents presents of it; else 0
+    uint32_t stock(uint64_t now, uint64_t window = kWindow) const {
+        const uint64_t oldest = recent[head];   // (the oldest of the last kPresents)
+        if (filled < kPresents || now - oldest > window) return 0;
+        for (const auto& [at, count] : peaks)   // (the first one inside the window is the largest)
+            if (now - at <= window) return count;
+        return 0;
+    }
+    /// Not asked for in the window: forgotten
+    bool stale(uint64_t now, uint64_t window = kWindow) const { return peaks.empty() || now - peaks.back().first > window; }
+};
+/// RX_VK_TARGET_POOL_HOLD: the window in presents. Unset, empty or 0: off (as before); 1: Demand::kWindow; else that many, at
+/// least kPresents
+inline uint64_t hold_window(const char* e) {
+    if (!e || !*e) return 0;
+    const long long v = atoll(e);
+    return v <= 0 ? 0 : v == 1 ? Demand::kWindow : std::max<uint64_t>((uint64_t)v, Demand::kPresents);
 }
 
 // ---- (Triforce, RX_VK_TARGET_REUSE_MEMORY, off by default) a render target whose shape missed the pool takes a pooled
@@ -99,10 +148,11 @@ inline bool fits(uint64_t pooled_bytes, uint64_t pooled_offset, uint32_t pooled_
 inline constexpr uint64_t kSizeTakeIdle = 1;
 inline bool takeable_by_size(uint64_t now, uint64_t since, uint64_t min_idle) { return now - since >= min_idle; }
 
-/// Why a target that missed the pool was not given a pooled image's memory either (the status line's "not reused by size")
-enum class Miss : uint8_t { empty, too_new, unusable, too_small, too_big, between, over_block, requirements, not_bound, count };
+/// Why a target that missed the pool was not given a pooled image's memory either (the status line's "not reused by size");
+/// held: every one that fit kept for its own shape (RX_VK_TARGET_POOL_HOLD)
+enum class Miss : uint8_t { empty, too_new, unusable, too_small, too_big, between, over_block, requirements, not_bound, held, count };
 struct Tally {
-    uint32_t too_new = 0, unusable = 0, too_small = 0, too_big = 0;
+    uint32_t too_new = 0, unusable = 0, too_small = 0, too_big = 0, held = 0;
     uint64_t largest_small = 0;   // (bytes: the largest of the smaller ones)
 };
 inline void add(Tally& t, bool takeable, Fit f, uint64_t pooled_bytes) {
@@ -113,6 +163,7 @@ inline void add(Tally& t, bool takeable, Fit f, uint64_t pooled_bytes) {
 }
 /// A scan of a pool that was not empty, none of it taken
 inline Miss miss_reason(const Tally& t) {
+    if (t.held) return Miss::held;   // (one would have fit)
     if (t.too_small || t.too_big) return !t.too_big ? Miss::too_small : !t.too_small ? Miss::too_big : Miss::between;
     return t.unusable ? Miss::unusable : Miss::too_new;
 }

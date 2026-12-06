@@ -8,7 +8,8 @@ null test, and in a Linux library built with -fPIC a call for the address. The h
 Reads the source:
   - build_descriptors and bind_descriptors: their first statement is `auto& dwr = dw();` and there is no other dw() in them;
   - begin_pass, dynamic_state, draw_hazards, end_pass and draw: their first statement is `Pass& ps = pass();` and there is
-    no other pass() in them; draw keeps its four dw() (tests/test_mesh_fallback.py reads them);
+    no other pass() in them; draw keeps its four dw() (tests/test_mesh_fallback.py reads them) and a fifth, taken once for
+    the depth layouts (Triforce, 12-05);
   - the bound names are not declared a second time in those functions (bind_descriptors' own `ps`, the pushed state, is
     not a Pass and stays);
   - what makes the reference sound: a recording's start assigns into the thread's Pass (pass() = Pass{}), TLS_OBJECT is
@@ -23,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 DESCRIPTORS = ["void build_descriptors(const NvnState& s, const Program& p, bool keep = false, bool scene = false) {",
                "bool bind_descriptors(VkCommandBuffer cmd, VkPipelineBindPoint bp, const Program& p) {"]
-PASSES = ["void begin_pass(VkCommandBuffer cmd, const Targets& at) {",
+PASSES = ["void begin_pass(VkCommandBuffer cmd, const Targets& at, const Pass::DepthHeld* want",   # ((Triforce, 12-05) and its depth layouts
           "void dynamic_state(VkCommandBuffer cmd, const NvnState& s, const Targets& at, VkPrimitiveTopology topo, bool mesh) {",
           "uint16_t draw_hazards(VkCommandBuffer cmd, const Program& p, const NvnState& s, const Targets& at, uint16_t& samples) {",
           "void end_pass(VkCommandBuffer cmd) {", "void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {"]
@@ -61,7 +62,8 @@ def main():
                                          [(m, "Pass& ps = pass();", "ps", "pass") for m in PASSES]:
         body = block(draw, marker)
         what = marker.split("(")[0].split()[-1]
-        lines = [line for line in body.split("\n")[1:] if line.strip()]
+        # ((Triforce, 12-05) from the line after the body's brace: begin_pass's signature takes two lines)
+        lines = [line for line in body[body.index("{") + 1:].split("\n") if line.strip()]
         need(lines[0].strip().startswith(first), "%s does not begin by taking %s() once (%s)" % (what, accessor, first))
         need(calls(body, accessor) == 1, "%s asks %s() %d times: once, at its top" % (what, accessor, calls(body, accessor)))
         uses = len(re.findall(r"(?<![A-Za-z0-9_.>])%s\." % name, code(body)))
@@ -72,7 +74,9 @@ def main():
             # (its own ps is the pushed state of the bind point, not a Pass)
             need("Pass& ps" not in body and re.search(r"Pushed& ps = pushed\(\)\[", body), "bind_descriptors' ps is no longer its pushed state")
         need(declared == 1, "%s sets %s %d times: once, where it is taken" % (what, name, declared))
-    need(calls(block(draw, PASSES[-1]), "dw") == 4, "draw no longer has its four dw() (tests/test_mesh_fallback.py reads dw().prog there)")
+    # ((Triforce, 12-05) and a fifth, taken once for the depth layouts: its depth samples and image infos, depth_layouts.h)
+    need(calls(block(draw, PASSES[-1]), "dw") == 5, "draw no longer has its five dw() (tests/test_mesh_fallback.py reads dw().prog there)")
+    need("DescWriter& dwd = dw();" in block(draw, PASSES[-1]), "draw's depth layouts take dw() once")
     # what the references stand on
     need("TLS_OBJECT(pass, Pass)" in draw and "TLS_OBJECT(dw, DescWriter)" in draw, "pass and dw are no longer TLS_OBJECTs")
     at = draw.index("#define TLS_OBJECT(name, ...)")

@@ -196,7 +196,13 @@ public static class Startup
         }
 
         // (TRIFORCE_DEV=1: run in place, without installing, for testing)
-        if (ctx.RunningInstalled || ctx.Env("TRIFORCE_DEV") == "1") return result;
+        if (ctx.RunningInstalled || ctx.Env("TRIFORCE_DEV") == "1")
+        {
+            // ((Triforce, 12-05) once after the launcher changed: the shell shows its icon afresh, the desktop shortcut's too. Here,
+            // not on a task: the notices are posted, not waited for, and the setting is written before anything else reads it)
+            if (ctx.RunningInstalled) ShellIcons.AfterStart(ctx);
+            return result;
+        }
         if (ctx.InstalledDir is { } dir)
         {
             // (installed already: this download becomes the installed launcher, which then carries on with what it was asked)

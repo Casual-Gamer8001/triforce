@@ -76,6 +76,9 @@ struct DrawArgs {
 
 /// A recording starts (its slot's descriptor pool and upload stream are reset); value: the timeline value it signals
 void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value);
+/// ((Triforce, 12-05) A recording's commands end on cmd (before its last barrier and vkEndCommandBuffer, on the thread that recorded
+/// it): every depth image its passes and dispatches left in another layout home again (depth_layouts.h)
+void draw_end_recording(VkCommandBuffer cmd);
 /// ((Triforce, 11-21, the performance audit's REPLAY-04) the slot's descriptor pools and grown streams reset now, before the
 /// recording's first packet, so that draw_begin_recording finds it done (vk_draw.cpp)
 void draw_slot_reset(int slot);

@@ -124,7 +124,8 @@ THUMB = ("{ extern int hos_movie_cover_viewport(uint64_t *, uint64_t *); "
 # A picture's draw: f_815505b0 packs its record into the frame's constants (the call to f_8154f1c0 returns them at sp + 8,
 # read into x8, x9 at main+0x15306f4), the drawer keeps them at +0x48; f_81550720 (main+0x1530720) draws with them. The pause
 # menu's background is drawn in pieces there (Ultrawide menus: Extended). f_81545d60 builds a layout's panes (the layout x19
-# after it, main+0x1525ca0).
+# after it, main+0x1525ca0). f_8151eb00 sets up a list's engine (the engine x19 after its mov x19, x0, main+0x14feb4c), where
+# the engine counts its item slots from its pane's width, once.
 UI_FORCE = ("{ extern volatile uint32_t hos_wide_ui_force; if (hos_wide_ui_force) c->x[8] |= 0x40; }"
             "   /* (nx2/oot_wide.py: every pane remakes its transform) */")
 # (the calculate pass, f_8154a730, returns at once for a pane with no dirty bits: a pane that never changes would never remake
@@ -137,12 +138,19 @@ UI_PLACED = ("{ extern void hos_wide_ui_placed(Ctx *c, uint64_t pane); hos_wide_
              "   /* (nx2/oot_wide.py: the HUD's side panes at the screen's edges) */")
 UI_SIZE = ("{ extern void hos_wide_ui_size(Ctx *c, uint64_t pane); hos_wide_ui_size(c, c->x[0]); }"
            "   /* (nx2/oot_wide.py: spanning panes the screen's width) */")
-UI_BG = ("{ extern void hos_wide_ui_bg(Ctx *c); hos_wide_ui_bg(c); }"
-         "   /* (nx2/oot_wide.py: the pause menu's background in pieces) */")
+# ((Triforce) the tag call first: it must run with the wide UI off, where hos_wide_ui_bg returns at once; host/hos_ui_tag.c)
+UI_BG = ("{ extern void hos_ui_world_pack(Ctx *c); hos_ui_world_pack(c); extern void hos_wide_ui_bg(Ctx *c); hos_wide_ui_bg(c); }"
+         "   /* (nx2/oot_wide.py: the pause menu's background in pieces; a speech bubble's picture tagged) */")
+# ((Triforce) the text drawer's own pack, f_8155cbe0 = slot 4 of its vtable 0x8489aec8, the sibling of the picture pack f_815505b0: the
+# same shape, x19 the drawer, x20 the pane, the words at sp+8. Only the tag call: the wide UI's pause background is pictures only)
+UI_TEXT_PACK = ("{ extern void hos_ui_world_pack_text(Ctx *c); hos_ui_world_pack_text(c); }"
+                "   /* (nx2/oot_wide.py: a speech bubble's text drawer tagged) */")
 UI_BG_DRAW = ("{ extern void hos_wide_ui_bg_draw(Ctx *c); hos_wide_ui_bg_draw(c); }"
               "   /* (nx2/oot_wide.py: the pause menu's background in pieces) */")
 UI_BUILT = ("{ extern void hos_wide_ui_built(Ctx *c, uint64_t layout); hos_wide_ui_built(c, c->x[19]); }"
             "   /* (nx2/oot_wide.py: a list widened as it is built) */")
+UI_LIST_SETUP = ("{ extern void hos_wide_ui_list_setup(Ctx *c, uint64_t engine); hos_wide_ui_list_setup(c, c->x[19]); }"
+                 "   /* (nx2/oot_wide.py: a list widened before its engine counts its slots) */")
 UI_SITES = (
     (0x152a730, 0xb9400008, UI_FORCE_PASS),         # ldr w8, [x0]: the calculate pass's first look at the dirty bits
     (0x152caa0, 0xb9400008, UI_FORCE),              # ldr w8, [x0]: the pane's dirty bits
@@ -151,8 +159,10 @@ UI_SITES = (
     (0x152ce64, 0xfc04c263, UI_PLACED),             # stur d3, [x19, #0x4c]: the translation stored
     (0x152ac40, 0x2d4b0400, UI_SIZE),               # ldp s0, s1, [x0, #0x58]: the size as drawn
     (0x15306f4, 0xa940a7e8, UI_BG),                 # ldp x8, x9, [sp, #8]: a picture's constants packed, before the drawer keeps them
+    (0x153cd44, 0xa940a7e8, UI_TEXT_PACK),          # ldp x8, x9, [sp, #8]: a text's constants packed (f_8155cbe0, as the picture's, only the tag)
     (0x1530740, 0xaa0003f6, UI_BG_DRAW),            # mov x22, x0: a picture drawn (the drawer x0, x1 what it draws with)
     (0x1525ca0, 0x91004260, UI_BUILT),              # add x0, x19, #0x10: a layout's panes built (f_81545d60 returned)
+    (0x14feb4c, 0xaa0003f3, UI_LIST_SETUP),         # mov x19, x0: a list's engine about to be set up (f_8151eb00)
 )
 
 # AArch64 LDR (immediate, unsigned offset), 32-bit SIMD/FP: fixed fields and
@@ -192,6 +202,7 @@ SITES = (
 def install(lifter, img):
     """The sites into lifter.after; a site whose word differs (another game version) is left out"""
     n = 0
+    tagged = texts = 0   # ((Triforce) sites that took the speech bubbles' tag call (picture, text), host/hos_ui_tag.c)
     for off, word, text in SITES:
         pc = MAIN + off
         try:
@@ -203,5 +214,53 @@ def install(lifter, img):
             continue
         lifter.after[pc] = text
         n += 1
+        if "hos_ui_world_pack_text" in text:
+            texts += 1
+        elif "hos_ui_world_pack" in text:
+            tagged += 1
     print("widescreen: %d of %d sites" % (n, len(SITES)))
+    print("world UI: %d site(s) took the speech bubble tag (%d picture, %d text)%s" %
+          (tagged + texts, tagged, texts, "" if tagged and texts else " (a pack site did not match: its draws are not tagged)"))
     return n
+
+
+# ((Triforce, 12-05) the area title card's frame in strips: host/hos_wide_ui.c's title block) The picture preparation
+# f_815505b0 and draw f_81550720, and the arena reset f_8156abc0. Applied to the lifted C by nx2/oot_patches.py apply, before
+# the hot list's split (the three can end up in different files: apply pairs them over the whole lift).
+TITLE_ALLOC = "c->x[30] = 0x815506f4ULL; f_8154f1c0(c);"
+TITLE_PREP = ("c->x[30] = 0x815506f4ULL; "
+              "hos_wide_title_prepare(c, c->x[19], c->x[20], c->x[31] + 0x54, c->x[1], c->x[2], c->x[31] + 8, f_8154f1c0);")
+TITLE_HEAD = "void f_81550720(Ctx *__restrict A64_NOESC c) {"
+TITLE_ORIGINAL = "void hos_wide_title_original_draw(Ctx *__restrict A64_NOESC c) {"
+TITLE_RESET_HEAD = "void f_8156abc0(Ctx *__restrict A64_NOESC c) {"
+TITLE_RESET = TITLE_RESET_HEAD + "\n    hos_wide_title_reset(c->x[0]); /* retire constants before their arena resets */"
+TITLE_DECL = ("extern void hos_wide_title_prepare(Ctx *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, void (*)(Ctx *));\n"
+              "extern int hos_wide_title_draw(Ctx *, void (*)(Ctx *));\n"
+              "extern void hos_wide_title_reset(uint64_t);\n")
+TITLE_WRAPPER = ("\nvoid f_81550720(Ctx *__restrict A64_NOESC c) {\n"
+                 "    if (!hos_wide_title_draw(c, hos_wide_title_original_draw)) hos_wide_title_original_draw(c);\n}\n")
+
+
+def title_card_file(source):
+    """One file's sites: (text, prepare, draw, reset found). apply() checks the three over the whole lift"""
+    if source.count('#include "a64.h"\n') != 1:
+        return source, 0, 0, 0
+    prepared = source.count(TITLE_PREP)
+    drawn = source.count(TITLE_ORIGINAL)
+    prepare = source.count(TITLE_ALLOC) + prepared
+    draw = source.replace(TITLE_WRAPPER, "").count(TITLE_HEAD) + drawn
+    reset = source.count(TITLE_RESET_HEAD)
+    if reset == 1 and TITLE_RESET not in source:
+        source = source.replace(TITLE_RESET_HEAD, TITLE_RESET, 1)
+    if prepare == 1 and not prepared:
+        source = source.replace(TITLE_ALLOC, TITLE_PREP, 1)
+    if draw == 1 and not drawn:
+        source = source.replace(TITLE_HEAD, TITLE_ORIGINAL, 1) + TITLE_WRAPPER
+    if (prepare == 1 or draw == 1 or reset == 1) and TITLE_DECL not in source:
+        source = source.replace('#include "a64.h"\n', '#include "a64.h"\n' + TITLE_DECL, 1)
+    return source, prepare, draw, reset
+
+
+def title_card_original(source):
+    """A missing/changed anchor restores all three sites: the game's own draw."""
+    return source.replace(TITLE_RESET, TITLE_RESET_HEAD).replace(TITLE_WRAPPER, "").replace(TITLE_ORIGINAL, TITLE_HEAD).replace(TITLE_PREP, TITLE_ALLOC).replace(TITLE_DECL, "")

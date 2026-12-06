@@ -1112,6 +1112,8 @@ static Live lay;               /* over the game's Common.blarc */
 static Layout lay_start;       /* the runs served (until find_layouts) */
 static uint8_t lay_head[32];   /* the file's first bytes (no run writes them) */
 static uint64_t lay_n;         /* its length, 0 not followed */
+static uint8_t lay_tail[64];   /* ((Triforce) its last bytes, when no run served writes them and they tell something */
+static size_t lay_tail_n;      /* how many: 0 when a run lies over them, or they are one byte over and over */
 
 /* (build_layouts) the file the game loads and the runs served over it (o: kept until find_layouts) */
 static void live_layouts_start(const char *blarc, const Layout *o) {
@@ -1119,6 +1121,12 @@ static void live_layouts_start(const char *blarc, const Layout *o) {
     long n = 0;
     const int headed = f && fread(lay_head, 1, sizeof lay_head, f) == sizeof lay_head &&
                        !in_runs(0, sizeof lay_head, o->runs, o->n) && !fseek(f, 0, SEEK_END) && (n = ftell(f)) > 0;
+    lay_tail_n = 0;
+    if (headed && (uint64_t)n >= sizeof lay_head + sizeof lay_tail && !in_runs((uint64_t)n - sizeof lay_tail, sizeof lay_tail, o->runs, o->n) &&
+        !fseek(f, n - (long)sizeof lay_tail, SEEK_SET) && fread(lay_tail, 1, sizeof lay_tail, f) == sizeof lay_tail) {
+        for (size_t i = 1; i < sizeof lay_tail && !lay_tail_n; i++)
+            if (lay_tail[i] != lay_tail[0]) lay_tail_n = sizeof lay_tail;
+    }
     if (f) fclose(f);
     if (!headed) {
         Layout drop = *o;
@@ -1144,27 +1152,64 @@ static int run_as_served(const Run *runs, size_t n, size_t r, const uint8_t *q) 
     return 1;
 }
 
+/* ((Triforce) run r served at copy a, as served) */
+static int run_here(uint64_t a, size_t r) {
+    const Run *run = &lay_start.runs[r];
+    const uint8_t *q = (const uint8_t *)hos_guest_range(a + run->off, run->len);
+    return q && run_as_served(lay_start.runs, lay_start.n, r, q);
+}
+/* how many of the runs served are at copy a as served */
+static size_t runs_as_served(uint64_t a) {
+    size_t kept = 0;
+    for (size_t r = 0; r < lay_start.n; r++) kept += run_here(a, r);
+    return kept;
+}
+/* copy a unpacked whole: the file's last bytes there (lay_tail: no run served writes them), else, where a run lies over
+   them or they tell nothing (one byte over and over), every run served there, and some were */
+static int unpacked(uint64_t a, size_t kept, uint64_t n) {
+    if (!lay_tail_n) return lay_start.n && kept == lay_start.n;
+    const uint8_t *q = (const uint8_t *)hos_guest_range(a + n - lay_tail_n, lay_tail_n);
+    return q && !memcmp(q, lay_tail, lay_tail_n);
+}
+
 /* where the game keeps the layouts: the whole Common.blarc, unpacked near the start of an address region of its own (the
    game's resources each take one: the textures' pool and the font too), its offsets made pointers where they lie. Looked
    for by the file's first bytes at the pages of each region's first 1 MB, every 2 s from when the textures' pool is known
-   (the game unpacks its resources then; without the textures, at once), 30 times at most; then the runs served that are still
-   there are the ones a change puts the game's bytes back over (put_runs, guarded: never over a pointer the game made) */
+   (the game unpacks its resources then; without the textures, at once), 30 times at most, ((Triforce) until a copy is
+   unpacked whole (the file's last bytes there) at two looks in a row: the game makes its offsets pointers once it has
+   unpacked them, by the second look. A copy with the header and the rest still on its way was taken before, and the
+   runs a change needs were dropped as not served there: the Talk ring and the ocarina hint kept the first face. With
+   none unpacked when the tries run out, the copy with the header and the most runs served); then the runs served that
+   are still there are the ones a change puts the game's bytes back over (put_runs, guarded: never over a pointer the
+   game made) */
 static void find_layouts(void) {
     static int tries;
     static int64_t last;
     static uint64_t regions[4096][2];
+    static uint64_t whole_at;   /* ((Triforce) the copy unpacked whole at the last look) */
     const int64_t now = hos_now_ns();
     if (lay.base || tries >= 30 || !lay_n || (tex.data_len && !tex.l.lo) || now - last < 2000000000) return;
     last = now, tries++;
     int n = hos_regions(regions, 4096);
     if (n > 4096) n = 4096;
-    for (int i = 0; i < n && !lay.base; i++) {
+    uint64_t best = 0, best_whole = 0;
+    size_t best_kept = 0, whole_kept = 0;
+    for (int i = 0; i < n && !(best_whole && whole_kept == lay_start.n); i++) {
         const uint64_t lo = regions[i][0], hi = regions[i][1];
-        for (uint64_t a = lo; a < lo + (1u << 20) && a < hi && hi - a >= lay_n && !lay.base; a += 4096) {
+        for (uint64_t a = lo; a < lo + (1u << 20) && a < hi && hi - a >= lay_n && !(best_whole && whole_kept == lay_start.n);
+             a += 4096) {
             const uint8_t *q = (const uint8_t *)hos_guest_range(a, sizeof lay_head);
-            if (q && !memcmp(q, lay_head, sizeof lay_head) && hos_guest_range(a, lay_n)) lay.lo = a, lay.hi = a + lay_n, lay.base = a;
+            if (!q || memcmp(q, lay_head, sizeof lay_head) || !hos_guest_range(a, lay_n)) continue;
+            const size_t got = runs_as_served(a);
+            if (!best || got > best_kept) best = a, best_kept = got;
+            if (unpacked(a, got, lay_n) && (!best_whole || got > whole_kept)) best_whole = a, whole_kept = got;
         }
     }
+    const uint64_t previous_whole = whole_at;
+    whole_at = best_whole;   /* (also forgets the candidate when a look found none) */
+    if (tries < 30 && (!best_whole || best_whole != previous_whole)) return;
+    if (best_whole) best = best_whole;
+    if (best) lay.lo = best, lay.hi = best + lay_n, lay.base = best;
     size_t kept = 0;
     if (lay.base) {
         keep_ranges(&lay, lay_start.runs, lay_start.n);

@@ -252,3 +252,15 @@ body.kb .cp-sv.held.kf { outline: 4px double var(--gold-hi) !important; box-shad
 .rseeds .rsn { min-width: 0; } .rseeds .rsn b, .rseeds .rsn span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sheet h3 .mcount { font-family: inherit; font-size: 15px; font-weight: 600; color: var(--text3); }
 .rbad { color: #ff8a92 !important; }
+/* ((Triforce, 12-05) OOTRR's version and its update, under the seed card: the version and a small button, the download's bar, a line */
+.rupd { flex: 0 0 auto; padding: 14px 20px 12px; display: none; }
+.rupd.on { display: block; }
+.rupd .rutop { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.rupd .rutop b { font-family: 'Cormorant Garamond', Georgia, serif; font-style: italic; font-weight: 700; font-size: 19px; color: var(--text); white-space: nowrap; }
+.rupd .rub { flex: none; height: 28px; padding: 0 14px; display: inline-grid; place-items: center; font: 600 13px Commissioner, sans-serif; letter-spacing: .04em;
+  color: var(--gold-hi); border: 1px solid rgba(var(--gold-rgb), .55); cursor: pointer; transition: background .2s; white-space: nowrap; }
+.rupd .rub:hover, .rupd .rub.kf { background: rgba(var(--gold-rgb), .16); }
+.rupd .rub.off { color: var(--text3); border-color: rgba(var(--gold-rgb), .25); cursor: default; }
+.rupd .rbar { margin-top: 10px; }
+.rupd .ruline { margin: 8px 0 0; font-size: 12.5px; line-height: 1.45; color: var(--text3); max-height: 92px; overflow-y: auto; }
+.rupd .ruline .lnk { color: var(--gold); cursor: pointer; }

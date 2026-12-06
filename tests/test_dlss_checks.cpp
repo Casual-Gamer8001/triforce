@@ -1,7 +1,9 @@
 #include "../gpu/vk/dlss_checks.h"
 
 #include <clocale>
+#include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <string>
 
 #define CHECK(name, condition) do { if (!(condition)) { std::fprintf(stderr, "FAIL %s at line %d\n", name, __LINE__); return 1; } } while (0)
@@ -137,6 +139,24 @@ int main() {
                             dc::settle_frames("0") == 0 && dc::settle_frames("120") == 120 && dc::settle_frames("-5") == 0 &&
                             dc::settle_frames("off") == 0);
     }
+    {   // ((Triforce) the quality mode a fixed Render resolution asks for: vk_menu.h resolution_scale's twelfths (1/10000)
+        CHECK("Auto: any mode", dc::mode_wanted(0) == dc::ModeAny && dc::mode_wanted(-1) == dc::ModeAny);
+        CHECK("100%, 92%, 83%, 75%, 67%: Quality", dc::mode_wanted(10000) == dc::ModeQuality && dc::mode_wanted(9167) == dc::ModeQuality &&
+                                                     dc::mode_wanted(8333) == dc::ModeQuality && dc::mode_wanted(7500) == dc::ModeQuality &&
+                                                     dc::mode_wanted(6667) == dc::ModeQuality);
+        CHECK("58%: Balanced", dc::mode_wanted(5833) == dc::ModeBalanced);
+        CHECK("50%: Performance", dc::mode_wanted(5000) == dc::ModePerformance);
+        CHECK("42% and 33%: Performance, Ultra Performance", dc::mode_wanted(4167) == dc::ModePerformance &&
+                                                               dc::mode_wanted(3333) == dc::ModeUltraPerformance);
+        // (NGX's ranges at 3440x1440 as one answers them: Quality's holds Balanced's and Performance's sizes too, so the first
+        // range that holds a size is the row's own only when that range comes first: vk_dlss.cpp prepare's order)
+        const dc::ModeRange quality{1720, 720, 3440, 1440, true}, balanced{1720, 720, 3440, 1440, true},
+            performance{1720, 720, 3440, 1440, true};
+        const dc::ModeRange in_order[3] = {quality, balanced, performance}, row_first[3] = {performance, quality, balanced};
+        bool wide = false;
+        CHECK("50% in Quality's range first: Quality's", dc::mode_for(in_order, 3, 1720, 720, 3440, 1440, true, &wide) == 0);
+        CHECK("the row's own range first: the row's", dc::mode_for(row_first, 3, 1720, 720, 3440, 1440, true, &wide) == 0 && !wide);
+    }
     {   // ((Triforce, 11-22, the performance audit's PRESENT-32) the one-size (DLAA) modes: before, whenever the render size is
         // the output's; with the rule, only where DLAA is the Upscaler's choice
         CHECK("as before: one size whenever the sizes are equal", dc::dlaa_feature(false, false, 2560, 1440, 2560, 1440) &&
@@ -162,6 +182,103 @@ int main() {
                 CHECK("Auto's sizes are in that mode's range", o[0] * pct / 100 >= r[at].min_w && o[0] * pct / 100 <= r[at].max_w &&
                                                                    o[1] * pct / 100 >= r[at].min_h && o[1] * pct / 100 <= r[at].max_h);
         }
+    }
+    {   // ((Triforce) 12-02) the Frame generation row's NVIDIA DLSS choices: Windows as before, Linux by NGX and Smooth Motion
+        CHECK("Smooth Motion: unset is off", !dc::smooth_motion_on(nullptr) && !dc::smooth_motion_on(""));
+        CHECK("Smooth Motion: 0 is off", !dc::smooth_motion_on("0"));
+        CHECK("Smooth Motion: 1 and any other value is on", dc::smooth_motion_on("1") && dc::smooth_motion_on("yes") && dc::smooth_motion_on("00"));
+        CHECK("Linux: NGX available, no Smooth Motion: offered", dc::dlssg_offered(true, false, false, false, true, false));
+        CHECK("Linux: NGX unavailable: not offered", !dc::dlssg_offered(true, false, false, false, false, false));
+        CHECK("Linux: Smooth Motion on: not offered", !dc::dlssg_offered(true, false, false, false, true, true));
+        CHECK("Linux: Streamline's answers do not count", !dc::dlssg_offered(true, true, true, true, false, false));
+        // (Windows: the old expression, built && (asked || card ok), over every input; NGX and Smooth Motion do not count)
+        for (int m = 0; m < 16; m++) {
+            const bool built = m & 1, asked = m & 2, ok = m & 4, smooth = m & 8;
+            CHECK("Windows: as before", dc::dlssg_offered(false, built, asked, ok, true, smooth) == (built && (asked || ok)) &&
+                                            dc::dlssg_offered(false, built, asked, ok, false, smooth) == (built && (asked || ok)));
+        }
+        CHECK("hint: only Linux with NGX and Smooth Motion", dc::hidden_by_smooth_motion(true, true, true) &&
+                                                               !dc::hidden_by_smooth_motion(true, false, true) &&
+                                                               !dc::hidden_by_smooth_motion(true, true, false) &&
+                                                               !dc::hidden_by_smooth_motion(false, true, true));
+    }
+    {   // ((Triforce) 12-02) the hint's sentence and the log line
+        CHECK("note: shown now only while hidden", dc::smooth_motion_note_wanted(true, -1, true) && !dc::smooth_motion_note_wanted(true, -1, false));
+        CHECK("note: measured texts always, on Linux", dc::smooth_motion_note_wanted(true, 0, false) && dc::smooth_motion_note_wanted(true, 1, false) &&
+                                                          dc::smooth_motion_note_wanted(true, 0, true));
+        CHECK("note: never on Windows", !dc::smooth_motion_note_wanted(false, -1, true) && !dc::smooth_motion_note_wanted(false, 0, true) &&
+                                            !dc::smooth_motion_note_wanted(false, 1, false));
+        char big[512], small[16];
+        const std::string both = std::string("base text") + dc::kSmoothMotionNote;
+        CHECK("note: appended", std::string(dc::with_smooth_motion_note(big, sizeof big, "base text")) == both);
+        const std::string base(sizeof big - std::strlen(dc::kSmoothMotionNote) - 1, 'x');   // (the exact fit)
+        CHECK("note: the exact fit is whole", std::string(dc::with_smooth_motion_note(big, sizeof big, base.c_str())) == base + dc::kSmoothMotionNote);
+        const std::string over = base + "y";
+        CHECK("note: one more byte is not cut, the base is", dc::with_smooth_motion_note(big, sizeof big, over.c_str()) == over.c_str());
+        CHECK("note: a small buffer gives the base, whole", std::string(dc::with_smooth_motion_note(small, sizeof small, "base text")) == "base text");
+        bool said = false;
+        CHECK("log: not while shown", !dc::say_hidden_once(false, &said) && !said);
+        CHECK("log: the first time hidden", dc::say_hidden_once(true, &said) && said);
+        CHECK("log: only once", !dc::say_hidden_once(true, &said) && !dc::say_hidden_once(true, &said));
+    }
+    {   // ((Triforce) 12-02) NGX's DLSS frame generation: the multipliers per card, the fallback, the runtime's version
+        CHECK("mult: RTX 50 (3 made frames at most) is 2x to 4x", dc::ngx_max_multiplier(3) == 4);
+        CHECK("mult: RTX 40 (1 made frame) is 2x", dc::ngx_max_multiplier(1) == 2);
+        CHECK("mult: no answer is 2x", dc::ngx_max_multiplier(0) == 2 && dc::ngx_max_multiplier(-1) == 2);
+        CHECK("mult: never above 4x (no 6x)", dc::ngx_max_multiplier(5) == 4 && dc::ngx_max_multiplier(100) == 4);
+        int list[3];
+        CHECK("list: RTX 50", dc::ngx_multipliers(3, list) == 3 && list[0] == 2 && list[1] == 3 && list[2] == 4);
+        CHECK("list: RTX 40", dc::ngx_multipliers(1, list) == 1 && list[0] == 2);
+        CHECK("row: a choice above the card's maximum is its maximum", dc::ngx_row_mult(4, 1) == 2 && dc::ngx_row_mult(4, 3) == 4 &&
+                                                                          dc::ngx_row_mult(3, 3) == 3 && dc::ngx_row_mult(2, 3) == 2);
+        CHECK("fallback: FSR 3.1 where it can run", dc::ngx_fallback(true) == dc::FALLBACK_FSR3);
+        CHECK("fallback: else the renderer's own", dc::ngx_fallback(false) == dc::FALLBACK_OWN);
+        CHECK("fallback: 2x either way", dc::kNgxFallbackMult == 2);
+        // (what the row means for the frames: opts.framegen is 0 while the DLSS choice stands, so the multiplier comes from the choice)
+        CHECK("effective: not chosen, the row's own", dc::effective_framegen(4, 0, 3, false, false) == 4 && dc::effective_framegen(0, 0, 3, false, false) == 0);
+        CHECK("effective: DLSS 4x on RTX 50", dc::effective_framegen(0, 3, 3, false, false) == 4);
+        CHECK("effective: DLSS 4x on RTX 40 is its 2x", dc::effective_framegen(0, 3, 1, false, false) == 2);
+        CHECK("effective: after a failure, 2x", dc::effective_framegen(0, 3, 3, true, false) == 2 && dc::effective_framegen(0, 1, 3, true, false) == 2);
+        CHECK("effective: a failure changes nothing off DLSS", dc::effective_framegen(4, 0, 3, true, false) == 4);
+        // (NVIDIA Smooth Motion on: the saved DLSS choice is not acted on, whatever the card or a failure; the row's own value stays)
+        CHECK("effective: Smooth Motion on, a DLSS choice makes no frames of its own",
+              dc::effective_framegen(0, 3, 3, false, true) == 0 && dc::effective_framegen(0, 1, 1, false, true) == 0 &&
+                  dc::effective_framegen(0, 3, 3, true, true) == 0);
+        CHECK("effective: Smooth Motion on changes nothing off DLSS", dc::effective_framegen(4, 0, 3, false, true) == 4);
+        CHECK("maker: DLSS while it makes them", dc::ngx_makes(0, 2, true, false, false) && !dc::ngx_makes(0, 2, false, false, false) &&
+                                                     !dc::ngx_makes(0, 2, true, true, false) && !dc::ngx_makes(4, 0, true, false, false));
+        CHECK("maker: never with Smooth Motion on", !dc::ngx_makes(0, 2, true, false, true) && !dc::ngx_makes(0, 1, true, false, true));
+        const dc::RuntimeVersion v = dc::parse_dlssg_runtime("libnvidia-ngx-dlssg.so.310.9.16");
+        CHECK("version: parsed", v.ok && v.a == 310 && v.b == 9 && v.c == 16);
+        CHECK("version: the newer wins", dc::newer_runtime(dc::parse_dlssg_runtime("libnvidia-ngx-dlssg.so.310.10.1"), v) &&
+                                             !dc::newer_runtime(v, dc::parse_dlssg_runtime("libnvidia-ngx-dlssg.so.310.10.1")) &&
+                                             dc::newer_runtime(dc::parse_dlssg_runtime("libnvidia-ngx-dlssg.so.310.9.100"), v));
+        CHECK("version: text", std::string(dc::runtime_text(v)) == "310.9.16");
+        CHECK("version: not a runtime", !dc::parse_dlssg_runtime("libnvidia-ngx-dlss.so.310.9.16").ok &&
+                                            !dc::parse_dlssg_runtime("libnvidia-ngx-dlssg.so").ok &&
+                                            !dc::parse_dlssg_runtime("libnvidia-ngx-dlssg.so.310.9").ok &&
+                                            !dc::parse_dlssg_runtime("libnvidia-ngx-dlssg.so.310.9.x").ok &&
+                                            !dc::parse_dlssg_runtime("libnvidia-ngx-dlssg.so.310.9.16.1").ok &&
+                                            !dc::parse_dlssg_runtime("").ok);
+    }
+    {   // ((Triforce) 12-02) the HUD over a made frame, in linear light (shaders/ngx_fg_ui.comp main, overlay)
+        // sRGB (HDR off): B + T * linear(made), encoded
+        const float made = 0.5f;
+        CHECK("overlay sRGB: T 0 is the HUD's own colour", std::fabs(dc::overlay_srgb(0.2f, 0.0f, made) - dc::srgb_encode(0.2f)) < 1e-5f);
+        CHECK("overlay sRGB: T 1 is the made scene plus B, in linear light",
+              std::fabs(dc::overlay_srgb(0.1f, 1.0f, made) - dc::srgb_encode(0.1f + dc::srgb_decode(made))) < 1e-5f);
+        // (the encoded sum would be wrong: 0.5 half over is not the mean of the encoded values)
+        const float lin = dc::overlay_srgb(0.0f, 0.5f, made), enc = 0.5f * made;
+        CHECK("overlay sRGB: not composed in encoded values", std::fabs(lin - enc) > 0.05f);
+        CHECK("overlay sRGB: T unknown is the presented pixel", dc::overlay_srgb(0.3f, -1.0f, made) == dc::kShownMarker);
+        // PQ (HDR on): B + T * decoded(made), PQ-encoded again; the encoder and decoder are inverses
+        const float e = dc::pq_encode_value(0.02f);
+        CHECK("PQ: decode inverts encode", std::fabs(dc::pq_decode_value(dc::pq_encode_value(0.04f)) - 0.04f) < 2e-4f);
+        CHECK("PQ: T 0 is the HUD's own colour", std::fabs(dc::overlay_pq(0.01f, 0.0f, e) - dc::pq_encode_value(0.01f)) < 1e-5f);
+        CHECK("PQ: T 1 adds the made scene's light",
+              std::fabs(dc::overlay_pq(0.01f, 1.0f, e) - dc::pq_encode_value(0.01f + dc::pq_decode_value(e))) < 1e-5f);
+        CHECK("PQ: more light is a higher code", dc::overlay_pq(0.01f, 1.0f, e) > dc::overlay_pq(0.01f, 0.5f, e));
+        CHECK("PQ: T unknown is the presented pixel", dc::overlay_pq(0.01f, -1.0f, e) == dc::kShownMarker);
     }
     std::puts("dlss checks: ok");
     return 0;

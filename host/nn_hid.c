@@ -182,12 +182,19 @@ static void player_used(void) { InterlockedExchange64(&player_input_ns, hos_now_
    Auto (the face of the next start) and the overlay's icons. read_input only stores it, and only when it changes; and counts
    each device's uses (hos_input_uses: prompts.c tells a player using the keys from a key pressed once) */
 static volatile LONG input_last, input_uses[3];
-int hos_input_last(void) { return (int)input_last; }
+int hos_input_last(void) {
+    static int lab = -1;   /* ((Triforce, 11-28) HOS_LAB_INPUT_LAST=<1|2>, the lab's: as if that device were used last */
+    if (lab < 0) lab = getenv("HOS_LAB_INPUT_LAST") ? atoi(getenv("HOS_LAB_INPUT_LAST")) : 0;
+    return lab > 0 ? lab : (int)input_last;
+}
 unsigned hos_input_uses(int device) { return device >= 1 && device <= 2 ? (unsigned)input_uses[device] : 0; }
 static void device_used(LONG device) {
     InterlockedIncrement(&input_uses[device]);
     if (input_last != device) InterlockedExchange(&input_last, device);
 }
+/* ((Triforce, 11-28) host/mouse_native.c: the native mouse camera's motion, which read_input does not see (it counts the mouse
+   only as the right stick): the keys and mouse are the device used last again */
+void hos_input_mouse_used(void) { device_used(1); }
 static volatile LONG drag_dx, drag_dy, drag_right;
 static double drag_x, drag_y;
 void hos_hid_drag(int dx, int dy, int right) {
@@ -269,6 +276,17 @@ double hos_mouse_sensitivity(void) {
     const char *e = getenv("HOS_MOUSE_SENS");
     s = e && atof(e) > 0 ? atof(e) : rx_option(7, 100) / 100.0;
     return s < 0.1 ? 0.1 : s > 5 ? 5 : s;
+}
+
+/* ((Triforce) host/oot_menu.c) The item carousel, shown while L or R is held in play (Q or R on the keyboard), ran a frame:
+   for 100 ms on (its frames come each one) the mouse's motion steers nothing (read_input), since a pointing stick held over
+   runs its choice to the row's end; the wheel turns it. Windows tells the host so; Linux has no carousel wheel, so there the
+   mouse still steers as before */
+static volatile LONG64 item_choice_ns;
+void hos_mouse_item_choice_shown(void) { InterlockedExchange64(&item_choice_ns, hos_now_ns()); }
+static int mouse_item_choice(void) {
+    const int64_t at = InterlockedCompareExchange64(&item_choice_ns, 0, 0);
+    return at && hos_now_ns() - at < 100000000;
 }
 
 static int mouse_stick(int32_t *rx, int32_t *ry, int pointing) {
@@ -1383,7 +1401,8 @@ static int flight_jump_shortcut(uint64_t *buttons, int mode, int menu_open, int 
     static int held, consume_jump;
     const uint64_t jump = flight_jump();
     const int down = !!(*buttons & jump);
-    if (mode < 0 || menu_open || free_camera || !hos_oot_flight_shortcut_ready() || !game_in_front()) {
+    /* ((Triforce) nor while the game waits for ocarina notes: X, the game's Jump, is one of them) */
+    if (mode < 0 || menu_open || free_camera || hos_oc_wait == 1 || !hos_oot_flight_shortcut_ready() || !game_in_front()) {
         first_press = 0;
         held = 1;
         consume_jump = 0;
@@ -1690,6 +1709,7 @@ static void read_input(uint64_t *buttons, int32_t stick[4]) {
     if (as_stick) {
         captured = mouse_stick(&mouse[2], &mouse[3], (int)((*buttons | toggles.latched) >> B_L & 1));
         if (deck_builtin_input) mouse[2] = mouse[3] = 0;   /* (taken for the pointer's sake, never the camera's) */
+        if (mouse_item_choice()) mouse[2] = mouse[3] = 0;   /* ((Triforce) the item carousel: the wheel's, not the motion's) */
         if (captured) stick_max(stick, mouse), rs_note(RS_MOUSE, mouse);
     }
     /* (the side buttons in the game's menus) */
@@ -1926,7 +1946,7 @@ static void npad_states(Ctx *c) {
             height = (int)(buttons >> B_R & 1) - (int)(buttons >> B_L & 1);
             memset(stick, 0, sizeof stick);
             buttons &= ~((1ULL << B_L) | (1ULL << B_R));
-        } else if (flying && !menu_open) {
+        } else if (flying && !menu_open && hos_oc_wait != 1) {   /* ((Triforce) the ocarina out: X is its note) */
             const uint64_t climb = flight_jump() | (1ULL << B_R);   /* ((Triforce, 11-24) the game's Jump: flight_jump) */
             const int vertical = !!(buttons & climb) - (int)(buttons >> B_L & 1);
             flight = (uint16_t)stick[0] | (uint64_t)(uint16_t)stick[1] << 16 |
@@ -1961,6 +1981,10 @@ static void npad_states(Ctx *c) {
     }
     /* (Triforce) the buttons the game is given, for the mods' cheats that run while buttons are held (host/mod_cheats.c) */
     if (connected) __atomic_store_n(&hos_npad_buttons, buttons, __ATOMIC_RELAXED);
+    {   /* ((Triforce) B, Plus or Minus pressed: the map screen's panel may close, a page turn waiting for it goes: host/oot_menu.c) */
+        void hos_oot_menu_input(int close);
+        hos_oot_menu_input(connected && (buttons & ((1ULL << B_B) | (1ULL << B_PLUS) | (1ULL << B_MINUS))) != 0);
+    }
     int64_t s = ++sampling;
     for (int i = 0; i < count; i++) {
         uint64_t e = out + (uint64_t)i * STATE_SIZE;

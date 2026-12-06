@@ -1295,6 +1295,37 @@ void hos_stall_host_presented(void) {
     last_ns = now, last_faults = faults, last_kernel = kernel, last_user = user;
 }
 
+/* ((Triforce, 12-05) A start stuck at its black screen (host/boot_stall.h has the rule): at most 1.5 draws a frame for
+   HOS_BOOT_STALL_S seconds (30; 0: off) from the game's first present logs every guest thread's state once (what each waits
+   on, where it is: hos_thread_snapshot) and the threads in the kernel's waits, so a player's log names the wait. Called at
+   each of the game's presents, from its presenting thread (one at a time: the watch's state needs no lock); a look at the
+   renderer's counts once a second, nothing after the watch ended */
+#include "boot_stall.h"
+void hos_boot_stall_presented(void) {
+    static int64_t limit_ns = -1;
+    static BootStall watch;
+    if (limit_ns < 0) {
+        const char *e = getenv("HOS_BOOT_STALL_S");
+        const long long s = e && *e ? atoll(e) : 30;
+        limit_ns = s > 0 ? s * 1000000000LL : 0;
+    }
+    if (!limit_ns || watch.done) return;
+    const int64_t now = hos_now_ns();
+    if (watch.first_ns && now - watch.sample_ns < 1000000000) return;
+    int rx_control_frame_info(int64_t *presents, int64_t *draws, int *width, int *height);   /* (rx_backend.c) */
+    int64_t presents = 0, draws = 0;
+    int w = 0, h = 0;
+    const int known = rx_control_frame_info(&presents, &draws, &w, &h);
+    if (!boot_stall_present(&watch, now ? now : 1, known, presents, draws, limit_ns)) return;
+    extern volatile LONG64 hos_present_count;   /* display.c */
+    hos_log("stall: %lld s from the game's first picture at 1.5 draws a frame or less (%lld presents, %lld draws replayed): "
+            "the start has not got past its black screen; every guest thread's state follows, once (HOS_BOOT_STALL_S=0: off)",
+            (long long)(limit_ns / 1000000000LL), (long long)hos_present_count, (long long)draws);
+    hos_thread_snapshot("the start's black screen");
+    hos_kernel_waiters_dump();
+    hos_log_flush();
+}
+
 /* ---- (Triforce) the guest memory census's thread (host/guest_census.h has why) ---------------------------------------------
    HOS_MEM_CENSUS=<seconds> (5 by default; 0: none): every that many seconds a "mem: census" line: what the runtime handed out
    of the guest window by kind (the program and the system region, the heap, the address regions and the game's pages in them,

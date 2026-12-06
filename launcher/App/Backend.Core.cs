@@ -129,7 +129,8 @@ public sealed partial class Backend
     // ---------------- start ----------------
     void OnReady()
     {
-        Send(new JsonObject { ["t"] = "hello", ["chrome"] = host.CustomChrome, ["os"] = OperatingSystem.IsWindows() ? "windows" : "linux" });
+        // ((Triforce, 12-05) season: the page's seasonal look, Christmas by the date or TRIFORCE_SEASON (Logic/Season.cs)
+        Send(new JsonObject { ["t"] = "hello", ["chrome"] = host.CustomChrome, ["os"] = OperatingSystem.IsWindows() ? "windows" : "linux", ["season"] = Season.Now() });
         var s = ctx.Settings;
         var state = new JsonObject { ["sound"] = new JsonObject { ["music"] = s.MusicVolume / 100.0, ["sfx"] = s.SoundVolume / 100.0, ["muted"] = s.Muted }, ["color"] = colorChoice.Current };
         AddSettingsState(state);
@@ -671,6 +672,7 @@ public sealed partial class Backend
                 "play.mods", new[] { ("anyway", "Play anyway", false), ("build", "Build now", true) });
             return;
         }
+        Colors.Follow(g);   // ((Triforce, 12-05) Linkle's colours as her mod is, whatever changed the mods folder since)
         gameProc = game.Play(g);
         if (gameProc == null) { Toast("The game would not start. Settings, Build the game again, repairs a broken game folder.", "error"); return; }
         Log.Write("play " + g);

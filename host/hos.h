@@ -152,6 +152,7 @@ void hos_thread_pin(void *h, const char *name);   /* HOS_PIN: host CPU affinity 
 void hos_sim_cpu_apply(void);   /* ((Triforce, 11-22, OS-49) HOS_SIM_CPU, a lab switch: hos_sim_cpu.h; before any thread */
 int hos_game_cores(void);   /* totk_cores.c: HOS_GAME_CORES, or 0 */
 const char *hos_thread_name(HosThread *t);
+void hos_thread_name_copy(HosThread *t, char *out, size_t cap);   /* (a copy, taken under the names' lock) */
 void hos_thread_affinity(HosThread *t, int ideal, uint64_t mask);
 uint64_t hos_thread_mask(HosThread *t);
 int hos_thread_priority(HosThread *t, int set, int value);
@@ -191,6 +192,20 @@ int hos_thread_prio(HosThread *t);
 int hos_thread_serial(HosThread *t);   /* ((Triforce, OS-33) a thread the frame waits on: host/short_sleep.h) */
 void hos_thread_wait(HosThread *t, int64_t timeout_ns, int *timed_out);   /* < 0: forever */
 void hos_thread_wake(HosThread *t);
+/* ((Triforce, 12-05) for the stall reports (nn_os_sync.c's mutex report), read without a lock: a thread's host thread id, the
+   guest lr of the context it runs now, the guest fiber (FiberType) it runs now (0: its own context), the condition variable
+   hos_cv_sleep sleeps on now (NULL: none); the FiberType of a context that is a guest fiber's (0: a thread's own, or NULL);
+   every guest thread logged once with where it is (hos_thread_snapshot) */
+unsigned long hos_thread_host_id(HosThread *t);
+uint64_t hos_thread_lr_now(HosThread *t);
+uint64_t hos_thread_fiber_now(HosThread *t);
+const void *hos_thread_sleep_cv(HosThread *t);
+uint64_t hos_fiber_of_ctx(const Ctx *c);
+void hos_thread_snapshot(const char *why);
+const void *hos_sync_waitany_cv(void);   /* (nn_os_sync.c: the condition variable WaitAny sleeps on, for the reports) */
+/* the calling guest thread waits on <what> (a kind, a string that outlives the wait) at guest address key; NULL: no more */
+void hos_wait_note(const char *what, uint64_t key);
+void hos_kernel_waiters_dump(void);   /* (hos_svc.c: the threads waiting in the kernel's locks and keys, with their words) */
 
 /* ---- for host-side devices: game files by guest path (nn_fs.c), guest events (nn_os_sync.c) */
 int hos_fs_host_path(const char *guest, char *out, size_t cap);

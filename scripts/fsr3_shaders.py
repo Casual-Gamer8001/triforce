@@ -98,6 +98,10 @@ OF_OPTIONS = ["-DFFX_GPU=1", "-DFFX_GLSL=1"]
 #     wherever nothing was drawn over the picture, so any difference is the HUD or an effect drawn after the upscale (the
 #     fairy's glow): AMD's factor took its faint parts (soft edges, a glow's fall-off) at a fraction, the scene behind them
 #     shown instead, and the made frames had a cut edge around them. Taken whole, they are this frame's.
+#  5. (12-05, a lab switch, off unless set) Which of its two colours a made pixel takes (dispatchFlags bits 18 and 19,
+#     vk_fsr3fi.cpp kPickShift, RX_VK_FSR_FG_PICK): 0 AMD's choice, by how alike each pair of samples is; 1 the one the
+#     game's motion samples alone; 2 the optical flow's alone. For the owner's shadows that flicker in the made frames on
+#     Death Mountain Trail: whether AMD's choice between the two is where they come from.
 FI_T = "InterpolationT()"
 FI_PATCHES = {
     "ffx_frameinterpolation_inpainting.h": [
@@ -119,7 +123,10 @@ FI_PATCHES = {
          "    // (Triforce) the HUD kept where it is (vk_fsr3fi.cpp kKeepStatic)\n"
          "    FfxBoolean KeepStaticPixels()\n    {\n        return (cbFI.dispatchFlags & (1u << 16)) != 0u;\n    }\n"
          "    // (Triforce) the colour's alpha marks the HUD, 0 where it is (vk_fsr3fi.cpp kHudMask)\n"
-         "    FfxBoolean HudMaskInAlpha()\n    {\n        return (cbFI.dispatchFlags & (1u << 17)) != 0u;\n    }\n", 1),
+         "    FfxBoolean HudMaskInAlpha()\n    {\n        return (cbFI.dispatchFlags & (1u << 17)) != 0u;\n    }\n"
+         "    // (Triforce) which colour a made pixel takes: 0 AMD's choice, 1 the game's motion's, 2 the optical flow's\n"
+         "    // (vk_fsr3fi.cpp kPickShift, RX_VK_FSR_FG_PICK)\n"
+         "    FfxUInt32 TriforcePick()\n    {\n        return (cbFI.dispatchFlags >> 18) & 3u;\n    }\n", 1),
         # (each frame's HUD mark, the alpha of the two interpolation sources: KeepStaticPixels' known HUD)
         ("        return texelFetch(r_previous_interpolation_source, iPxPos, 0).rgb;\n    }\n",
          "        return texelFetch(r_previous_interpolation_source, iPxPos, 0).rgb;\n    }\n"
@@ -184,6 +191,11 @@ FI_PATCHES = {
          "        FfxFloat32x3 ofColor = ffxLerp(fPrevColorOF.fRaw, fCurrColorOF.fRaw, ofT);\n"
          "        TriforceStaticSamples(fUvInScreenSpace, ofMv.fMotionVector * fUvLetterBoxScale, ofT, fPrevColorOF.fRaw,\n"
          "                              fCurrColorOF.fRaw, ofColor);\n", 1),
+        ("        fGameMvBias = ffxLerp(fGameMvBias, 1.0f, fFrameIndexFactor);\n",
+         "        fGameMvBias = ffxLerp(fGameMvBias, 1.0f, fFrameIndexFactor);\n"
+         "        // (Triforce) RX_VK_FSR_FG_PICK: the game's motion's colour alone (1), or the optical flow's alone (2)\n"
+         "        if (TriforcePick() == 1u) fGameMvBias = 1.0f;\n"
+         "        else if (TriforcePick() == 2u) fGameMvBias = 0.0f;\n", 1),
         ("        fInterpolatedColor = ffxLerp(ofColor, fInterpolatedColor, ffxSaturate(fGameMvBias));\n    }\n}\n",
          "        fInterpolatedColor = ffxLerp(ofColor, fInterpolatedColor, ffxSaturate(fGameMvBias));\n    }\n"
          "    TriforceStaticPixel(FfxInt32x2(iPxPos), max(gameMv.fVelocity, ofMv.fVelocity), fInterpolatedColor,\n"

@@ -1,9 +1,11 @@
 /* ((Triforce, 11-25) The Randomizer page: OOTRR's seeds (launcher/App/Backend.Randomizer.cs). The launcher sends state.rando:
-     tool {have, version, size, busy, frac, line}, game, busy, line, seed, cos {music, sfx, colors, title}, preset, changed,
+     tool {have, version, size, busy, frac, line, upd}, game, busy, line, seed, cos {music, sfx, colors, title}, preset, changed,
      rows {<id>: {st: open|held|hidden, v, show, max?, why?}}, seeds [{id, seed, on, sub, settings, spoiler, cos}], note,
      schema {prefix, groups [{id,label,tip}], presets [{id,name,tip}], settings [{id,label,group,kind,tip,tag,unsupported,choices?,min?,max?,step?}]}
    (the schema once per OOTRR release; the rows each time). Tabs: New seed, OOTRR's own groups, Your seeds. Everything this page
-   changes goes back as rando.* commands; the launcher answers with the state again. Uses app.js's $, S, ACTIONS, cmd, sheets. */
+   changes goes back as rando.* commands; the launcher answers with the state again. Uses app.js's $, S, ACTIONS, cmd, sheets.
+   ((Triforce, 12-05) tool.upd {latest, builtin, isBuiltin, busy, frac, line, checking, result, bad, checked}: OOTRR's own
+   updates, the small box under the seed card (drawRandoUpd).) */
 'use strict';
 S.rtab = 'new';
 const RCOS = {
@@ -100,6 +102,26 @@ function drawRandoCard(r) {
     ((r.seeds || []).some(x => x.on) ? `<p class="rsmall"><span class="lnk" data-f data-act="rando.off" id="randoOff">Turn every seed off</span> to play the game as it comes.</p>` : '');
 }
 
+/* ((Triforce, 12-05) OOTRR's version and its update: a line with the version and the button (Update to <new>, else Check for
+   updates), the download's bar while it runs, and a short result line. Shown once OOTRR is there. */
+function drawRandoUpd(r) {
+  const box = $('#randoUpd'), t = r.tool || {}, u = t.upd || {};
+  box.classList.toggle('on', !!t.have);
+  if (!t.have) { box.innerHTML = ''; return; }
+  const btn = u.busy ? '' : u.latest
+    ? `<span class="rub" data-f id="randoUpdBtn" data-act="rando.update">Update to ${esc(u.latest)}</span>`
+    : `<span class="rub${u.checking ? ' off' : ''}" data-f id="randoUpdBtn" data-act="rando.update.check">${u.checking ? 'Checking…' : 'Check for updates'}</span>`;
+  const pct = Math.round((u.frac || 0) * 100);
+  const say = u.busy ? `${esc(u.line || 'Updating')} · <span class="lnk" data-f id="randoUpdStop" data-act="rando.update.stop">Stop</span>`
+    : u.result ? `<span class="${u.bad ? 'rbad' : ''}">${esc(u.result)}</span>`
+    : u.latest ? `A newer OOTRR is out · <span class="lnk" data-f id="randoUpdNotes" data-act="rando.update.notes">What's new</span>`
+    : u.checked ? 'The newest Triforce knows of · checked ' + esc(u.checked) : 'Seeds are made with this version.';
+  box.innerHTML = `<div class="rutop"><b>OOTRR ${esc(t.version || '')}</b>${btn}</div>` +
+    (u.busy ? `<div class="rbar${pct ? '' : ' busy'}"><i style="width:${pct || 30}%"></i></div>` : '') +
+    `<p class="ruline">${say}</p>` +
+    (!u.isBuiltin && !u.busy ? `<p class="ruline"><span class="lnk" data-f id="randoBuiltin" data-act="rando.builtin">Use the built-in OOTRR ${esc(u.builtin || '')}</span></p>` : '');
+}
+
 function drawRando() {
   const r = S.rando; if (!r) return;
   // (a slider being dragged, or one whose value is on its way, is not drawn over: the launcher's answer draws the page then)
@@ -110,6 +132,7 @@ function drawRando() {
   const body = S.rtab === 'new' ? drawRandoNew(r) : S.rtab === 'seeds' ? drawRandoSeeds(r) : drawRandoGroup(r, S.rtab.slice(2));
   $('#rando').innerHTML = body + (r.note && S.rtab !== 'seeds' ? `<p class="gnote rnote">${esc(r.note)}</p>` : '');
   drawRandoCard(r);
+  drawRandoUpd(r);
   $('#randoEb').textContent = r.tool && r.tool.have ? 'OOTRR ' + r.tool.version + ' · every seed can be finished' : 'Shuffle the items · every seed can be finished';
   if (keep && $('#' + keep) && screen === 'rando') { focused = null; setFocus($('#' + keep)); }
   else if (screen === 'rando' && (!focused || !document.contains(focused))) { focused = null; setFocus($('#' + $('#s-rando').dataset.first)); }

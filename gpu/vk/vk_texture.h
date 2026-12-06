@@ -5,7 +5,8 @@
 //
 // After totk-pc-recomp's runtime/vk_texture.c (MIT): images keyed by storage address plus descriptor, uploads on first
 // use and again when the CPU wrote the storage (page write generations, vk_memory.cpp), no re-upload once the GPU
-// wrote the image (it is the content then), every image in GENERAL layout. ASTC, which desktop NVIDIA GPUs do not
+// wrote the image (it is the content then), every image in GENERAL layout ((Triforce, 12-05) but depth and stencil images,
+// depth_layouts.h). ASTC, which desktop NVIDIA GPUs do not
 // sample, is decoded on the GPU from its block-linear storage by Eden's decoder (host_shaders/astc_decoder.comp,
 // with the Switch 2 GOB swizzle); other formats are unswizzled on the CPU straight into the staging memory.
 #pragma once
@@ -19,6 +20,7 @@
 #include "upload_owed.h"
 #include "upload_same.h"
 #include "astc_reuse.h"   // ((Triforce, 11-21, TEX-14) decoded ASTC used again: the blocks' hash a texture keeps
+#include "depth_layouts.h"   // ((Triforce, 12-05) depth and stencil images' layouts: DepthLayoutScope below
 
 namespace mkwvk {
 
@@ -113,6 +115,7 @@ struct Texture {
     bool vw_listed = false;   // (in the list of GPU-written textures of virtual pools: texture_flush_to_guest)
     bool wb_listed = false;   // ((Triforce, 11-26, C36) in bake_writeback_step's list of the textures it can take: bakescan.h)
     uint64_t wb_written = 0;  // (Triforce: the last_written its texels were put into the game's memory for, or are on their way for (bake_writeback_step); 0: not)
+    bool retiring = false;    // ((Triforce, RX_VK_EVICT_WRITEBACK_WAIT=0) evicted, its write-back's copies on the GPU: evict_retire.h; still found and used as any
     uint64_t wb_done_frame = 0;   // (and the present they got there at; 0: not yet)
     uint64_t wb_burst = 0;        // (the frame the GPU began drawing into it after a frame or more of not doing so: texture_written)
     uint32_t wb_quick = 0;        // (how many such runs in a row began within 30 presents of the one before: a target drawn in turns)
@@ -333,6 +336,51 @@ void full_barrier(VkCommandBuffer cmd, const char* why = "barrier (other)");
 void game_barrier(VkCommandBuffer cmd, int32_t bits);
 /// Full barriers recorded and left out (RX_VK_BARRIER_DEDUPE_OFF=1: none), since the start
 void barrier_stats(int64_t* made, int64_t* left_out);
+// ---- ((Triforce, 12-05) depth and stencil images' layouts: depth_layouts.h has the rule, docs/depth-layouts.md every place) ----
+/// A texture with a depth or stencil aspect
+inline bool is_depth_texture(const Texture* t) {
+    return t && (t->aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) != 0;
+}
+/// RX_VK_DEPTH_LAYOUTS: unset or 1, on; 0, every depth and stencil image in GENERAL and every depth clear as before. Read once
+bool depth_layouts_on();
+/// A depth or stencil image's layout outside a pass and an operation (DEPTH_STENCIL_ATTACHMENT_OPTIMAL; GENERAL with the switch off)
+VkImageLayout depth_home_layout();
+/// The layout a depth texture is sampled in (DEPTH_STENCIL_READ_ONLY_OPTIMAL; GENERAL with the switch off)
+VkImageLayout depth_read_layout();
+/// The layout t is in for an operation that wants `want` of a depth image: want for a depth texture with the switch on, else
+/// GENERAL (a colour image, as every image before)
+VkImageLayout depth_layout_for(const Texture* t, VkImageLayout want);
+/// A layout change of a whole depth or stencil image, from `from` to `to` (depth_layouts.h barrier); nothing with the switch off or
+/// when from == to and not discard
+void depth_layout_barrier(VkCommandBuffer cmd, VkImage image, VkImageAspectFlags aspect, VkImageLayout from, VkImageLayout to,
+                          bool discard = false);
+/// A draw recording's depth images held in another layout than home (depth_layouts.h): a pass's depth target and the depth textures
+/// its draws sample, a dispatch's sampled ones, kept so until something on that command buffer wants another layout of them or the
+/// recording ends (depth_holds_release). Only the thread that records a command buffer holds images on it: each thread keeps its
+/// own. depth_held: the layout `image` is in on cmd (home when not held). depth_hold: image into `to` on cmd from there (never inside
+/// a pass). depth_holds_release: every image held on cmd home again (a recording's end, outside a pass); depth_holds_forget: dropped
+/// with no barrier (a command buffer begun anew), how many were left
+VkImageLayout depth_held(VkCommandBuffer cmd, VkImage image);
+void depth_hold(VkCommandBuffer cmd, VkImage image, VkImageAspectFlags aspect, VkImageLayout to);
+void depth_holds_release(VkCommandBuffer cmd);
+size_t depth_holds_forget(VkCommandBuffer cmd);
+/// A depth texture in `to` for what is recorded into cmd while it lives, then back in the layout it was in on cmd (home, or as this
+/// thread holds it there: depth_held) at end() or its end: nothing for a colour texture, one with no image, with the switch off, or
+/// the layout it is in already (without discard). discard: the operation writes every level, layer and aspect (its contents before
+/// need not be kept). Never inside a pass (end_pass first, as every transfer does)
+struct DepthLayoutScope {
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    VkImage image = VK_NULL_HANDLE;
+    VkImageAspectFlags aspect = 0;
+    VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED, was = VK_IMAGE_LAYOUT_UNDEFINED;
+    DepthLayoutScope() = default;
+    DepthLayoutScope(VkCommandBuffer c, const Texture* t, VkImageLayout to, bool discard = false) { begin(c, t, to, discard); }
+    void begin(VkCommandBuffer c, const Texture* t, VkImageLayout to, bool discard = false);
+    void end();
+    ~DepthLayoutScope() { end(); }
+    DepthLayoutScope(const DepthLayoutScope&) = delete;
+    DepthLayoutScope& operator=(const DepthLayoutScope&) = delete;
+};
 /// (hookshot) Set around a draw's sampled-texture lookups (vk_draw.cpp): a new ASTC texture there may wait for a later frame
 /// once this frame's uploads passed their budget (texture_touch). Never for compute: a dispatch may bake what it reads once
 extern thread_local bool upload_defer_ok;

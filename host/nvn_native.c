@@ -23,6 +23,7 @@
 #include "shadow_slot.h"   /* ((Triforce, 11-21, TEX-85) a character's shadow map's storage in steps) */
 #include "guest_bounds.h"   /* ((Triforce) hos_span_ok: the game's first and count checked without an int overflow) */
 #include "../gpu/render/rx_nvn.h"
+#include "hos_ui_tag.h"   /* ((Triforce) world-space UI: NOP_UI_TAG, written by tag_sync before a draw) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -573,12 +574,24 @@ static uint64_t scratch_map(uint64_t size, uint64_t lr) {
     ReleaseSRWLockExclusive(&lock);
     return r;
 }
+/* (Triforce) nvnBufferMap answering 0: the game may write at it unchecked (thread PlacementMgr crashed writing at guest
+   0xa0, Kakariko and Castle Town). Which 0 it was (no buffer, or a pool with no storage: virtual, finalized or
+   reused), and who asked, the first 4 times: a warning, so it stands out above a crash that follows. */
+static void map_null(const Ctx *c, const char *why, const nvn_buffer *o, const nvn_pool *pool) {
+    static volatile LONG told;
+    if (InterlockedIncrement(&told) > 4) return;
+    hos_log_at(HOS_LOG_WARN,
+               "nvn: nvnBufferMap of %s (lr %#llx, buffer %#llx magic %#x, pool %#llx magic %#x flags %#x size %#llx): 0",
+               why, (unsigned long long)c->x[30], (unsigned long long)c->x[0], o ? o->magic : 0u,
+               (unsigned long long)h2g(pool), pool ? pool->magic : 0u, pool ? pool->flags : 0u,
+               (unsigned long long)(pool ? pool->size : 0));
+}
 NV(nvnBufferMap) {
+    if (!c->x[0]) { map_null(c, "no buffer", NULL, NULL); RET(0); return; }   /* (before P(0): see no_pool) */
     const nvn_buffer *o = (const nvn_buffer *)P(0);
-    if (!o) { RET(0); return; }
     if (!o->pool) { RET(scratch_map(o->size ? o->size : 0x1000, c->x[30])); return; }
     const nvn_pool *pool = POOL(o->pool);
-    if (!pool->mem) { RET(0); return; }
+    if (!pool->mem) { map_null(c, "a pool with no storage", o, pool); RET(0); return; }
     RET(pool->mem + (uint64_t)o->off);
 }
 NV(nvnBufferGetAddress) {
@@ -1510,7 +1523,7 @@ static void pool_put(void *b, unsigned cls) {
    object (guest memory). The object holds its slot's number; a slot names the object it belongs to, so a slot number
    that is not the object's own is not used: the object gets a new slot, as an object never initialized does. Slots are
    in chunks that are never freed, so a lookup needs no lock (a command buffer records on one thread at a time). */
-typedef struct { uint64_t owner; uint8_t *seg, *cur, *end; } cmd_rec;
+typedef struct { uint64_t owner; uint8_t *seg, *cur, *end; int tag; } cmd_rec;   /* (tag: the last NOP_UI_TAG written, 0 at the start) */
 #define CMD_CHUNK_BITS 10
 #define CMD_CHUNKS 4096u                     /* (4M command buffers at once) */
 static cmd_rec *volatile cmd_chunks[CMD_CHUNKS];
@@ -1628,6 +1641,20 @@ static uint8_t *cmd_alloc(nvn_cmd *o, uint32_t size) {
 /* the game sums GetCommandMemoryUsed over recordings to size its resource heaps: report the real encoding's size where
    it is known (Maxwell methods of a real recording, from the reference) instead of our record's */
 static void hw_fix(nvn_cmd *o, uint64_t bytes) { o->hw_used += bytes; o->hw_used -= o->last_rec; o->last_rec = bytes; }
+
+/* ((Triforce) world-space UI, host/hos_ui_tag.h) the tag as it should be for the draw about to be recorded, written as a
+   NOP_UI_TAG record when it differs from the last one in this recording (0 at BEGIN). Nothing is written while no draw has ever
+   been tagged this session: the stream is the same as without the feature. The record has no hardware equivalent. */
+static void tag_to(nvn_cmd *o, int now) {
+    cmd_rec *r = cmd_host(o);
+    if (!hos_ui_tag_changed(r->tag, now)) return;
+    uint8_t *p = cmd_alloc(o, HOS_UI_TAG_BYTES);
+    hos_ui_tag_emit(p, &r->tag, now);   /* (the shared helper writes the record and moves the last tag) */
+    o->hw_used -= HOS_UI_TAG_BYTES;
+}
+static inline void tag_sync(nvn_cmd *o) {
+    if (__builtin_expect(hos_ui_tag_ever, 0)) tag_to(o, hos_ui_tag_now);
+}
 
 NV(nvnCommandBufferAddCommandMemory) {
     nvn_cmd *o = CB(P(0));
@@ -1857,6 +1884,7 @@ NV(nvnCommandBufferBeginRecording) {
     o->recording = 1;
     cmd_rec *r = cmd_host(o);
     r->cur = r->seg;
+    r->tag = 0;
     o->rec_start = o->cmd_used;
     uint8_t *p = cmd_alloc(o, 8);
     put_hdr(p, NOP_BEGIN, 8);
@@ -1898,6 +1926,7 @@ static void watch_handle_called(Ctx *c, uint64_t h, const char *how) {
 }
 NV(nvnCommandBufferEndRecording) {
     nvn_cmd *o = CB(P(0));
+    tag_to(o, 0);   /* (a recording called inside another ends untagged: its records are copied into the caller's stream) */
     uint8_t *p = cmd_alloc(o, 8);
     put_hdr(p, NOP_END, 8);
     o->hw_used -= 8;
@@ -1981,6 +2010,7 @@ static void inline_recording(nvn_cmd *o, uint64_t h) {
     const size_t total = (size_t)pre->bytes - sizeof *pre;   /* BEGIN, the records, END: the records in one copy */
     if (total <= 16) return;
     const size_t n = total - 16;
+    tag_to(o, 0);   /* (the called records were made untagged to begin with, and end so) */
     cmd_rec *r = cmd_host(o);
     cmd_reserve_rec(r, n);
     memcpy(r->cur, (const uint8_t *)(uintptr_t)h + 8, n);
@@ -2373,11 +2403,13 @@ NV(nvnCommandBufferSetPrimitiveRestart) {
     r->enable = BOOL(1), r->index = I(2);
 }
 NV(nvnCommandBufferDrawArrays) {
+    tag_sync(CB(P(0)));
     nvn_p_draw *r = REC(CB(P(0)), NOP_DRAW, nvn_p_draw);
     r->prim = I(1), r->first = I(2), r->count = I(3), r->instances = 1;
 }
 NV(nvnCommandBufferDrawArraysInstanced) {
     if (I(5) <= 0) return;   /* no instances: nothing */
+    tag_sync(CB(P(0)));
     nvn_p_draw *r = REC(CB(P(0)), NOP_DRAW, nvn_p_draw);
     r->prim = I(1), r->first = I(2), r->count = I(3), r->base_instance = I(4), r->instances = I(5);
 }
@@ -2404,6 +2436,7 @@ static void watch_draw(Ctx *c, int count) {
 static void draw_idx(Ctx *c, int base_vertex, int base_instance, int instances, uint64_t hw) {
     nvn_cmd *o = CB(P(0));
     watch_draw(c, I(3));
+    tag_sync(o);
     nvn_p_draw_idx *r = REC(o, NOP_DRAW_IDX, nvn_p_draw_idx);
     r->prim = I(1), r->itype = I(2), r->count = I(3), r->ibuf = U64(4);
     r->base_vertex = base_vertex, r->base_instance = base_instance, r->instances = instances;
@@ -2875,6 +2908,7 @@ NV(nvnQueuePresentTexture) {
     hos_vi_native_presented();
     /* ((Triforce, 11-22, the performance audit's OS-51) the host's part of a frame as long as the stall line's: mkw_glue.c) */
     { void hos_stall_host_presented(void); hos_stall_host_presented(); }
+    { void hos_boot_stall_presented(void); hos_boot_stall_presented(); }   /* ((Triforce, 12-05) mkw_glue.c: a start stuck black */
     void hos_mod_cheats_frame(void);   /* (Triforce) mod_cheats.c: the mods' cheat files, once a game frame; nothing without one */
     hos_mod_cheats_frame();
     void hos_save_files_frame(void);

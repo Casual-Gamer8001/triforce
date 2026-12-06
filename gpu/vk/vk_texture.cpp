@@ -110,6 +110,7 @@
 #include "slot_retire.h"   // ((Triforce, 11-21, TEX-76) a depth target another size replaced at its start: let go after 16 presents)
 #include "tex_count.h"   // ((Triforce, 11-22, TEX-86) an image in the game's own BC or ASTC blocks counted by whole blocks)
 #include "evict_reason.h"   // ((Triforce, 11-22, TEX-R404) an eviction's write-back over storage another image drew into since
+#include "evict_retire.h"   // ((Triforce) RX_VK_EVICT_WRITEBACK_WAIT=0: an eviction's write-back finished on a later present
 #include "staging_keep.h"   // ((Triforce, 11-22, TEX-28) the idle staging arenas a load's burst keeps
 #include "page_marks.h"   // ((Triforce, 11-22, THREAD-25) the pages a GPU-written texture was ever listed in, asked without a lock: vw_note)
 #include "new_wait.h"   // ((Triforce, 11-22, OS-04) a nothrow new that must answer at once: NoWait)
@@ -421,8 +422,30 @@ void pool_unindex(std::list<Pooled>::iterator it) {
     if (auto at = std::find(c->second.begin(), c->second.end(), it); at != c->second.end()) c->second.erase(at);
     if (c->second.empty()) pool_by_class.erase(c);
 }
+// ((Triforce) RX_VK_TARGET_POOL_HOLD=<presents>: a shape the game asks for again and again in that window keeps its images in
+// the pool (target_pool.h Demand); 1: 128 presents; unset or 0: off, as before)
+uint64_t pool_hold_window() {
+    static const uint64_t v = [] {
+        const uint64_t w = target_pool::hold_window(getenv("RX_VK_TARGET_POOL_HOLD"));
+        if (w) logf("vk: render target pool: a shape asked for in %llu of the last %llu presents keeps its images (RX_VK_TARGET_POOL_HOLD)",
+                    (unsigned long long)target_pool::Demand::kPresents, (unsigned long long)w);
+        return w;
+    }();
+    return v;
+}
+bool pool_hold_on() { return pool_hold_window() != 0; }
+// (under pool_mu) how often each shape was asked for (RX_VK_TARGET_POOL_HOLD)
+std::unordered_map<uint64_t, target_pool::Demand> pool_demand;
+/// (under pool_mu) Whether the pooled images of `key` are all within its stock: kept for it (RX_VK_TARGET_POOL_HOLD)
+bool pool_held(uint64_t key) {
+    if (!pool_hold_on()) return false;
+    const auto d = pool_demand.find(key);
+    const auto bucket = target_pool.find(key);
+    return d != pool_demand.end() && bucket != target_pool.end() && bucket->second.size() <= d->second.stock(frame_no, pool_hold_window());
+}
 bool pool_take(uint64_t key, VkImage& image, VmaAllocation& allocation, std::unordered_map<uint64_t, VkImageView>& views) {
     std::lock_guard lk(pool_mu);
+    if (pool_hold_on()) pool_demand[key].asked(frame_no, pool_hold_window());
     auto it = target_pool.find(key);
     if (it == target_pool.end() || it->second.empty()) {
         // ((Triforce, RX_VK_TARGET_REUSE_MEMORY) a miss of a shape whose image pool_take_memory gave away)
@@ -507,7 +530,8 @@ bool pool_take_memory(ImageNeed& need, VkImage& image, VmaAllocation& allocation
             if (c == pool_by_class.end() || c->second.empty()) continue;
             const auto it = c->second.front();
             if (target_pool::takeable_by_size(frame_no, it->since, target_pool::kSizeTakeIdle) &&
-                target_pool::fits(it->alloc_bytes, it->alloc_offset, it->memory_type, it->dedicated, mr.size, mr.alignment, types))
+                target_pool::fits(it->alloc_bytes, it->alloc_offset, it->memory_type, it->dedicated, mr.size, mr.alignment, types) &&
+                !pool_held(it->key))   // ((Triforce, RX_VK_TARGET_POOL_HOLD) not one kept for its own shape)
                 best = it;
         }
     const bool from_class = best != pool_age.end();
@@ -517,6 +541,10 @@ bool pool_take_memory(ImageNeed& need, VkImage& image, VmaAllocation& allocation
         const target_pool::Fit f = takeable ? target_pool::verdict(it->alloc_bytes, it->alloc_offset, it->memory_type, it->dedicated,
                                                                    mr.size, mr.alignment, types)
                                             : target_pool::Fit::fits;
+        if (takeable && f == target_pool::Fit::fits && pool_held(it->key)) {   // ((Triforce) kept for its own shape: RX_VK_TARGET_POOL_HOLD)
+            seen.held++;
+            continue;
+        }
         target_pool::add(seen, takeable, f, it->alloc_bytes);
         if (takeable && f == target_pool::Fit::fits && (best == pool_age.end() || it->alloc_bytes < best->alloc_bytes)) best = it;
     }
@@ -567,6 +595,12 @@ size_t pool_trim() {
             ++it;                                      // (a shape taken before: its long wait, the ones behind it looked at)
             continue;
         }
+        // ((Triforce, RX_VK_TARGET_POOL_HOLD) under the bound the images held for their shape stay, idle or not; over it the
+        // oldest goes, held or not. Off: never held, the walk as before)
+        if (pool_bytes <= cap && pool_held(it->key)) {
+            ++it;
+            continue;
+        }
         auto of = target_pool.find(it->key);
         if (of != target_pool.end()) {   // (the oldest of the list is the oldest of its shape: that shape's front)
             auto& v = of->second;
@@ -581,6 +615,8 @@ size_t pool_trim() {
     }
     for (auto t = pool_taken_by_size.begin(); t != pool_taken_by_size.end();)   // (RX_VK_TARGET_REUSE_MEMORY's count)
         t = frame_no - t->second > idle ? pool_taken_by_size.erase(t) : std::next(t);
+    if (pool_hold_on() && frame_no % pool_hold_window() == 0)   // ((Triforce) shapes not asked for in the window forgotten)
+        std::erase_if(pool_demand, [](const auto& entry) { return entry.second.stale(frame_no, pool_hold_window()); });
     return n;
 }
 
@@ -2845,8 +2881,12 @@ bool upload_all_zero(Texture& tex, uint64_t total, const Ranges* dirty, bool wid
     checkpoint_mark(upload_cmd(), tex.gpu, 'u');
     const VkImageSubresourceRange range{tex.aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
     if (tex.aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) {
+        // ((Triforce, 12-05) in TRANSFER_DST_OPTIMAL for the clear, its contents dropped (all of it is cleared), home again after:
+        // depth_layouts.h; GENERAL with RX_VK_DEPTH_LAYOUTS=0)
+        const VkCommandBuffer c = upload_cmd();
+        const DepthLayoutScope dl(c, &tex, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, true);
         const VkClearDepthStencilValue z{0.0f, 0};
-        vkCmdClearDepthStencilImage(upload_cmd(), tex.image, VK_IMAGE_LAYOUT_GENERAL, &z, 1, &range);
+        vkCmdClearDepthStencilImage(c, tex.image, depth_layout_for(&tex, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL), &z, 1, &range);
     } else {
         const VkClearColorValue z{};
         vkCmdClearColorImage(upload_cmd(), tex.image, VK_IMAGE_LAYOUT_GENERAL, &z, 1, &range);
@@ -3056,7 +3096,9 @@ bool upload_inner(Texture& tex, const Ranges* dirty) {
                 checkpoint_mark(upload_cmd(), tex.gpu, 'u');
                 const VkImageSubresourceRange range{tex.aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
                 const VkClearDepthStencilValue z{0.0f, 0};
-                vkCmdClearDepthStencilImage(upload_cmd(), tex.image, VK_IMAGE_LAYOUT_GENERAL, &z, 1, &range);
+                const VkCommandBuffer c = upload_cmd();
+                const DepthLayoutScope dl(c, &tex, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, true);   // ((Triforce, 12-05) upload_all_zero's)
+                vkCmdClearDepthStencilImage(c, tex.image, depth_layout_for(&tex, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL), &z, 1, &range);
                 static std::atomic<int64_t> dz_n{0};
                 if (dz_n.fetch_add(1, std::memory_order_relaxed) < 4)
                     logf("vk: upload: depth %ux%u NVN %#x (%llu KB) is all zero: cleared on the GPU (RX_VK_DEPTH_ZERO)", tex.width,
@@ -3118,7 +3160,10 @@ bool upload_inner(Texture& tex, const Ranges* dirty) {
                 if (buffer && st.buffer != buffer && !copies.empty()) {   // (a new arena: copy what the last one holds)
                     texture_resident_flush(&tex);
                     checkpoint_mark(upload_cmd(), tex.gpu, 'u');
-                    vkCmdCopyBufferToImage(upload_cmd(), buffer, tex.image, VK_IMAGE_LAYOUT_GENERAL,
+                    const VkCommandBuffer c = upload_cmd();
+                    // ((Triforce, 12-05) a depth texture's in TRANSFER_DST_OPTIMAL for the copy, home after: depth_layouts.h)
+                    const DepthLayoutScope dl(c, &tex, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+                    vkCmdCopyBufferToImage(c, buffer, tex.image, depth_layout_for(&tex, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL),
                                            (uint32_t)copies.size(), copies.data());
                     copies.clear();
                 }
@@ -3302,8 +3347,10 @@ bool upload_inner(Texture& tex, const Ranges* dirty) {
     if (!copies.empty()) {
         texture_resident_flush(&tex);
         checkpoint_mark(upload_cmd(), tex.gpu, 'u');
-        vkCmdCopyBufferToImage(upload_cmd(), buffer, tex.image, VK_IMAGE_LAYOUT_GENERAL, (uint32_t)copies.size(),
-                               copies.data());
+        const VkCommandBuffer c = upload_cmd();
+        const DepthLayoutScope dl(c, &tex, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);   // ((Triforce, 12-05) as above)
+        vkCmdCopyBufferToImage(c, buffer, tex.image, depth_layout_for(&tex, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL),
+                               (uint32_t)copies.size(), copies.data());
     }
     return true;
 }
@@ -3959,12 +4006,16 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
     total_bytes += x.bytes + x.pad;
     InitRedirect redirect;   // (a parallel replay's worker: into the earliest open segment's init command buffer)
     // into GENERAL, and cleared (a target the game renders into before writing it all reads zeros, not garbage)
+    // ((Triforce, 12-05) a depth or stencil one into TRANSFER_DST_OPTIMAL for its clear, then DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+    // where it is between passes from then on (depth_layouts.h); RX_VK_DEPTH_LAYOUTS=0: GENERAL, as before)
+    const VkImageLayout clear_layout = depth && depth_layouts_on() ? VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
+    const VkImageLayout made_layout = depth ? depth_home_layout() : VK_IMAGE_LAYOUT_GENERAL;
     VkCommandBuffer cmd = upload_cmd();
     VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
     b.srcStageMask = b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
     b.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
     b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+    b.newLayout = clear_layout;
     b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     b.image = x.image;
     b.subresourceRange = {x.aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
@@ -3974,7 +4025,7 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
     vkCmdPipelineBarrier2(cmd, &di);
     if (depth) {
         const VkClearDepthStencilValue z{0.0f, 0};
-        vkCmdClearDepthStencilImage(cmd, x.image, VK_IMAGE_LAYOUT_GENERAL, &z, 1, &b.subresourceRange);
+        vkCmdClearDepthStencilImage(cmd, x.image, clear_layout, &z, 1, &b.subresourceRange);
     } else if (!is_bc(x.format) && !is_astc(x.format)) {
         const VkClearColorValue z{};
         vkCmdClearColorImage(cmd, x.image, VK_IMAGE_LAYOUT_GENERAL, &z, 1, &b.subresourceRange);
@@ -3989,7 +4040,7 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
         b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
         b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
         b.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
-        b.oldLayout = b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+        b.oldLayout = clear_layout, b.newLayout = made_layout;
         vkCmdPipelineBarrier2(cmd, &di);
     }
     Texture* p = tex.get();
@@ -4414,6 +4465,100 @@ Texture* texture_get(const nvn_tex* t, bool for_sampling) {
         if (tex->warmed && for_sampling && !warm_looking) tex->warmed = false, warm_learn(*tex);
     }
     return texture_touch(tex, for_sampling);
+}
+
+// ---- ((Triforce, 12-05) depth and stencil images' layouts (depth_layouts.h, docs/depth-layouts.md) ----
+bool depth_layouts_on() {
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_DEPTH_LAYOUTS");
+        // ((Triforce, 12-05) unset: every GPU but NVIDIA's (depth_layouts.h on_for says why))
+        const bool v = depth_layouts::on_for(e, dev.props.vendorID);
+        logf("vk: depth and stencil targets: %s (RX_VK_DEPTH_LAYOUTS%s%s; =0: in GENERAL, every depth clear in its pass)%s",
+             v ? "in DEPTH_STENCIL_ATTACHMENT_OPTIMAL between passes, read-only where sampled, a whole-target clear by the pass's "
+                 "load"
+               : "in GENERAL, as before",
+             e && *e ? "=" : "", e && *e ? e : "",
+             !(e && *e) && !v ? " (NVIDIA's GPU: off unless RX_VK_DEPTH_LAYOUTS=1)" : "");
+        return v;
+    }();
+    return on;
+}
+VkImageLayout depth_home_layout() { return depth_layouts::home(depth_layouts_on()); }
+VkImageLayout depth_read_layout() { return depth_layouts::read(depth_layouts_on()); }
+VkImageLayout depth_layout_for(const Texture* t, VkImageLayout want) {
+    return is_depth_texture(t) && depth_layouts_on() ? want : VK_IMAGE_LAYOUT_GENERAL;
+}
+void depth_layout_barrier(VkCommandBuffer cmd, VkImage image, VkImageAspectFlags aspect, VkImageLayout from, VkImageLayout to,
+                          bool discard) {
+    if (!cmd || !image || !depth_layouts::needed(depth_layouts_on(), from, to, discard)) return;
+    const depth_layouts::Barrier k = depth_layouts::barrier(from, to, discard);
+    VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+    b.srcStageMask = k.src_stage, b.srcAccessMask = k.src_access;
+    b.dstStageMask = k.dst_stage, b.dstAccessMask = k.dst_access;
+    b.oldLayout = k.old_layout, b.newLayout = k.new_layout;
+    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.image = image;
+    b.subresourceRange = {aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
+    VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    di.imageMemoryBarrierCount = 1;
+    di.pImageMemoryBarriers = &b;
+    vkCmdPipelineBarrier2(cmd, &di);
+}
+namespace {
+struct DepthHoldEntry {
+    VkCommandBuffer cmd;
+    VkImage image;
+    VkImageAspectFlags aspect;
+    VkImageLayout layout;
+};
+thread_local std::vector<DepthHoldEntry> depth_holds_tl;   // (this thread's: it alone records the command buffers named)
+} // namespace
+VkImageLayout depth_held(VkCommandBuffer cmd, VkImage image) {
+    for (const DepthHoldEntry& h : depth_holds_tl)
+        if (h.cmd == cmd && h.image == image) return h.layout;
+    return depth_home_layout();
+}
+void depth_hold(VkCommandBuffer cmd, VkImage image, VkImageAspectFlags aspect, VkImageLayout to) {
+    if (!cmd || !image || !depth_layouts_on()) return;
+    const VkImageLayout home = depth_home_layout();
+    auto it = std::find_if(depth_holds_tl.begin(), depth_holds_tl.end(),
+                           [&](const DepthHoldEntry& h) { return h.cmd == cmd && h.image == image; });
+    const VkImageLayout from = it == depth_holds_tl.end() ? home : it->layout;
+    if (from == to) return;
+    depth_layout_barrier(cmd, image, aspect, from, to);
+    if (it == depth_holds_tl.end()) depth_holds_tl.push_back({cmd, image, aspect, to});
+    else if (to == home) depth_holds_tl.erase(it);
+    else it->layout = to;
+}
+void depth_holds_release(VkCommandBuffer cmd) {
+    const VkImageLayout home = depth_home_layout();
+    for (auto it = depth_holds_tl.begin(); it != depth_holds_tl.end();) {
+        if (it->cmd != cmd) {
+            ++it;
+            continue;
+        }
+        depth_layout_barrier(cmd, it->image, it->aspect, it->layout, home);
+        it = depth_holds_tl.erase(it);
+    }
+}
+size_t depth_holds_forget(VkCommandBuffer cmd) {
+    const size_t n = depth_holds_tl.size();
+    depth_holds_tl.erase(std::remove_if(depth_holds_tl.begin(), depth_holds_tl.end(), [&](const DepthHoldEntry& h) { return h.cmd == cmd; }),
+                         depth_holds_tl.end());
+    return n - depth_holds_tl.size();
+}
+void DepthLayoutScope::begin(VkCommandBuffer c, const Texture* t, VkImageLayout to, bool discard) {
+    end();
+    if (!c || !is_depth_texture(t) || !t->image || !depth_layouts_on()) return;
+    const VkImageLayout from = depth_held(c, t->image);
+    if (to == from && !discard) return;
+    depth_layout_barrier(c, t->image, t->aspect, from, to, discard);
+    cmd = c, image = t->image, aspect = t->aspect, layout = to, was = from;
+}
+void DepthLayoutScope::end() {
+    if (!image) return;
+    depth_layout_barrier(cmd, image, aspect, layout, was);
+    image = VK_NULL_HANDLE;
 }
 
 // ---- (Triforce, 11-19) Textures made and uploaded ahead, while the frames are light (tex_warm.h, RX_VK_TEX_WARM=1) ----
@@ -6868,9 +7013,11 @@ bool texture_gpu_written_marked(uint64_t lo, uint64_t size) {
     return vw_marks.any(lo, size);
 }
 
+namespace { void retire_cancel_remapped(uint64_t lo, uint64_t hi); }
 int texture_flush_to_guest(uint64_t lo, uint64_t size) {
     const uint64_t hi = lo + size;
     const auto t0 = std::chrono::steady_clock::now();
+    retire_cancel_remapped(lo, hi);   // ((Triforce) before the loop: a retiring texture there is live again, and written back below)
     std::vector<Texture*> todo;
     for (auto& kv : textures) {
         Texture* t = kv.second.get();
@@ -7594,11 +7741,16 @@ void compact_step(uint64_t completed) {
             cmd = upload_cmd();
             full_barrier(cmd, "compaction: before the copies");
         }
+        // ((Triforce, 12-05) a depth or stencil texture's: the old image in TRANSFER_SRC_OPTIMAL and the new one in
+        // TRANSFER_DST_OPTIMAL for the copy, both home after it (depth_layouts.h); GENERAL with RX_VK_DEPTH_LAYOUTS=0)
+        const VkImageLayout src_layout = depth_layout_for(t, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        const VkImageLayout dst_layout = depth_layout_for(t, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        const DepthLayoutScope src_dl(cmd, t, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
         b.srcStageMask = b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
         b.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
         b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+        b.newLayout = dst_layout;
         b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         b.image = image;
         b.subresourceRange = {t->aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
@@ -7614,7 +7766,8 @@ void compact_step(uint64_t completed) {
             r.extent = {std::max(1u, t->width >> l), std::max(1u, t->height >> l), std::max(1u, t->depth >> l)};
             regions.push_back(r);
         }
-        vkCmdCopyImage(cmd, t->image, VK_IMAGE_LAYOUT_GENERAL, image, VK_IMAGE_LAYOUT_GENERAL, (uint32_t)regions.size(), regions.data());
+        vkCmdCopyImage(cmd, t->image, src_layout, image, dst_layout, (uint32_t)regions.size(), regions.data());
+        depth_layout_barrier(cmd, image, t->aspect, dst_layout, depth_layout_for(t, depth_home_layout()));
         compact.old_images.push_back(t->image);
         for (auto& kv : t->views)
             if (kv.second) compact.old_views.push_back(kv.second);
@@ -7700,6 +7853,166 @@ bool bake_list_kept() {
     static const bool kept = bakescan::kept(bake_writeback_on(), bake_scan_mode());
     return kept;
 }
+namespace {
+// ---- (Triforce, RX_VK_EVICT_WRITEBACK_WAIT=0) The textures the GPU drew that an eviction pass chose with a write-back,
+// retiring (evict_retire.h). Their copies go into the present's uploads, as the bake write-back's do (bake_writeback_step), and
+// nothing waits for them: the pass waits for its batch in the present job (flush_textures, readback_submit_wait) with the queue
+// drained behind it, and the game's main thread waits on the present's fence meanwhile (320 ms for one texture on an RX 580
+// elsewhere). Until a later pass finds the GPU past the copies the texture stays in the cache, found and used as any: one used,
+// drawn again or finalized meanwhile is live again, its copy dropped. Off unless RX_VK_EVICT_WRITEBACK_WAIT=0: it changes when
+// the texels reach the game's memory and when the VRAM is given back ----
+struct Retiring {
+    uint64_t value;   // (the recording its copies are in)
+    uint64_t frame;
+    Flush f;
+    uint32_t id;      // (the same texture, not another one made since at its address)
+    evict_retire::Then then;
+    uint64_t bytes;   // (its bytes, counted as going already: evict_retire::pending)
+    bool remapped = false;   // (texture_flush_to_guest over its storage since: retire_cancel_remapped)
+};
+std::deque<Retiring> retiring;
+uint64_t retiring_bytes = 0, retiring_staging = 0;
+bool evict_writeback_wait() {
+    static const bool v = [] {
+        const bool w = evict_retire::waits(getenv("RX_VK_EVICT_WRITEBACK_WAIT"));
+        if (!w) logf("vk: an evicted texture the GPU drew: its write-back's copies go with the present's uploads and it goes on a later "
+                     "present, nothing waits (RX_VK_EVICT_WRITEBACK_WAIT=0; unset: the copies waited for in the present, as before)");
+        return w;
+    }();
+    return v;
+}
+/// (the retiring texture `t` was listed at storage `gpu` with id `id`: still in the cache as that one)
+bool retire_alive(uint64_t gpu, const Texture* t, uint32_t id) {
+    auto [a, e] = by_gpu.equal_range(gpu);
+    for (auto k = a; k != e; ++k)
+        if (k->second == t && k->second->id == id) return true;
+    return false;
+}
+/// The copies of an evicted texture's image, into this present's uploads (cmd: upload_cmd(), its barrier recorded by the
+/// first): false with no staging memory, and it goes as a failed write-back does
+bool retire_record(Texture* tex, VkCommandBuffer& cmd) {
+    Retiring r{rec_value, frame_no, Flush{tex, tex->gpu, tex->gpu + tex->guest_size}, tex->id,
+               {tex->last_frame, tex->last_written, tex->released}, tex->bytes + tex->pad};
+    if (!cmd) {
+        cmd = upload_cmd();
+        full_barrier(cmd, "eviction write-back: before the copies");
+    }
+    if (!flush_record(r.f, cmd)) return false;
+    tex->last_value = std::max(tex->last_value, rec_value);   // (its end waits for the copy, and no pass chooses it meanwhile)
+    tex->retiring = true;
+    retiring_bytes += r.bytes, retiring_staging += r.f.total;
+    retiring.push_back(std::move(r));
+    return true;
+}
+/// The copies' writes, for the host (after the last of this present's write-back copies)
+void retire_host_barrier(VkCommandBuffer cmd) {
+    VkMemoryBarrier2 b{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
+    b.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    b.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
+    b.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+    b.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+    VkDependencyInfo d{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    d.memoryBarrierCount = 1;
+    d.pMemoryBarriers = &b;
+    vkCmdPipelineBarrier2(cmd, &d);
+}
+/// texture_flush_to_guest over [lo, hi): the retirements there are dropped, their textures live again (texture_flush_to_guest
+/// writes them into the old mapping now; a later write-back through the same GPU address would put old texels into the new one)
+void retire_cancel_remapped(uint64_t lo, uint64_t hi) {
+    for (Retiring& r : retiring) {
+        if (r.remapped || r.f.clip_lo >= hi || r.f.clip_hi <= lo) continue;
+        r.remapped = true;
+        Texture* t = r.f.t;   // (looked at only once found at its storage, as retire_finish does)
+        if (retire_alive(r.f.clip_lo, t, r.id)) t->retiring = false;
+    }
+}
+/// (texture_frame, before the eviction pass) The retiring textures the GPU is done copying: their texels into their memory where
+/// the texture is still as it was chosen, then their end; the ones used since live again
+void retire_finish(uint64_t completed) {
+    static int64_t done, cancelled, stale, failed, lost_gone, remapped, passes;
+    static double all_ms;
+    if (retiring.empty() || retiring.front().value > completed) return;
+    const auto t0 = std::chrono::steady_clock::now();
+    std::vector<Retiring> due;
+    while (!retiring.empty() && retiring.front().value <= completed) {
+        due.push_back(std::move(retiring.front()));
+        retiring.pop_front();
+    }
+    std::vector<Texture*> ts;
+    for (Retiring& r : due) {
+        Texture* t = r.f.t;   // (clip_lo is its storage: the pointer is looked at only once found there)
+        ts.push_back(!r.remapped && retire_alive(r.f.clip_lo, t, r.id) && t->retiring ? t : nullptr);
+        retiring_bytes -= std::min(retiring_bytes, r.bytes), retiring_staging -= std::min(retiring_staging, r.f.total);
+    }
+    // (drawn over since it was chosen: evict_reason.h's rule again, as the pass applies it, unless RX_VK_EVICT_STALE_FLUSH=1)
+    static const bool stale_flush = evict_reason::flush_stale(getenv("RX_VK_EVICT_STALE_FLUSH"));
+    std::vector<uint64_t> other(due.size(), 0);
+    if (!stale_flush) {
+        std::vector<evict_reason::Candidate> cands;
+        for (size_t i = 0; i < due.size(); i++)
+            if (ts[i] && ts[i]->guest_size) cands.push_back({ts[i]->gpu, ts[i]->gpu + ts[i]->guest_size, i, ts[i], 0});
+        if (!cands.empty()) drawn_others(cands);
+        for (const evict_reason::Candidate& c : cands) other[c.index] = c.newest;
+    }
+    std::unordered_set<Texture*> gone;
+    int64_t wrote = 0;
+    for (size_t i = 0; i < due.size(); i++) {
+        Retiring& r = due[i];
+        Texture* t = ts[i];
+        const bool alive = t != nullptr;
+        const evict_retire::Step s = evict_retire::step(r.value, completed, r.remapped, alive, r.then, alive ? t->last_frame : 0,
+                                                        alive ? t->last_written : 0, alive && t->released, other[i]);
+        if (s == evict_retire::Step::Remapped || s == evict_retire::Step::Gone) {   // (its staging buffer only)
+            if (r.f.buf) destroy_buffer(r.f.buf, r.f.alloc);
+            (s == evict_retire::Step::Remapped ? remapped : lost_gone)++;
+            continue;
+        }
+        t->retiring = false;
+        if (s == evict_retire::Step::Cancel) {   // (live again: its image has the texels)
+            if (r.f.buf) destroy_buffer(r.f.buf, r.f.alloc);
+            cancelled++;
+            continue;
+        }
+        bool ok = false;
+        if (s == evict_retire::Step::Write) {
+            ok = flush_finish(r.f, true);   // (frees its staging buffer)
+            (ok ? done : failed)++, wrote += ok;
+        } else {   // (Stale: its write-back would put old texels over the other image's memory)
+            if (r.f.buf) destroy_buffer(r.f.buf, r.f.alloc);
+            stale++;
+        }
+        static int lost_logged;
+        if (!ok && lost_logged++ < 100)
+            logf("vk: texture #%u %#llx %ux%ux%u x%u NVN %#x the GPU drew goes with no copy of its texels (%s, after its "
+                 "copies): made again over this storage, it starts from what the memory holds", t->id, (unsigned long long)t->gpu,
+                 t->width, t->height, t->depth, t->layers, t->nvn_format,
+                 s == evict_retire::Step::Stale ? "drawn over since" : "write-back failed");
+        watch_tex(t, "evicted");
+        if (remade_log_on()) {
+            std::lock_guard lk(evicted_mu);
+            if (evicted_at.size() > 20000) evicted_at.clear();   // (a bound: only the recent ones matter)
+            evicted_at[evicted_key(t->gpu, t->width, t->height, t->nvn_format)] = {frame_no, t->gpu_written};
+            remade.erase(t);
+        }
+        destroy_later(*t);
+        forget_gpu(t);
+        gone.insert(t);
+    }
+    const size_t n = gone.size();
+    for (auto it = textures.begin(); it != textures.end() && !gone.empty();) {
+        if (gone.erase(it->second.get())) it = textures.erase(it);
+        else ++it;
+    }
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    all_ms += ms;
+    if (passes++ < 20 || passes % 100 == 0)
+        logf("vk: %zu evicted textures the GPU drew retired after their copies, %lld written into their memory in %.1f ms, %llu "
+             "presents after (%lld so far, %.0f ms; %lld used again and kept, %lld drawn over since, %lld failed, %lld gone "
+             "meanwhile, %lld remapped; %zu still retiring, %llu MB)", n, (long long)wrote, ms,
+             (unsigned long long)(frame_no - due[0].frame), (long long)done, all_ms, (long long)cancelled, (long long)stale,
+             (long long)failed, (long long)lost_gone, (long long)remapped, retiring.size(), (unsigned long long)(retiring_bytes >> 20));
+}
+}  // namespace
 void bake_writeback_step(uint64_t completed) {
     if (!bake_writeback_on()) return;
     while (!bake_batches.empty() && bake_batches.front().value <= completed) {   // (the CPU half of what the GPU is past)
@@ -8378,6 +8691,7 @@ void texture_frame(uint64_t completed) {
     }
     bc_scratch_idle();
     bake_writeback_step(completed);   // (Triforce: what the GPU baked, into the game's memory too)
+    retire_finish(completed);   // ((Triforce, RX_VK_EVICT_WRITEBACK_WAIT=0) before the eviction pass: what retired is off the budget's count)
     bake_reupload_step(completed);    // (lab: RX_VK_BAKE_REUPLOAD)
     compact_step(completed);   // (hookshot, RX_VK_COMPACT: while its pass is open nothing of the textures' pool is freed)
     // ((Triforce, 11-21, the performance audit's THREAD-21, its first step) what this loop costs a present is counted, and
@@ -8665,11 +8979,13 @@ void texture_frame(uint64_t completed) {
                 logf("vk: render targets by size (RX_VK_TARGET_REUSE_MEMORY=%d): %llu took a pooled image's memory, %llu missed "
                      "after their image was taken by size; not taken: %llu with the pool empty, %llu with none in it a present yet, "
                      "%llu with none of a kind they can use, %llu with all smaller (the largest %llu%% short on average), %llu with "
-                     "all over 1.5 times, %llu with some of each, %llu over a block, %llu not told by the driver, %llu not bound",
+                     "all over 1.5 times, %llu with some of each, %llu over a block, %llu not told by the driver, %llu not bound, %llu "
+                     "with every one that fit held for its own shape (RX_VK_TARGET_POOL_HOLD)",
                      reuse_memory_level(), (unsigned long long)st_pool_resized, (unsigned long long)st_pool_stolen, m(Miss::empty),
                      m(Miss::too_new), m(Miss::unusable), m(Miss::too_small),
                      m(Miss::too_small) ? (unsigned long long)(st_pool_small_gap_pct / st_pool_miss[(int)Miss::too_small]) : 0ull,
-                     m(Miss::too_big), m(Miss::between), m(Miss::over_block), m(Miss::requirements), m(Miss::not_bound));
+                     m(Miss::too_big), m(Miss::between), m(Miss::over_block), m(Miss::requirements), m(Miss::not_bound),
+                     m(Miss::held));
             }
         }
         // ((Triforce) by live use: the budget the line sets, or while it sets none what the textures may hold before they reach
@@ -8982,7 +9298,9 @@ void texture_sweep(uint64_t completed, bool sweep, uint64_t budget, uint64_t evi
     // texels in their images, for a later pass once the read-back's fence signals; evicted now, they went with no copy and were
     // made again empty)
     std::unordered_set<const Texture*> flush_later;
-    uint64_t pending_bytes = 0;   // (chosen below, their bytes not yet off total_bytes)
+    // (chosen below, their bytes not yet off total_bytes; ((Triforce) and the retiring ones', whose copies are on the GPU:
+    // retire_record)
+    uint64_t pending_bytes = evict_retire::pending(retiring_bytes, total_bytes);
     size_t live_chosen = 0;       // ((Triforce) and of them the live ones, not render targets drawn over since: press.step)
     std::vector<uint64_t> went_keys;   // ((Triforce) and those the live line let go: the come-back pause)
     // (hookshot, RX_VK_COMPACT) a pass the compaction's hold asked for (evict_to) lets go of the dead render targets as a sweep
@@ -9046,7 +9364,7 @@ void texture_sweep(uint64_t completed, bool sweep, uint64_t budget, uint64_t evi
             logf("vk: depth targets another size replaced at their start, let go %llu presents after their last use: %llu so far "
                  "(the last #%u %ux%u; RX_VK_SLOT_RETIRE=0: after the sweep's own wait, as before)",
                  (unsigned long long)retire_wait, (unsigned long long)st_slot_retired, tex->id, tex->width, tex->height);
-        if (tex->last_value > completed) continue;
+        if (tex->last_value > completed || tex->retiring) continue;   // ((Triforce) retiring: its copies on the GPU, retire_finish)
         // (nor what the GPU wrote and the game still has: the image is its only copy, and one made again over that
         // storage started empty or from stale memory: a sky or course texture drawn once, garbage from then on.
         // RX_VK_EVICT_RENDERED=1: as before)
@@ -9164,7 +9482,13 @@ void texture_sweep(uint64_t completed, bool sweep, uint64_t budget, uint64_t evi
                      (unsigned long long)c.newest, (unsigned long long)st_stale_skipped);
         }
     }
-    {   // (the write-backs: batches of up to 64 textures or ~512 MB of staging memory, each one submission and one wait)
+    if (!evict_writeback_wait()) {   // ((Triforce, RX_VK_EVICT_WRITEBACK_WAIT=0) their copies with this present's uploads: retire_finish
+        VkCommandBuffer cmd = VK_NULL_HANDLE;
+        for (const Evict& e : evict)
+            if (e.flush && (!evict_retire::room(retiring.empty(), retiring_staging, e.tex->guest_size) || retire_record(e.tex, cmd)))
+                flush_later.insert(e.tex);   // (retiring until the GPU is past its copies; or no room among them now, and it stays)
+        if (cmd) retire_host_barrier(cmd);
+    } else {   // (the write-backs: batches of up to 64 textures or ~512 MB of staging memory, each one submission and one wait)
         std::vector<Flush> batch;
         uint64_t batch_bytes = 0;
         const auto run = [&] {

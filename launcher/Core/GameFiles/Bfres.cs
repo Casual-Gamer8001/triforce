@@ -13,7 +13,10 @@
 //          0x54 skin count (0: rigid on the shape's bone, 1: rigid on one matrix with bone-local positions, 2+: smooth)
 //   FSHP   0x08 name, 0x10 vertex buffer, 0x18 meshes (the first is level of detail 0), 0x52 material, 0x58 bone
 //   mesh   0x20 index offset, 0x24 primitive (3 = triangles), 0x28 index format (0 u8, 1 u16, 2 u32), 0x2c count, 0x30 first
-//   FMAT   0x08 name, 0x20 texture names, 0xa3 texture count
+//   FMAT   0x08 name, 0x10 shader info, 0x20 texture names, 0x58 shader parameter values, 0xa3 texture count
+//   ((Triforce, 12-05) the shader parameters: shader info 0x00 shader assign; shader assign 0x20 the parameters (0x18 each:
+//   0x08 u64 the name's hash, 0x10 u16 offset in the values, 0x12 u16 type: 12-15 float to float4), 0x4a u16 their count.
+//   Read on Player_Child / Player_Adult, the Linkle mod's models and 70 of the game's characters; names are hashes only)
 // Names are inline (u16 length, then the text). Nothing is written back: the Character page only reads.
 using System.Buffers.Binary;
 using System.Numerics;
@@ -23,7 +26,15 @@ namespace Triforce.Core.GameFiles;
 
 public sealed record BfresBone(string Name, int Parent, Vector3 Scale, Vector4 Rotation, bool Euler, Vector3 Translation);
 
-public sealed record BfresMaterial(string Name, IReadOnlyList<string> Textures);
+/// <summary>A material: its name, its texture names, and ((Triforce, 12-05)) its float shader parameters by their name's hash
+/// (empty when the file's layout is not the one read here).</summary>
+public sealed record BfresMaterial(string Name, IReadOnlyList<string> Textures, IReadOnlyDictionary<ulong, float[]> Params)
+{
+    public BfresMaterial(string name, IReadOnlyList<string> textures) : this(name, textures, new Dictionary<ulong, float[]>()) { }
+
+    /// <summary>A float parameter's first value, or fallback when the material has none of that name.</summary>
+    public float Param(ulong hash, float fallback) => Params.TryGetValue(hash, out var v) && v.Length > 0 && float.IsFinite(v[0]) ? v[0] : fallback;
+}
 
 /// <summary>One shape at level of detail 0, in the model's bind pose: positions, normals, tangents (w = handedness), the
 /// first UV set, its bone influences (skeleton bone indices) and triangles.</summary>
@@ -101,7 +112,7 @@ public sealed class Bfres
             var n = b[f + 0xa3];
             var tex = new List<string>();
             for (var k = 0; k < n; k++) tex.Add(Str((long)U64(tp + 8 * k)));
-            mats.Add(new BfresMaterial(Str((long)U64(f + 8)), tex));
+            mats.Add(new BfresMaterial(Str((long)U64(f + 8)), tex, Params(f)));
         }
         Materials = mats;
 
@@ -227,6 +238,35 @@ public sealed class Bfres
         if (!bone.Euler) return Quaternion.Normalize(new Quaternion(bone.Rotation.X, bone.Rotation.Y, bone.Rotation.Z, bone.Rotation.W));
         var r = bone.Rotation;
         return Quaternion.Normalize(Quaternion.CreateFromAxisAngle(Vector3.UnitZ, r.Z) * Quaternion.CreateFromAxisAngle(Vector3.UnitY, r.Y) * Quaternion.CreateFromAxisAngle(Vector3.UnitX, r.X));
+    }
+
+    /// <summary>((Triforce, 12-05) A material's float shader parameters (types 12-15: float to float4) by their name's hash; empty
+    /// when any of it lies outside the file (another layout).</summary>
+    Dictionary<ulong, float[]> Params(long fmat)
+    {
+        var o = new Dictionary<ulong, float[]>();
+        try
+        {
+            long info = (long)U64(fmat + 0x10), values = (long)U64(fmat + 0x58);
+            if (info <= 0 || values <= 0) return o;
+            var assign = (long)U64(info);
+            if (assign <= 0) return o;
+            int count = U16(assign + 0x4a);
+            var list = (long)U64(assign + 0x20);
+            if (count > 1024 || list <= 0) return o;
+            for (var k = 0; k < count; k++)
+            {
+                var e = list + 0x18 * k;
+                var hash = U64(e + 8);
+                int off = U16(e + 0x10), type = U16(e + 0x12);
+                if (type is < 12 or > 15) continue;
+                var v = new float[type - 11];
+                for (var c = 0; c < v.Length; c++) v[c] = F(values + off + 4 * c);
+                o.TryAdd(hash, v);
+            }
+        }
+        catch (InvalidDataException) { o.Clear(); }
+        return o;
     }
 
     // ---------------- reading ----------------

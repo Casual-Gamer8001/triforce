@@ -79,8 +79,8 @@ def check_source():
     if "if (version < 11 && opts.threaded_rendering == 0) opts.threaded_rendering = 2;" not in init:
         fail("menu_init no longer turns an older file's Off into Auto")
     save = menu[menu.index("void save() {"):]
-    if 'out += "options_version=11\\n";' not in save[:save.index("\n}\n")]:
-        fail("save no longer writes options_version=11 (an older file's Off would become Auto at every start)")
+    if 'out += "options_version=12\\n";' not in save[:save.index("\n}\n")]:
+        fail("save no longer writes options_version=12 (a 12 reads as the 11 did) (an older file's Off would become Auto at every start)")
     if "threaded_choice() {" in menu or "opts.threaded_rendering =" in main:
         fail("the row is set somewhere other than menu_init and the menu")
     if '{TAB_DEBUG, "Threaded rendering", &opts.threaded_rendering, 0, 2, 1, tx_threaded,' not in menu:

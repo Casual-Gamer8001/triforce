@@ -10,6 +10,13 @@
 // The result is a mod of its own, <game>\mods\~Link colors (its name sorts after every other mod's, so its files win over a
 // randomizer seed's colours), with triforce_mod.json (its name on the Mods page) and link_colors.json (the colours, which the
 // page reads back). It changes the game's files, not a save: every save, old or new, shows the colours.
+// ((Triforce, 12-05) Linkle's colours go into a folder of their own, <game>\mods\~Linkle colors. The game (host/mods.c, 12-04)
+// makes "~Link colors" give way to any other mod's file of the same path (Link's recoloured Player_Adult over her model crashed
+// the game), so her dyed files, made from her mod's own files and under its names, never showed. "~Linkle colors" is an
+// ordinary mod to the game (the loader only singles out "~Link colors" itself): it sorts after her mod ('~' after letters and
+// digits, as host/mods.c's _stricmp and Mods.Compare order names) and its files win. One colours folder is there at a time:
+// Apply takes the other hero's away. Her colours follow her mod (Follow): off with her (as "_~Linkle colors") when she is
+// switched off or taken away, on again with her; the player's own switch ("-") is left as it is.)
 //
 //   <home>\character\choices.json         the colours being picked (not applied yet)
 //   <home>\character\<game stamp>\cal\    the calibration: where each part lies on each colour map (masks) and its brightness
@@ -31,6 +38,12 @@ public sealed record LinkPart(string Id, string Label, string Group, string Ages
 public sealed class LinkColors
 {
     public const string ModFolder = "~Link colors";
+    /// <summary>((Triforce, 12-05) Linkle's colours: an ordinary mod to the game, after hers (see above).</summary>
+    public const string LinkleFolder = "~Linkle colors";
+    /// <summary>The colours' folder for a hero.</summary>
+    public static string FolderFor(string hero) => hero == "linkle" ? LinkleFolder : ModFolder;
+    /// <summary>Is this mods-folder name one of the colours' folders (either hero's, on or off)?</summary>
+    public static bool IsColorsFolder(string folder) => folder.TrimStart('-', '_') is ModFolder or LinkleFolder;
     public const string Marker = "link_colors.json";
     public const string WorkFolder = "character";
 
@@ -54,6 +67,10 @@ public sealed class LinkColors
         new("boots", "Boots", "Leather", "adult", "", "#5b3f26"),
         new("gloves", "Gloves", "Leather", "adult", "", "#7a5534"),
         new("hair", "Hair", "Hair", "child,adult", "", "#e0b84a"),
+        // ((Triforce, 12-05) the eyes: OOTRR's own "eyes" part (0.9.0), its copy of the iris map the game's characters share
+        // (Eye_Inner_Iris_CmnTex_Plyer_Eye_Alb) and Player_Child, Player_Child_Op and Player_Adult pointed at it. One colour for
+        // both ages (Shared): it is the same Link, and OOTRR's copy is one map for both ages' models)
+        new("eyes", "Eyes", "Eyes", "child,adult", "", "#2f5075"),
         new("navi", "Navi", "Navi", "child,adult", "", "#dff3ff"),
     };
 
@@ -66,8 +83,9 @@ public sealed class LinkColors
     public static IEnumerable<LinkPart> PartsOf(string hero, string age) => (hero == "linkle" ? Linkle.Parts : Parts).Where(p => p.Ages.Split(',').Contains(age));
     public static bool Valid(string hero, string age, string part) => PartsOf(hero, age).Any(p => p.Id == part);
     static readonly string[] Keys = { "child", "adult", "linkle:child", "linkle:adult" };
-    /// <summary>Parts the game has once for both ages (Navi is one fairy): set for one age, set for both.</summary>
-    public static readonly string[] Shared = { "navi" };
+    /// <summary>Parts the game has once for both ages (Navi is one fairy; ((12-05)) the eyes are one iris map): set for one age,
+    /// set for both.</summary>
+    public static readonly string[] Shared = { "navi", "eyes" };
     static readonly Regex Hex = new("^#[0-9a-f]{6}$", RegexOptions.CultureInvariant);
     public static string? CleanHex(string? hex)
     {
@@ -155,19 +173,47 @@ public sealed class LinkColors
 
     public static string ModPath(string game) => Path.Combine(Triforce.Logic.Mods.FolderOf(game), ModFolder);
 
-    /// <summary>The colours the game has now (the mod's marker), or null when the mod is not there. On is false when the
-    /// player switched it off on the Mods page.</summary>
-    public (Choice Colors, bool On, string Path)? Applied(string game)
+    /// <summary>((Triforce, 12-05) Every colours' folder in the mods folder: either hero's, on, off ("-") or off with Linkle ("_").</summary>
+    public static IReadOnlyList<string> Folders(string game)
     {
         var mods = Triforce.Logic.Mods.FolderOf(game);
-        foreach (var path in new[] { Path.Combine(mods, ModFolder), Path.Combine(mods, "-" + ModFolder), Path.Combine(mods, "_" + ModFolder) })
+        return new[] { ModFolder, LinkleFolder }.SelectMany(n => new[] { n, "-" + n, "_" + n }).Select(n => Path.Combine(mods, n)).Where(Directory.Exists).ToList();
+    }
+
+    /// <summary>The colours the game has now (the mod's marker), or null when the mod is not there. On is false when the
+    /// player switched it off on the Mods page ((12-05) or Linkle's are off with her mod). One that is on is taken first.</summary>
+    public (Choice Colors, bool On, string Path)? Applied(string game)
+    {
+        (Choice, bool, string)? found = null;
+        foreach (var path in Folders(game))
         {
             var marker = Path.Combine(path, Marker);
             if (!File.Exists(marker)) continue;
-            try { return (Choice.FromJson(JsonNode.Parse(File.ReadAllText(marker))?["colors"]), !System.IO.Path.GetFileName(path).StartsWith('-') && !System.IO.Path.GetFileName(path).StartsWith('_'), path); }
-            catch (Exception e) when (e is IOException || e is JsonException) { return (new Choice(), true, path); }
+            var on = !System.IO.Path.GetFileName(path).StartsWith('-') && !System.IO.Path.GetFileName(path).StartsWith('_');
+            Choice c;
+            try { c = Choice.FromJson(JsonNode.Parse(File.ReadAllText(marker))?["colors"]); }
+            catch (Exception e) when (e is IOException || e is JsonException) { c = new Choice(); }
+            if (on) return (c, true, path);
+            found ??= (c, false, path);
         }
-        return null;
+        return found;
+    }
+
+    /// <summary>((Triforce, 12-05) Linkle's colours follow her mod: on while she is on, off ("_~Linkle colors") while she is off or
+    /// gone, so they never stand over the game's own Link without her. The player's own switch ("-") is left. Not while the game
+    /// runs (it read its files when it started). Called after Apply, after the Mods page changes a mod, and before Play.</summary>
+    public void Follow(string game)
+    {
+        try
+        {
+            var mods = Triforce.Logic.Mods.FolderOf(game);
+            if (!Directory.Exists(mods) || !ctx.Allowed(mods) || Mods.GameRuns(game)) return;
+            string on = Path.Combine(mods, LinkleFolder), auto = Path.Combine(mods, "_" + LinkleFolder);
+            var her = Linkle.Find(Mods, game) is { On: true };
+            if (!her && Directory.Exists(on) && !Directory.Exists(auto)) { Directory.Move(on, auto); ctx.Log.Write("character: Linkle's colours off with her (" + auto + ")"); }
+            else if (her && Directory.Exists(auto) && !Directory.Exists(on)) { Directory.Move(auto, on); ctx.Log.Write("character: Linkle's colours on with her (" + on + ")"); }
+        }
+        catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is InvalidOperationException) { ctx.Log.Write("character: Linkle's colours not switched: " + e.Message); }
     }
 
     /// <summary>Other mods that are on and carry Link's model or one of the colour maps: the page says which wins.</summary>
@@ -175,7 +221,7 @@ public sealed class LinkColors
     {
         try
         {
-            return Mods.ListGame(game, false).Where(m => m.On && !m.Path.EndsWith(ModFolder, StringComparison.OrdinalIgnoreCase)
+            return Mods.ListGame(game, false).Where(m => m.On && !IsColorsFolder(m.Folder)
                 && m.Files.Any(f => f.StartsWith("model/player_child", StringComparison.Ordinal) || f.StartsWith("model/player_adult", StringComparison.Ordinal)))
                 .Select(m => m.Info?.Name is { Length: > 0 } n ? n : m.Name).ToList();
         }
@@ -194,7 +240,7 @@ public sealed class LinkColors
     static readonly string[] Trims = { "leather_trim", "goron_trim" };
     const string Primary = "#ff00ff", Trim = "#00ffff";
 
-    public string CalFolder(string stamp) => Path.Combine(Home, stamp, "cal5");   // ((11-30) cal5: with G and the mask by strength, made again once
+    public string CalFolder(string stamp) => Path.Combine(Home, stamp, "cal6");   // ((11-30) cal5: with G and the mask by strength; (12-05) cal6: with the eyes' iris map; each made again once
     static JsonArray Floats(float[] v) => new(v.Select(x => (JsonNode?)x).ToArray());
 
     /// <summary>The calibration, read from the cache or made (one colors-preview of every part: about 15 s, once per game).</summary>
@@ -339,7 +385,15 @@ public sealed class LinkColors
     }
 
     /// <summary>colors-preview's lines: "Tex_Name: part #RRGGBB, part2 #RRGGBB, n of m blocks changed ...".</summary>
-    static IEnumerable<(string Tex, List<string> Parts)> PreviewLines(string output)
+    /// <summary>((Triforce, 12-05) OOTRR 0.9 split some parts off the ones the page has (the Kokiri Tunic's cloth weave and ropes,
+    /// the Zora Tunic's pattern and ropes, the Zora feather): a split part follows its parent's colour when it has none of its own,
+    /// so a preview line that names it is its parent's.</summary>
+    internal static readonly Dictionary<string, string> SplitOf = new(StringComparer.Ordinal)
+    {
+        ["kokiri_cloth"] = "kokiri", ["kokiri_ropes"] = "kokiri", ["zora_pattern"] = "zora", ["zora_ropes"] = "zora", ["zora_feather"] = "feathers",
+    };
+
+    internal static IEnumerable<(string Tex, List<string> Parts)> PreviewLines(string output)
     {
         foreach (var raw in output.Split('\n'))
         {
@@ -348,7 +402,8 @@ public sealed class LinkColors
             if (colon <= 0) continue;
             var tex = l[..colon];
             if (tex.Contains(' ') || tex.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) continue;
-            var parts = Regex.Matches(l[(colon + 2)..], @"([a-z_]+) #[0-9A-Fa-f]{6}").Select(m => m.Groups[1].Value).Where(p => Parts.Any(x => x.Id == p)).ToList();
+            var parts = Regex.Matches(l[(colon + 2)..], @"([a-z_]+) #[0-9A-Fa-f]{6}").Select(m => SplitOf.GetValueOrDefault(m.Groups[1].Value, m.Groups[1].Value))
+                .Where(p => Parts.Any(x => x.Id == p)).Distinct().ToList();
             if (parts.Count > 0) yield return (tex, parts);
         }
     }
@@ -433,8 +488,13 @@ public sealed class LinkColors
     public static string ModelName(string tex) => tex switch
     {
         "Angin_Tile_L_Alb" => "Angin_Tile_A_Alb",
+        EyeCopy => EyeIris,
         _ => tex,
     };
+
+    /// <summary>((Triforce, 12-05) The iris map the game's characters share (Link's eyes read it), and OOTRR's copy of it for Link
+    /// (the eyes part: Link's models are pointed at the copy, so no one else's eyes change).</summary>
+    public const string EyeIris = "Eye_Inner_Iris_CmnTex_Chara_Eye_Alb", EyeCopy = "Eye_Inner_Iris_CmnTex_Plyer_Eye_Alb";
 
     // ---------------- apply: the mod ----------------
 
@@ -451,7 +511,7 @@ public sealed class LinkColors
     /// build; the seed's own files are thrown away).</summary>
     async Task<string> SeedAsync(CancellationToken token)
     {
-        var seed = Path.Combine(Home, "colors-" + Ootrr.Version + ".ootrr");
+        var seed = Path.Combine(Home, "colors-" + Tool.Version + ".ootrr");
         if (File.Exists(seed)) return seed;
         var settings = Path.Combine(Home, "colors-settings.json");
         await File.WriteAllTextAsync(settings, "{}", token).ConfigureAwait(false);
@@ -490,7 +550,10 @@ public sealed class LinkColors
             var ages = new[] { "child", "adult" }.Where(a => ootrr[a].Count > 0).ToList();
             await Task.WhenAll(ages.Select(age =>
             {
-                var args = new List<string> { "build", seed, romfs, work, age, "--host", "nx2navi", "--colors", "custom", "--no-title-logo" };
+                // ((Triforce, 12-05) each age's build in a folder of its own: OOTRR 0.9 merges the other mods it finds beside the
+                // one it builds into it, and the other age's build, written at the same time, is not one to merge)
+                Directory.CreateDirectory(Path.Combine(work, age));
+                var args = new List<string> { "build", seed, romfs, Path.Combine(work, age), age, "--host", "nx2navi", "--colors", "custom", "--no-title-logo" };
                 foreach (var (part, hex) in ootrr[age]) { args.Add("--color-part"); args.Add(part + "=" + hex); }
                 return Tool.RunAsync(args, null, token);
             })).ConfigureAwait(false);
@@ -504,7 +567,7 @@ public sealed class LinkColors
             var zs = new Zs(src);
             foreach (var age in ages)
             {
-                var built = Path.Combine(work, age, "romfs");
+                var built = Path.Combine(work, age, age, "romfs");
                 var child = age == "child";
                 foreach (var f in Directory.EnumerateFiles(Path.Combine(built, "Tex"), "*.bntx.zs"))
                 {
@@ -566,32 +629,39 @@ public sealed class LinkColors
             var opts = new JsonSerializerOptions { WriteIndented = true };
             await File.WriteAllTextAsync(Path.Combine(staging, "triforce_mod.json"), new JsonObject
             {
-                ["name"] = "Link's colors", ["author"] = "Triforce · Character page",
+                ["name"] = linkle ? "Linkle's colors" : "Link's colors", ["author"] = "Triforce · Character page",
             }.ToJsonString(opts), token).ConfigureAwait(false);
             await File.WriteAllTextAsync(Path.Combine(staging, Marker), new JsonObject
             {
-                ["colors"] = choice.ToJson(), ["ootrr"] = Ootrr.Version, ["made"] = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture),
+                ["colors"] = choice.ToJson(), ["ootrr"] = Tool.Version, ["made"] = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture),
             }.ToJsonString(opts), token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
 
-            // (in place: the old one goes aside first, the new one moves in, the old one goes; a switched-off one stays off)
-            var old = Applied(game);
-            var dest = old is { On: false } o ? o.Path : Path.Combine(mods, ModFolder);
-            string? aside = null;
-            if (old != null)
+            // (in place: the old ones go aside first, the new one moves in, the old ones go; one the player switched off stays off.
+            // ((12-05) every colours' folder goes aside, the other hero's too: one is there at a time)
+            var folderName = FolderFor(choice.Hero);
+            var olds = Folders(game);
+            var dest = olds.FirstOrDefault(p => System.IO.Path.GetFileName(p) == "-" + folderName) ?? Path.Combine(mods, folderName);
+            var asides = new List<(string From, string Aside)>();
+            try
             {
-                aside = Path.Combine(mods, ".colors-old-" + Guid.NewGuid().ToString("N")[..8]);
-                Directory.Move(old.Value.Path, aside);
+                foreach (var p in olds)
+                {
+                    var aside = Path.Combine(mods, ".colors-old-" + Guid.NewGuid().ToString("N")[..8]);
+                    Directory.Move(p, aside);
+                    asides.Add((p, aside));
+                }
+                Directory.Move(staging, dest);
             }
-            try { Directory.Move(staging, dest); }
             catch
             {
-                if (aside != null) try { Directory.Move(aside, old!.Value.Path); aside = null; } catch (Exception) { }
+                foreach (var (from, aside) in asides) try { Directory.Move(aside, from); } catch (Exception) { }
                 throw;
             }
-            if (aside != null) try { Directory.Delete(aside, true); } catch (Exception e) { ctx.Log.Write("character: the old colours' folder stays: " + e.Message); }
+            foreach (var (_, aside) in asides) try { Directory.Delete(aside, true); } catch (Exception e) { ctx.Log.Write("character: an old colours' folder stays: " + e.Message); }
             ctx.Log.Write("character: colours applied in " + dest);
             SetLinkle(game, linkleMod, linkle);
+            Follow(game);
             return dest;
         }
         finally
@@ -609,15 +679,16 @@ public sealed class LinkColors
         ctx.Log.Write("character: Linkle " + (on ? "on" : "off"));
     }
 
-    /// <summary>Takes the colours' mod away: the game has its own colours again.</summary>
+    /// <summary>Takes the colours' mod away: the game has its own colours again. ((12-05) Every colours' folder, both heroes'.)</summary>
     public void Remove(string game)
     {
         if (Mods.GameRuns(game)) throw new OotrrException("Close the game first: it reads its files when it starts.");
-        var old = Applied(game);
-        if (old == null) return;
-        ctx.Require(old.Value.Path);
-        Directory.Delete(old.Value.Path, true);
-        ctx.Log.Write("character: colours taken away (" + old.Value.Path + ")");
+        foreach (var path in Folders(game))
+        {
+            ctx.Require(path);
+            Directory.Delete(path, true);
+            ctx.Log.Write("character: colours taken away (" + path + ")");
+        }
     }
 
     /// <summary>Takes away what a stopped apply left in the mods folder (.colors-*: never a folder the game reads).</summary>

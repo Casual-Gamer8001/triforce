@@ -101,6 +101,7 @@
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
 namespace mkwvk {
+int late_gpu_mode_shared();   // ((Triforce, 12-04) vk_memory.cpp: RX_VK_LATE_GPU's mode, for occ_init's default)
 extern std::atomic<bool> movie_networks_slow;   // (vk_draw.cpp: the movie networks left out, issue 109)
 int64_t presents_now;   // (the presents so far, for SlowWatch)
 void memory_bind_counts(uint64_t* written, uint64_t* guest);   // (vk_memory.cpp)
@@ -386,10 +387,23 @@ void submit_give_back(int tried, VkResult res) {
              "of %d)", (int)res, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(),
              tried + 1, submit_retry::kTries);
 }
+/// (Triforce) Qualcomm's Adreno driver on Windows answers every submit after Windows has reset a hung GPU (a TDR) with
+/// VK_ERROR_INITIALIZATION_FAILED, a result vkQueueSubmit2 may not give, never VK_ERROR_DEVICE_LOST: device_lost() did not
+/// run, nothing finished on the GPU any more and none of it counted as sent, so the hang watch saw nothing owed, and the game
+/// froze with no report. Nothing sent after it runs: it is a lost device (the replay's submits that fail all come to
+/// submit_again, so it is said there, before the caller's own line)
+void submit_refused_after_reset(VkResult res) {
+    if (res != VK_ERROR_INITIALIZATION_FAILED) return;
+    logf("vk: submit failed (%d): taken as a lost device (Qualcomm's driver answers so after Windows resets a hung GPU)",
+         (int)res);
+    device_lost("the GPU stopped and Windows reset it (a TDR): the driver refuses every submit since "
+                "(VK_ERROR_INITIALIZATION_FAILED), and nothing sent to it runs any more");
+}
 /// A submit vkQueueSubmit2 answered `first` for (dev.present_mu held): made again after submit_give_back while the driver
 /// refuses it for want of memory (submit_retry.h); any other answer comes back as it is (a device lost at a later try ends
 /// the game here, as at the first)
 VkResult submit_again(VkResult first, const VkSubmitInfo2& si, VkFence fence) {
+    submit_refused_after_reset(first);
     if (!submit_retry::refused_for_memory((int)first)) return first;
     int tries = 1;
     VkResult last = first;
@@ -397,6 +411,7 @@ VkResult submit_again(VkResult first, const VkSubmitInfo2& si, VkFence fence) {
         tries++;
         last = vkQueueSubmit2(dev.queue, 1, &si, fence);
         if (last == VK_ERROR_DEVICE_LOST) device_lost();
+        submit_refused_after_reset(last);
         return last;
     };
     const VkResult res = submit_retry::after(first, again, [&](int tried) { submit_give_back(tried, last); },
@@ -1353,8 +1368,19 @@ bool occ_init() {
     lab_ab::init();
     bool knob = false;
     for (int k = 0; k < lab_ab::n_knobs; k++) knob = knob || occ::knob_names(lab_ab::knobs[k].name, "occq");
-    occ_env_real = e ? atoi(e) != 0 : !knob;
-    if (!occ_env_real && !knob) return false;
+    // ((Triforce, 12-04) OFF by default while the late pages' second copy is the GPU's (RX_VK_LATE_GPU, vk_memory.cpp
+    // late_gpu_mode, on by default since v0.9.2): with it the counts' render conditions skipped draws the game wanted, the
+    // road outside the Market's gate at night blinking out frame by frame (#bug-tracker, 8 tickets on v0.9.2; the lab's
+    // night road, cell blinks a 28 s log: 60 with both, 4 with the counts off, 0 with RX_VK_LATE_GPU=0 as v0.9.1; 10 with
+    // RX_VK_OCC_COND=0 at 91 fps). Without the counts: the road 98.7 -> 103.5 fps; the eleven-area tour 106.8 -> 108.9 fps,
+    // 1% low the same, stalls 26 -> 27, frames over 33 ms 46 -> 59. The counts' +3-5% of 11-17 came before the game ran a
+    // frame ahead. RX_VK_OCC_QUERY=1: on; with RX_VK_LATE_GPU=0 they are on, as before)
+    occ_env_real = e ? atoi(e) != 0 : !knob && late_gpu_mode_shared() == 0;
+    if (!occ_env_real && !knob) {
+        if (!e) logf("vk: occlusion queries off: the game's samples-passed reports keep 4096 (everything shown), as the late pages' "
+                     "second copy is the GPU's (RX_VK_LATE_GPU); RX_VK_OCC_QUERY=1: on");
+        return false;
+    }
     VkQueryPoolCreateInfo qi{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
     qi.queryType = VK_QUERY_TYPE_OCCLUSION;
     qi.queryCount = kOccPerSlot * kRecordings;
@@ -1947,6 +1973,7 @@ void submit_recording(Recording& r, bool signal_value = true, uint64_t signal_at
         if (told++ < 4) logf("vk: an event's write was still held at a recording's end: written there, after its write-backs");
         end_pass(r.cmd), full_barrier(r.cmd, "barrier (an event's held write, at its recording's end)");
     }
+    draw_end_recording(r.cmd);   // ((Triforce, 12-05) its depth images home: depth_layouts.h)
     draw_flush_recording(r.slot);
     bool uploads = texture_uploads_recorded();
     // ((Triforce) the early tail: a tail's event words after its uploads and ahead of its commands, in its upload command buffer,
@@ -2602,12 +2629,33 @@ struct UbGapCache {
     size_t first = 0, lim = 0;
     bool on = false;
 };
-thread_local UbGapCache ub_gap_cache;
+// ((Triforce) RX_VK_UB_GAP8, on unless 0) the gaps kept: 8 a thread, not 1. A draw's uniform buffers alternate (a stage's
+// own and the frame's, a few a draw), and one gap kept was replaced at each of them, so the next draw's look at the other
+// found it gone and walked the updates again (measured elsewhere with the per-stage descriptor work beside it: Kokiri Forest,
+// full descriptor builds a draw 0.92 -> 0.66). Each gap kept holds for its list epoch and its [first, lim) of the updates,
+// as the one did: the same answers, found more often. =0: one, as before
+bool ub_gap8_on() {
+    static const bool on = !(getenv("RX_VK_UB_GAP8") && atoi(getenv("RX_VK_UB_GAP8")) == 0);
+    return on;
+}
+thread_local UbGapCache ub_gap_cache[8];
+thread_local uint64_t ub_gap_epoch = 0;
+thread_local size_t ub_gap_count = 0, ub_gap_next = 0;
 bool ub_gap_holds(uint64_t addr, uint64_t n, size_t first, size_t lim) {
     UbReadGuard ub_guard;   // (RX_VK_SEG_EARLY)
-    return n && ub_gap_cache.on && ub_gap_cache.epoch == ub_list_epoch.load(std::memory_order_relaxed) &&
-           ub_gap_cache.first == first && ub_gap_cache.lim == lim && addr >= ub_gap_cache.lo &&
-           addr + n >= addr && addr + n <= ub_gap_cache.hi;
+    if (!n || addr + n < addr) return false;
+    const uint64_t epoch = ub_list_epoch.load(std::memory_order_relaxed);
+    if (!ub_gap8_on()) {
+        const UbGapCache& c = ub_gap_cache[0];
+        return c.on && c.epoch == epoch && c.first == first && c.lim == lim && addr >= c.lo && addr + n <= c.hi;
+    }
+    if (ub_gap_epoch != epoch) return false;
+    const uint64_t end = addr + n;
+    for (size_t i = 0; i < ub_gap_count; i++) {
+        const UbGapCache& c = ub_gap_cache[i];
+        if (c.on && c.epoch == epoch && c.first == first && c.lim == lim && addr >= c.lo && end <= c.hi) return true;
+    }
+    return false;
 }
 bool ub_try_gap(size_t first, size_t lim, uint64_t addr, uint64_t n) {
     UbReadGuard ub_guard;   // (RX_VK_SEG_EARLY)
@@ -2620,7 +2668,30 @@ bool ub_try_gap(size_t first, size_t lim, uint64_t addr, uint64_t n) {
     uint64_t lo = 0, hi = 0;
     if (!ub_gap(from, to, addr, n, &lo, &hi)) return false;
     if (ub_list_epoch.load(std::memory_order_relaxed) != epoch) return false;   // (the list changed: do not keep the gap)
-    ub_gap_cache = {epoch, lo, hi, first, lim, true};
+    if (!ub_gap8_on()) {
+        ub_gap_cache[0] = {epoch, lo, hi, first, lim, true};
+        return true;
+    }
+    if (ub_gap_epoch != epoch) {   // ((Triforce, RX_VK_UB_GAP8) a new epoch: the gaps of the last are gone)
+        ub_gap_epoch = epoch;
+        ub_gap_count = 0;
+        ub_gap_next = 0;
+    }
+    for (size_t i = 0; i < ub_gap_count; i++) {
+        UbGapCache& c = ub_gap_cache[i];
+        if (c.first == first && c.lim == lim && c.lo == lo && c.hi == hi) {
+            c.epoch = epoch, c.on = true;
+            return true;
+        }
+    }
+    size_t slot;
+    if (ub_gap_count < 8) {
+        slot = ub_gap_count++;
+    } else {
+        slot = ub_gap_next;
+        ub_gap_next = (ub_gap_next + 1) & 7;
+    }
+    ub_gap_cache[slot] = {epoch, lo, hi, first, lim, true};
     return true;
 }
 // (a draw reads the same uniform words as the draw before it. The gap is what says later updates missed the word:
@@ -2685,6 +2756,9 @@ uint64_t ub_overlay(uint64_t addr, uint64_t n, uint8_t* base, uint64_t (*alloc)(
     const size_t lim = ub_limit ? std::min(ub_limit, ub_updates.size()) : 0;
     static const bool cur_only = getenv("RX_VK_UB_CUR_ONLY") != nullptr;   // (A/B: this submission's updates only)
     const size_t first = cur_only ? std::min(ub_first_of_recording, lim) : 0;
+    // ((Triforce) no update to look at: nothing over the range, the answer the walks below give for an empty list. A copy is
+    // kept only where an update overlapped (ub_copy_keep), and the gap of an empty list is the whole range: not looked for)
+    if (first == lim) return UINT64_MAX;
     if (ub_gap_holds(addr, n, first, lim)) return UINT64_MAX;
     const uint64_t view = memory_capture_view();
     uint64_t kept = 0;
@@ -2953,6 +3027,7 @@ int mesh_run_kind(uint32_t op, const uint8_t* rec) {
     case NOP_COPY_STRIDE: case NOP_SET_TEX_POOL: case NOP_SET_SAMP_POOL: case NOP_DRAW: case NOP_DRAW_IDX: case NOP_DRAW_INDIRECT:
     case NOP_BIND_PROGRAM: case NOP_BIND_STATE: case NOP_BIND_VATTR: case NOP_BIND_VSTREAM: case NOP_BIND_VBUF: case NOP_BIND_UBO:
     case NOP_BIND_SSBO: case NOP_BIND_TEX: case NOP_BIND_SAMP: case NOP_BIND_IMG: case NOP_BIND_BUFS: case NOP_PUSH_CONST:
+    case NOP_UI_TAG:
     case NOP_REPORT_COUNTER: case NOP_RESET_COUNTER: case NOP_RENDER_ENABLE: case NOP_RENDER_COND:
         return 1;
     case NOP_DRAW_MESH: {
@@ -3026,7 +3101,9 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
         if (mesh_ahead::t_table.n && !mesh_run_kind(h.op, p)) mesh_ahead::t_table.clear();   // ((Triforce) the run ends here)
         switch (h.op) {
         case NOP_END: return;
-        case NOP_BEGIN: case NOP_JUMP: case NOP_CALL: break;
+        case NOP_BEGIN: s.ui_tag = 0; break;   // ((Triforce) world-space UI: a recording starts untagged, as the recorder assumes)
+        case NOP_JUMP: case NOP_CALL: break;
+        case NOP_UI_TAG: s.ui_tag = payload<nvn_p_ui_tag>(a, avail).tag ? 1 : 0; break;   // ((Triforce) the next draws are a world-space UI's, host/hos_ui_tag.h)
         // ---- memory the stream writes: on the GPU timeline ----
         case NOP_SIGNAL_EVENT: {
             if (second_eye) break;
@@ -3653,8 +3730,8 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
         }
         case NOP_DRAW_MESH: {
             const auto d = payload<nvn_p_draw_mesh>(a, avail);
-            static int logged_mesh;
-            if (logged_mesh++ < 8)
+            static int logged_mesh;   // (counted only while it logs, as mesh_program_locked's)
+            if (logged_mesh < 8 && ++logged_mesh)
                 logf("vk: mesh draw kind %d: %d %d %d, indirect %#llx count %#llx max %d stride %d", d.kind, d.x, d.y,
                      d.z, (unsigned long long)d.indirect, (unsigned long long)d.count_addr, d.max, d.stride);
             if (s.render_enabled && !s.raster_discard && !dry) {
@@ -4748,6 +4825,7 @@ const uint8_t* replay_handle_early(VkCommandBuffer& cmd, const uint8_t* h, bool 
         gpu_time_end(*j->r, j->uploads);
         occ_copy_slot(*j->r);   // ((Triforce) RX_VK_OCC_COPY)
         memory_segment_early_wb(c, j->order, occ_live && rec_timeline);   // ((Triforce, 11-26) RX_VK_EARLY_WB)
+        draw_end_recording(c);   // ((Triforce, 12-05) its depth images home: depth_layouts.h)
         host_read_barrier(c);
         vkEndCommandBuffer(j->r->upload);
         vkEndCommandBuffer(j->r->cmd);
@@ -5253,6 +5331,7 @@ const uint8_t* replay_handle(VkCommandBuffer& cmd, const uint8_t* h, bool may_st
         gpu_time_end(*j->r, j->uploads);
         occ_copy_slot(*j->r);   // ((Triforce) RX_VK_OCC_COPY)
         memory_segment_early_wb(c, j->order, occ_live && rec_timeline);   // ((Triforce, 11-26) RX_VK_EARLY_WB)
+        draw_end_recording(c);   // ((Triforce, 12-05) its depth images home: depth_layouts.h)
         host_read_barrier(c);
         vkEndCommandBuffer(j->r->upload);
         vkEndCommandBuffer(j->r->cmd);
@@ -5595,6 +5674,42 @@ struct QueueRun {   // (a queue stopped at a wait)
 std::unordered_map<uint64_t, QueueRun> qruns;
 std::atomic<int> blocked_n{0}, drain_waiters{0};    // (queues stopped, for the other threads; those in wait_queue_empty)
 std::chrono::steady_clock::time_point blocked_since;
+// ((Triforce) RX_VK_SYNC_WATCH_EVENT=1, off unless set) what wakes sync_watch (see there): a stopped queue and the CPU's signals,
+// not a millisecond's sleep. It changes when the order thread runs, so it is for the lab to measure first
+bool sync_watch_event_on() {
+    static const bool v = [] {
+        const char* e = getenv("RX_VK_SYNC_WATCH_EVENT");
+        const bool on = e && *e && atoi(e) != 0;
+        if (on) logf("vk: the stopped queues' watch woken by a stopped queue and by the CPU's signals, not every millisecond "
+                     "(RX_VK_SYNC_WATCH_EVENT=1; unset: every millisecond, as before)");
+        return on;
+    }();
+    return v;
+}
+// (its lock, taken last and held for nothing else, and its condition variable: the process's, never destroyed, so a watch
+// asleep in it at the exit meets no destructor)
+struct OrderWatch {
+    std::mutex mu;
+    std::condition_variable cv;
+};
+OrderWatch& order_watch() {
+    static OrderWatch* const w = new OrderWatch;
+    return *w;
+}
+// (the event-driven watch started: set before its thread, at the first submit with the order kept, and only with
+// RX_VK_SYNC_WATCH_EVENT on. Unset, nothing below is stored or kicked)
+std::atomic<bool> order_watch_on{false};
+std::atomic<int64_t> blocked_since_ns{0};   // (blocked_since, for the watch's timed wait: read without sync_order_mu)
+std::atomic<uint64_t> blocked_gen{0};       // (stopped intervals begun: a timed wait for an earlier one's deadline is redone)
+// (the watch's wakes, logged with the order's stats (log_order_stats): its sleeps with nothing stopped, until a deadline or a
+// kick, and of a millisecond; its looks; the kicks)
+std::atomic<int64_t> st_watch_waits[3], st_watch_looks{0}, st_watch_kicks{0};
+void sync_watch_kick() {
+    st_watch_kicks.fetch_add(1, std::memory_order_relaxed);
+    OrderWatch& w = order_watch();
+    { std::lock_guard lk(w.mu); }   // (the watch is asleep, or has yet to test again under it: no wake-up is lost)
+    w.cv.notify_one();
+}
 uint64_t done_max = 0, signaled = 0;                // (the newest value recorded whole; the timeline's last signal)
 int64_t st_stops, st_resumed, st_forced_waits, st_forced[4], st_resume_captures;   // (made to go by: presents, releases, waits, time)
 // (the game's threads in a wait for the GPU on recorded work of their own queue (GpuWaiter, at wait()), and when the last such
@@ -5732,7 +5847,16 @@ void releases_apply_locked() {
 void update_blocked() {
     int n = 0;
     for (const auto& [queue, q] : qruns) n += q.blocked();
-    if (n && !blocked_n.load()) blocked_since = std::chrono::steady_clock::now();
+    const int was = blocked_n.load();
+    const bool mem_was = ev_wait_in_memory.load(std::memory_order_acquire);
+    const bool watched = order_watch_on.load(std::memory_order_acquire);   // ((Triforce) RX_VK_SYNC_WATCH_EVENT on, its watch started)
+    if (n && !was) {
+        blocked_since = std::chrono::steady_clock::now();
+        if (watched) {
+            blocked_since_ns.store(std::chrono::duration_cast<std::chrono::nanoseconds>(blocked_since.time_since_epoch()).count());
+            blocked_gen.fetch_add(1);
+        }
+    }
     // ((Triforce, 11-22, SYNC-29) a stopped queue waits on an event nothing has set: its value comes from guest memory
     // (event_value_in), and a plain store there lets it on with no signal counted. Such a wait keeps every look
     bool in_memory = false;
@@ -5740,6 +5864,9 @@ void update_blocked() {
         if (q.waiting && ev_values.find(wait_at(q.p).gpu) == ev_values.end()) in_memory = true;
     ev_wait_in_memory.store(in_memory, std::memory_order_release);
     blocked_n = n;
+    // ((Triforce, RX_VK_SYNC_WATCH_EVENT) the watch is told of what it cannot see by itself: a queue stopped where none was (its
+    // hold_ms starts), or one now stopped at an event whose value is guest memory's (looked at every millisecond from now on)
+    if (watched && n && (!was || (!mem_was && in_memory))) sync_watch_kick();
     if (!n) {   // (the stopped work has gone on: its releases now)
         std::vector<nvn_tex> ts;
         std::vector<nvn_prog> ps;
@@ -5768,6 +5895,11 @@ void log_order_stats() {
              "queues held past %d ms %lld times while a thread waited for the GPU, %lld of them made to go at the bound "
              "(RX_VK_HOLD_GPU_WAIT)", (long long)st_met_stops, hold_ms(), (long long)st_hold_gpu.load(std::memory_order_relaxed),
              (long long)st_hold_gpu_forced.load(std::memory_order_relaxed));
+    if (order_watch_on.load(std::memory_order_relaxed))   // ((Triforce) RX_VK_SYNC_WATCH_EVENT=1)
+        logf("vk: the stopped queues' watch (RX_VK_SYNC_WATCH_EVENT=1): slept %lld times with nothing stopped, %lld until a "
+             "deadline or a kick, %lld a millisecond; looked %lld times; kicked %lld times",
+             (long long)st_watch_waits[0].load(), (long long)st_watch_waits[1].load(), (long long)st_watch_waits[2].load(),
+             (long long)st_watch_looks.load(), (long long)st_watch_kicks.load());
     // ((Triforce, 11-22, SYNC-59) the wakes: under about one that lets work on a second, the switch is not worth having)
     if (st_wake_sets.load(std::memory_order_relaxed) || st_wake_looks)
         logf("vk: the order's wakes (RX_VK_ORDER_WAKE): %lld CPU signals woke the order thread while a queue was stopped; %lld looks "
@@ -6372,6 +6504,30 @@ bool hold_gpu_holds(double held_ms) {
     holding = false;
     return false;
 }
+// ((Triforce) RX_VK_SYNC_WATCH_EVENT=1 (off unless set): the watch wakes every millisecond for the whole run, to find nothing
+// stopped nearly every time (measured elsewhere: 1.4 % of a core in a CPU profile of Hyrule Field). With the switch it sleeps
+// until there is something for it:
+// - nothing stopped: until update_blocked says a queue stopped (sync_watch_kick);
+// - a queue stopped: until the CPU signals an event (event_signal_queued kicks it; ev_cpu_signals past ev_cpu_settled is a
+//   look to take), or until hold_ms after the queues stopped (the rule below, as before). A queue stopping anew (blocked_gen)
+//   is a new deadline: the timed wait is redone for it;
+// - every millisecond, as before: with a queue stopped at an event whose value is guest memory's (ev_wait_in_memory: a plain
+//   store meets it, nothing signals); after a look that found sync_order_mu taken, or whose signals were not all settled by
+//   it; and past hold_ms (where hold_gpu_holds may hold the queues on while a thread waits for the GPU, and is asked again).
+// hold_gpu_holds sees a wait for the GPU that began and ended between two looks by when it ended (gpu_wait_end_ns, which
+// GpuWaiter stores already). No wake-up is lost: the kicks take the watch's lock, under which the watch tests before it
+// sleeps. A signal made while nothing was stopped kicks nobody, and is seen when a queue then stops: event_signal_queued counts
+// the signal, then (a full fence between) reads blocked_n; update_blocked stores blocked_n, then kicks, and the watch reads the
+// count after that; one of the two sees the other. With the switch the order thread is sync_watch_by_event, which waits on no
+// RX_VK_ORDER_WAKE event: the kicks take its place
+bool watch_look_due() {
+    return ev_wait_in_memory.load() || ev_cpu_settled.load() != ev_cpu_signals.load();
+}
+std::chrono::steady_clock::time_point watch_hold_until() {   // (a millisecond past hold_ms: the rule's `held > hold_ms` is then true)
+    const auto since = std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::nanoseconds(blocked_since_ns.load()));
+    // (in milliseconds' own 64-bit count: RX_VK_HOLD_MS may be large)
+    return std::chrono::steady_clock::time_point(since) + std::chrono::milliseconds(hold_ms()) + std::chrono::milliseconds(1);
+}
 void sync_watch() {
     SetThreadDescription(GetCurrentThread(), L"mkw_vk order");
     // ((Triforce, 11-22, SYNC-59) the event a CPU signal wakes this thread with: auto-reset, not signalled)
@@ -6396,6 +6552,56 @@ void sync_watch() {
             drain(3);
             update_blocked();
         }
+    }
+}
+/// ((Triforce) RX_VK_SYNC_WATCH_EVENT=1: the order thread's loop in place of sync_watch's (submit_q starts one or the other).
+/// Its look is sync_watch's own (keep the two in step); only what it waits on before a look differs: see above
+void sync_watch_by_event() {
+    SetThreadDescription(GetCurrentThread(), L"mkw_vk order");
+    bool poll = false;   // (the next look in a millisecond, as before, not at the next kick)
+    for (;;) {
+        if (!poll) {
+            OrderWatch& w = order_watch();
+            std::unique_lock wk(w.mu);
+            if (!blocked_n.load()) {
+                st_watch_waits[0].fetch_add(1, std::memory_order_relaxed);
+                w.cv.wait(wk, [] { return blocked_n.load() != 0; });
+            }
+            const uint64_t gen = blocked_gen.load();
+            if (!watch_look_due()) {
+                st_watch_waits[1].fetch_add(1, std::memory_order_relaxed);
+                w.cv.wait_until(wk, watch_hold_until(),
+                                [gen] { return !blocked_n.load() || watch_look_due() || blocked_gen.load() != gen; });
+                if (blocked_gen.load() != gen && !watch_look_due()) continue;   // (stopped anew: that one's deadline)
+            }
+        } else {
+            st_watch_waits[2].fetch_add(1, std::memory_order_relaxed);
+            Sleep(1);
+        }
+        poll = false;
+        if (!blocked_n.load()) continue;
+        std::unique_lock lk(sync_order_mu, std::try_to_lock);
+        if (!lk) {
+            poll = true;
+            continue;
+        }
+        st_watch_looks.fetch_add(1, std::memory_order_relaxed);
+        burst_begin(0);   // (a signal from the CPU the thread that made it could not act on)
+        schedule();
+        burst_end();
+        update_blocked();
+        const double held = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - blocked_since).count();
+        if (blocked_n.load() && held > hold_ms()) {
+            if (hold_gpu_holds(held)) {   // (held on while a thread of the game's waits for the GPU on older work: hold_gpu.h)
+                poll = true;              // (asked again in a millisecond, as sync_watch does)
+                continue;
+            }
+            drain(3);
+            update_blocked();
+        }
+        // (still stopped, at a wait on guest memory's value, with signals this look did not settle, or past hold_ms: looked at
+        // again in a millisecond)
+        poll = blocked_n.load() && (watch_look_due() || std::chrono::steady_clock::now() >= watch_hold_until());
     }
 }
 
@@ -8583,6 +8789,10 @@ std::shared_ptr<std::vector<uint8_t>> shot_pixels(uint64_t at_value, int64_t at_
     const uint8_t* const sm = (const uint8_t*)shot_maps[at_present & 1];
     return std::make_shared<std::vector<uint8_t>>(sm, sm + (size_t)kShotW * kShotH * 4);
 }
+/// ((Triforce) NVIDIA DLSS frame generation through Streamline, vk_dlssg.h dlssg::hudless) The present do_present hands to
+/// present_image next is a game frame whose picture view can be taken for the picture without the HUD (its picture's own
+/// view, not an sRGB one, which would read it decoded): present_image takes it and clears it. The replay thread's own
+thread_local bool present_dlssg_picture = false;
 void do_present(const nvn_tex* t, const int crop[4]) {
     static PendingShot pending;
     // (hookshot) NVIDIA Reflex (vk_reflex.cpp): this frame's simulation ended, its submission starts; on the way out (after the
@@ -8619,6 +8829,7 @@ void do_present(const nvn_tex* t, const int crop[4]) {
     static const int shot_every = getenv("RX_VK_SHOT_EVERY") ? std::max(1, atoi(getenv("RX_VK_SHOT_EVERY"))) : 300;
     VkImage src = VK_NULL_HANDLE;
     VkImageView direct_view = VK_NULL_HANDLE;
+    bool dlssg_picture = false;   // ((Triforce) direct_view can be taken for DLSS frame generation's picture without the HUD)
     uint32_t sw = 0, sh = 0;
     bool shot = false, interpolated = false;
     VkImage made_src = VK_NULL_HANDLE;
@@ -8727,17 +8938,33 @@ void do_present(const nvn_tex* t, const int crop[4]) {
         // format the game presents, not the cached image's, which stays RGBA8 when HDR is turned on in play)
         const bool native_pq = tex && dev.hdr && opts.hdr == 2 && want_fmt == VK_FORMAT_A2B10G10R10_UNORM_PACK32;
         present_native_pq.store(held ? held_pic.valid && held_pic.pq : native_pq, std::memory_order_relaxed);
+        // ((Triforce) NVIDIA DLSS frame generation through Streamline making frames, and given the picture from before the HUD
+        // (RX_VK_DLSSG_HUDLESS): the picture's view is made for it too, where the present itself needs none (SDR at the
+        // window's size). Not for a held picture, nor HDR Native's (the HUD's passes take the SDR picture alone)
+        const bool dlssg_hud = tex && !held && !native_pq && !dev.offscreen && dlssg::active() && dlssg::hudless_wanted() &&
+                               dlssg::multiplier() > 1 && !menu_is_open();
         upscale_lod_tick();   // ((Triforce, S8) the texture LOD bias follows DLSS's or FSR's render scale: vk_draw.h)
         n64_tick(present_native_pq.load(std::memory_order_relaxed));   // ((Triforce, N64 Classic, step 8) the TV's switch, once a present)
         if (held) {   // (Triforce: the held picture's own view, for the same passes)
             if (src && !dev.offscreen && (opts.upscale || opts.sharpness || dev.hdr || wide_sides_possible() || colour_vision::enabled(opts.colour_vision)))
                 direct_view = held_pic.view;
         } else if (tex && !dev.offscreen && (opts.upscale || opts.sharpness || dev.hdr || wide_sides_possible() ||   // (and ultrawide's menu sides)
-                                             colour_vision::enabled(opts.colour_vision))) {   // ((Triforce) and the Colour vision correction)
+                                             colour_vision::enabled(opts.colour_vision) ||   // ((Triforce) and the Colour vision correction)
+                                             dlssg_hud)) {   // ((Triforce) and DLSS frame generation's picture without the HUD)
             // Keep the sampled view with the same cached image as the direct present, before advancing its age.
-            direct_view = texture_view(tex, t, nullptr, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample);
+            VkFormat view_format = VK_FORMAT_UNDEFINED;
+            direct_view = texture_view(tex, t, nullptr, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample, &view_format);
+            // ((Triforce, 12-05) HDR turned to Native in play: the passes (scale, sharpness, ultrawide's sides, colour vision)
+            // read the retyped copy the blit reads, as frame generation does, not the window texture's own RGBA8 view, which
+            // read the game's RGB10A2 bits as RGBA8: wrong colours)
+            if (retyped_view) direct_view = retyped_view, view_format = want_fmt;
             tex->last_frame = texture_frame_no();
             tex->last_value = std::max(tex->last_value, value);
+            // ((Triforce) the picture without the HUD is copied from this view at the present, as frame generation copies the
+            // frame: not from an sRGB view (read decoded, its copy would not be the picture's bytes), nor where the present
+            // reads a retyped copy of the window texture (HDR turned to Native in play))
+            dlssg_picture = dlssg_hud && direct_view && !retyped_view && view_format != VK_FORMAT_R8G8B8A8_SRGB &&
+                            view_format != VK_FORMAT_B8G8R8A8_SRGB && view_format != VK_FORMAT_A8B8G8R8_SRGB_PACK32;
         }
         // (frame interpolation: made frames and this one shown by the display thread, vk_framegen.cpp. Recorded
         // after the submit that signals the present's value, in a submit of its own: the game waits for that value
@@ -9108,7 +9335,9 @@ void do_present(const nvn_tex* t, const int crop[4]) {
     if (dev.offscreen || interpolated) return;
     smooth_mine = true;
     present_check_frame = presents;   // ((Triforce) RX_VK_PRESENT_CHECK: the game frame this present shows)
+    present_dlssg_picture = dlssg_picture;   // ((Triforce) DLSS frame generation's picture without the HUD: present_image)
     present_image(src, sw, sh, crop, direct_view);
+    present_dlssg_picture = false;   // (also where the present returned early: no other present takes it)
     present_check_frame = 0;
     smooth_mine = false;
 }
@@ -9979,7 +10208,12 @@ void present_image(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkI
                                               index, (now_ns - held_image.since_ns) / 1e9);
                 if (held_remakes < 1000) held_remakes++;
                 std::lock_guard qk(dev.present_mu);
-                create_swapchain(dev.swap_extent.width, dev.swap_extent.height);
+                // ((Triforce) the old swapchain, its image held, let go first and never passed as oldSwapchain: AMD's Windows
+                // driver (26.11.2) given it did not return from vkCreateSwapchainKHR for 20 s, or ever, the queue's lock held
+                // all that time, the recorder and the game stopped with it. vk_main.cpp retire_swapchain)
+                const uint32_t width = dev.swap_extent.width, height = dev.swap_extent.height;
+                retire_swapchain();
+                create_swapchain(width, height);   // (not made, a window with no size: the chain is gone, made again by a present as after a resize)
                 held_image.since_ns = now_ns;   // (not made, a window with no size: tried again only after the next wait, not at each present)
             }
             return;
@@ -10070,6 +10304,22 @@ void present_image(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkI
         capture_host_read_barrier(f.cmd, l.buf, (VkDeviceSize)kLogW * kLogH * 4);
         l.used = true, l.at = host->now_ns(), l.seq = seq++, l.kind = present_kind.load();
     }
+    // ((Triforce) NVIDIA DLSS frame generation through Streamline: the picture from before the HUD, taken into the swapchain
+    // image's form as the picture just was (vk_framegen.cpp framegen_hudless_for_dlssg), as its HUD-less colour, so the frames
+    // it makes leave the hearts, the minimap and the prompts where they are; none (the tag removed) on a present without it
+    // (a held picture, the start-up screen, a menu, a movie). Before the overlays below, which are not the game's picture
+    // either: DLSS-G keeps them in place too. RX_VK_DLSSG_HUDLESS=0: the swapchain image alone, as before
+    if (dlssg::active() && dlssg::hudless_wanted()) {
+        const bool dlssg_game_picture = present_dlssg_picture;   // (do_present's game frame: it clears the mark after)
+        VkImage hudless = VK_NULL_HANDLE;
+        VkImageView hudless_view = VK_NULL_HANDLE;
+        if (!dlssg_game_picture || !src || !view ||
+            !framegen_hudless_for_dlssg(f.cmd, view, sw, sh, crop, rect.x, rect.y, rect.w, rect.h, dev.swap_extent.width,
+                                        dev.swap_extent.height, dev.swap_format, hdr_image != VK_NULL_HANDLE, &hudless,
+                                        &hudless_view))
+            hudless = VK_NULL_HANDLE, hudless_view = VK_NULL_HANDLE;
+        dlssg::hudless(f.cmd, hudless, hudless_view, dev.swap_format, dev.swap_extent.width, dev.swap_extent.height);
+    }
     // Geometry trace: after choosing the actual presentation route, without frame-log pixel readback.
     static const bool trace_geometry = getenv("RX_VK_PRESENT_LOG") && atoi(getenv("RX_VK_PRESENT_LOG")) != 0;
     if (trace_geometry) {
@@ -10088,7 +10338,7 @@ void present_image(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkI
         sample.route = trace_route;
         sample.filter = opts.upscale;
         sample.sharpness = opts.sharpness;
-        sample.framegen = opts.framegen;
+        sample.framegen = framegen_row_now();   // ((Triforce) 12-02: the row in effect, NVIDIA DLSS's too)
         const PresentTraceDecision decision = trace.note(sample);
         if (decision == PresentTraceDecision::Emit) {
             const char* kinds[] = {"game", "made", "startup"};
@@ -10781,7 +11031,7 @@ int gate_kind(uint32_t op) {
     case NOP_BIND_PROGRAM: case NOP_BIND_STATE: case NOP_BIND_VATTR: case NOP_BIND_VSTREAM: case NOP_BIND_VBUF: case NOP_BIND_UBO:
     case NOP_BIND_SSBO: case NOP_BIND_TEX: case NOP_BIND_SAMP: case NOP_BIND_IMG: case NOP_BIND_BUFS: case NOP_STENCIL:
     case NOP_POLY_OFFSET: case NOP_SET_TEX_POOL: case NOP_SET_SAMP_POOL: case NOP_COPY_STRIDE: case NOP_BLEND_COLOR:
-    case NOP_DEPTH_CLAMP: case NOP_RASTER_DISCARD: case NOP_PRIMITIVE_RESTART: case NOP_PUSH_CONST:
+    case NOP_DEPTH_CLAMP: case NOP_RASTER_DISCARD: case NOP_PRIMITIVE_RESTART: case NOP_PUSH_CONST: case NOP_UI_TAG:
         return 1;
     case NOP_WAIT_EVENT: return 2;
     default: return 0;
@@ -10873,7 +11123,12 @@ void submit_q(const uint64_t* handles, int n, uint64_t queue) {
         }
         if (sync_waits_on()) {
             static std::once_flag watch;
-            std::call_once(watch, [] { ::mkwvk::cxx_escape::spawn_needed("order", sync_watch); });
+            std::call_once(watch, [] {
+                // ((Triforce) RX_VK_SYNC_WATCH_EVENT: before the watch, which reads it once)
+                order_watch_on.store(sync_watch_event_on(), std::memory_order_release);
+                if (order_watch_on.load()) ::mkwvk::cxx_escape::spawn_needed("order", sync_watch_by_event);
+                else ::mkwvk::cxx_escape::spawn_needed("order", sync_watch);
+            });
             std::vector<uint64_t> h(handles, handles + std::max(n, 0));
             const uint64_t value = ++q_values;
             if (queue) {
@@ -11047,6 +11302,12 @@ void event_signal_queued(uint64_t gpu, uint32_t value) {
         // end. After the store, with ev_cpu_mu let go: the thread it wakes takes that lock to read the signal)
         if (blocked_n.load(std::memory_order_relaxed) && order_wake_on())
             if (const HANDLE wake = order_wake_event.load(std::memory_order_acquire)) SetEvent(wake), st_wake_sets.fetch_add(1, std::memory_order_relaxed);
+        // ((Triforce, RX_VK_SYNC_WATCH_EVENT=1) with a queue stopped, the watch is woken to look (sync_watch). The count above, a
+        // full fence, then blocked_n: a queue that stops just now is either seen here, or its update_blocked sees the count
+        if (order_watch_on.load(std::memory_order_acquire)) {
+            std::atomic_thread_fence(std::memory_order_seq_cst);
+            if (blocked_n.load()) sync_watch_kick();
+        }
         return;   // (sync_watch or the next submit lets the stopped ones on: not this thread, ~1.7 ms a frame of the critical path)
     }
     Job j{JOB_EVENT_SIGNAL};
@@ -11312,6 +11573,7 @@ void fill_replay_table(MkwVkRenderer& t) {
         if (id == HOS_OPT_FOV) return std::clamp(opts.fov, 50, 150);   // ((Triforce) the Field of view row, host/oot_fov.c)
         if (id == HOS_OPT_TEXT_SIZE) return std::clamp(opts.text_size, 0, 4);   // ((Triforce) the Text size row, host/oot_text_size.c)
         if (id == HOS_OPT_CAMERA_CENTERING) return opts.camera_centering != 0;   // ((Triforce) the Camera centering row, host/mouse_native.c)
+        if (id == HOS_OPT_CAMERA_FOLLOW) return std::clamp(opts.camera_follow, 0, 4);   // ((Triforce, 12-04) the Camera follows again row, host/mouse_native.c)
         if (id == HOS_OPT_DAMAGE_TAKEN) return std::clamp(opts.damage_taken, 0, 3);   // ((Triforce) the Damage taken row, host/oot_damage.c)
         if (id == HOS_OPT_SKIP_OPENING) return opts.skip_opening != 0;   // ((Triforce) the Skip opening row, host/oot_opening.c)
         if (id == HOS_OPT_SKIP_TITLE) return opts.skip_title != 0;   // ((Triforce) the Skip title screen row, host/oot_autoload.c)

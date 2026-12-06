@@ -180,13 +180,17 @@ def main():
     check("old.find(" not in motion and "std::unordered_map<uint64_t, State::Captured> old" not in motion,
           "capture_motion still moves the table into a map of its own")
     draw = block(src, "void temporal_capture_draw(const CaptureDraw& k, CaptureSlot* out) {")
-    check("const int nth = s.captured_models.next(model >> 8);" in draw, "a stored draw is not counted through the kept table")
+    # ((Triforce, 12-05) the hookshot laser's blended draws (RX_VK_FG_BLENDED_MOTION) count through a kept table of their own, so
+    # they never shift the scene's nth)
+    check("const int nth = k.blended ? s.blended_models.next(model >> 8) : s.captured_models.next(model >> 8);" in draw,
+          "a stored draw is not counted through the kept table")
     take = block(src, "std::vector<State::Captured> take_captures() {")
     check(take.index("std::vector<State::Captured> c = std::move(s.captured);") <
           take.index("s.captured.reserve(capture_tables::room(c.size(), s.capture_tables_kept));"),
           "take_captures does not give the next frame's list its room")
     drop = block(src, "void drop_all() {")
-    check("s.captured_models.clear(), s.captured_before.clear()" in drop, "the chain let go does not empty the tables")
+    check("s.captured_models.clear(), s.blended_models.clear(), s.captured_before.clear()" in drop,   # ((Triforce, 12-05) the laser's too)
+          "the chain let go does not empty the tables")
     dev = (ROOT / "docs" / "development.md").read_text(encoding="utf-8")
     check("`RX_VK_CAPTURE_TABLES=0`" in dev, "docs/development.md: RX_VK_CAPTURE_TABLES=0 is not in the switches table")
 

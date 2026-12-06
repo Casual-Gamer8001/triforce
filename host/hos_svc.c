@@ -161,7 +161,9 @@ static uint32_t arbitrate_lock(uint32_t owner, uint64_t mutex, uint32_t tag) {
     waiters[nwaiters++] = (Waiter){self, mutex, 0, tag, 0};
     ReleaseSRWLockExclusive(&klock);
     int to;
+    hos_wait_note("an SDK mutex (svcArbitrateLock)", mutex);   /* ((Triforce, 12-05) for the stall reports */
     hos_thread_wait(self, -1, &to);   /* woken once release_locked made us the owner */
+    hos_wait_note(NULL, 0);
     return 0;
 }
 
@@ -186,19 +188,22 @@ static uint32_t wait_key(uint64_t mutex, uint64_t key, uint32_t tag, int64_t tim
     release_locked(mutex);
     ReleaseSRWLockExclusive(&klock);
     int to;
+    hos_wait_note("an SDK condition variable (svcWaitProcessWideKeyAtomic)", key);   /* ((Triforce, 12-05) the stall reports */
     hos_thread_wait(self, timeout, &to);
-    if (!to) return 0;
+    if (!to) { hos_wait_note(NULL, 0); return 0; }
     AcquireSRWLockExclusive(&klock);
     int i = find_thread(self);
     if (i >= 0 && waiters[i].on_key) {   /* still waiting on the key: a real timeout; user mode relocks */
         remove_waiter(i);
         ReleaseSRWLockExclusive(&klock);
+        hos_wait_note(NULL, 0);
         return R_TIMED_OUT;
     }
     ReleaseSRWLockExclusive(&klock);
     /* signaled meanwhile: either moved to the mutex queue (wait for the hand-over) or already handed the mutex
        (the wake is pending); both end with one wake-up */
     hos_thread_wait(self, -1, &to);
+    hos_wait_note(NULL, 0);
     return 0;
 }
 
@@ -279,17 +284,20 @@ static uint32_t wait_address(uint64_t addr, uint32_t type, uint64_t value, int64
     waiters[nwaiters++] = (Waiter){self, 0, addr, 0, 2};
     ReleaseSRWLockExclusive(&klock);
     int to;
+    hos_wait_note("an address (svcWaitForAddress)", addr);   /* ((Triforce, 12-05) for the stall reports */
     hos_thread_wait(self, timeout, &to);
-    if (!to) return 0;
+    if (!to) { hos_wait_note(NULL, 0); return 0; }
     AcquireSRWLockExclusive(&klock);
     int i = find_thread(self);
     if (i >= 0 && waiters[i].on_key == 2) {   /* still queued: a real timeout */
         remove_waiter(i);
         ReleaseSRWLockExclusive(&klock);
+        hos_wait_note(NULL, 0);
         return R_TIMED_OUT;
     }
     ReleaseSRWLockExclusive(&klock);
     hos_thread_wait(self, -1, &to);   /* signaled meanwhile: take the pending wake-up */
+    hos_wait_note(NULL, 0);
     return 0;
 }
 static uint32_t signal_address(uint64_t addr, uint32_t type, int32_t value, int32_t count) {
@@ -320,6 +328,12 @@ static uint32_t signal_address(uint64_t addr, uint32_t type, int32_t value, int3
 /* Every thread waiting in the kernel's locks and condition variables, with the words they wait on (printed with the
    thread stacks at HOS_EXIT_AFTER: who holds what in a hang). */
 void hos_kernel_dump(void) {
+    hos_kernel_waiters_dump();
+    void hos_thread_log_handles(void);
+    hos_thread_log_handles();
+}
+/* ((Triforce, 12-05) hos_kernel_dump's first part alone, for the stall reports (mkw_glue.c's boot watch) */
+void hos_kernel_waiters_dump(void) {
     AcquireSRWLockExclusive(&klock);
     hos_log("kernel: %d threads waiting", nwaiters);
     for (int i = 0; i < nwaiters; i++) {
@@ -330,8 +344,6 @@ void hos_kernel_dump(void) {
                 w->key ? word_get(w->key) : 0);
     }
     ReleaseSRWLockExclusive(&klock);
-    void hos_thread_log_handles(void);
-    hos_thread_log_handles();
 }
 
 /* svcQueryMemory: MemoryInfo { u64 addr, size; u32 state, attr, perm, ipc_refs, device_refs, pad } */

@@ -81,6 +81,7 @@ volatile uint64_t hos_gfx_module = MOD;
 volatile int hos_fixed_resolution, hos_dynres_runs;
 volatile uint32_t hos_fixed_scale_bits;
 volatile float hos_text_scale;
+volatile int hos_text_read_aloud;   /* ((Triforce, 12-04) host/nn_vi.c: the sages' words read aloud */
 volatile uint64_t hos_step_probe, hos_res_module;
 volatile uint32_t hos_frame_seconds_bits;
 static volatile int step_pace;   /* (host/nn_vi.c's, which realtime_step notes its pace in: tests/test_frame_carry_cap60.py) */

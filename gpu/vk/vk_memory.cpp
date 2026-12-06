@@ -59,6 +59,7 @@
 #include "piece_idle.h"      // ((Triforce, 11-22, MEM-26's first step) what the mirrors' pieces hold that no game pool covers: counted
 #include "ram_census.h"      // ((Triforce, 12-01) what the GPU does with the imported memory, RX_VK_RAM_CENSUS=1
 #include "late_inline.h"     // ((Triforce, 11-22, MEM-80) the late pages' partial rule alone, RX_VK_LATE_INLINE
+#include "sparse_unbind_cut.h"   // ((Triforce) RADV's sparse unbinds at most 8 MiB each: sparse_unbind
 #include "retired_give_back.h"   // ((Triforce, 11-22, MEM-21) a retired pool's import given back after a wait, RX_VK_KEEP_RETIRED=wait
 #include "msync_pass.h"      // ((Triforce, 11-21, MEM-48) a mirror sync's pages from the captures in one compute dispatch
 #include "sparse_spare.h"    // ((Triforce, MEM-27's second step) freed mirrors' sparse buffers kept for the next of their size
@@ -83,6 +84,11 @@
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
 namespace mkwvk { int64_t gpu_time_total_ns(); }   // (vk_replay.cpp)
+namespace mkwvk {   // ((Triforce, 12-05) late_gpu_held: whether frame generation makes frames)
+bool framegen_on();   // (vk_framegen.cpp: the renderer's own, AMD FSR 3.1's and NGX's)
+namespace dlssg { bool active(); }   // (vk_dlssg.cpp: NVIDIA DLSS frame generation through Streamline)
+namespace fsr4fg { bool frames_wanted(); }   // (vk_fsr4.cpp: AMD FSR 4's)
+}
 
 namespace mkwvk {
 namespace {
@@ -1817,8 +1823,10 @@ void lazy_decide() {
     constexpr bool windows = false;
 #endif
     const bool amd = dev.props.vendorID == 0x1002;
-    wb_lazy::Choice ch = wb_lazy::choose(e, row, windows, amd, true);
-    if (ch.mode) ch = wb_lazy::choose(e, row, windows, amd, mirror_on());   // (asked only now: mirror_on says so in the log)
+    // ((Triforce, 12-05) Intel's Arc A-series (Alchemist): wb_lazy_state.h choose says why)
+    const bool arc_a = dev.props.vendorID == 0x8086 && (dev.props.deviceID & 0xFF00u) == 0x5600u;
+    wb_lazy::Choice ch = wb_lazy::choose(e, row, windows, amd, true, arc_a);
+    if (ch.mode) ch = wb_lazy::choose(e, row, windows, amd, mirror_on(), arc_a);   // (asked only now: mirror_on says so in the log)
     if (ch.mode) {
         lz = new wb_lazy::Table<LazyMem>(lz_mem);
         cpu_gens = new write_gen::Table;   // (rule 1's CPU writes: stamped from now on, lazy_page_takes)
@@ -1884,6 +1892,8 @@ void memory_collect_written() {
     uint32_t* pages = nullptr;
     // (Triforce, lazy write-back: this collection's number, taken before its sweep; told as done once its pages are named)
     const uint64_t lz_no = lazy_on() ? ++lz_collects_begun : 0;
+    static thread_local std::vector<uint32_t> stamped;   // (the pages no capture takes: the write-back diff's shadows are told)
+    stamped.clear();
     std::unique_lock collect_lk(collect_mu);   // ((Triforce) from taking the marks to marking the captured pages again: above)
     const int64_t n = host->collect_written(&pages);
     if (lz_no) {
@@ -1903,21 +1913,29 @@ void memory_collect_written() {
             const uint64_t guest = (uint64_t)pages[i] << kPageShift;
             // (RX_VK_CAP_ONLY_GPU=1: heap memory between the pools of an imported chunk, which no GPU address reaches: not
             // stamped, so no mirror sync copies it either)
-            if (only_gpu && cap_excl_page(guest)) continue;
+            if (only_gpu && cap_excl_page(guest)) {
+                stamped.push_back(pages[i]);   // (no capture takes it either: told as before)
+                continue;
+            }
             if (!owned.empty() && in_capture.in(guest)) {   // (written after its submit's capture: the next capture takes it, as it is then)
                 uint64_t avail = 0;
                 if (const uint8_t* q = host->gpu_ptr(guest, &avail)) host->mark_written(q, 4096);
+                else stamped.push_back(pages[i]);   // (not marked: no capture will take it)
                 continue;
             }
             stamp_page(pages[i], g);
+            stamped.push_back(pages[i]);
         }
         collect_lk.unlock();
         pages_collected += (uint64_t)n;
         cap_view_bump();
-        // (hookshot) every page the CPU wrote, captured later or not: unknown to the write-back diff's shadows before this
+        // (hookshot) the pages the CPU wrote that no capture takes: unknown to the write-back diff's shadows before this
         // recording's write-back. With RX_VK_CAPTURE=0 this is the only report of the game's writes (capture_make returns
-        // first); with captures, it is the pages written after this submission's capture (PR 1109's review)
-        shadow_written_collected(pages, n);
+        // first). ((Triforce) Not the ones left to the next capture: take_capture reports those when the replay comes to it.
+        // Told here, with the replay behind the game, a write-back of an earlier submission filled them from guest memory, the
+        // game's newer words with it, and the diff put the mirror's older ones over them: torch flames that vanished with V-Sync
+        // On, a record the game had just written lost)
+        shadow_written_collected(stamped.data(), (int64_t)stamped.size());
     }
     if (pages) host->free_pages(pages);
 }
@@ -3012,9 +3030,22 @@ int late_gpu_mode() {
     }();
     return v;
 }
-bool late_gpu_on() { return late_gpu_mode() != 0; }
-bool late_gpu_ranges() { return late_gpu_mode() == 2 || late_gpu_mode() == 3; }   // (2 or 3: the in-flight ranges only)
-bool late_gpu_from_mirror() { return late_gpu_mode() == 3; }   // (3: those ranges from the mirror into the capture only)
+// ((Triforce, 12-05) Not while frame generation makes frames: the CPU's wait for the late pages, as RX_VK_LATE_GPU=0. With
+// AMD FSR 3.1's frame generation at 2x (full size, the owner's Death Mountain Trail save as a child, the camera turning) the
+// game's own frames flipped between two lightings (warm and dark, cool and bright) 45-70 times in 18 s, against 2 with frame
+// generation off: the frame log's game frames, whole-picture brightness steps over 4 levels 107-182 against 4. With
+// RX_VK_LATE_GPU=0 0 flips and 0 steps, with HOS_SYNC_AHEAD_LR=0 0 flips; RX_VK_READBACK_LATE=0 34, RX_VK_READBACK_LATE_SITES=0
+// 216; the HUD layer, the game's motion's colour pick and HOS_SHADOW_STABLE changed nothing. The made frames' GPU work makes the
+// late pages' second copy land after the game's read there, and the exposure meter swings (its white flashes of 11-26 were the
+// same readback read early). The wait cost nothing there (103.6 fps against 102.7 with frame generation). Checked at every
+// take, so a change of the Frame generation row takes effect at the next. RX_VK_LATE_GPU_FG=1: as before, on with it)
+bool late_gpu_held() {
+    static const bool keep = getenv("RX_VK_LATE_GPU_FG") && atoi(getenv("RX_VK_LATE_GPU_FG")) != 0;
+    return !keep && (framegen_on() || dlssg::active() || fsr4fg::frames_wanted());
+}
+bool late_gpu_on() { return late_gpu_mode() != 0 && !late_gpu_held(); }
+bool late_gpu_ranges() { return (late_gpu_mode() == 2 || late_gpu_mode() == 3) && !late_gpu_held(); }   // (2 or 3: the in-flight ranges only)
+bool late_gpu_from_mirror() { return late_gpu_mode() == 3 && !late_gpu_held(); }   // (3: those ranges from the mirror into the capture only)
 bool late_events_on() {
     static const bool v = getenv("RX_VK_LATE_EVENTS") && atoi(getenv("RX_VK_LATE_EVENTS")) != 0;
     return v;
@@ -3235,6 +3266,7 @@ void cap_pool_born_now(uint64_t gpu, uint64_t size) {
     }
 }
 } // namespace
+int late_gpu_mode_shared() { return late_gpu_mode(); }   // ((Triforce, 12-04) vk_replay.cpp occ_init: the occlusion counts' default
 
 /// (RX_VK_CAP_ONLY_GPU) a present: every 10 s, the capture's pages a frame (and with 2 those it would leave out), the reads
 /// into the left-out ranges, the largest of those ranges, the left-out checks answered from the gap memo and searched
@@ -4274,7 +4306,7 @@ std::unique_ptr<Capture> capture_make(bool behind) {
             }
         }
     }
-    if (n > 0) shadow_written(pages, n);
+    // ((Triforce) the write-back diff's shadows hear of these pages when the replay takes the capture (take_capture), not here)
     if (n > 0) {
         c->pages.assign(pages, pages + n);
         if ((uint64_t)n * 4096 <= (256ull << 20) &&   // (a load writes more: those are read later, as before)
@@ -4652,6 +4684,11 @@ bool trace_range(uint64_t g) {
 }
 bool take_capture(std::unique_ptr<Capture> c, uint64_t value, uint64_t completed) {
     const auto tk0 = std::chrono::steady_clock::now();
+    // ((Triforce) the write-back diff's shadows hear of the capture's pages here, in the replay's order, not as capture_make
+    // makes it. With the replay behind, the write-backs of the submissions before come after that: a page unknown to its shadow
+    // there is filled from guest memory with the words the game has written since, the mirror's older ones differ from them,
+    // and the diff put them back over the game's (torch flames that vanished with V-Sync On and the render thread)
+    if (!c->pages.empty()) shadow_written(c->pages.data(), (int64_t)c->pages.size());
     if (trace_on() && c->map)
         for (size_t i = 0; i < c->pages.size(); i++) {
             const uint64_t g = (uint64_t)c->pages[i] << kPageShift;
@@ -7273,6 +7310,17 @@ bool memory_rb_refresh(VkCommandBuffer up) {
         gp.items += (int)rs.size();
         for (const VkBufferCopy& r : rs) gp.bytes += r.size;
     }
+    // ((Triforce) the shadow as the mirror, from the mirror: the mirror has the game's newer words here before the replay takes
+    // their capture, which is what tells the shadow of them (take_capture). A counter the game cleared and the GPU counts up to
+    // the same value again equalled the shadow's old word, and was not written back. A page its shadow does not know is read
+    // from guest memory at the write-back anyway; one it knows equals guest memory again after this copy)
+    bool shadowed = false;
+    for (auto& [pp, rs] : by_pool) {
+        if (!pp->shadow || !pp->mirror || rs.empty()) continue;
+        if (!shadowed) transfer_barrier(up);   // (the copies into the mirror above, before they are read)
+        shadowed = true;
+        vkCmdCopyBuffer(up, pp->mirror, pp->shadow, (uint32_t)rs.size(), rs.data());
+    }
     static std::atomic<int64_t> n{0};
     if (++n % 3000 == 1)
         logf("vk: readback pages refreshed from guest memory: %lld pages so far (%lld held: may be written ahead in their submission; %lld not written by their recording, left: RX_VK_RB_REFRESH_WRITTEN)",
@@ -8013,9 +8061,18 @@ void sparse_spare_doom(VkBuffer b, uint64_t after) {
     if (after <= piece_binds_reached()) sparse_spare_destroy(b);
     else spare_doomed.push_back({after, b});
 }
+/// ((Triforce) the mirrors' largest piece so far (each a power of two): RADV's unbinds are cut on its edges, sparse_unbind_cut.h)
+std::atomic<uint64_t> sparse_unbind_unit{0};
 /// Unbinds on the queue, signalling the binds' timeline (*value: what it reaches then); false when it cannot be made
-bool sparse_unbind(const std::vector<VkSparseBufferMemoryBindInfo>& infos, uint64_t* value) {
+bool sparse_unbind(const std::vector<VkSparseBufferMemoryBindInfo>& given, uint64_t* value) {
     if (!piece_bind_tl) return false;
+    // ((Triforce) on RADV in pieces of at most 8 MiB, each that meets the one before in an info of its own: SteamOS 3.10's RADV
+    // lost the device at a mirror's unbind of 20 MB, sparse_unbind_cut.h. Every other driver: the runs as they are)
+    std::vector<VkSparseMemoryBind> cut_binds;
+    std::vector<VkSparseBufferMemoryBindInfo> cut_infos;
+    const bool radv = dev.driver_id == VK_DRIVER_ID_MESA_RADV;
+    if (radv) sparse_unbind_cut::cut(given, sparse_unbind_unit.load(std::memory_order_relaxed), cut_binds, cut_infos);
+    const std::vector<VkSparseBufferMemoryBindInfo>& infos = radv ? cut_infos : given;
     VkBindSparseInfo si{VK_STRUCTURE_TYPE_BIND_SPARSE_INFO};
     si.bufferBindCount = (uint32_t)infos.size();
     si.pBufferBinds = infos.data();
@@ -9257,6 +9314,8 @@ bool mirror_make(Pool& pool) {
                     p->mirror = sb, p->mirror_alloc = nullptr;
                     p->mpieces = true;
                     p->piece_shift = (uint32_t)std::countr_zero(piece);
+                    for (uint64_t u = sparse_unbind_unit.load(std::memory_order_relaxed);   // ((Triforce) sparse_unbind_cut.h's unit)
+                         piece > u && !sparse_unbind_unit.compare_exchange_weak(u, piece, std::memory_order_relaxed);) {}
                     p->piece_align = req.alignment, p->piece_types = req.memoryTypeBits, p->mirror_size = req.size;
                     const size_t words = (size_t)((((n + piece - 1) >> p->piece_shift) + 63) / 64);
                     if (p->res_bits.size() != words) p->res_bits.assign(words, 0);   // (once: read without the lock)
@@ -9434,8 +9493,9 @@ bool mirror_make(Pool& pool) {
 // written at once goes at the copies' speed or better.)
 // RX_VK_WB_DIFF=0: the whole copies, as before. RX_VK_WB_SHADOW_MB: the shadows' VRAM at most (default 1/8 of it)
 // What it rests on: a shadow page it knows equals guest memory. So every CPU write of guest memory reaches shadow_written before
-// the next write-back reads the list: the captures' pages (capture_make), every page the collection finds (memory_collect_written:
-// all of the game's writes with RX_VK_CAPTURE=0), and the replay's own writes, through guest_cpu_write / guest_cpu_wrote: the
+// the first write-back of a mirror that has it: the captures' pages ((Triforce) take_capture, not as they are made: a write-back
+// recorded before has the mirror as it was before the write), the pages the collection finds that no capture takes
+// (memory_collect_written: all of the game's writes with RX_VK_CAPTURE=0), and the replay's own writes, through guest_cpu_write / guest_cpu_wrote: the
 // in-stream clears of the counters the game's conditions read, the copies, clears and updates done on the CPU, the textures
 // written back into their memory, WriteTexels, the report words (memory_cpu_owned). One the shadows never heard of left the
 // CPU's value in guest memory where the whole copy wrote the GPU's, whenever the GPU's result equalled the shadow's old word:

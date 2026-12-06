@@ -104,10 +104,26 @@ public sealed class GameOptionsFile : IGameOptionValues
             lines.TryGetValue(GameOptionsSchema.OutputWidthKey, out var cw) ? Atoi(cw) : 0,
             lines.TryGetValue(GameOptionsSchema.OutputHeightKey, out var ch) ? Atoi(ch) : 0);
         foreach (var (key, value) in Migrated(lines)) if (v.ContainsKey(key)) v[key] = value;
+        (v[GameOptionsSchema.FgMethodKey], v[GameOptionsSchema.FgMultKey]) = FrameGenRead(lines, v);
         if (!lines.ContainsKey(GameOptionsSchema.ResolutionKey) && lines.TryGetValue("dynamic_resolution", out var dyn))
             v[GameOptionsSchema.ResolutionKey] = Atoi(dyn) != 0 ? 0 : 1;
         if (!lines.ContainsKey(GameOptionsSchema.MicDeviceKey) && v[GameOptionsSchema.MicKey] >= 2) v[GameOptionsSchema.MicKey] = 1;
         return v;
+    }
+
+    /// <summary>merged_rows.h fg_resolve: either new key in the file is read as it stands (the method clamped 0..4, Off when it is
+    /// missing; the multiplier 1..8, Auto when missing), nothing converted. With neither, the three older keys are converted
+    /// (fg_convert), which the file keeps. A missing frame_generation_by is not 1.</summary>
+    static (int Method, int Mult) FrameGenRead(Dictionary<string, string> lines, Dictionary<string, int> v)
+    {
+        const string M = GameOptionsSchema.FgMethodKey, X = GameOptionsSchema.FgMultKey;
+        if (lines.ContainsKey(M) || lines.ContainsKey(X)) return (v[M], v[X]);
+        int Old(string key, int missing) => lines.TryGetValue(key, out var s) ? Atoi(s) : missing;
+        int framegen = Old("frame_generation", 0), by = Old("frame_generation_by", -1), dlssg = Old("dlss_frame_generation", 0);
+        if (dlssg is >= 1 and <= 3) return (GameOptionsSchema.FgDlss, dlssg + 1);
+        if (framegen <= 0) return (GameOptionsSchema.FgOff, GameOptionsSchema.FgMultAuto);
+        if (framegen >= 9) return (GameOptionsSchema.FgFsr4, GameOptionsSchema.FgMultAuto);
+        return (by == 1 ? GameOptionsSchema.FgFsr3 : GameOptionsSchema.FgTriforce, framegen);
     }
 
     /// <summary>A file from before options_version 6 with Ultrawide 1, "Monitor's shape", and no main monitor known here to
@@ -208,10 +224,16 @@ public sealed class GameOptionsFile : IGameOptionValues
     {
         if (GameOptionsSchema.Part(key) != null) return Value(key);
         var row = GameOptionsSchema.Get(key);
+        if (key == GameOptionsSchema.FrameGenMultKey) return MultShown(Value(GameOptionsSchema.FgMethodKey), Value(GameOptionsSchema.FgMultKey));
         if (row.Merge != null) return row.Merge.Of(row.Parts!.Select(p => Value(p.Key)).ToArray());
         if (key == GameOptionsSchema.ResolutionKey && GameOptionsSchema.FullScale(Value(GameOptionsSchema.UpscalerKey))) return GameOptionsSchema.NativeStep;
         return Value(key);
     }
+
+    /// <summary>merged_rows.h fg_mult_under: the multiplier a method shows and runs for the saved one: NVIDIA DLSS 2x to 4x (Auto is
+    /// 2x), the others as saved. Nothing is saved from it: a method change keeps the file's multiplier, only the multiplier row
+    /// saves one.</summary>
+    static int MultShown(int method, int mult) => method == GameOptionsSchema.FgDlss ? Math.Clamp(mult, 2, GameOptionsSchema.FgDlssMultMax) : mult;
 
     /// <summary>A line's value as the file has it (the last line with that key, trimmed), null without one. Any key.</summary>
     public string? Raw(string key) => raw.GetValueOrDefault(key);
@@ -237,6 +259,10 @@ public sealed class GameOptionsFile : IGameOptionValues
             GameOptionsSchema.MicKey => Raw(GameOptionsSchema.MicDeviceKey) is { Length: > 0 } ? new List<int> { 0, 1, 2 } : new List<int> { 0, 1 },
             // (an Output resolution of its own shape: the row has nothing to choose, as in the menu)
             GameOptionsSchema.UltrawideKey when GameOptionsSchema.OutputShaped(this) => new List<int> { Get(key) },
+            // (the multiplier follows the method: DLSS has 2x to 4x, Off and FSR 4 have none to choose)
+            GameOptionsSchema.FrameGenMultKey when Get(GameOptionsSchema.FrameGenKey) is GameOptionsSchema.FgOff or GameOptionsSchema.FgFsr4 => new List<int> { now },
+            GameOptionsSchema.FrameGenMultKey when Get(GameOptionsSchema.FrameGenKey) == GameOptionsSchema.FgDlss =>
+                Enumerable.Range(2, GameOptionsSchema.FgDlssMultMax - 1).ToList(),
             _ => row.Choices.Select(c => c.Value).ToList(),
         };
         if (!values.Contains(now)) values.Add(now);
@@ -407,6 +433,11 @@ public sealed class GameOptionsFile : IGameOptionValues
                 write[GameOptionsSchema.ResolutionKey] = (Atoi(dyn) != 0 ? 0 : 1).ToString(CultureInfo.InvariantCulture);
         }
         foreach (var (k, v) in set) write[k] = v.ToString(CultureInfo.InvariantCulture);
+        // (frame generation's two keys go together: a file with the older keys has its multiplier or method only converted, so the
+        // one the user did not change is written as shown; the older keys stay as they are)
+        if (set.ContainsKey(GameOptionsSchema.FgMethodKey) || set.ContainsKey(GameOptionsSchema.FgMultKey))
+            foreach (var k in new[] { GameOptionsSchema.FgMethodKey, GameOptionsSchema.FgMultKey })
+                write[k] = Value(k).ToString(CultureInfo.InvariantCulture);
         // An older native launcher left this line behind. Keep it consistent when the current output row changes.
         if (!waits && diskRaw.ContainsKey("handheld_profile"))
         {
@@ -417,6 +448,11 @@ public sealed class GameOptionsFile : IGameOptionValues
         // counted in Windows' order (no triforce_gpus.txt before the game's first run) no longer picks another card. Auto: empty
         if (set.TryGetValue(GameOptionsSchema.GpuKey, out var gpu))
             write[GameOptionsSchema.GpuNameKey] = AsFileText((GameOptionsSchema.GpuNameOf(gpu) ?? "").Replace('\r', ' ').Replace('\n', ' '));
+        // ((Triforce, 12-05) the Fullscreen screen row set here: the game took the screen by fullscreen_screen_name before the
+        // number, so a name left by an earlier choice in the game overrode Setup's (Automatic chosen here still opened on "monitor
+        // 2"). Emptied whenever the row is set here; the game writes it again for the screen it finds)
+        if (set.ContainsKey("fullscreen_screen") && diskRaw.TryGetValue("fullscreen_screen_name", out var fsName) && fsName.Length > 0)
+            write["fullscreen_screen_name"] = "";
         // (Custom's size is its two sides together: the launcher shows the pair as the game takes it (Effective: 7680x4320 in
         // the file is 5120x2880), so a change of one side is a change of that pair. Written with only the changed side,
         // 3840 beside the file's 4320 would be another size than the one shown. Both sides whenever either is written)

@@ -525,6 +525,15 @@ static const char *saves_dir(const char *beside) {
    path but RX_VK_DLSS_DIR's: the system's variables (the Vulkan loader's layers, PATH and the like) can load code, and
    the dump switches write files where they name. The file HOS_ENV_FILE names sets anything. */
 static int env_line_allowed(const char *name, const char *value) {
+    /* ((Triforce, 12-05) and the Vulkan loader's off switches for implicit layers, DISABLE_ names set to 1 alone
+       (DISABLE_LAYER_AMD_SWITCHABLE_GRAPHICS_1, DISABLE_VK_LAYER_VALVE_steam_fossilize_1, DISABLE_RTSS_LAYER): a layer's own
+       manifest names one, and set it only keeps that layer out of the game; nothing is loaded by it. A laptop whose start ended
+       inside vkCreateInstance with an external monitor connected could not be asked to test one with a line here) */
+    if (!strncmp(name, "DISABLE_", 8)) {
+        for (const char *p = name; *p; p++)
+            if (!((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '_')) return 0;
+        return value[0] == '1' && !value[1];
+    }
     static const char *const prefixes[] = {"RX_", "HOS_", "HOOKSHOT_", "EDEN_", "NVN_", "TOTK_", "SDL_"};
     int ok = 0;
     for (size_t i = 0; i < sizeof prefixes / sizeof *prefixes; i++) ok |= !strncmp(name, prefixes[i], strlen(prefixes[i]));
@@ -1111,8 +1120,13 @@ static struct {
     int resent;
     char pending[80];
     const char *why, *banc;   /* ((Triforce) the last call's: why it was not sent, the map it was sent to (the control bridge's reply) */
-} teleport;
+    /* ((Triforce) Switch age's change, when the game answered its map change 0: Sequence_IsChildhood's new value (1 child,
+       0 adult; -1 none), queued once the change is seen under way, until age_until (oot_teleport_followup) */
+    int age_want;
+    int64_t age_until;
+} teleport = {.age_want = -1};
 static uint64_t teleport_result;   /* ((Triforce) the last request's own result, oot_teleport: benchmark mode's retry */
+static int teleport_child = -1;    /* ((Triforce) the age oot_teleport picks the map for (Switch age's, ahead of the game's), -1 the game's */
 
 /* (Triforce, lab) The pipeline crawl's commands, from the live input file (host/nn_hid.c). "!banc <map> <entry> <event>
    [child|adult]" asks for a map change to any map by its names, as the game's own entrance actors do (the names are in the
@@ -1186,7 +1200,8 @@ static int oot_teleport(Ctx *c, uint64_t actor, unsigned index) {
         teleport.why = "a map is loading";
         return 0;
     }
-    if (!oot_gamedata_bool(c, 0xcea220d3u, &child)) hos_log("cheats: Sequence_IsChildhood not found, using child maps");
+    if (teleport_child >= 0) child = teleport_child;   /* (Switch age: the other age's map, Link's age set after the request) */
+    else if (!oot_gamedata_bool(c, 0xcea220d3u, &child)) hos_log("cheats: Sequence_IsChildhood not found, using child maps");
     const OotDestination *d = &oot_destinations[crawl_banc ? 0 : index];
     const char *banc = child ? d->child_banc : d->adult_banc;
     const char *start = child ? d->child_start : d->adult_start;
@@ -1552,6 +1567,26 @@ static int oot_item_give(Ctx *c, const char *name, int count) {
             oot_gd_set(c, mgr, hash, (uint32_t)oot_bags[fits].max, 0);
         }
     }
+    /* ((Triforce) a weapon that shoots ammunition (the Fairy Bow, the Fairy Slingshot) unlocked with none of its bags held: every
+       arrow or seed picked up after stayed 0, so it comes with its smallest bag first, as the game's chest gives it. A bag held
+       already, or none known, gives none) */
+    static const struct { const char *weapon, *what; } oot_weapon_ammo[] = {
+        {"Weapon_Range_Bow", "Arrow"}, {"Weapon_Range_SlingShot", "DekuSeed"},
+    };
+    for (unsigned i = 0; count > 0 && i < sizeof oot_weapon_ammo / sizeof oot_weapon_ammo[0]; i++) {
+        if (strcmp(name, oot_weapon_ammo[i].weapon)) continue;
+        int known = 0, held = 0, smallest = -1;
+        for (unsigned k = 0; k < OOT_BAGS; k++) {
+            if (strcmp(oot_bags[k].what, oot_weapon_ammo[i].what)) continue;
+            const int n = oot_item_get(c, oot_bags[k].bag);
+            known |= n >= 0, held |= n > 0;
+            if (smallest < 0 || oot_bags[k].max < oot_bags[smallest].max) smallest = (int)k;
+        }
+        if (known && !held && smallest >= 0) {
+            const int gave = oot_item_give(c, oot_bags[smallest].bag, 1);
+            hos_log("cheats: %s comes with %s%s", name, oot_bags[smallest].bag, gave ? "" : " (not given: no such item)");
+        }
+    }
     {   /* ((Triforce, 11-24) the live pouch, through the game's own add or remove: host/pouch_live.h */
         static int live_on = -1;
         if (live_on < 0) live_on = pouch_live_env(getenv("HOS_POUCH_LIVE"));
@@ -1589,22 +1624,55 @@ static int oot_toggle_age(Ctx *c, uint64_t actor) {
             break;
         }
     }
-    if (!oot_gamedata_set_bool(c, 0xcea220d3u, !child)) {
-        hos_log("cheats: age toggle: could not write Sequence_IsChildhood");
-        teleport.why = "Link's age could not be written (Sequence_IsChildhood)", teleport.banc = NULL;
+    /* ((Triforce) the game keeps Link's age twice, in play and in the save, and the save's copy is the one a save holds: a write
+       of the byte in play alone (as this did) changed Link on screen but not in the save, and a save made after it loaded
+       him at the old age where one map serves both (InsideGanonCastle: an adult saved there loaded as a child, with the
+       adult's sword and shield). So the map change is asked for first, for the other age's map, and once the game has taken
+       it the age goes through the game's own Bool setter (oot_gd_set), which queues the save's copy with the one in play.
+       The setter drops a queued value equal to the one in play, so nothing writes that byte before it */
+    if (!a64_lookup(0x806a2b20ULL)) {
+        hos_log("cheats: age toggle: the game's Bool setter (0x806a2b20) not found");
+        teleport.why = "Link's age could not be written (the game's setter not found)", teleport.banc = NULL;
         return 0;
     }
     hos_log("cheats: age toggle: %s -> %s, reloading via destination %u (current map \"%s\")",
             child ? "child" : "adult", child ? "adult" : "child", target, current);
-    if (!oot_teleport(c, actor, target)) {
-        oot_gamedata_set_bool(c, 0xcea220d3u, child);
-        hos_log("cheats: age toggle undone, the map change was not requested");
+    teleport_child = !child;
+    const int sent = oot_teleport(c, actor, target);
+    teleport_child = -1;
+    if (!sent) {
+        hos_log("cheats: age toggle not done, the map change was not requested");
         return 0;
+    }
+    teleport.age_want = -1;
+    if (teleport_result) {
+        oot_gd_set(c, oot_singleton(c, OOT_GAMEDATA_SLOT), 0xcea220d3u, (uint32_t)!child, 1);
+        hos_log("cheats: age toggle: Link's age set to the %s's, in play and in the save", child ? "adult" : "child");
+    } else {
+        /* (answered 0: the game sometimes drops such a request (oot_teleport_check.h). The age waits until the follow-up sees
+           the change under way, so no save made meanwhile holds it with Link where he was; dropped, Link stays his age) */
+        teleport.age_want = !child;
+        teleport.age_until = hos_now_ns() + 8000000000LL;
+        hos_log("cheats: age toggle: the map change was answered 0: Link's age waits for it to be under way");
     }
     return 1;
 }
 
 static void oot_teleport_followup(Ctx *c, uint64_t actor) {
+    if (teleport.age_want >= 0) {   /* ((Triforce) Switch age's change, waiting for its map change (oot_toggle_age) */
+        char reserved[80] = "", here[80] = "";
+        oot_gamedata_string(c, 0xee27bf71u, reserved, sizeof reserved);   /* Sequence_ReservedNextBanc */
+        oot_gamedata_string(c, 0x1d6189dau, here, sizeof here);           /* Sequence_CurrentBanc */
+        if (teleport.pending[0] && (!strcmp(reserved, teleport.pending) || !strcmp(here, teleport.pending))) {
+            oot_gd_set(c, oot_singleton(c, OOT_GAMEDATA_SLOT), 0xcea220d3u, (uint32_t)teleport.age_want, 1);
+            hos_log("cheats: age toggle: the map change to %s is under way: Link's age set to the %s's", teleport.pending,
+                    teleport.age_want ? "child" : "adult");
+            teleport.age_want = -1;
+        } else if (hos_now_ns() > teleport.age_until) {
+            hos_log("cheats: age toggle: the map change to %s did not come in 8 s: Link stays his age", teleport.pending);
+            teleport.age_want = -1;
+        }
+    }
     if (!teleport.check_at || hos_now_ns() < teleport.check_at) return;
     teleport.check_at = 0;
     char next[80] = "", current[80] = "";
@@ -1622,9 +1690,17 @@ static void oot_teleport_followup(Ctx *c, uint64_t actor) {
         hos_log("cheats: teleport to %s dropped by the game (answered 0, nothing reserved, no event): sending it again",
                 teleport.pending);
         teleport.requested_at = 0;
+        const int age = teleport.age_want;   /* ((Triforce) Switch age's: the same age's map again, its change still waiting */
+        teleport_child = age;
         const int sent = oot_teleport(c, actor, teleport.destination);
+        teleport_child = -1;
         teleport.resent = 1;   /* (oot_teleport set it for a new request: this one is the same) */
         if (!sent) hos_log("cheats: the dropped teleport was not sent again");
+        if (age >= 0 && sent && teleport_result) {
+            oot_gd_set(c, oot_singleton(c, OOT_GAMEDATA_SLOT), 0xcea220d3u, (uint32_t)age, 1);
+            hos_log("cheats: age toggle: the map change sent again was taken: Link's age set to the %s's", age ? "child" : "adult");
+            teleport.age_want = -1;
+        }
     }
 }
 
@@ -1978,6 +2054,7 @@ static _Thread_local uint64_t flight_transform_controller;
 static _Thread_local uint64_t flight_pose_actor;
 static _Thread_local float flight_transform_yaw;
 static int64_t flight_player_seen;
+static int flight_event_playing;   /* ((Triforce) an event plays (a text box, a cutscene): no double-tap of Jump takes off then */
 
 /* ((Triforce) the Debug tab's Movement speed tool, HOS_OPT_CHEAT_SPEED in percent) Link's controller (vtable 0x84c54f10, the
    one OneShotPhysicsCctChangePosition moves, found from his components as the flight finds it) and the percent, for
@@ -2043,6 +2120,10 @@ static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components
     if (!flying) flying_actor = 0;
     const int64_t now = hos_now_ns();
     __atomic_store_n(&flight_player_seen, now, __ATOMIC_RELAXED);
+    {
+        const uint64_t events = oot_singleton(c, OOT_EVENTMGR_SLOT);
+        __atomic_store_n(&flight_event_playing, events && recomp_load64(c, events + 104) ? 1 : 0, __ATOMIC_RELAXED);
+    }
     if (marked_actor != actor || now - last_player_tick > 2000000000LL) marked_controller = 0;
     last_player_tick = now;
     int action = rx_option(HOS_OPT_CHEAT_ACTION, 0);
@@ -2361,7 +2442,8 @@ int hos_oot_gamedata_bool64(uint64_t id, int *at) {
 int hos_oot_flight_shortcut_ready(void) {
 #if defined(_WIN32) || defined(__linux__)   /* (the debug tools: host/posix has what they call) */
     const int64_t seen = __atomic_load_n(&flight_player_seen, __ATOMIC_RELAXED);
-    return seen && hos_now_ns() - seen < 250000000;
+    /* ((Triforce) not while an event plays: a double press closing a text box set Link flying) */
+    return seen && hos_now_ns() - seen < 250000000 && !__atomic_load_n(&flight_event_playing, __ATOMIC_RELAXED);
 #else
     return 0;
 #endif
@@ -2776,6 +2858,10 @@ static int game_main(int argc, char **argv) {
     load_hookshot_env();
 #endif
     occlusion_switch();
+    {   /* (the heap retry's test switches, read once the environment file is in: host/oot_heap_retry.c) */
+        void hos_oot_heap_test_init(void);
+        hos_oot_heap_test_init();
+    }
     {
         const char *protect_hearts = getenv("HOS_OOT_PROTECT_HEARTS");
         hos_oot_protect_hearts = protect_hearts && !strcmp(protect_hearts, "1");
@@ -3022,7 +3108,8 @@ static int game_main(int argc, char **argv) {
            resolution's own shape when it is not 16:9 (5120 x 1440, 5120 x 2160, Screen or Custom: the picture is that size,
            host/nn_applet.c hos_output_ratio, gpu/vk/output_sizes.h), else the Insert menu's Ultrawide (off unless set: a fixed
            16:10, 21:9 or 32:9, ultrawide_ratio). The game's picture takes that shape at its own height (the
-           world wider at the sides on an ultrawide screen, narrower on a 16:10 or 4:3 one), its 16:9 cameras the picture's ratio. Wider
+           world wider at the sides on an ultrawide screen; ((Triforce, 12-05) on a 16:10 or 4:3 one the whole 16:9 view and more
+           above and below, host/oot_wide_lens.h, where it was narrower at the sides), its 16:9 cameras the picture's ratio. Wider
            than 16:9 the HUD, menus and movies keep the middle 16:9; narrower they fill the picture's width. Until now the one 16:9
            constant in the game's data was changed and the 16:9 picture stretched to the window. */
         const char *e = getenv("HOS_ASPECT");
@@ -3062,7 +3149,9 @@ static int game_main(int argc, char **argv) {
         const double game = 16.0 / 9.0;
         /* (a screen narrower than 16:9 too, 16:10 to 5:4: the picture keeps the game's height and is narrower, the
            cameras take its ratio, and the HUD fills its width instead of a middle 16:9 wider than the screen. A 4:3 CRT
-           at the 1440 output: picture 1920 x 1440, scene 1440 x 1080, HUD 100%) */
+           at the 1440 output: picture 1920 x 1440, scene 1440 x 1080, HUD 100%. ((Triforce, 12-05) Its 16:9 cameras' angle
+           is opened to keep the 16:9 view's width, so it shows more above and below, not less at the sides: host/oot_fov.c,
+           host/oot_wide_lens.h) */
         uint32_t hos_output_size(int height);   /* (host/nn_applet.c: the Output resolution's height, 1440 as shipped) */
         unsigned ow = 0, oh = 0;
         /* (gpu/vk/output_sizes.h output_picture: whole multiples of 8 pixels. A shape of the row's or HOS_ASPECT's at most
@@ -3081,6 +3170,9 @@ static int game_main(int argc, char **argv) {
             hos_aspect_ratio = hos_wide_ratio;
             hos_log("boot: widescreen: picture %ux%u, scene %ux%u, camera ratio %.4f, HUD and movies in the middle %.1f%%", ow, oh, sw, sh,
                     (double)hos_wide_ratio, hos_wide_squeeze * 100.0);
+            if ((double)hos_wide_ratio < game)   /* ((Triforce, 12-05) host/oot_wide_lens.h oot_wide_taller) */
+                hos_log("boot: widescreen: narrower than 16:9: the 16:9 view's whole width, and %.1f%% more of its height above and below",
+                        (game / (double)hos_wide_ratio - 1.0) * 100.0);
         } else if (want > 1.0f) {
             hos_log("boot: widescreen: a %.4f screen is 16:9: the game's own picture", (double)want);
         }
@@ -3100,6 +3192,8 @@ static int game_main(int argc, char **argv) {
     uint64_t sp = c->x[31];
     void hos_prof_start(void);
     hos_prof_start();   /* HOS_PROFILE=<seconds> */
+    void hos_code_warm_start(void);
+    hos_code_warm_start();   /* ((Triforce) HOS_CODE_WARM=1: the game's code kept in memory under pressure, Linux: host/code_warm.c) */
     void hos_chain_start(void);
     hos_chain_start();  /* ((Triforce) HOS_CHAIN=<path>, hos_chain.c) */
 #ifdef _WIN32
@@ -3182,6 +3276,63 @@ static void nv_cache_sum(const char *dir, unsigned long long *total, int drop) {
     closedir(d);
 }
 #endif
+/* ((Triforce, 12-04) #bug-tracker "The shaders recompile a second time when I use the Steam shortcut" (RTX 3070, v0.8.5: its
+   Steam start's log "__GL_SHADER_DISK_CACHE_PATH is set already ... kept: C:/Steam/steamapps/shadercache/3160448451/nvidiav1",
+   its launcher start's "the shaders are prepared, but their driver's part was made for another driver or other settings: made
+   again"). Steam's shader pre-caching points the drivers' caches of a non-Steam shortcut at a folder of its own; a start from the
+   launcher or Triforce.exe uses the game's (or the driver's) folder. Two caches: each switch between the two starts found the
+   pipeline cache made against the other one and built everything again. A folder in Steam's steamapps/shadercache is dropped
+   here, before the driver loads, so every start uses the same one. HOS_KEEP_STEAM_SHADER_CACHE=1: Steam's kept, as before */
+static int steam_shader_cache_path(const char *v) {
+    if (!v) return 0;
+    char low[1024];
+    size_t n = 0;
+    for (; v[n] && n + 1 < sizeof low; n++) {
+        const char ch = v[n];
+        low[n] = ch == 92 /* (a backslash) */ ? '/' : (ch >= 'A' && ch <= 'Z') ? (char)(ch - 'A' + 'a') : ch;
+    }
+    low[n] = 0;
+    return strstr(low, "steamapps/shadercache/") != NULL;
+}
+static void steam_shader_cache_drop(void) {
+    {   /* ((Triforce, 12-04) #bug-tracker "Crash when loading new area for the first time" (RTX 4070, v0.9.2, a Steam shortcut):
+           "the fault's callers: VkLayer_steam_fossilize64.dll ..." seven times, and the crash beside it. Steam's Fossilize layer
+           records every pipeline a game makes for Steam's shader pre-caching, useless for this game (tens of thousands of
+           pipelines, recorded again at each change) and memory a short PC lacks. The layer's own disable variable, before the
+           Vulkan loader reads the layers. HOS_KEEP_STEAM_FOSSILIZE=1: the layer as Steam sets it */
+        const char *keep_f = getenv("HOS_KEEP_STEAM_FOSSILIZE");
+        if (!(keep_f && strcmp(keep_f, "0"))) {
+            const int steam = getenv("ENABLE_VK_LAYER_VALVE_steam_fossilize_1") != NULL || getenv("SteamAppId") != NULL ||
+                              getenv("SteamGameId") != NULL;
+#ifdef _WIN32
+            _putenv_s("DISABLE_VK_LAYER_VALVE_steam_fossilize_1", "1");
+            SetEnvironmentVariableA("DISABLE_VK_LAYER_VALVE_steam_fossilize_1", "1");
+            _putenv_s("ENABLE_VK_LAYER_VALVE_steam_fossilize_1", "");
+            SetEnvironmentVariableA("ENABLE_VK_LAYER_VALVE_steam_fossilize_1", NULL);
+#else
+            setenv("DISABLE_VK_LAYER_VALVE_steam_fossilize_1", "1", 1);
+            unsetenv("ENABLE_VK_LAYER_VALVE_steam_fossilize_1");
+#endif
+            if (steam) hos_log("boot: started from Steam: its Fossilize layer (shader pre-caching's recorder) is off for this game "
+                               "(HOS_KEEP_STEAM_FOSSILIZE=1: on)");
+        }
+    }
+    const char *keep = getenv("HOS_KEEP_STEAM_SHADER_CACHE");
+    if (keep && strcmp(keep, "0")) return;
+    static const char *const names[] = {"__GL_SHADER_DISK_CACHE_PATH", "MESA_SHADER_CACHE_DIR", "MESA_GLSL_CACHE_DIR"};
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
+        const char *v = getenv(names[i]);
+        if (!steam_shader_cache_path(v)) continue;
+        hos_log("boot: %s=%.600s is Steam's shader pre-caching folder: dropped, so a start from Steam and one from the launcher "
+                "use the same shader cache (HOS_KEEP_STEAM_SHADER_CACHE=1: kept)", names[i], v);
+#ifdef _WIN32
+        _putenv_s(names[i], "");
+        SetEnvironmentVariableA(names[i], NULL);
+#else
+        unsetenv(names[i]);
+#endif
+    }
+}
 static void nv_own_cache_folder(void) {
     char mark[MAX_PATH], dir[MAX_PATH + 32];
     const DWORD len = hos_game_path_a(mark, MAX_PATH);
@@ -3240,6 +3391,7 @@ int main(int argc, char **argv) {
     int hos_display_init(void);
     void hos_display_loop(void);
     load_hookshot_env();
+    steam_shader_cache_drop();   /* ((Triforce, 12-04) Steam's pre-caching folder out first: see above */
     nv_own_cache_folder();   /* ((Triforce, 11-27) before the driver loads: see above (and before driver_cache_folder makes it) */
 #ifdef __linux__
     driver_env_choose();   /* ((Triforce) after the env file, which may set HOS_HALF_RATE_SHADING; before Vulkan, the builder's run too) */

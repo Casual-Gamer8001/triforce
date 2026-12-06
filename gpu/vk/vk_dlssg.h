@@ -13,7 +13,7 @@ namespace mkwvk::dlssg {
 /// offers NVIDIA DLSS 2x to 4x only then
 bool built();
 /// The frames shown for each of the game's as asked at the start, 2 to 4; 0: off. The Insert menu's DLSS frame
-/// generation row as the options file has it (dlss_frame_generation=), RX_VK_DLSSG=<0|2|3|4> over it. Read once: the
+/// generation as the options file has it (frame_generation_method= NVIDIA DLSS, and its frame_generation_multiplier=), RX_VK_DLSSG=<0|2|3|4> over it. Read once: the
 /// Vulkan instance and device are made through Streamline, so a change takes a restart.
 int asked();
 
@@ -58,6 +58,18 @@ void submit_end();
 void frame(VkCommandBuffer cmd, uint32_t out_width, uint32_t out_height);
 /// Around vkQueuePresentKHR.
 void present_marker(bool after);
+
+/// (Triforce) Whether DLSS-G is given the picture from before the HUD (Streamline's HUD-less colour) while it makes frames:
+/// RX_VK_DLSSG_HUDLESS, on unless =0, read once. The renderer then copies the picture before the game draws its HUD
+/// (vk_framegen.cpp framegen_hud_before) and makes the HUD-less picture at the present (framegen_hudless_for_dlssg). False in
+/// a build without Streamline
+bool hudless_wanted();
+/// (Triforce) A present while frame generation runs, after the picture's copy into the swapchain image is recorded into cmd
+/// and before the overlays and frame: the frame's HUD-less colour (kBufferTypeHUDLessColor). image (w x h, the swapchain's
+/// size and format, VK_IMAGE_LAYOUT_GENERAL) holds this frame's picture from before the HUD as the swapchain image has it
+/// (scaled, encoded, black beside it), and Streamline copies it in cmd now (eOnlyValidNow). Null: none this present, its
+/// tag removed, so the last one is not used (a menu, a movie, a held picture, the Insert menu open)
+void hudless(VkCommandBuffer cmd, VkImage image, VkImageView view, VkFormat format, uint32_t w, uint32_t h);
 
 /// The frames the display gets for each of the game's right now: 1 while generation is off or paused.
 int multiplier();

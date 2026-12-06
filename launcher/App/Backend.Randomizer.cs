@@ -7,7 +7,9 @@ namespace Triforce.Launcher;
 /// pinned SHA-256) makes seeds of the game that can be beaten, from OOTRR's own settings (its settings-dump: groups, presets,
 /// what depends on what), into the game folder's mods folder (Triforce.Logic.Randomizer). New seed: a preset or any setting, the
 /// seed's text, cosmetics, a pasted settings string. Your seeds: one on at a time, its spoiler log (asked first), its settings
-/// string, removed to mods\.removed as the Mods page does.</summary>
+/// string, removed to mods\.removed as the Mods page does. ((Triforce, 12-05) And OOTRR's own updates: the page asks GitHub for
+/// its newest release (once a day when it opens, or when asked) and offers it; Update takes it in place of the one in use
+/// (Triforce.Logic.OotrrUpdates), and the built-in one stays the way back.)</summary>
 public sealed partial class Backend
 {
     Randomizer? rando;
@@ -31,6 +33,18 @@ public sealed partial class Backend
     readonly SemaphoreSlim randoSchemaGate = new(1, 1);
     /// <summary>1 while a seed is made / OOTRR is downloaded: two clicks (each command runs on a worker of its own) start one.</summary>
     int randoMaking, randoInstalling;
+
+    // ((Triforce, 12-05) OOTRR's updates: the newest release known (asked, or the kept answer), when it was asked, and an update
+    // as it runs (one at a time), its line and its result)
+    OotrrUpdates? randoUpdates;
+    OotrrUpdates RandoUpdates => randoUpdates ??= new OotrrUpdates(ctx);
+    OotrrRelease? randoLatest;
+    DateTime? randoChecked;
+    bool randoCheckedRead, randoChecking, randoUpdBad;
+    int randoUpdating;
+    double randoUpdFrac;
+    string randoUpdLine = "", randoUpdResult = "";
+    CancellationTokenSource? randoUpdCts;
 
     void RegisterRandomizer()
     {
@@ -64,6 +78,18 @@ public sealed partial class Backend
         });
         On("rando.spoiler.go", m => { if ((string?)m["id"] == "go") RandoSeedDo((string?)m["ctx"], "spoiler"); });
         On("rando.page", _ => OpenLink(Ootrr.Repo));
+        OnAsync("rando.update.check", _ => RandoCheckUpdate(true));
+        OnAsync("rando.update", _ => RandoUpdate());
+        On("rando.update.stop", _ => { try { randoUpdCts?.Cancel(); } catch { } });
+        On("rando.update.notes", _ => { if (OotrrUpdates.Newer(randoLatest, Rando.Tool.Version) is { } r) OpenLink(Ootrr.Repo + "/releases/tag/" + Uri.EscapeDataString(r.Tag)); });
+        On("rando.builtin", _ =>
+        {
+            if (Rando.Tool.IsBuiltin || Volatile.Read(ref randoUpdating) == 1) return;
+            Ask("Use the built-in OOTRR?", "<p>The launcher goes back to <b>OOTRR " + H(Ootrr.Builtin) + "</b>, the version this Triforce release comes with, and forgets " +
+                "<b>OOTRR " + H(Rando.Tool.Version) + "</b>. Your seeds stay as they are. The Update button can take the newer one again.</p>",
+                "rando.builtin.go", new[] { ("no", "Keep " + Rando.Tool.Version, false), ("go", "Use " + Ootrr.Builtin, true) });
+        });
+        OnAsync("rando.builtin.go", m => (string?)m["id"] == "go" ? RandoUseBuiltin() : Task.CompletedTask);
     }
 
     // ---------------- state ----------------
@@ -77,8 +103,8 @@ public sealed partial class Backend
         {
             ["tool"] = new JsonObject
             {
-                ["have"] = tool.Have, ["version"] = Ootrr.Version, ["size"] = Size(tool.File.Size), ["busy"] = randoToolBusy,
-                ["frac"] = randoToolFrac, ["line"] = randoToolLine,
+                ["have"] = tool.Have, ["version"] = tool.Version, ["size"] = Size(tool.File.Size), ["busy"] = randoToolBusy,
+                ["frac"] = randoToolFrac, ["line"] = randoToolLine, ["upd"] = RandoUpdState(tool),
             },
             ["game"] = g != null, ["busy"] = randoCts != null, ["line"] = randoLine, ["schemaV"] = randoSchemaV, ["problem"] = randoProblem,
             ["schemaError"] = randoSchemaError, ["maxSeed"] = Randomizer.MaxSeed,
@@ -86,6 +112,8 @@ public sealed partial class Backend
             ["cos"] = new JsonObject { ["music"] = randoChoices.Cosmetics.Music, ["sfx"] = randoChoices.Cosmetics.Sfx, ["colors"] = randoChoices.Cosmetics.Colors, ["title"] = randoChoices.Cosmetics.Title },
         };
         var s = randoSchema;
+        // ((Triforce, 12-05) none read yet (or OOTRR just changed): the page forgets the one it had)
+        if (s == null && withSchema) o["schema"] = null;
         if (s != null)
         {
             JsonObject values;
@@ -193,6 +221,7 @@ public sealed partial class Backend
         if (GameDir is { } g && Volatile.Read(ref randoMaking) == 0) Rando.LeftOvers(Mods.FolderOf(g));
         await RandoLoadSchema();
         SendRando(true);
+        RandoAutoCheck();
     }
 
     async Task RandoLoadSchema()
@@ -249,7 +278,7 @@ public sealed partial class Backend
 
     async Task RandoInstall()
     {
-        if (Rando.Tool.Have || Interlocked.CompareExchange(ref randoInstalling, 1, 0) != 0) return;
+        if (Rando.Tool.Have || Volatile.Read(ref randoUpdating) == 1 || Interlocked.CompareExchange(ref randoInstalling, 1, 0) != 0) return;
         randoToolBusy = true; randoToolFrac = 0; randoToolLine = "Downloading";
         SendRando();
         var last = DateTime.MinValue;
@@ -265,8 +294,10 @@ public sealed partial class Backend
             }, CancellationToken.None);
             randoToolLine = "Reading its settings";
             SendRando();
+            // ((Triforce, 12-05) the folders of OOTRR versions no longer used (an older built-in one) go)
+            RandoUpdates.Tidy(Rando.Tool.Version);
             await RandoLoadSchema();
-            Toast("<b>&#9670;</b> The randomizer is ready · OOTRR " + H(Ootrr.Version), "success");
+            Toast("<b>&#9670;</b> The randomizer is ready · OOTRR " + H(Rando.Tool.Version), "success");
             Sfx("success");
         }
         catch (Exception e) when (e is OotrrException || e is HttpRequestException || e is IOException || e is UnauthorizedAccessException || e is InvalidOperationException || e is TaskCanceledException || e is NoRoomException || e is InvalidDataException)
@@ -282,6 +313,159 @@ public sealed partial class Backend
         }
     }
 
+    // ---------------- OOTRR's updates ----------------
+
+    /// <summary>((Triforce, 12-05) The update line's state: the newer release (null when none is known), whether the built-in one is
+    /// in use, an update as it runs, the last result, and when GitHub was last asked.</summary>
+    JsonObject RandoUpdState(Ootrr tool)
+    {
+        if (!randoCheckedRead)
+        {
+            // (the kept answer, once a run: the page shows what is known before it asks again)
+            randoCheckedRead = true;
+            try { var c = RandoUpdates.Cached(); randoLatest ??= c.Latest; randoChecked ??= c.Checked; } catch (Exception e) { Log.Write("randomizer: update check: " + e.Message); }
+        }
+        var newer = OotrrUpdates.Newer(randoLatest, tool.Version);
+        return new JsonObject
+        {
+            ["latest"] = newer?.Version, ["builtin"] = Ootrr.Builtin, ["isBuiltin"] = tool.IsBuiltin, ["busy"] = Volatile.Read(ref randoUpdating) == 1,
+            ["frac"] = randoUpdFrac, ["line"] = randoUpdLine, ["checking"] = randoChecking, ["result"] = randoUpdResult, ["bad"] = randoUpdBad,
+            ["checked"] = randoChecked is { } d ? When(d) : "",
+        };
+    }
+
+    static string When(DateTime utc)
+    {
+        var l = utc.ToLocalTime();
+        return (l.Date == DateTime.Now.Date ? "today" : l.ToString("d MMM", System.Globalization.CultureInfo.InvariantCulture)) + ", " + l.ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>When the page opens: GitHub is asked by itself at most once a day (OotrrUpdates.Due), in the background, once
+    /// OOTRR is there to be updated.</summary>
+    void RandoAutoCheck()
+    {
+        if (!Rando.Tool.Have || randoChecking || Volatile.Read(ref randoUpdating) == 1) return;
+        try { if (!RandoUpdates.Due(DateTime.UtcNow)) return; } catch (Exception e) { Log.Write("randomizer: update check: " + e.Message); return; }
+        _ = RandoCheckUpdate(false);
+    }
+
+    /// <summary>Asks GitHub for OOTRR's newest release. asked: the player pressed Check for updates (the result line says what
+    /// came of it; a check of its own says nothing when it fails, as a PC offline is no news).</summary>
+    async Task RandoCheckUpdate(bool asked)
+    {
+        if (randoChecking || Volatile.Read(ref randoUpdating) == 1) return;
+        randoChecking = true;
+        if (asked) { randoUpdResult = ""; randoUpdBad = false; }
+        SendRando();
+        try
+        {
+            var r = await RandoUpdates.CheckAsync(http, CancellationToken.None);
+            randoLatest = r;
+            randoChecked = DateTime.UtcNow;
+            var inUse = Rando.Tool.Version;
+            if (asked)
+                randoUpdResult = OotrrUpdates.Newer(r, inUse) is { } n ? "OOTRR " + n.Version + " is out."
+                    : "OOTRR " + inUse + " is the newest" + (r.Prerelease ? " release (" + r.Version + " is a pre-release, which the launcher leaves out)." : ".");
+        }
+        catch (OotrrException e)
+        {
+            Log.Write("randomizer: update check: " + e.Message);
+            if (asked) { randoUpdResult = "Could not check: " + e.Message; randoUpdBad = true; }
+        }
+        finally { randoChecking = false; SendRando(); }
+    }
+
+    /// <summary>Update: the newer release downloaded, checked, tried and taken in place of the one in use; the page's settings
+    /// read again from it. Not while a seed is made or Link's colors are applied (they run the program).</summary>
+    async Task RandoUpdate()
+    {
+        var tool = Rando.Tool;
+        if (OotrrUpdates.Newer(randoLatest, tool.Version) is not { } r) { Toast("OOTRR " + H(tool.Version) + " is the newest Triforce knows of. Check for updates to ask again."); return; }
+        if (randoCts != null || Volatile.Read(ref randoMaking) == 1) { Toast("Wait for the seed being made.", "error"); return; }
+        if (Volatile.Read(ref randoInstalling) == 1) return;
+        if (Volatile.Read(ref charApplying) == 1 || charCalBusy) { Toast("Wait for the Character page to finish with Link's colors.", "error"); return; }
+        if (Interlocked.CompareExchange(ref randoUpdating, 1, 0) != 0) return;
+        var old = tool.Version;
+        using var cts = randoUpdCts = new CancellationTokenSource();
+        randoUpdFrac = 0; randoUpdLine = "Starting"; randoUpdResult = ""; randoUpdBad = false;
+        SendRando();
+        var last = DateTime.MinValue;
+        try
+        {
+            var pin = await RandoUpdates.UpdateAsync(http, r, p =>
+            {
+                randoUpdFrac = p.Fraction; randoUpdLine = "Downloading OOTRR " + r.Version + ", " + (int)(p.Fraction * 100) + " %";
+                if ((DateTime.UtcNow - last).TotalMilliseconds < 400) return;
+                last = DateTime.UtcNow;
+                SendRando();
+            }, s => { randoUpdLine = s == "Downloading" ? "Downloading OOTRR " + r.Version : s == "Trying it" ? "Trying OOTRR " + r.Version : s; SendRando(); }, cts.Token);
+            RandoToolChanged();
+            randoUpdLine = "Reading its settings";
+            SendRando();
+            await RandoLoadSchema();
+            randoUpdResult = "Updated from " + old + ". Seeds you made before keep the OOTRR they were made with.";
+            Toast("<b>&#9670;</b> OOTRR " + H(pin.Version) + " is in use", "success");
+            Sfx("success");
+        }
+        catch (OperationCanceledException) { randoUpdResult = "Stopped. The download goes on from where it stopped next time."; }
+        catch (Exception e) when (e is OotrrException || e is HttpRequestException || e is IOException || e is UnauthorizedAccessException || e is InvalidOperationException || e is InvalidDataException)
+        {
+            Log.Write("randomizer: update: " + e);
+            randoUpdResult = "Not updated: " + e.Message + " OOTRR " + old + " stays in use.";
+            randoUpdBad = true;
+            Toast("OOTRR was not updated · " + H(e.Message), "error");
+        }
+        finally
+        {
+            randoUpdCts = null; randoUpdLine = ""; randoUpdFrac = 0;
+            Interlocked.Exchange(ref randoUpdating, 0);
+            SendRando(true);
+            if (pageScreen == "char") _ = CharOpen(); else SendChar();
+        }
+    }
+
+    /// <summary>Back to the built-in OOTRR: the kept one forgotten, the page's settings read again from the built-in one (its
+    /// download first, when it is not there: the page offers it).</summary>
+    async Task RandoUseBuiltin()
+    {
+        if (Rando.Tool.IsBuiltin) return;
+        if (randoCts != null || Volatile.Read(ref randoMaking) == 1) { Toast("Wait for the seed being made.", "error"); return; }
+        if (Volatile.Read(ref charApplying) == 1 || charCalBusy) { Toast("Wait for the Character page to finish with Link's colors.", "error"); return; }
+        if (Interlocked.CompareExchange(ref randoUpdating, 1, 0) != 0) return;
+        try
+        {
+            var was = Rando.Tool.Version;
+            RandoToolChanged();
+            // (the next Randomizer made reads the settings: the built-in release from now on)
+            RandoUpdates.UseBuiltin();
+            randoUpdResult = "Back to the built-in OOTRR " + Ootrr.Builtin + " (from " + was + ").";
+            randoUpdBad = false;
+            await RandoLoadSchema();
+        }
+        catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is InvalidOperationException)
+        {
+            Log.Write("randomizer: built-in: " + e);
+            randoUpdResult = e.Message; randoUpdBad = true;
+        }
+        finally
+        {
+            Interlocked.Exchange(ref randoUpdating, 0);
+            SendRando(true);
+            if (pageScreen == "char") _ = CharOpen(); else SendChar();
+        }
+    }
+
+    /// <summary>OOTRR changed: what was read from the old one goes (its settings, its check, the Character page's calibration);
+    /// the settings as they are are kept first, as the differences from the old defaults, and go over the new ones.</summary>
+    void RandoToolChanged()
+    {
+        try { randoCheckCts?.Cancel(); } catch { }
+        RandoKeep();
+        lock (randoGate) randoSchema = null;
+        rando = null; linkColors = null; charCal = null;
+        randoSchemaSent = false; randoProblem = null; randoSchemaError = null;
+    }
+
     // ---------------- the settings ----------------
 
     void RandoSet(string? id, JsonNode? value)
@@ -293,7 +477,7 @@ public sealed partial class Backend
         if (v == null)
         {
             var asked = value is JsonValue jv && jv.TryGetValue<string>(out var sid) ? sid : value?.ToJsonString() ?? "";
-            Toast(!x.IsLive(asked) ? "OOTRR " + H(Ootrr.Version) + " cannot apply <b>" + H(RandoSchema.Show(x, value)) + "</b> for " + H(x.Label) + " yet."
+            Toast(!x.IsLive(asked) ? "OOTRR " + H(Rando.Tool.Version) + " cannot apply <b>" + H(RandoSchema.Show(x, value)) + "</b> for " + H(x.Label) + " yet."
                 : "That value does not fit " + H(x.Label) + ".", "error");
             SendRando();
             return;
@@ -393,6 +577,7 @@ public sealed partial class Backend
         if (GameDir is not { } game) { Toast("Build the game first: seeds go into its mods folder.", "error"); return; }
         // ((Triforce, 11-26) a build or an update rewrites the romfs a seed is made from, and reads the mods folder)
         if (RefusedWhileBuilding()) { SendRando(); return; }
+        if (Volatile.Read(ref randoUpdating) == 1) { Toast("Wait for OOTRR's update to finish.", "error"); return; }
         if (Interlocked.CompareExchange(ref randoMaking, 1, 0) != 0) return;
         try { await RandoMakeOne(s, game); }
         finally { Interlocked.Exchange(ref randoMaking, 0); }

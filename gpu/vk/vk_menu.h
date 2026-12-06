@@ -8,9 +8,13 @@ namespace mkwvk {
 
 // (out of the box every feature is off: what the game does on its own. The ini beside the executable keeps a player's choices)
 struct Options {
-    int framegen = 0;     // made frames: 0 off, 1 Auto (to the display's refresh), or 2 to 8 times the game's frames
-    int fg_by = 0;        // ((Triforce) 11-24) Frame generation by, at Auto and 2x to 8x: 0 the renderer's own, 1 AMD FSR 3.1's frame
-                          // interpolation (framegen_rows.h BY_*, vk_fsr3fi.h); taken at each present
+    int fg_method = 0;    // ((Triforce) options_version 12) Frame generation, saved as frame_generation_method: 0 Off, 1 Triforce, 2 AMD FSR 3.1,
+                          // 3 AMD FSR 4, 4 NVIDIA DLSS (merged_rows.h Method)
+    int fg_mult = 1;      // Frame generation multiplier, frame_generation_multiplier: 1 Auto (to the display's refresh), or 2 to 8 times the game's frames
+    int framegen = 0;     // made frames as the renderer reads them, worked out from the two above (merged_rows.h method_runtime): 0 off, 1 Auto
+                          // (to the display's refresh), 2 to 8 times the game's frames, 9 AMD FSR 4
+    int fg_by = 0;        // ((Triforce) 11-24) who makes them at Auto and 2x to 8x, worked out the same way: 0 the renderer's own, 1 AMD FSR 3.1's
+                          // frame interpolation (framegen_rows.h BY_*, vk_fsr3fi.h); taken at each present
     int pace = 1;         // frames shown on an even line (vk_framegen.cpp); (Triforce) on by default since options_version 7
     int tail_early = 1;   // (Triforce) Start next frame early (Debug tab, on by default since options_version 6): 1 the game's frame wait ends before its frame's upscaler and interface run on
                           // the GPU (gpu/vk/vk_replay.cpp the early tail, tail_early.h; RX_VK_TAIL_EARLY over it); read at the start
@@ -151,6 +155,8 @@ struct Options {
                           // (host/oot_text_size.c, nx2/oot_patches.py; HOS_TEXT_SIZE over it)
     int camera_centering = 1;   // (Triforce) Camera centering: 1 the game's own, the camera turns by itself the way Link moves; 0 it
                                 // stays where the player put it (host/mouse_native.c hos_disable_camera_centering, nx2/oot_patches.py)
+    int camera_follow = 0;      // ((Triforce, 12-04) Camera follows again: 0 the game's own (until R3 or ZL), 1..4 after 1, 2, 3 or 5 s
+                                // (host/mouse_native.c camera_follow_again)
     int damage_taken = 1; // (Triforce) Damage taken: what a hit takes off Link's life, 0 Half, 1 Normal (the game's own), 2 Double,
                           // 3 Quadruple (host/oot_damage.c, nx2/oot_patches.py)
     int skip_opening = 0; // (Triforce) Skip opening: 1 a new game starts without its opening, the story movie and Navi waking Link
@@ -220,7 +226,7 @@ struct Options {
     int volume = 100;  // (Triforce) Master volume, percent of the game's own (host/nn_audio.c render_frame; master_volume= in the ini)
     int menu_sounds = 80;   // (Triforce) Menu sounds: how loud the options' own sounds are, the game's interface sounds, percent,
                             // 0 silent; 80 as NX2navi's menu_sound_volume (host/menu_sound.c; menu_sounds= in the ini)
-    int dlssg = 0;           // (Triforce) NVIDIA DLSS frame generation: 0 off, 1 2x, 2 3x, 3 4x; read at the start (vk_dlssg.cpp, dlss_frame_generation=)
+    int dlssg = 0;           // (Triforce) NVIDIA DLSS frame generation, worked out from the method and multiplier: 0 off, 1 2x, 2 3x, 3 4x
     int wide_hud = 0;        // (Triforce) with Ultrawide: 0 the HUD in the middle 16:9, 1 its corner pieces at the screen's edges (host/oot_wide_hud.c)
     int sprint_button = 0;   // (Triforce) the sprint button: 0 off, 1 the left stick's click, 2 B (host/oot_sprint.h)
     int right_handed = 0;    // (Triforce) Link right-handed: his animation mirrored, what he holds in the other hand (host/vr_body.c)

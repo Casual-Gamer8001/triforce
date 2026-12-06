@@ -374,6 +374,7 @@ public sealed partial class Backend
         {
             var msg = await new GameBananaInstaller(ctx).InstallAsync(gbHttp.Value, card, file, game, Progress, CancellationToken.None);
             Toast(H(msg), "success");
+            Colors.Follow(game);   // ((Triforce, 12-05) (an update of Linkle's mod: her colours as she is))
         }
         catch (Exception e) when (e is ModsException || e is InvalidOperationException || e is HttpRequestException || e is IOException || e is UnauthorizedAccessException || e is TaskCanceledException)
         {
@@ -402,6 +403,7 @@ public sealed partial class Backend
         {
             Toast(H(e.Message), "error");
         }
+        Colors.Follow(game);   // ((Triforce, 12-05) Linkle's colours go off and on with her mod (LinkColors.Follow))
         SendMods();
     }
 
@@ -426,6 +428,7 @@ public sealed partial class Backend
         {
             Toast(H(e.Message), "error");
         }
+        Colors.Follow(game);   // ((Triforce, 12-05) Linkle taken away: her colours go off)
         SendMods();
     }
 }

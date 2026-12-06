@@ -41,6 +41,13 @@
     }
     return s;
   }
+  // ((Triforce, 12-05) the season, as Logic/Season.cs says it: ?season=christmas|off in the address, else December 1 to January 6
+  function season() {
+    const q = (new URLSearchParams(location.search).get('season') || '').toLowerCase(), d = new Date();
+    if (q === 'christmas' || q === 'xmas') return 'christmas';
+    if (q === 'off' || q === 'none' || q === '0') return '';
+    return d.getMonth() === 11 || (d.getMonth() === 0 && d.getDate() <= 6) ? 'christmas' : '';
+  }
   function esc(s) { return String(s).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c])); }
   function reveal(name) {
     emit({ t: 'state', media: { art: true, music: true, sfx: true }, reveal: {
@@ -108,7 +115,9 @@
     }, 100);
   }
   // ((Triforce, 11-25) the Randomizer page: a few of OOTRR's settings, sample seeds, a pretend download and seed)
-  const RS = { have: false, frac: 0, busy: false, seeds: [{ id: 'Randomizer K7QW2MPA', seed: 'K7QW2MPA', on: true, sub: 'On · made 24 Nov 2026, 21:10 · OOTRR 0.8.2', settings: 'OOTRR1-AMAQAJQBAETQCAJ', spoiler: true, cos: '' }],
+  const RS = { have: false, frac: 0, busy: false, version: '0.9.0', seeds: [{ id: 'Randomizer K7QW2MPA', seed: 'K7QW2MPA', on: true, sub: 'On · made 24 Nov 2026, 21:10 · OOTRR 0.8.2', settings: 'OOTRR1-AMAQAJQBAETQCAJ', spoiler: true, cos: '' }],
+    // ((Triforce, 12-05) OOTRR's update: a newer one found once the page asks)
+    upd: { latest: null, builtin: '0.9.0', isBuiltin: true, busy: false, frac: 0, line: '', checking: false, result: '', bad: false, checked: '' },
     seed: 'R4TN8XQE', cos: { music: 'off', sfx: 'off', colors: 'off', title: true }, preset: 'default',
     v: { open_forest: 'closed', zora_fountain: 'closed', shuffle_songs: 'off', shuffle_smallkeys: 'dungeon', bridge: 'vanilla', bridge_rewards: 9, skip_ganon_trials: false, trials: 6, starting_hearts: 3, starting_items: [], enemy_damage: 100, no_heart_drops: false } };
   const RSCHEMA = { prefix: 'OOTRR1-', groups: [{ id: 'world', label: 'World', tip: 'How the world starts.' }, { id: 'shuffle', label: 'Shuffles', tip: '' }, { id: 'keys', label: 'Keys', tip: '' }, { id: 'goal', label: 'Goals', tip: '' }, { id: 'starting', label: 'Starting items', tip: '' }, { id: 'difficulty', label: 'Difficulty', tip: 'All off unless you turn them on.' }],
@@ -134,7 +143,7 @@
       const hide = (x.id === 'bridge_rewards' && RS.v.bridge !== 'dungeons') || (x.id === 'trials' && RS.v.skip_ganon_trials);
       rows[x.id] = { st: hide ? 'hidden' : 'open', v: RS.v[x.id], show: rshow(x, RS.v[x.id]) };
     }
-    const r = { tool: { have: RS.have, version: '0.8.2', size: '4.5 MB', busy: RS.busy && !RS.have, frac: RS.frac, line: RS.busy ? 'Downloading, ' + Math.round(RS.frac * 100) + ' %' : '' },
+    const r = { tool: { have: RS.have, version: RS.version, size: '6.1 MB', busy: RS.busy && !RS.have, frac: RS.frac, line: RS.busy ? 'Downloading, ' + Math.round(RS.frac * 100) + ' %' : '', upd: RS.upd },
       game: true, busy: RS.have && RS.busy, line: RS.line || '', seed: RS.seed, cos: RS.cos, preset: RS.preset, changed: RS.preset ? 0 : 3, rows, seeds: RS.seeds, note: '' };
     if (withSchema) r.schema = RSCHEMA;
     emit({ t: 'state', rando: r });
@@ -154,7 +163,7 @@
     },
     receive(m, fn) {
       out = fn;
-      if (m.t === 'ready') { emit({ t: 'hello', chrome: true, os: 'windows' }); emit({ t: 'state', sound: st.sound, media: { art: false, music: false, sfx: true } }); const j = location.hash.slice(1); if (j) window.DEMO.jump(j, fn); else emit({ t: 'go', s: 'welcome' }); return; }
+      if (m.t === 'ready') { emit({ t: 'hello', chrome: true, os: 'windows', season: season() }); emit({ t: 'state', sound: st.sound, media: { art: false, music: false, sfx: true } }); const j = location.hash.slice(1); if (j) window.DEMO.jump(j, fn); else emit({ t: 'go', s: 'welcome' }); return; }
       if (m.t === 'gopt.value' && m.key === 'evil_hd') { st.evil = +m.value ? 1 : 0; return emit(home()); }
       if (m.t === 'pick') return check(m.kind === 'folder' ? 'OcarinaOfTime (folder)' : 'OcarinaOfTime.nup');
       if (m.t === 'drop') return check(m.names[0] || 'file');
@@ -194,7 +203,19 @@
       else if (c === 'setting' && m.id === 'uninstall') emit({ t: 'ask', title: 'Uninstall Triforce?', html: '<p>Removes the launcher, its tools and the built game.</p><p>Your saves and mods stay in a backup folder.</p>', reply: 'uninstall', buttons: [{ id: 'no', label: 'Keep it' }, { id: 'yes', label: 'Uninstall', main: true }] });
       else if (c === 'setting') emit({ t: 'toast', html: m.id + ' <span style="color:var(--text3)">· the launcher does this</span>' });
       else if (c === 'rando.open') rando(true);
-      else if (c === 'rando.install' || c === 'rando.install.go') { RS.busy = true; clearInterval(st.packTimer); st.packTimer = setInterval(() => { RS.frac = Math.min(1, RS.frac + .1); if (RS.frac >= 1) { clearInterval(st.packTimer); RS.have = true; RS.busy = false; emit({ t: 'toast', html: '<b>&#9670;</b> The randomizer is ready · OOTRR 0.8.2', sfx: 'success' }); } rando(RS.have); }, 150); }
+      else if (c === 'rando.install' || c === 'rando.install.go') { RS.busy = true; clearInterval(st.packTimer); st.packTimer = setInterval(() => { RS.frac = Math.min(1, RS.frac + .1); if (RS.frac >= 1) { clearInterval(st.packTimer); RS.have = true; RS.busy = false; emit({ t: 'toast', html: '<b>&#9670;</b> The randomizer is ready · OOTRR ' + RS.version, sfx: 'success' }); } rando(RS.have); }, 150); }
+      else if (c === 'rando.update.check') { RS.upd.checking = true; RS.upd.result = ''; rando(); setTimeout(() => { Object.assign(RS.upd, { checking: false, latest: RS.version === '0.9.1' ? null : '0.9.1', checked: 'today, 14:05', result: RS.version === '0.9.1' ? 'OOTRR 0.9.1 is the newest.' : 'OOTRR 0.9.1 is out.' }); rando(); }, 700); }
+      else if (c === 'rando.update') {
+        Object.assign(RS.upd, { busy: true, frac: 0, result: '', bad: false, line: 'Reading its checksums' }); clearInterval(st.packTimer); rando();
+        st.packTimer = setInterval(() => {
+          RS.upd.frac = Math.min(1, RS.upd.frac + .08); RS.upd.line = RS.upd.frac < 1 ? 'Downloading OOTRR 0.9.1, ' + Math.round(RS.upd.frac * 100) + ' %' : 'Trying OOTRR 0.9.1';
+          if (RS.upd.frac >= 1 && !RS.upd.done) { RS.upd.done = true; setTimeout(() => { clearInterval(st.packTimer); RS.version = '0.9.1'; Object.assign(RS.upd, { busy: false, done: false, latest: null, isBuiltin: false, result: 'Updated from 0.9.0. Seeds you made before keep the OOTRR they were made with.' }); emit({ t: 'toast', html: '<b>&#9670;</b> OOTRR 0.9.1 is in use', sfx: 'success' }); rando(true); }, 900); }
+          rando();
+        }, 200);
+      }
+      else if (c === 'rando.update.stop') { clearInterval(st.packTimer); Object.assign(RS.upd, { busy: false, frac: 0, line: '', result: 'Stopped. The download goes on from where it stopped next time.' }); rando(); }
+      else if (c === 'rando.builtin') emit({ t: 'ask', title: 'Use the built-in OOTRR?', html: '<p>The launcher goes back to <b>OOTRR 0.9.0</b>, the version this Triforce release comes with, and forgets <b>OOTRR 0.9.1</b>. Your seeds stay as they are. The Update button can take the newer one again.</p>', reply: 'rando.builtin.go', buttons: [{ id: 'no', label: 'Keep 0.9.1' }, { id: 'go', label: 'Use 0.9.0', main: true }] });
+      else if (c === 'rando.builtin.go') { if (m.id === 'go') { RS.version = '0.9.0'; Object.assign(RS.upd, { isBuiltin: true, latest: '0.9.1', result: 'Back to the built-in OOTRR 0.9.0 (from 0.9.1).' }); rando(true); } }
       else if (c === 'rando.set') { RS.v[m.id] = m.value; RS.preset = null; rando(); }
       else if (c === 'rando.pick') { RS.v[m.ctx] = m.id; RS.preset = null; rando(); }
       else if (c === 'rando.preset.pick') { RS.preset = m.id; rando(); }
@@ -209,7 +230,7 @@
           RS.line = lines[i++];
           if (i > lines.length) {
             clearInterval(st.packTimer); RS.busy = false; RS.line = ''; RS.seeds.forEach(x => { x.on = false; x.sub = x.sub.replace(/^On/, 'Off'); });
-            RS.seeds.unshift({ id: 'Randomizer ' + RS.seed, seed: RS.seed, on: true, sub: 'On · made just now · OOTRR 0.8.2', settings: 'OOTRR1-AMAQ', spoiler: true, cos: '' });
+            RS.seeds.unshift({ id: 'Randomizer ' + RS.seed, seed: RS.seed, on: true, sub: 'On · made just now · OOTRR ' + RS.version, settings: 'OOTRR1-AMAQ', spoiler: true, cos: '' });
             emit({ t: 'toast', html: '<b>&#9670;</b> Seed <b>' + RS.seed + '</b> is on · start a <b>new game</b> in an empty file', sfx: 'success' });
             RS.seed = Math.random().toString(36).slice(2, 10).toUpperCase(); emit({ t: 'state', randoMade: 1 });
           }

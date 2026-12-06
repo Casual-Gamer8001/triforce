@@ -848,6 +848,15 @@ ImTextureData* logo(float* aspect) {
     *aspect = logo_aspect;
     return logo_;
 }
+void logo_box(float box[4], const char** season) {
+#if defined(HOOKSHOT_LOGO) && defined(HOOKSHOT_LOGO_BOX)
+    for (int i = 0; i < 4; i++) box[i] = hookshot_logo_box[i];
+    if (season) *season = hookshot_logo_season;
+#else
+    box[0] = box[1] = 0, box[2] = box[3] = 1;
+    if (season) *season = "";
+#endif
+}
 
 void idle() {
     if (!ready) return;

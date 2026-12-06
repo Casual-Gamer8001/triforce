@@ -574,6 +574,7 @@ EmitContext::EmitContext(const Profile& profile_, const RuntimeInfo& runtime_inf
     if (runtime_info.capture_position && stage == Stage::VertexB && !runtime_info.mesh_fallback_vertex &&
         profile.unified_descriptor_binding && profile.support_int64 && !program.info.uses_render_area) {
         wants_capture = true;
+        wants_capture_instances = runtime_info.capture_instances;
     }
     DefineCommonTypes(program.info);
     DefineCommonConstants();
@@ -2406,6 +2407,16 @@ void EmitContext::DefineInputs(const IR::Program& program) {
     } else if (loads[IR::Attribute::BaseInstance]) {
         base_instance = DefineInput(*this, U32[1], true, spv::BuiltIn::BaseInstance);
     }
+    // ((Triforce) the capture store's copy number is the game's own InstanceId (EmitGetAttributeU32's two
+    // paths): the same built-ins, declared only here, when the stage did not already
+    if (wants_capture_instances) {
+        if (profile.support_vertex_instance_id) {
+            if (!Sirit::ValidId(instance_id)) instance_id = DefineInput(*this, U32[1], true, spv::BuiltIn::InstanceId);
+        } else {
+            if (!Sirit::ValidId(instance_index)) instance_index = DefineInput(*this, U32[1], true, spv::BuiltIn::InstanceIndex);
+            if (!Sirit::ValidId(base_instance)) base_instance = DefineInput(*this, U32[1], true, spv::BuiltIn::BaseInstance);
+        }
+    }
     if (loads[IR::Attribute::VertexId]) {
         if (profile.support_vertex_instance_id) {
             vertex_id = DefineInput(*this, U32[1], true, spv::BuiltIn::VertexId);
@@ -2635,7 +2646,10 @@ void EmitContext::DefineSharedWarp() {
     OpLoopMerge(done, next, spv::LoopControlMask::DontUnroll);
     OpBranch(body);
     AddLabel(body);
-    const Id seen{OpAtomicLoad(U32[1], pointer, Const(static_cast<u32>(spv::Scope::Workgroup)), u32_zero_value)};
+    // Observing the arrivals also acquires the data published by their RMW chain.
+    const auto semantics{spv::MemorySemanticsMask::Acquire | spv::MemorySemanticsMask::WorkgroupMemory};
+    const Id seen{OpAtomicLoad(U32[1], pointer, Const(static_cast<u32>(spv::Scope::Workgroup)),
+                               Const(static_cast<u32>(semantics)))};
     const Id count{OpLoad(U32[1], waited)};
     const Id go{OpLogicalOr(U1, OpIEqual(U1, OpBitwiseAnd(U32[1], seen, lanes), lanes),
                             OpUGreaterThanEqual(U1, count, Const(WARP_WAIT)))};

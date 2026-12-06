@@ -20,6 +20,7 @@
 void rx_close_asked(void);   /* host/rx_backend.c */
 #include "../gpu/vk/vk_api.h"
 #include "hos_screens.h"   /* ((Triforce) the connected screens, for the Output resolution) */
+#include "fullscreen_style.h"   /* ((Triforce) HOS_FULLSCREEN_FRAMED: the fullscreen window's style */
 
 void hos_relaunch_ask(void);        /* (host/hos_relaunch.c) */
 void hos_bug_capture_key(void);     /* (host/bug_capture.c) */
@@ -71,14 +72,37 @@ static volatile LONG gm_pressed, gm_wheel;
    (R, for the item choice) counts as the pad in use, and hid the cursor again at each notch.
    ((Triforce) 11-24) In play too, with the mouse not captured (the options' own cursor is theirs): the cursor over the
    game's window is shown until the pads or the keys are used and again once the mouse is, so a player on a controller
-   sees it only until the first input. gm_mx, gm_my: the last point a move counted at, in screen coordinates */
+   sees it only until the first input. gm_mx, gm_my: the last point a move counted at, in screen coordinates.
+   ((Triforce) 12-05) It hides after the mouse has been still for the idle delay while the window is in front, too (a cursor
+   left over the picture stayed there until the mouse moved), unless the Insert menu or a game menu has the pointer (their
+   clicks need it shown); coming back to the window starts that delay again */
 int64_t hos_player_input_ns(void);
 static volatile LONG gm_shown = 1, gm_mx = -1, gm_my = -1;
 static volatile LONG64 gm_mouse_ns;
+/* (the idle delay: 2.5 s, long enough to find the pointer again after reading a screen and short enough that it is gone
+   before it is in the way. The window's timer asks every 250 ms, so the hide lands within it) */
+#define GM_IDLE_HIDE_NS 2500000000LL
 static void gm_mouse_used(void) { InterlockedExchange64(&gm_mouse_ns, (LONG64)hos_now_ns()); InterlockedExchange(&gm_shown, 1); }
 static int gm_cursor_shown(void) {
     if (gm_shown && hos_player_input_ns() > InterlockedCompareExchange64(&gm_mouse_ns, 0, 0)) InterlockedExchange(&gm_shown, 0);
     return (int)gm_shown;
+}
+/* The idle delay, asked by the window's timer and WM_SETCURSOR: the window thread only, where the mouse's use is stamped
+   and the menus' state is current (gm_cursor_shown is asked on the game's thread too). Coming back in front starts the
+   delay again, and shows a cursor only the delay had hidden: not one the pads or keys hid, nor a game menu's (hidden till
+   the mouse is used there). The free cursor only: the capture's own hide, and its camera motion, are no idle use */
+static int gm_focused;
+static void gm_focus_changed(int focused) {
+    if (focused && !gm_focused && !game_menu_open && hos_player_input_ns() <= InterlockedCompareExchange64(&gm_mouse_ns, 0, 0))
+        gm_mouse_used();
+    gm_focused = focused;
+}
+static void gm_idle_tick(HWND w) {
+    const int focused = GetForegroundWindow() == w;
+    gm_focus_changed(focused);
+    if (focused && gm_shown && !menu_open && !game_menu_open && !mouse_captured &&
+        (LONG64)hos_now_ns() - InterlockedCompareExchange64(&gm_mouse_ns, 0, 0) >= GM_IDLE_HIDE_NS)
+        InterlockedExchange(&gm_shown, 0);
 }
 /* Whether a move to (x, y) is the mouse used, from the last point one counted at (ax, ay). While the cursor is shown any
    other point is. While it is hidden only one more than slack pixels away: a bumped desk or a sensor's noise does not
@@ -126,6 +150,36 @@ static HMONITOR fullscreen_screen(HWND w) {
     return n.found ? n.found : MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST);
 }
 
+/* ((Triforce) Whether the fullscreen window is the framed one now (HOS_FULLSCREEN_FRAMED, and its mark was taken): what the
+   window procedure goes by, not the switch, which the plain fallback window also runs under. The window thread's alone */
+static int framed_fullscreen;
+/* HOS_FULLSCREEN_FRAMED=1 (host/fullscreen_style.h; off by default: plain, as before): read once, said once when on */
+static int fullscreen_framed(void) {
+    static int mode = -1;
+    if (mode < 0) {
+        const char *e = getenv("HOS_FULLSCREEN_FRAMED");
+        mode = e && *e && atoi(e) != 0;
+        if (mode) hos_log("display: framed fullscreen: the fullscreen window keeps its caption's style, with no frame area (HOS_FULLSCREEN_FRAMED)");
+    }
+    return mode;
+}
+/* The framed fullscreen window drawn by the desktop (another window over it, Alt+Tab): square corners and no border line,
+   as the plain one; back to Windows' own when it is a window again. Where dwmapi has no such attribute nothing happens */
+static void fullscreen_frame_plain(HWND w, int on) {
+    static HRESULT (WINAPI *set_attribute)(HWND, DWORD, LPCVOID, DWORD);
+    static int looked;
+    if (!looked) {
+        looked = 1;
+        const HMODULE dwm = LoadLibraryExA("dwmapi.dll", NULL, 0x00000800);   /* (LOAD_LIBRARY_SEARCH_SYSTEM32: Windows' own only) */
+        if (dwm) set_attribute = (HRESULT (WINAPI *)(HWND, DWORD, LPCVOID, DWORD))(void *)GetProcAddress(dwm, "DwmSetWindowAttribute");
+    }
+    if (!set_attribute) return;
+    const DWORD corner = on ? 1 : 0;                       /* DWMWCP_DONOTROUND : DWMWCP_DEFAULT */
+    const DWORD border = on ? 0xFFFFFFFEu : 0xFFFFFFFFu;   /* DWMWA_COLOR_NONE : DWMWA_COLOR_DEFAULT */
+    set_attribute(w, 33, &corner, sizeof corner);          /* DWMWA_WINDOW_CORNER_PREFERENCE */
+    set_attribute(w, 34, &border, sizeof border);          /* DWMWA_BORDER_COLOR */
+}
+
 static void set_fullscreen(HWND w, int on) {
     if (!on && !fullscreen) return;
     const LONG style = GetWindowLongA(w, GWL_STYLE);
@@ -147,15 +201,28 @@ static void set_fullscreen(HWND w, int on) {
         if (!GetWindowPlacement(w, &windowed_place) || !GetMonitorInfoA(fullscreen_screen(w), &mi))
             return;
         fullscreen = 1;
-        SetWindowLongA(w, GWL_STYLE, style & ~WS_OVERLAPPEDWINDOW);
+        const int framed = fullscreen_framed();
+        framed_fullscreen = framed;   /* (before the move: its WM_NCCALCSIZE is the framed window's already) */
+        SetWindowLongA(w, GWL_STYLE, (LONG)hos_fullscreen_style(style, WS_OVERLAPPEDWINDOW, framed));
         SetWindowPos(w, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left,
                      mi.rcMonitor.bottom - mi.rcMonitor.top, SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+        if (framed && !SetPropA(w, HOS_FS_FRAMED_PROP, (HANDLE)1)) {
+            /* (unmarked, the Insert menu's row would read its caption as a window: the plain fullscreen window instead) */
+            hos_log("display: the framed fullscreen window could not be marked (%lu): the plain one", (unsigned long)GetLastError());
+            framed_fullscreen = 0;
+            SetWindowLongA(w, GWL_STYLE, style & ~WS_OVERLAPPEDWINDOW);
+            SetWindowPos(w, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+        } else if (framed) fullscreen_frame_plain(w, 1);
     } else {
         fullscreen = 0;
         SetWindowLongA(w, GWL_STYLE, style | WS_OVERLAPPEDWINDOW);
         SetWindowPlacement(w, &windowed_place);
         SetWindowPos(w, NULL, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+        /* (the mark goes last: until here the Insert menu's row still reads fullscreen) */
+        RemovePropA(w, HOS_FS_FRAMED_PROP);
+        if (framed_fullscreen) fullscreen_frame_plain(w, 0);
+        framed_fullscreen = 0;
     }
     hos_log("display: %s", on ? "fullscreen" : "windowed");
 }
@@ -281,6 +348,9 @@ static void mouse_capture(HWND w, int on) {
     } else {
         ClipCursor(NULL);
         if (cursor_hidden) { ShowCursor(TRUE); cursor_hidden = 0; }
+        /* ((Triforce) the free cursor's idle delay starts now: after the pads' rule is asked, so a pad used while captured
+           still hides it) */
+        if (gm_cursor_shown()) InterlockedExchange64(&gm_mouse_ns, (LONG64)hos_now_ns());
     }
 }
 
@@ -375,6 +445,7 @@ static void game_menu_press(LPARAM lp, LONG bit) {
     else if (bit == HOS_MOUSE_LEFT && hos_oot_title_tabs()) InterlockedOr(&ptr_pressed, bit);
 }
 static void menu_press(HWND w, LPARAM lp, LONG bit) {   /* (a click while the menu is open: the menu's) */
+    gm_mouse_used();   /* ((Triforce) the mouse used, as on Linux: a click that closes the menu leaves the cursor shown, its idle delay anew) */
     ptr_x = (short)LOWORD(lp), ptr_y = (short)HIWORD(lp), ptr_in = 1;
     InterlockedOr(&ptr_pressed, bit);
     SetCapture(w);   /* (a drag past the window's edge still reaches it) */
@@ -485,12 +556,16 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         if (game_menu_open && seen && (LONG64)hos_now_ns() - seen > 300000000LL &&
             InterlockedCompareExchange64(&game_menu_seen_ns, 0, seen) == seen)
             menus_mouse(w, menu_open, 0);
-        /* (hidden by the pads or keys: at once, not at the next move's WM_SETCURSOR; (Triforce) in play as in the game's menus) */
+        /* (hidden by the pads or keys, or ((Triforce) 12-05) by the idle delay: at once, not at the next move's WM_SETCURSOR;
+           (Triforce) in play as in the game's menus) */
+        gm_idle_tick(w);
         if (!menu_open && !gm_cursor_shown() && GetForegroundWindow() == w) gm_cursor_off(w);
         return 0;
     }
     case WM_SYSCOMMAND:
         if (keymenu_dropped(wp, lp)) return 0;   /* (a lone Alt: no menu loop, keymenu_dropped) */
+        /* ((Triforce) asked only of the framed fullscreen window: its Move, Size, Maximize and Restore are refused) */
+        if (fullscreen && framed_fullscreen && hos_fullscreen_refuses_command(1, 1, IsIconic(w), (unsigned long)wp)) return 0;
         if ((wp & 0xFFF0) == SC_SCREENSAVE && !(wp & SCF_ISSECURE) &&
             renderer && GetForegroundWindow() == w && !IsIconic(w)) {
             BOOL secure = TRUE;   /* unknown or protected policy keeps Windows' normal handling */
@@ -549,12 +624,18 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
                          SWP_NOZORDER | SWP_NOACTIVATE);
         }
         return 0;
+    case WM_SETFOCUS:
+        gm_focus_changed(1);   /* ((Triforce) back in front: the cursor's idle delay starts again) */
+        break;
     case WM_KILLFOCUS:
+        gm_focus_changed(0);
+        /* fall through */
     case WM_CANCELMODE:
         mouse_capture(w, 0);
         hos_input_clear_toggles();   /* ((Triforce) 11-24: no button stays latched behind another window) */
         break;
     case WM_SETCURSOR:
+        gm_idle_tick(w);
         if ((mouse_captured || (!menu_open && !gm_cursor_shown())) && LOWORD(lp) == HTCLIENT) {
             SetCursor(NULL);
             return TRUE;
@@ -573,6 +654,9 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             ValidateRect(w, NULL);
             return 0;
         }
+        break;
+    case WM_NCCALCSIZE:   /* ((Triforce) HOS_FULLSCREEN_FRAMED: the framed fullscreen window's client area is the whole window) */
+        if (fullscreen && framed_fullscreen && hos_fullscreen_no_frame_area(1, 1, IsIconic(w))) return 0;
         break;
     case WM_ERASEBKGND:
         return renderer ? 1 : DefWindowProcA(w, msg, wp, lp);

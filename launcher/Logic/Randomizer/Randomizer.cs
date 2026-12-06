@@ -79,34 +79,46 @@ public sealed class Randomizer
         text = text.Trim();
         if (text.Length == 0 || text.Length > 4000 || text.Any(char.IsWhiteSpace))
             throw new OotrrException("That is not a settings string: one comes as a single word that starts with " + (schema.StringPrefix.Length > 0 ? schema.StringPrefix : "OOTRR") + ".");
-        var run = await Tool.RunAsync(new[] { "settings-dump", "--decode", text, "--compact" }, null, token).ConfigureAwait(false);
+        OotrrRun run;
+        try { run = await Tool.RunAsync(new[] { "settings-dump", "--decode", text, "--compact" }, null, token).ConfigureAwait(false); }
+        catch (OotrrException e) when (e.Exit != null)
+        {
+            // ((Triforce, 12-05) OOTRR read the string and said no: often a string from another OOTRR version. Said so, in its words)
+            var why = e.Message.StartsWith(Stopped, StringComparison.Ordinal) ? e.Message.Substring(Stopped.Length) : e.Message;
+            throw new OotrrException("OOTRR " + Tool.Version + " could not read that settings string (" + why.TrimEnd('.') + "). A string made with another " +
+                                     "OOTRR version may not fit this one: ask for one made with OOTRR " + Tool.Version + ", or set the settings by hand.", e.Exit);
+        }
         JsonNode? root;
         try { root = JsonNode.Parse(run.Out); } catch (JsonException) { throw new OotrrException("The randomizer's answer could not be read."); }
         var warnings = (root?["warnings"] as JsonArray ?? new JsonArray()).Select(w => w?.ToString() ?? "").Where(w => w.Length > 0).ToList();
         var raw = root?["settings"] as JsonObject;
         // (what this OOTRR cannot apply yet, or would refuse: the default there, and said)
-        if (raw != null) warnings.AddRange(schema.Gaps(raw).Select(g => g.Setting + ": " + g.Asked + " cannot be used with OOTRR " + Ootrr.Version + ", so it is " + g.Gets));
+        if (raw != null) warnings.AddRange(schema.Gaps(raw).Select(g => g.Setting + ": " + g.Asked + " cannot be used with OOTRR " + Tool.Version + ", so it is " + g.Gets));
         return (schema.Adopt(raw), warnings);
     }
 
     string? checkedFor, checkedSays;
+    /// <summary>((Triforce, 12-05) The check's folder under the randomizer's: an update tries a new OOTRR in its own.</summary>
+    public string CheckName { get; init; } = "check";
+    /// <summary>How Ootrr.ErrorOf begins what a failed run says.</summary>
+    const string Stopped = "The randomizer stopped: ";
 
     /// <summary>Can OOTRR make a seed with these settings? It places a throwaway seed (a fraction of a second: generate only, no
     /// build), so what it refuses is said before anything is written: null when it can, else what it says, in the settings' own
-    /// words (Friendly). OOTRR 0.8.2 refuses three of its own five presets this way. The answer is kept for the same settings, when
+    /// words (Friendly). OOTRR 0.8.2 refused three of its own five presets this way. The answer is kept for the same settings, when
     /// OOTRR gave one: a program that could not be run throws (OotrrException without Exit) and is asked again next time.</summary>
     public async Task<string?> CheckAsync(RandoSchema schema, JsonObject values, CancellationToken token)
     {
         var settings = schema.ForOotrr(values).ToJsonString();
         if (settings == checkedFor) return checkedSays;
-        var work = Path.Combine(ctx.Home, WorkFolder, "check");
+        var work = Path.Combine(ctx.Home, WorkFolder, CheckName);
         ctx.Require(work);
         Directory.CreateDirectory(work);
         var file = Path.Combine(work, "settings.json");
         await File.WriteAllTextAsync(file, settings, token).ConfigureAwait(false);
         string? says = null;
         try { await Tool.RunAsync(new[] { "generate", file, "check", Path.Combine(work, "check.ootrr") }, null, token).ConfigureAwait(false); }
-        catch (OotrrException e) when (e.Exit != null) { says = Friendly(schema, e.Message.StartsWith("The randomizer stopped: ", StringComparison.Ordinal) ? e.Message.Substring(24) : e.Message); }
+        catch (OotrrException e) when (e.Exit != null) { says = Friendly(schema, e.Message.StartsWith(Stopped, StringComparison.Ordinal) ? e.Message.Substring(Stopped.Length) : e.Message); }
         (checkedFor, checkedSays) = (settings, says);
         return says;
     }
@@ -272,6 +284,7 @@ public sealed class Randomizer
         Directory.CreateDirectory(mods);
         if (ctx.SpaceProblem("The seed", Room, mods) is { } room) throw new OotrrException(room);
         LeftOvers(mods);
+        MarkSeeds(game);
         var staging = Making + Guid.NewGuid().ToString("N").Substring(0, 10);
         var building = Path.Combine(mods, staging);
         var work = Path.Combine(ctx.Home, WorkFolder, "work", Guid.NewGuid().ToString("N").Substring(0, 12));
@@ -300,6 +313,8 @@ public sealed class Randomizer
             var args = new List<string> { "build", seedFile, romfs, mods, staging, "--host", "nx2navi", "--music", cos.Music, "--sfx", cos.Sfx, "--colors", cos.Colors };
             if (!cos.Title) args.Add("--no-title-logo");
             await Tool.RunAsync(args, l => { if (l.Trim() is { Length: > 0 } t && t.Length < 200) progress?.Invoke(t); }, token).ConfigureAwait(false);
+            // ((Triforce, 12-05) OOTRR 0.9 writes a zip of the mod beside it, in the mods folder: the seed is the folder)
+            TakeZip(building);
             if (!Directory.Exists(Path.Combine(building, "romfs")) || !Directory.EnumerateFiles(Path.Combine(building, "romfs"), "*", SearchOption.AllDirectories).Any())
                 throw new OotrrException("The randomizer wrote no game files for the seed.");
             // (an empty exefs folder from the build carries nothing: it goes, so the Mods page does not list one)
@@ -314,12 +329,12 @@ public sealed class Randomizer
             var opts = new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
             await File.WriteAllTextAsync(Path.Combine(building, Marker), new JsonObject
             {
-                ["seed"] = seed, ["settings"] = settingsString, ["ootrr"] = Ootrr.Version, ["generator"] = generator, ["preset"] = preset ?? "",
+                ["seed"] = seed, ["settings"] = settingsString, ["ootrr"] = Tool.Version, ["generator"] = generator, ["preset"] = preset ?? "",
                 ["made"] = DateTime.UtcNow.ToString("o"), ["music"] = cos.Music, ["sfx"] = cos.Sfx, ["colors"] = cos.Colors, ["title"] = cos.Title,
             }.ToJsonString(opts), token).ConfigureAwait(false);
             await File.WriteAllTextAsync(Path.Combine(building, "triforce_mod.json"), new JsonObject
             {
-                ["name"] = "Randomizer · " + seed, ["author"] = "OOTRR " + Ootrr.Version, ["page"] = Ootrr.Repo,
+                ["name"] = "Randomizer · " + seed, ["author"] = "OOTRR " + Tool.Version, ["page"] = Ootrr.Repo,
             }.ToJsonString(opts), token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             // (whole, it gets its name, off: "-" in front. Use then switches the other seeds off before this one on, so the game
@@ -331,6 +346,7 @@ public sealed class Randomizer
         {
             if (Directory.Exists(building))
                 try { Directory.Delete(building, true); } catch (Exception e) { ctx.Log.Write("randomizer: half-made " + building + " left (the game does not read it): " + e.Message); }
+            TakeZip(building);
             try { Directory.Delete(work, true); } catch (Exception) { }
         }
 
@@ -362,8 +378,50 @@ public sealed class Randomizer
             foreach (var d in Directory.GetDirectories(mods, Making + "*"))
                 try { Directory.Delete(d, true); ctx.Log.Write("randomizer: a stopped build's " + d + " taken away"); }
                 catch (Exception e) { ctx.Log.Write("randomizer: " + d + " could not be taken away: " + e.Message); }
+            // ((Triforce, 12-05) and the zip OOTRR 0.9 writes beside a build (.making-*.zip, .zip.part while it writes it))
+            foreach (var f in Directory.GetFiles(mods, Making + "*"))
+                try { File.Delete(f); ctx.Log.Write("randomizer: a build's " + f + " taken away"); }
+                catch (Exception e) { ctx.Log.Write("randomizer: " + f + " could not be taken away: " + e.Message); }
         }
         catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { }
+    }
+
+    /// <summary>((Triforce, 12-05) Takes away the zip OOTRR 0.9's build writes beside a mod it builds (&lt;mod&gt;.zip, and its .zip.part
+    /// while it is written).</summary>
+    void TakeZip(string mod)
+    {
+        foreach (var f in new[] { mod + ".zip", mod + ".zip.part" })
+            try { if (File.Exists(f)) File.Delete(f); }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { ctx.Log.Write("randomizer: " + f + " could not be taken away: " + e.Message); }
+    }
+
+    /// <summary>The words OOTRR's own builds write in a seed's mod.json, by which its build knows a seed (it merges every other mod
+    /// that is on into the seed it builds, but never another seed).</summary>
+    public const string SeedDetails = "OOTRR randomizer seed";
+    public const string OotrrModJson = "mod.json";
+
+    /// <summary>((Triforce, 12-05) OOTRR 0.9's build merges the other mods that are on into the seed it builds, and leaves out the
+    /// ones it knows as seeds: a mod.json that says so (its own builds write one). A seed made with an older OOTRR has none, and
+    /// the seed that is on while the next one is built would be merged into it, mixing two seeds: each seed that is on and has
+    /// no mod.json is given one, in OOTRR's words. The game does not read it.</summary>
+    public void MarkSeeds(string game)
+    {
+        foreach (var s in Seeds(game).Where(x => x.Mod.On))
+        {
+            var file = Path.Combine(s.Mod.Path, OotrrModJson);
+            if (File.Exists(file) || !ctx.Allowed(file)) continue;
+            var version = s.Version.Length > 0 ? s.Version : "unknown";
+            try
+            {
+                File.WriteAllText(file, new JsonObject
+                {
+                    ["id"] = "local/triforce-seed", ["name"] = s.Mod.Folder, ["version"] = version,
+                    ["details"] = SeedDetails + " " + s.Seed + ", built with OOTRR " + version + " (marked by Triforce's launcher).",
+                }.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+                ctx.Log.Write("randomizer: " + file + " written, so the next build does not merge this seed");
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { ctx.Log.Write("randomizer: " + file + " not written: " + e.Message); }
+        }
     }
 
     /// <summary>The mods that are on and carry some of a seed's files, and whether each wins them.</summary>

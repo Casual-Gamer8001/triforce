@@ -116,6 +116,9 @@ struct Device {
          view_2d_of_3d = false, // (VK_EXT_image_2d_view_of_3d: a 3D texture a 2D sample instruction reads)
          coop_matrix = false,   // (VK_KHR_cooperative_matrix with its feature)
          native_mma = false,    // (HMMA on it: the cooperative matrix test passed, vk_coopmat.cpp)
+         // ((Triforce) VK_VALVE_shader_mixed_float_dot_product with shaderMixedFloatDotProductFloat16AccFloat32: the software
+         // multiplies' Dot2 form (mma_software.h; v_dot2_f32_f16 on RADV, RDNA 2 and later)
+         mixed_dot_f16 = false,
          // ((Triforce) VK_KHR_fragment_shading_rate with pipelineFragmentShadingRate, native mesh shaders and
          // RX_VK_FOLIAGE_SHADOW_VRS not off: the far cascades' foliage at 2 x 2, foliage_shadow.h)
          foliage_rate = false;
@@ -126,6 +129,9 @@ struct Device {
     // (Triforce) why it is SDR with HDR on, for the log and the menu's hint: written by create_swapchain and read by the menu on
     // the presenting thread both (menu_record), as hdr is
     HdrSdrWhy hdr_sdr_why = hdr_sdr_none;
+    // ((Triforce, 12-05) the display lists an HDR10 surface at all, whatever the HDR row says (create_swapchain; true until the
+    // first swapchain is made): the HDR row offers Native + RenoDX only then (vk_menu.cpp hdr_renodx_offered))
+    bool hdr10_listed = true;
     bool mesh_fallback = false;   // (hookshot) no VK_EXT_mesh_shader: task and mesh programs as compute shaders (vk_shader.cpp)
     bool task_mesh_fallback = false;
     // ((Triforce) AMD's Windows driver for RDNA 2: the workaround takes mesh-only programs too. vk_main.cpp create_device)
@@ -289,6 +295,11 @@ void checkpoints_report();
 /// VK_AMD_buffer_marker's buffer, for RX_VK_CHECKPOINTS on a device without the NV checkpoints (vk_draw.cpp)
 void buffer_markers_init();
 void coopmat_init();   // vk_coopmat.cpp (once the device is made)
+/// ((Triforce) vk_coopmat.cpp) Whether create_device asks for VK_VALVE_shader_mixed_float_dot_product: where the software
+/// multiplies' Dot2 form can be tried, by the same rules choose_software_form uses (software_unroll_wanted with dev.props'
+/// RDNA 4, software_dot2_wanted: RX_VK_MMA_UNROLL, RX_VK_MMA_DOT2), as whether they run in software is known only once the
+/// device is made
+bool software_dot2_extension_wanted(VkDriverId driver);
 /// ((Triforce) vk_cache_set.cpp, cache_set.h) The kept set of the shader caches: kept, put back or deleted for this start's
 /// stamp, once the device is made and before anything opens a cache (vk_main.cpp mkwvk_init)
 void cache_set_init();
@@ -608,6 +619,9 @@ bool surface_recover(VkResult result);
 /// ...and what hangs on the lost surface let go, the surface last (dev.present_mu held; no present in hand on the present
 /// thread): the next create_swapchain makes a surface for the window again
 void invalidate_lost_surface();
+/// (Triforce) The swapchain let go with no new one (dev.present_mu held; no present in hand): a held image's remake does so
+/// before create_swapchain, so a chain with an image still held is never passed as oldSwapchain (vk_main.cpp)
+void retire_swapchain();
 bool replay_start();                          // vk_replay.cpp
 bool precompile_wanted();                     // vk_draw.cpp
 void precompile_run(void (*progress)(size_t done, size_t total));

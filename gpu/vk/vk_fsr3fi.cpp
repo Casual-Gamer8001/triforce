@@ -22,6 +22,7 @@
 #include "framegen_rows.h"   // ((Triforce) the Frame generation by row: by_applies, BY_FSR3)
 #include "vk_dlssg.h"
 #include "vk_fsr3fi.h"
+#include "vk_framegen.h"   // ((Triforce) 12-02: framegen_row_now, framegen_ngx_makes, framegen_ngx_failed)
 #include "vk_menu.h"    // (the Frame generation row)
 #include "vk_gprof.h"   // (RX_VK_PASS_TIMING: a span per pass, so the report names them)
 #include "vk_texture.h"
@@ -246,7 +247,10 @@ constexpr uint32_t kKeepStatic = 1u << 16;
 /// (Triforce) And the bit that says the colour's alpha marks the HUD (Inputs::hud_mask; HudMaskInAlpha in the patched
 /// passes): the HUD known, not guessed
 constexpr uint32_t kHudMask = 1u << 17;
-constexpr uint32_t kOfLevels = 7;       ///< advancedAlgorithmIterations in ffx_opticalflow.cpp
+/// ((Triforce, 12-05) And bits 18 and 19: which of its two colours a made pixel takes (scripts/fsr3_shaders.py FI_PATCHES 5,
+/// TriforcePick): 0 AMD's choice, 1 the game's motion's alone, 2 the optical flow's alone. pick_flags, RX_VK_FSR_FG_PICK
+constexpr uint32_t kPickShift = 18;
+constexpr uint32_t kOfLevels = 7;      ///< advancedAlgorithmIterations in ffx_opticalflow.cpp
 constexpr uint32_t kOfBlockSize = 8;    ///< opticalFlowBlockSize, likewise
 constexpr uint32_t kPyramidMips = 13;   ///< the mip UAVs the two inpainting pyramid passes declare
 constexpr uint32_t kScdHistogramWidth = 256 * (3 * 3);   ///< HistogramBins * HistogramsPerDim^2
@@ -342,6 +346,9 @@ uint32_t asked() {
         return e && *e ? std::max(0, atoi(e)) : -1;
     }();
     if (env >= 0) return env ? 1u : 0u;
+    // ((Triforce) 12-02) NVIDIA DLSS frame generation through NGX failed this run: AMD FSR 3.1 takes over at 2x where it can run
+    // (framegen_ngx_failed; else the renderer's own makes them, framegen_rows.h / dlss_checks.h ngx_fallback)
+    if (framegen_ngx_failed()) return 1u;
     return opts.fg_by == framegen_rows::BY_FSR3 ? 1u : 0u;
 }
 
@@ -352,6 +359,25 @@ uint32_t keep_static_flag() {
         return e && *e && atoi(e) == 0;
     }();
     return off ? 0u : kKeepStatic;
+}
+
+/// ((Triforce, 12-05, the owner's shadows that flicker in the made frames on Death Mountain Trail; a lab switch, off unless set)
+/// RX_VK_FSR_FG_PICK=game (or 1): every made pixel the colour the game's motion samples (the scene's depth and motion, the
+/// camera's and what moves by itself); =flow (or 2): the optical flow's alone; unset, 0 or anything else: AMD's choice between
+/// the two, by how alike each pair of samples is (ffx_frameinterpolation.h computeInterpolatedColor), as before. Where a shadow
+/// on still ground changes between the two frames (the sun's cascades fitted to the turning camera, a shadow that moves over
+/// the ground), the game's pair is unalike there and the optical flow's may be taken: =game says whether that is the flicker.
+/// Read once and said once
+uint32_t pick_flags() {
+    static const uint32_t flags = []() -> uint32_t {
+        const char* e = getenv("RX_VK_FSR_FG_PICK");
+        const uint32_t v = !e || !*e ? 0u : (!strcmp(e, "game") || !strcmp(e, "1")) ? 1u : (!strcmp(e, "flow") || !strcmp(e, "2")) ? 2u : 0u;
+        if (e && *e)
+            logf("vk: fsr3fi: RX_VK_FSR_FG_PICK=%s: every made pixel %s", e,
+                 v == 1 ? "from the game's motion alone" : v == 2 ? "from the optical flow alone" : "by AMD's choice, as without it");
+        return v << kPickShift;
+    }();
+    return flags;
 }
 
 /// A memory dependency over the whole queue, in the synchronization2 form this renderer loads.
@@ -700,7 +726,9 @@ uint32_t frames_wanted() {
     // were made every frame and its upscale moved after the bloom for frames nothing was made for. Not beside NVIDIA DLSS frame
     // generation, nor with HDR Native's picture (PQ codes, which these passes would take for sRGB: the renderer's own makes them,
     // in their 10 bits, vk_framegen.cpp frames_format))
-    return framegen_rows::by_applies(opts.framegen) && asked() && !dlssg::active() &&
+    // ((Triforce) 12-02) The row's effective value (framegen_row_now: NVIDIA DLSS's choice is its own row, and 2x once NGX failed), and
+    // not while NGX makes the frames
+    return framegen_rows::by_applies(framegen_row_now()) && !framegen_ngx_makes() && asked() && !dlssg::active() &&
                    !present_native_pq.load(std::memory_order_relaxed) && capable()
                ? 1u : 0u;
 }
@@ -923,7 +951,8 @@ uint32_t generate(VkCommandBuffer cmd, const Inputs& in, const float* times, uin
     k.optical_flow_block_size = (int32_t)kOfBlockSize;
     // (no debug view, no debug bar; the HUD kept where it is: marked in the colour's alpha, or else guessed)
     // (HUD-less: no HUD in either source to keep, and AMD's inpainting lays this frame's over the made one)
-    k.dispatch_flags = hudless ? 0u : keep_static_flag() | (keep_static_flag() && in.hud_mask ? kHudMask : 0u);
+    // ((Triforce, 12-05) and which colour a made pixel takes, RX_VK_FSR_FG_PICK: AMD's choice (0) unless set)
+    k.dispatch_flags = (hudless ? 0u : keep_static_flag() | (keep_static_flag() && in.hud_mask ? kHudMask : 0u)) | pick_flags();
     k.max_render_size[0] = rw, k.max_render_size[1] = rh;
     k.optical_flow_half_res_mode = 0;
     k.num_instances = 1;

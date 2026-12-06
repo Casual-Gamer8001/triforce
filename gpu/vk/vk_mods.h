@@ -1,9 +1,10 @@
 // (Triforce) Mods from GameBanana, inside the game's Options (vk_menu.cpp draws the Mods page; this is its engine): the
 // game's section on GameBanana (game 26242, "The Legend of Zelda: Ocarina of Time (Switch 2)") read page by page with its
-// public API, each mod's picture and details, and an install: the file downloaded, unpacked with Windows' own tar (zip, 7z,
+// public API, each mod's picture and details, and an install: the file downloaded, unpacked with the system's tar (Windows' tar.exe, Linux's bsdtar: zip, 7z,
 // rar), the folder that holds romfs moved into the game folder's mods folder (host/mods.c reads it at the next start) with
 // triforce_mod.json beside it (its name, author and page: Setup's Mods page shows them). Network, unpacking and pictures run
-// on threads of their own; the menu only reads the state here. Linux: not available yet (the page says so).
+// on threads of their own; the menu only reads the state here. Linux: libcurl, bsdtar and (WebP) libwebp are loaded or run where
+// found, stb_image decodes JPEG and PNG; available() is false when libcurl is missing (the page says so).
 #pragma once
 #include <cstdint>
 #include <string>

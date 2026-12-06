@@ -82,7 +82,8 @@ def sources():
     # them is read at the start: restart_value_of. ((11-26) Frame pacing's Steady changes at once now, and the Upscaler, the
     # Render resolution and Upscale before bloom are taken at Apply: tests/test_menu_apply.py)
     for row in ('"GPU device", &opts.gpu_device', '"Output resolution", &opts.output_res', '"Aspect ratio", &opts.ultrawide',
-                '"Robust buffers", &opts.robust', '"HDR", &merged.hdr', '"Frame generation", &merged.framegen'):
+                '"Robust buffers", &opts.robust', '"HDR", &merged.hdr', '"Frame generation", &merged.fg_method',
+                '"Frame generation multiplier", &merged.fg_mult'):
         at = menu.find(row)
         if at < 0:
             raise SystemExit("vk_menu.cpp: a row that takes a restart is missing: " + row)
