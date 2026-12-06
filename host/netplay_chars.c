@@ -26,6 +26,7 @@
 
 extern const char *hos_romfs_dir;   /* (host/nn_fs.c) */
 #define SLOTS (NP_MAX_PLAYERS + 1)   /* (as host/netplay_puppet.c) */
+#define GEAR_VARIANTS 4   /* (scripts/netplay/puppet_pack.py GEAR_VARIANTS: the characters whose own gear one run shows) */
 #define GENS 3
 
 typedef struct { const char *id; char tag; const char *signature; } Character;
@@ -38,7 +39,7 @@ static const Character characters[] = {
 
 /* ---- the aliases: a RomFS path (lower case, '/') to a host file (a mod's texture of its own name, under the mods' own when that
    mod is on: the same file) */
-typedef struct { char key[160]; char host[MAX_PATH]; } Alias;
+typedef struct { char key[160]; char host[MAX_PATH]; volatile LONG told; } Alias;
 static Alias *aliases;
 static int naliases, cap_aliases;
 static SRWLOCK alias_lock = SRWLOCK_INIT;
@@ -59,16 +60,20 @@ static void alias(const char *rel, const char *host) {
     }
     snprintf(aliases[i].key, sizeof aliases[i].key, "%s", key);
     snprintf(aliases[i].host, sizeof aliases[i].host, "%s", host);
+    aliases[i].told = 0;
     ReleaseSRWLockExclusive(&alias_lock);
 }
 /* host/mods.c, any thread: the host file for a RomFS key (lower case, '/'), 0 none */
 int hos_netplay_romfs(const char *key, char *out, size_t cap) {
-    if (strncmp(key, "pack/actor/netpuppet_", 21) && strncmp(key, "model/np", 8) && strncmp(key, "tex/", 4) &&
-        strncmp(key, "animationevent/animation/np", 27)) return 0;
+    if (strncmp(key, "pack/actor/netpuppet_", 21) && strncmp(key, "pack/actor/netgear", 18) && strncmp(key, "model/np", 8) &&
+        strncmp(key, "model/ng", 8) && strncmp(key, "tex/", 4) && strncmp(key, "animationevent/animation/np", 27)) return 0;
     int got = 0;
     AcquireSRWLockShared(&alias_lock);
     for (int i = 0; i < naliases && !got; i++)
-        if (!strcmp(aliases[i].key, key)) snprintf(out, cap, "%s", aliases[i].host), got = 1;
+        if (!strcmp(aliases[i].key, key)) {
+            snprintf(out, cap, "%s", aliases[i].host), got = 1;
+            if (!InterlockedExchange(&aliases[i].told, 1)) hos_log("netplay: %s <- %s", key, aliases[i].host);   /* (each once, as host/mods.c) */
+        }
     ReleaseSRWLockShared(&alias_lock);
     return got;
 }
@@ -211,11 +216,17 @@ static int by_hash(const void *a, const void *b) {
     const uint32_t x = sarc_hash(((const SFile *)a)->name), y = sarc_hash(((const SFile *)b)->name);
     return x < y ? -1 : x > y;
 }
+/* (a file's alignment in a pack: BYML on 8 bytes as the game's packs (scripts/netplay/sarc.py), anything else (a gear's AI, .ainb,
+   on 16 in the game's) on 128: on 8 a gear's pack was refused, its actor never made) */
+static size_t sarc_align(const char *name) {
+    const size_t n = strlen(name);
+    return n > 6 && !strcmp(name + n - 6, ".bgyml") ? 8 : 128;
+}
 static uint8_t *sarc_build(SFile *f, int count, size_t *out_n) {
     qsort(f, (size_t)count, sizeof *f, by_hash);
     size_t names = 0, data = 0;
-    for (int i = 0; i < count; i++) names += (strlen(f[i].name) + 4) & ~(size_t)3, data += ((f[i].n + 7) & ~(size_t)7);
-    const size_t head = 0x14 + 0xc + 16 * (size_t)count + 8 + names, at = (head + 0x1f) & ~(size_t)0x1f;
+    for (int i = 0; i < count; i++) names += (strlen(f[i].name) + 4) & ~(size_t)3, data += f[i].n + sarc_align(f[i].name);
+    const size_t head = 0x14 + 0xc + 16 * (size_t)count + 8 + names, at = (head + 0x7f) & ~(size_t)0x7f;
     uint8_t *o = (uint8_t *)calloc(1, at + data + 8);
     if (!o) return NULL;
     memcpy(o, "SARC", 4), put16(o + 4, 0x14), put16(o + 6, 0xfeff), put32(o + 12, (uint32_t)at), put16(o + 16, 0x100);
@@ -226,7 +237,7 @@ static uint8_t *sarc_build(SFile *f, int count, size_t *out_n) {
     for (int i = 0; i < count; i++) {
         put32(nodes + 16 * i, sarc_hash(f[i].name)), put32(nodes + 16 * i + 4, 0x01000000 | (uint32_t)(name_at / 4));
         memcpy(sfnt + 8 + name_at, f[i].name, strlen(f[i].name)), name_at += (strlen(f[i].name) + 4) & ~(size_t)3;
-        data_at = (data_at + 7) & ~(size_t)7;
+        data_at = (data_at + sarc_align(f[i].name) - 1) & ~(sarc_align(f[i].name) - 1);
         put32(nodes + 16 * i + 8, (uint32_t)data_at), memcpy(o + at + data_at, f[i].d, f[i].n), data_at += f[i].n;
         put32(nodes + 16 * i + 12, (uint32_t)data_at);
     }
@@ -235,8 +246,9 @@ static uint8_t *sarc_build(SFile *f, int count, size_t *out_n) {
     return o;
 }
 
-/* ---- BYML v7, little-endian: dictionaries, arrays and strings (an ActorParam, a ModelInfo, an AnimationParam) */
-typedef struct BNode { int dict, arr; const char *s; int n; const char *keys[64]; struct BNode *vals[64]; } BNode;
+/* ---- BYML v7, little-endian: dictionaries, arrays, strings and 32-bit scalars kept as they are (an ActorParam, a ModelInfo, an
+   AnimationParam) */
+typedef struct BNode { int dict, arr; const char *s; int n; const char *keys[64]; struct BNode *vals[64]; uint8_t type; uint32_t raw; } BNode;
 static const char *byml_str(const uint8_t *d, size_t n, size_t table, uint32_t i) {
     if (table + 4 > n || d[table] != 0xc2 || i >= u32(d + table) >> 8) return NULL;
     const size_t at = table + u32(d + table + 4 + 4 * (size_t)i);
@@ -248,6 +260,11 @@ static BNode *byml_value(const uint8_t *d, size_t n, size_t keys, size_t strs, u
     if (type == 0xa0) {
         BNode *v = (BNode *)calloc(1, sizeof *v);
         if (v && !(v->s = byml_str(d, n, strs, raw))) free(v), v = NULL;
+        return v;
+    }
+    if (type >= 0xd0 && type <= 0xd3) {   /* (bool, int, float, uint: the value in the cell) */
+        BNode *v = (BNode *)calloc(1, sizeof *v);
+        if (v) v->type = type, v->raw = raw;
         return v;
     }
     return type == 0xc1 || type == 0xc0 ? byml_node(d, n, keys, strs, raw, depth + 1) : NULL;   /* (other kinds: not ours) */
@@ -284,6 +301,7 @@ static BNode *byml_get(BNode *b, const char *key) {
 }
 static int cmp_str(const void *a, const void *b) { return strcmp(*(const char *const *)a, *(const char *const *)b); }
 static void collect(BNode *b, const char **keys, int *nk, const char **strs, int *ns) {
+    if (b->type) return;
     if (!b->dict && !b->arr) {
         int k = 0;
         while (k < *ns && strcmp(strs[k], b->s)) k++;
@@ -310,14 +328,14 @@ static size_t table_bytes(uint8_t *o, const char **s, int n) {
     return (at + 3) & ~(size_t)3;
 }
 static int index_of(const char **s, int n, const char *x) { for (int i = 0; i < n; i++) if (!strcmp(s[i], x)) return i; return 0; }
-static uint8_t type_of(const BNode *v) { return v->dict ? 0xc1 : v->arr ? 0xc0 : 0xa0; }
+static uint8_t type_of(const BNode *v) { return v->type ? v->type : v->dict ? 0xc1 : v->arr ? 0xc0 : 0xa0; }
 /* (a container at `at`, its children first, as scripts/netplay/byml.py writes; where it starts in *start) */
 static size_t node_bytes(uint8_t *o, size_t at, BNode *b, const char **keys, int nk, const char **strs, int ns, size_t *start) {
     uint32_t raw[64];
     for (int i = 0; i < b->n; i++) {
         size_t child = 0;
         if (b->vals[i]->dict || b->vals[i]->arr) at = node_bytes(o, at, b->vals[i], keys, nk, strs, ns, &child), raw[i] = (uint32_t)child;
-        else raw[i] = (uint32_t)index_of(strs, ns, b->vals[i]->s);
+        else raw[i] = b->vals[i]->type ? b->vals[i]->raw : (uint32_t)index_of(strs, ns, b->vals[i]->s);
     }
     *start = at;
     if (b->arr) {
@@ -367,7 +385,10 @@ static uint8_t *byml_write(BNode *root, size_t *out_n) {
 
 /* ---- a character's puppet edition */
 typedef struct { char fmdb[96], project[96]; char model[MAX_PATH]; } Edition;
-typedef struct { volatile LONG state; Edition age[2]; char mod[MAX_PATH]; } Baked;   /* (state: 0 not asked, 1 making, 2 ready, 3 none) */
+typedef struct { char file[160]; char path[MAX_PATH]; } GearModel;   /* (a gear model the character has: Model/<file>, baked to path) */
+#define GEAR_MODELS 64
+/* (state: 0 not asked, 1 making, 2 ready, 3 none) */
+typedef struct { volatile LONG state; Edition age[2]; char mod[MAX_PATH]; GearModel gear[GEAR_MODELS]; int ngear; } Baked;
 static Baked baked[NCHARS];
 
 static int find_mod(const char *dir, const char *sig, int depth, char *out, size_t cap) {
@@ -436,7 +457,9 @@ static int pack_model(const uint8_t *pack, size_t n, const char *age, char *fmdb
     return ok;
 }
 
-typedef struct { int c; const char *mod, *out_dir; uint8_t *model; size_t n; int textures, unique; } TexWalk;
+/* (the models being made, and the texture names they share) */
+typedef struct { uint8_t *d; size_t n; } Loaded;
+typedef struct { int c; const char *mod, *out_dir; Loaded *models; int nmodels, textures, unique; } TexWalk;
 static void take_texture(TexWalk *w, const char *file) {   /* (file: <name>.bntx.zs in the mod's Tex) */
     char name[200], with[200];
     const size_t len = strlen(file);
@@ -453,7 +476,9 @@ static void take_texture(TexWalk *w, const char *file) {   /* (file: <name>.bntx
         return;
     }
     renamed(name, characters[w->c].tag, with, sizeof with);
-    if (!rename_in(w->model, w->n, name, with)) return;
+    int used = 0;
+    for (int i = 0; i < w->nmodels; i++) used += rename_in(w->models[i].d, w->models[i].n, name, with);
+    if (!used) return;
     snprintf(rel, sizeof rel, "Tex/%s.bntx.zs", with);
     snprintf(dst, sizeof dst, "%s/%s", w->out_dir, rel);
     size_t tn = 0;
@@ -466,50 +491,105 @@ static void take_texture(TexWalk *w, const char *file) {   /* (file: <name>.bntx
 }
 void hos_mods_each(const char *prefix, void (*fn)(void *arg, const char *key, const char *host), void *arg);   /* host/mods.c */
 int hos_mods_from_mod(const char *key);   /* host/mods.c */
-static void link_texture(void *arg, const char *key, const char *host) {   /* (a texture our mods have: the game's, under Link's name) */
-    if (!hos_mods_from_mod(key)) return;   /* (Triforce's own folders' files are Link's) */
+static const char *base_name(const char *host) {
     const char *s = strrchr(host, 92), *f = strrchr(host, '/');
     if (f > s) s = f;
-    const size_t len = strlen(s ? s + 1 : host);
-    if (len > 8 && !strcmp((s ? s + 1 : host) + len - 8, ".bntx.zs")) take_texture((TexWalk *)arg, s ? s + 1 : host);
+    return s ? s + 1 : host;
+}
+static void link_texture(void *arg, const char *key, const char *host) {   /* (a texture our mods have: the game's, under Link's name) */
+    if (!hos_mods_from_mod(key)) return;   /* (Triforce's own folders' files are Link's) */
+    const char *file = base_name(host);
+    const size_t len = strlen(file);
+    if (len > 8 && !strcmp(file + len - 8, ".bntx.zs")) take_texture((TexWalk *)arg, file);
+}
+/* (a gear model's file: Weapon_, Armor_ or Item_, a model, not its animations or skeleton) */
+static int gear_model(const char *file) {
+    const size_t n = strlen(file);
+    return (!_strnicmp(file, "Weapon_", 7) || !_strnicmp(file, "Armor_", 6) || !_strnicmp(file, "Item_", 5)) && n > 9 &&
+           !_stricmp(file + n - 9, ".bfres.zs") && !strstr(file, ".anim.") && !strstr(file, ".Skeleton.");
+}
+static void link_gear(void *arg, const char *key, const char *host) {   /* (a gear model our mods have in place of the game's) */
+    Baked *b = (Baked *)arg;
+    const char *file = base_name(host);
+    if (b->ngear < GEAR_MODELS && hos_mods_from_mod(key) && gear_model(file)) snprintf(b->gear[b->ngear++].file, sizeof b->gear[0].file, "%s", file);
+}
+static int link_source(const char *rel, char *out, size_t cap);
+
+/* (an age's body model: its mod's Player_<Age> pack's ModelInfo, else Link's names) */
+static uint8_t *body_model(int c, const char *mod, int child, Edition *ed, size_t *n) {
+    const char *age = child ? "Child" : "Adult";
+    char path[MAX_PATH];
+    snprintf(ed->project, sizeof ed->project, "Player_%s", age), snprintf(ed->fmdb, sizeof ed->fmdb, "Player_%s", age);
+    snprintf(path, sizeof path, "%s/romfs/Pack/Actor/Player_%s.pack.zs", mod, age);
+    uint8_t *pack = c == LINK ? NULL : read_zs(path, n);
+    if (pack && !pack_model(pack, *n, age, ed->fmdb, ed->project, sizeof ed->fmdb)) hos_log("netplay: %s: its Player_%s pack names no model: Link's", characters[c].id, age);
+    free(pack);
+    char rel[260];
+    snprintf(rel, sizeof rel, "Model/%s.%s.bfres.zs", ed->project, ed->fmdb);
+    snprintf(path, sizeof path, "%s/romfs/%s", mod, rel);
+    if (c == LINK ? !link_source(rel, path, sizeof path) : GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES)
+        snprintf(path, sizeof path, "%s/%s", hos_romfs_dir, rel);
+    uint8_t *model = read_zs(path, n);
+    if (!model) hos_log("netplay: %s: no %s model (%s)", characters[c].id, age, path);
+    return model;
 }
 
-static int bake_age(int c, const char *mod, const char *out_dir, int child, Edition *ed) {
-    const char *age = child ? "Child" : "Adult";
-    char path[MAX_PATH], project[96], fmdb[96];
-    snprintf(project, sizeof project, "Player_%s", age), snprintf(fmdb, sizeof fmdb, "Player_%s", age);
-    snprintf(path, sizeof path, "%s/romfs/Pack/Actor/Player_%s.pack.zs", mod, age);
-    size_t n = 0;
-    uint8_t *pack = read_zs(path, &n);
-    if (pack && !pack_model(pack, n, age, fmdb, project, sizeof fmdb)) hos_log("netplay: %s: its Player_%s pack names no model: Link's", characters[c].id, age);
-    free(pack);
-    snprintf(path, sizeof path, "%s/romfs/Model/%s.%s.bfres.zs", mod, project, fmdb);
-    if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) snprintf(path, sizeof path, "%s/Model/%s.%s.bfres.zs", hos_romfs_dir, project, fmdb);
-    uint8_t *model = read_zs(path, &n);
-    if (!model) { hos_log("netplay: %s: no %s model (%s)", characters[c].id, age, path); return 0; }
-    /* (each texture the mod carries that the model names, or for Link each our mods have in place of his: renamed in the model,
-       and written under the new name) */
-    TexWalk w = {c, mod, out_dir, model, n, 0, 0};
-    if (c == LINK) hos_mods_each("tex/", link_texture, &w);
-    else {
+/* (the character's edition: its body for each age and its gear, the textures they name renamed together) */
+static int bake_char(int c, Baked *b, const char *out_dir) {
+    const char *mod = b->mod;
+    Loaded m[2 + GEAR_MODELS] = {{0}};
+    int ok = (m[0].d = body_model(c, mod, 0, &b->age[0], &m[0].n)) && (m[1].d = body_model(c, mod, 1, &b->age[1], &m[1].n));
+    b->ngear = 0;
+    if (ok && c == LINK) hos_mods_each("model/", link_gear, b);
+    else if (ok) {
         char pat[MAX_PATH];
-        snprintf(pat, sizeof pat, "%s/romfs/Tex/*.bntx.zs", mod);
+        snprintf(pat, sizeof pat, "%s/romfs/Model/*.bfres.zs", mod);
         WIN32_FIND_DATAA fd;
         HANDLE f = FindFirstFileA(pat, &fd);
         if (f != INVALID_HANDLE_VALUE) {
-            do take_texture(&w, fd.cFileName);
+            do if (b->ngear < GEAR_MODELS && gear_model(fd.cFileName)) snprintf(b->gear[b->ngear++].file, sizeof b->gear[0].file, "%s", fd.cFileName);
             while (FindNextFileA(f, &fd));
             FindClose(f);
         }
     }
-    const int textures = w.textures, unique = w.unique;
-    snprintf(ed->model, sizeof ed->model, "%s/Model_%s.bfres.zs", out_dir, age);
-    snprintf(ed->fmdb, sizeof ed->fmdb, "%s", fmdb), snprintf(ed->project, sizeof ed->project, "%s", project);
-    make_dirs(ed->model);
-    const int ok = write_zs(ed->model, model, n);
-    free(model);
-    hos_log("netplay: %s's %s puppet: model %s.%s, %d of the game's textures renamed, %d of its own%s", characters[c].id, age, project, fmdb,
-            textures, unique, ok ? "" : " (not written)");
+    int ng = 0;
+    for (int i = 0; ok && i < b->ngear; i++) {
+        char rel[260], path[MAX_PATH];
+        snprintf(rel, sizeof rel, "Model/%s", b->gear[i].file);
+        if (c == LINK) link_source(rel, path, sizeof path);
+        else snprintf(path, sizeof path, "%s/romfs/%s", mod, rel);
+        if ((m[2 + ng].d = read_zs(path, &m[2 + ng].n))) b->gear[ng] = b->gear[i], ng++;
+    }
+    b->ngear = ng;
+    if (ok) {
+        TexWalk w = {c, mod, out_dir, m, 2 + ng, 0, 0};
+        if (c == LINK) hos_mods_each("tex/", link_texture, &w);
+        else {
+            char pat[MAX_PATH];
+            snprintf(pat, sizeof pat, "%s/romfs/Tex/*.bntx.zs", mod);
+            WIN32_FIND_DATAA fd;
+            HANDLE f = FindFirstFileA(pat, &fd);
+            if (f != INVALID_HANDLE_VALUE) {
+                do take_texture(&w, fd.cFileName);
+                while (FindNextFileA(f, &fd));
+                FindClose(f);
+            }
+        }
+        for (int a = 0; ok && a < 2; a++) {
+            snprintf(b->age[a].model, sizeof b->age[a].model, "%s/Model_%s.bfres.zs", out_dir, a ? "Child" : "Adult");
+            make_dirs(b->age[a].model);
+            ok = write_zs(b->age[a].model, m[a].d, m[a].n);
+        }
+        for (int i = 0; ok && i < ng; i++) {
+            snprintf(b->gear[i].path, sizeof b->gear[i].path, "%s/Gear/%s", out_dir, b->gear[i].file);
+            make_dirs(b->gear[i].path);
+            ok = write_zs(b->gear[i].path, m[2 + i].d, m[2 + i].n);
+        }
+        hos_log("netplay: %s's puppet: models %s.%s and %s.%s, %d gear models, %d of the game's textures renamed, %d of its own%s",
+                characters[c].id, b->age[0].project, b->age[0].fmdb, b->age[1].project, b->age[1].fmdb, ng, w.textures, w.unique,
+                ok ? "" : " (not written)");
+    }
+    for (int i = 0; i < 2 + GEAR_MODELS; i++) free(m[i].d);
     return ok;
 }
 
@@ -535,7 +615,7 @@ static DWORD WINAPI bake_main(void *p) {
     }
     if (ok) {
         snprintf(out_dir, sizeof out_dir, "%snetplay_chars/%s", dir, characters[c].id);
-        ok = bake_age(c, b->mod, out_dir, 0, &b->age[0]) && bake_age(c, b->mod, out_dir, 1, &b->age[1]);
+        ok = bake_char(c, b, out_dir);
     }
     InterlockedExchange(&b->state, ok ? 2 : 3);
     return 0;
@@ -652,7 +732,7 @@ static int make_pack(int child, const char *actor, const char *project, const ch
                 if (!strcmp(f[i].name, an_old)) f[i] = f[--k];
         }
     }
-    BNode mi = {1, 0, NULL, 2, {"FmdbName", "ModelProjectName"}, {0}}, fm = {0, 0, fmdb, 0, {0}, {0}}, pr = {0, 0, project, 0, {0}, {0}};
+    BNode mi = {.dict = 1, .n = 2, .keys = {"FmdbName", "ModelProjectName"}}, fm = {.s = fmdb}, pr = {.s = project};
     mi.vals[0] = &fm, mi.vals[1] = &pr;
     size_t apn = 0, min = 0, pn = 0, ann = 0;
     uint8_t *apb = byml_write(ap, &apn), *mib = byml_write(&mi, &min), *anb = renamed_n ? byml_write(anim, &ann) : NULL;
@@ -675,6 +755,118 @@ static int make_pack(int child, const char *actor, const char *project, const ch
     free(apb), free(mib), free(anb);
     if (ok && renamed_n) hos_log("netplay: %s plays %s's own animations (%d)", actor, characters[c].id, renamed_n);
     return ok;
+}
+
+/* ---- a character's own gear: NetGear<v>_<row>, its row a copy of the gear's (scripts/netplay/puppet_pack.py) naming the model
+   project NG<v>_<project>; its pack the gear's (the mod's, else the game's), its ModelInfo naming that project, which is the
+   character's own models of the gear's project */
+static int gear_v[NCHARS], gear_vs;   /* (the variant each character's gear has this run, 0 none yet) */
+typedef struct { int c; char row[64], name[80]; } GearMade;   /* (name "" : the character has no gear of its own for row) */
+static GearMade gear_made[512];
+static int ngear_made;
+
+/* (the gear actor's ModelInfo in its pack: the ActorParam's ModelInfoRef, its FmdbName and ModelProjectName) */
+static int gear_pack(const char *mod, const char *row, uint8_t **pack, size_t *pn, SFile **files, int *nf, char *mi_path, size_t mcap,
+                     char *project, char *fmdb, size_t cap) {
+    char rel[200], host[MAX_PATH], want[200];
+    snprintf(rel, sizeof rel, "Pack/Actor/%s.pack.zs", row);
+    if (!mod_or_game(mod, rel, host, sizeof host) || !(*pack = read_zs(host, pn))) return 0;
+    *files = (SFile *)malloc(sizeof **files * 512);
+    *nf = *files ? sarc_files(*pack, *pn, *files, 500) : -1;
+    snprintf(want, sizeof want, "Actor/%s.engine__actor__ActorParam.bgyml", row);
+    int ok = 0;
+    for (int i = 0; i < *nf && !ok; i++) {
+        if (strcmp((*files)[i].name, want)) continue;
+        BNode *ap = byml_read((*files)[i].d, (*files)[i].n), *r = byml_get(byml_get(ap, "Components"), "ModelInfoRef");
+        if (r && r->s) ref_path(r->s, mi_path, mcap), ok = 1;
+        byml_free(ap);
+    }
+    for (int i = 0; ok && i < *nf; i++) {
+        if (strcmp((*files)[i].name, mi_path)) continue;
+        BNode *mi = byml_read((*files)[i].d, (*files)[i].n), *fm = byml_get(mi, "FmdbName"), *pr = byml_get(mi, "ModelProjectName");
+        ok = fm && pr && fm->s && pr->s;
+        if (ok) snprintf(fmdb, cap, "%s", fm->s), snprintf(project, cap, "%s", pr->s);
+        byml_free(mi);
+        return ok;
+    }
+    return 0;
+}
+
+/* host/netplay_puppet.c, the game's thread: the actor to wear for a gear actor row (Weapon_Sword_Kokiri) on a puppet playing
+   hero: the character's own gear's, or NULL (the game's own row: the character has none of its own, or is not ready) */
+const char *hos_netplay_char_gear(const char *hero, const char *row) {
+    int hos_netplay_link_changed(void);
+    if ((!hero || !*hero) && hos_netplay_link_changed()) hero = "link";
+    int c = 0;
+    while (c < NCHARS && (!hero || strcmp(characters[c].id, hero))) c++;
+    if (c == NCHARS || !row || strlen(row) >= sizeof gear_made[0].row || baked[c].state != 2) return NULL;
+    for (int i = 0; i < ngear_made; i++)
+        if (gear_made[i].c == c && !strcmp(gear_made[i].row, row)) return gear_made[i].name[0] ? gear_made[i].name : NULL;
+    if (ngear_made == (int)(sizeof gear_made / sizeof *gear_made)) return NULL;
+    GearMade *g = &gear_made[ngear_made++];
+    g->c = c, snprintf(g->row, sizeof g->row, "%s", row), g->name[0] = 0;
+    Baked *b = &baked[c];
+    uint8_t *pack = NULL;
+    size_t pn = 0;
+    SFile *f = NULL;
+    int nf = 0;
+    char mi_path[200], project[96], fmdb[96];
+    if (gear_pack(b->mod, row, &pack, &pn, &f, &nf, mi_path, sizeof mi_path, project, fmdb, sizeof fmdb)) {
+        char prefix[110];
+        snprintf(prefix, sizeof prefix, "%s.", project);
+        int own = 0;
+        for (int i = 0; i < b->ngear; i++) own += !_strnicmp(b->gear[i].file, prefix, strlen(prefix));
+        if (own && !gear_v[c] && gear_vs < GEAR_VARIANTS) gear_v[c] = ++gear_vs;
+        if (own && gear_v[c]) {
+            const int v = gear_v[c];
+            char name[80], ap_old[200], ap_new[200], mi_new[200], mi_ref[220], ng_project[110];
+            snprintf(name, sizeof name, "NetGear%d_%s", v, row);
+            snprintf(ap_old, sizeof ap_old, "Actor/%s.engine__actor__ActorParam.bgyml", row);
+            snprintf(ap_new, sizeof ap_new, "Actor/%s.engine__actor__ActorParam.bgyml", name);
+            snprintf(mi_new, sizeof mi_new, "Component/ModelInfo/%s.engine__component__ModelInfo.bgyml", name);
+            snprintf(mi_ref, sizeof mi_ref, "?%s", mi_new);
+            snprintf(ng_project, sizeof ng_project, "NG%d_%s", v, project);
+            SFile *out = (SFile *)malloc(sizeof *out * 512);
+            int k = 0, okp = out != NULL;
+            uint8_t *apb = NULL, *mib = NULL;
+            for (int i = 0; okp && i < nf; i++) {
+                if (!strcmp(f[i].name, ap_old)) {
+                    BNode *ap = byml_read(f[i].d, f[i].n), *cs = byml_get(ap, "Components"), *r = byml_get(cs, "ModelInfoRef");
+                    size_t n = 0;
+                    if (r && r->s) r->s = mi_ref, apb = byml_write(ap, &n);
+                    byml_free(ap);
+                    if (!apb) okp = 0;
+                    else snprintf(out[k].name, sizeof out[k].name, "%s", ap_new), out[k].d = apb, out[k].n = n, out[k].own = NULL, k++;
+                } else if (!strcmp(f[i].name, mi_path)) {
+                    BNode *mi = byml_read(f[i].d, f[i].n), *pr = byml_get(mi, "ModelProjectName");
+                    size_t n = 0;
+                    if (pr && pr->s) pr->s = ng_project, mib = byml_write(mi, &n);
+                    byml_free(mi);
+                    if (!mib) okp = 0;
+                    else snprintf(out[k].name, sizeof out[k].name, "%s", mi_new), out[k].d = mib, out[k].n = n, out[k].own = NULL, k++;
+                } else out[k++] = f[i];
+            }
+            size_t on = 0;
+            uint8_t *built = okp && apb && mib ? sarc_build(out, k, &on) : NULL;
+            char dir[MAX_PATH], path[MAX_PATH], rel[220];
+            if (built && game_dir(dir, sizeof dir)) {
+                snprintf(rel, sizeof rel, "Pack/Actor/%s.pack.zs", name);
+                snprintf(path, sizeof path, "%snetplay_chars/slots/%s.pack.zs", dir, name);
+                make_dirs(path);
+                if (write_zs(path, built, on)) {
+                    alias(rel, path);
+                    for (int i = 0; i < b->ngear; i++)   /* (every model of its project: the bow's arrows' too) */
+                        if (!_strnicmp(b->gear[i].file, prefix, strlen(prefix)))
+                            snprintf(rel, sizeof rel, "Model/NG%d_%s", v, b->gear[i].file), alias(rel, b->gear[i].path);
+                    snprintf(g->name, sizeof g->name, "%s", name);
+                    hos_log("netplay: %s wears its own %s (%s)", characters[c].id, row, name);
+                }
+            }
+            free(built), free(apb), free(mib), free(out);
+        }
+    }
+    free(f), free(pack);
+    return g->name[0] ? g->name : NULL;
 }
 
 /* host/netplay.c: the character we play (its mod on: its file in the mods' table), "" Link. The mods are read once, at the start */

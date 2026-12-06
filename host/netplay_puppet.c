@@ -51,6 +51,7 @@ void hos_netplay_save_frame(Ctx *c, int event, int64_t map, uint32_t scene);   /
 void hos_netplay_autoconnect(void);   /* host/netplay.c: connected again at the start when left connected */
 int oot_paused(void);   /* host/radial_menu_game.c: the pause menu open (or the game's own pause before or after it) */
 const char *hos_netplay_char_actor(int slot, int child, const char *hero);   /* host/netplay_chars.c */
+const char *hos_netplay_char_gear(const char *hero, const char *row);
 /* (the actor for slot's puppet of that age playing hero: its character's while that is ready, else Link's) */
 int hos_netplay_link_changed(void);
 static const char *puppet_actor(int slot, int child, const char *hero) {
@@ -110,8 +111,14 @@ typedef struct {
     int64_t asked_at, said_at, failed_at;
     float pos[3], rot[9];   /* (where it is shown now) */
     char made_as[40];       /* (the actor asked for: NetPuppet_<Age>, or a character's slot actor) */
+    char hero[NP_LOOK_ID_MAX];   /* (the character its player plays: its gear, host/netplay_chars.c) */
 } Slot;
 static Slot slots[SLOTS];
+/* (the actor a puppet wears for a gear row: its character's own, else the row) */
+static const char *gear_actor(const Slot *s, const char *row) {
+    const char *v = hos_netplay_char_gear(s->hero, row);
+    return v ? v : row;
+}
 static char map_now[96];
 static int64_t map_since;
 static volatile uint64_t placed[SLOTS][8];   /* (by player and hand slot, the sword and shield their hands put: in_table) */
@@ -355,7 +362,9 @@ static void read_gear(uint64_t actor, char out[GEAR_KINDS][64], int mine) {
         const int kind = slot_kind[k];
         const uint64_t a = kind >= 0 ? slot_actor(eu, k) : 0, name = a ? ld64(a + 0x20) : 0;
         if (!name || !ok(name, 1) || (kind == 7 && !(worn & 1)) || (kind == 9 && !(worn & 2))) continue;
-        snprintf(out[kind], 64, "%s", (const char *)GP(name));
+        const char *n = (const char *)GP(name);
+        if (!strncmp(n, "NetGear", 7) && n[7] >= '1' && n[7] <= '9' && n[8] == '_') n += 9;   /* (a character's own gear: its row's) */
+        snprintf(out[kind], 64, "%s", n);
     }
 }
 /* the EquipmentUser slot a slot kind's piece is worn in, -1 none */
@@ -430,7 +439,9 @@ static void apply_gear(Ctx *c, Slot *s, int id, char (*mine)[64]) {
         }
         s->gear_at[kind] = now, s->gear_tries[kind]++;
         const uint64_t text = s->block + B_GEAR + 0x40 * (uint64_t)kind, cell = s->block + B_GEAR_PTRS + 8 * (uint64_t)kind;
-        snprintf((char *)GP(text), 0x40, "%s", equip_name(want[kind], s->age));
+        /* (a character's own piece twice not taken: the game's own the third time, never the last piece left on) */
+        const char *row = equip_name(want[kind], s->age);
+        snprintf((char *)GP(text), 0x40, "%s", s->gear_tries[kind] >= 3 ? row : gear_actor(s, row));
         memcpy(GP(cell), &text, 8);
         const uint64_t r = call7(c, EQUIP_FN, eu, (uint64_t)kind, cell, 2, (uint64_t)-1, 1, 0);
         if (strcmp(s->worn[kind], want[kind]))
@@ -466,6 +477,8 @@ static void row_name(uint64_t a, char out[48]) {   /* (a piece's ActorInfo row, 
     int i = 0;
     for (; p && i < 47 && ok(p + (uint64_t)i, 1) && *(const char *)GP(p + (uint64_t)i); i++) out[i] = *(const char *)GP(p + (uint64_t)i);
     out[i] = 0;
+    /* (a character's own gear, NetGear<v>_<row>: its row's, host/netplay_chars.c) */
+    if (!strncmp(out, "NetGear", 7) && out[7] >= '1' && out[7] <= '9' && out[8] == '_') memmove(out, out + 9, strlen(out + 9) + 1);
 }
 static uint64_t bind_of(uint64_t a) {   /* (a piece's first component's bind: +0x138 the bone, +0x140 the placement) */
     const uint64_t c0 = ld64(ld64(a + 0x270));
@@ -648,7 +661,7 @@ static void apply_hands(Ctx *c, Slot *s, int id, const uint8_t *b, size_t n) {
             if (kind < 0 || !h->name[0] || s->hand_tries[k] >= 3 || now - s->hand_at[k] < 1000000000LL) continue;
             s->hand_at[k] = now, s->hand_tries[k]++;
             const uint64_t text = s->block + B_GEAR + 0x40 * (uint64_t)kind, cell = s->block + B_GEAR_PTRS + 8 * (uint64_t)kind;
-            snprintf((char *)GP(text), 0x40, "%s", h->name);
+            snprintf((char *)GP(text), 0x40, "%s", gear_actor(s, h->name));
             memcpy(GP(cell), &text, 8);
             const uint64_t r = call7(c, EQUIP_FN, eu, (uint64_t)kind, cell, 2, (uint64_t)-1, 1, 0);
             hos_log("netplay: puppet %d takes out %s (slot %d, returned %#llx)", id, h->name, k, (unsigned long long)r);
@@ -752,7 +765,9 @@ void hos_netplay_frame(Ctx *c) {
         if (i == 0) {   /* (the test actor, or the loopback's puppet) */
             int child = 1, ev = 0, ld = 0;
             hos_oot_discord_state(&ev, &ld, &child);
-            const char *name = loop ? puppet_actor(0, child, ghost ? ghost : hos_netplay_char_local()) : test_name;
+            const char *hero0 = ghost ? ghost : hos_netplay_char_local();
+            const char *name = loop ? puppet_actor(0, child, hero0) : test_name;
+            snprintf(s->hero, sizeof s->hero, "%s", loop ? hero0 : "");
             if (loop && s->phase == LIVE && strcmp(s->made_as, name)) drop(c, s, i, "its character is ready");
             want = name && *name && now - map_since > 3000000000LL;
             if (want && s->phase == FREE) {
@@ -784,6 +799,7 @@ void hos_netplay_frame(Ctx *c) {
         char hero[NP_LOOK_ID_MAX];
         hos_netplay_peer_hero(i, hero, sizeof hero);
         const char *as = puppet_actor(i, age, hero);
+        snprintf(s->hero, sizeof s->hero, "%s", hero);
         if (s->phase == LIVE && s->age != age) drop(c, s, i, "another age");
         else if (s->phase == LIVE && strcmp(s->made_as, as)) drop(c, s, i, "another character");
         if (s->phase == FAILED && now - s->failed_at > 5000000000LL) s->phase = FREE;

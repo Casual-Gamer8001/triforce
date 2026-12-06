@@ -36,8 +36,11 @@ ACTOR_PARAM = "Actor/%s.engine__actor__ActorParam.bgyml"
 MODEL_INFO = "Component/ModelInfo/%s.engine__component__ModelInfo.bgyml"
 ANIM_PARAM = "Component/AnimationParam/%s.engine__component__AnimationParam.bgyml"
 GENS = "abc"   # (host/netplay_chars.c GENS: the characters a slot can show in one run)
+GEAR_VARIANTS = 4   # (host/netplay_chars.c GEAR_VARIANTS: the characters whose own gear one run shows)
+GEAR_PREFIXES = ("Weapon_", "Armor_")
 ACTOR_INFO = "RSDB/ActorInfo.Product.111.rstbl.byml"
 GAME_ACTOR_INFO = "RSDB/GameActorInfo.Product.111.rstbl.byml"
+POUCH_ACTOR_INFO = "RSDB/PouchActorInfo.Product.111.rstbl.byml"   # (a gear piece's kind, its sheath: the equip reads it)
 
 
 def fail(msg):
@@ -116,6 +119,42 @@ def slot_actors(name):
     return ["%s_%02d%s" % (name, slot, gen) for slot in range(players + 1) for gen in GENS]
 
 
+def gear_rows(tables, size_t, sizes):
+    """a character's own gear (host/netplay_chars.c hos_netplay_char_gear): for each gear actor (GEAR_PREFIXES) GEAR_VARIANTS rows
+    NetGear<v>_<row>, copies of its own (the model the game's, as the puppets' rows: naming the variant's own, a model not there
+    at the start, the actor was refused; its pack's ModelInfo names it); room in the size table for their ActorParam and
+    ModelInfo"""
+    actor = {r["__RowId"]: r for r in tables[ACTOR_INFO]}
+    game = {r["__RowId"]: r for r in tables[GAME_ACTOR_INFO]}
+    pouch = {r["__RowId"]: r for r in tables[POUCH_ACTOR_INFO]}
+    added = 0
+    for row_id in sorted(actor):
+        if not row_id.startswith(GEAR_PREFIXES):
+            continue
+        ap = max(add_anims.restbl_entry(size_t, ACTOR_PARAM % row_id), 16 << 10) + (4 << 10)
+        for v in range(1, GEAR_VARIANTS + 1):
+            name = "NetGear%d_%s" % (v, row_id)
+            if name in actor:
+                continue
+            row = {k: x for k, x in actor[row_id].items() if k not in ("ActorName", "ELinkUserName")}   # (as the puppets' rows)
+            row["__RowId"] = name
+            tables[ACTOR_INFO].append(row)
+            g = dict(game.get(row_id, {}))
+            g["__RowId"] = name
+            tables[GAME_ACTOR_INFO].append(g)
+            if row_id in pouch:   # (a piece the equip looks up there: a shield's kind; without it the piece was not made)
+                pr = dict(pouch[row_id])
+                pr["__RowId"] = name
+                tables[POUCH_ACTOR_INFO].append(pr)
+            sizes[ACTOR_PARAM % name] = ap
+            # (the game's own ModelInfo's room, 8 KB at least: on 4 KB the shield's (the game's 5384) did not parse and the actor was dropped)
+            sizes[MODEL_INFO % name] = max(add_anims.restbl_entry(size_t, MODEL_INFO % row_id), 8 << 10)
+            added += 1
+    for rel in (ACTOR_INFO, GAME_ACTOR_INFO, POUCH_ACTOR_INFO):
+        tables[rel].sort(key=lambda r: r["__RowId"].encode())
+    print("puppet_pack: %d gear variant rows" % added, flush=True)
+
+
 def table_rows(age, rows, name, kind):
     """the table's rows with the puppet's added in order (ActorInfo: Link's own row, unnamed, drawn and run at any
     distance, no core level; GameActorInfo: its id alone)"""
@@ -148,7 +187,7 @@ def main():
     out = os.path.join(a.out, "netplay", "romfs")
     shutil.rmtree(os.path.join(a.out, "netplay"), ignore_errors=True)
     tables = {}
-    for rel in (ACTOR_INFO, GAME_ACTOR_INFO):
+    for rel in (ACTOR_INFO, GAME_ACTOR_INFO, POUCH_ACTOR_INFO):
         tables[rel], _ = byml.read(unpack(None, rom, rel + ".zs"))
     name_t, size_t = add_anims.size_table_base(a.out, a.romfs, [over])
     sizes, written = {}, {}
@@ -174,6 +213,7 @@ def main():
             sizes[MODEL_INFO % slot_name] = mi
             sizes[ANIM_PARAM % slot_name] = an
         print("puppet_pack: %s: %d files, %d slot actors" % (name, len(files), len(slot_actors(name))), flush=True)
+    gear_rows(tables, size_t, sizes)
     for rel, rows in tables.items():
         data = byml.write(rows, 7)
         written[rel + ".zs"] = pack(data)
