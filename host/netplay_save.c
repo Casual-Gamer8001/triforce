@@ -1,9 +1,12 @@
 /* ((Triforce) NetPlay, the save) The world flags a lobby shares (netplay/sync.bin, scripts/netplay/sync_list.py: progress
    Bools and the opened-for-good Bool64bitKeys), on the game's thread from the frame's head (host/netplay_puppet.c).
 
-   As pages of 256 bits (the Bools in the list's order, then the keys), read from the game data 4 times a second and handed to
-   host/netplay.c, which sends a page when it holds what the lobby's copy lacks; the server ORs them. What the lobby's copy
-   has and ours lacks is set through the game's own setters, never written in place: they queue the change for the frame's
+   Read from the game data 4 times a second (as bits by the list's order: the Bools, then the keys, then the quests' steps)
+   and told to the lobby as save items (netplay_proto.h NP_SV_*: a flag up, a key, a flag lowered, a quest's step, each by
+   the game's own hash of its name), only what this join has not told and the lobby has not, queued for host/netplay.c,
+   which sends NP_SAVE_BATCH bytes of them a quarter second. The lobby's items come back the same way; one this game's list
+   has not is passed over, so a lobby of other builds (another list) shares what both lists hold. What the lobby has and
+   ours lacks is set through the game's own setters, never written in place: they queue the change for the frame's
    applier, which keeps the live and the saved value together. Never while an event plays, never before Link is in a map.
    The flags the game lowers itself are not progress (saved as progress is): the list's build gives each a class
    (scripts/netplay/lowered_flags.txt). Own (a conversation's state, Link's side of an NPC): never shared. Once (a cutscene's
@@ -16,8 +19,8 @@
    (NETPLAY_FLAG_HUNTING 1) also writes it to netplay/lowered.txt, read again at the next start, for
    scripts/netplay/lowered_review.py to compare with the list's for the list's next build.
    Quest steps (the list's Enums, their values in the order a quest goes): after the flags' bits, n - 1 bits for an Enum of
-   n values, the first k up for its step k; the server's OR of those is the furthest step a player has, set in ours through
-   the game's setter when it is further than ours (never back).
+   n values, the first k up for its step k; the server keeps a quest's furthest step, set in ours through the game's setter
+   when it is further than ours (never back).
 
    The game data's manager gdm (gpu/vk/oot_game_data.h): the Bools' section at +0 (entries 0x18 bytes, the live bit +0x16;
    the queue's capacity +0x30, its count in the low 20 bits of +0x40); the Bool64bitKeys' at +0xc58 (+0 the count, +8 the
@@ -33,8 +36,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-void hos_netplay_save_local(uint32_t digest, const uint8_t *pages, int count);   /* host/netplay.c */
-int hos_netplay_save_lobby(uint32_t digest, uint8_t *pages, int count);
+int hos_netplay_save_session(void);   /* host/netplay.c */
+int hos_netplay_save_out(int session, const uint8_t *items, size_t n);
+size_t hos_netplay_save_in(int session, uint8_t *out, size_t cap, int *lost);
 void hos_netplay_flag_out(const NpFlagEvent *e);
 int hos_netplay_flag_in(NpFlagEvent *e);
 
@@ -67,7 +71,9 @@ static uint64_t gdm_was, bents_was, kents_was, eents_was;
 static int32_t *elevel;   /* (each quest's step in our game at the last read, -1 not known) */
 static uint8_t local[MAX_PAGES][PAGE], lobby[MAX_PAGES][PAGE], want[MAX_PAGES][PAGE];
 static uint8_t prev[MAX_PAGES][PAGE], own[MAX_PAGES][PAGE];   /* (the last frame's; the flags not shared: not class 0) */
-static int wanting, applied, prev_ok;
+static uint8_t told[MAX_PAGES][PAGE];   /* (what this join told the lobby; lobby: what it has, told or heard) */
+static uint8_t *told_step, *lobby_step;   /* (by quest) */
+static int wanting, applied, prev_ok, session;
 static int64_t next_read, prev_map;
 
 static int ok(uint64_t a, uint64_t n) { return a >= 0x10000 && hos_guest_range(a, n); }
@@ -181,8 +187,9 @@ static void load(void) {
     list.ebase = (uint32_t *)malloc(4ULL * ne + 1), list.efirst = (uint32_t *)malloc(4ULL * ne + 1);
     list.evals = (uint32_t *)malloc(4ULL * nvals + 1), list.eat = (int32_t *)malloc(4ULL * ne + 1);
     elevel = (int32_t *)malloc(4ULL * ne + 1);
+    told_step = (uint8_t *)calloc(ne + 1, 1), lobby_step = (uint8_t *)calloc(ne + 1, 1);
     if (!list.bools || !list.keys || !list.at || !list.cls || !list.once || !list.down || !list.start || !list.ename || !list.en ||
-        !list.ebase || !list.efirst || !list.evals || !list.eat || !elevel) {
+        !list.ebase || !list.efirst || !list.evals || !list.eat || !elevel || !told_step || !lobby_step) {
         free(d);
         return;
     }
@@ -245,6 +252,78 @@ static uint32_t quest_of(uint32_t g) {
         else hi = mid;
     }
     return lo;
+}
+
+/* a quest by its name's hash (the list's ascending), -1 none */
+static int32_t quest_named(uint32_t name) {
+    uint32_t lo = 0, hi = list.ne;
+    while (lo < hi) {
+        const uint32_t mid = lo + (hi - lo) / 2;
+        if (list.ename[mid] == name) return (int32_t)mid;
+        if (list.ename[mid] < name) lo = mid + 1;
+        else hi = mid;
+    }
+    return -1;
+}
+
+#define BIT(a, g) (((a)[(g) >> 8][((g) >> 3) & 31] >> ((g) & 7)) & 1)
+#define SET(a, g) ((a)[(g) >> 8][((g) >> 3) & 31] |= (uint8_t)(1u << ((g) & 7)))
+
+/* the lobby's items new to us, into its bits (one our list has not: passed over) */
+static void heard(void) {
+    static uint8_t in[16 << 10];
+    int lost = 0;
+    for (size_t n; (n = hos_netplay_save_in(session, in, sizeof in, &lost));)
+        for (size_t at = 0; at < n; at += np_sv_size(in[at])) {
+            const uint8_t kind = in[at];
+            uint64_t v = 0;
+            memcpy(&v, in + at + 1, kind == NP_SV_KEY ? 8 : 4);
+            if (kind == NP_SV_STEP) {
+                const int32_t k = quest_named((uint32_t)v);
+                const uint8_t st = in[at + 5];
+                if (k < 0 || st <= lobby_step[k]) continue;
+                lobby_step[k] = st;
+                for (uint32_t b = 0; b < st && b < list.en[k] - 1; b++) SET(lobby, list.ebase[k] + b);
+                continue;
+            }
+            const int64_t g = place(kind == NP_SV_KEY, v);
+            if (g >= 0 && (list.cls[g] == 3) == (kind == NP_SV_DOWN)) SET(lobby, (uint32_t)g);
+        }
+    if (lost) hos_log("netplay: %d of the lobby's save frames found no room and were lost", lost);
+}
+
+/* ours the lobby has not had from us or anyone: queued as items (a down flag's bit: lowered) */
+static void tell(const uint8_t offer[MAX_PAGES][PAGE]) {
+    static uint8_t out[8 << 10];
+    size_t n = 0;
+    static uint32_t pending[2048];
+    uint32_t np = 0;
+    for (uint32_t g = 0; g <= list.nb + list.nk; g++) {
+        const int end = g == list.nb + list.nk;
+        if (!end && !(BIT(offer, g) && !BIT(told, g) && !BIT(lobby, g))) continue;
+        if (end || n + 9 > sizeof out || np == sizeof pending / sizeof *pending) {
+            if (n && !hos_netplay_save_out(session, out, n)) return;   /* (no room: the rest next time) */
+            for (uint32_t i = 0; i < np; i++) SET(told, pending[i]);
+            n = 0, np = 0;
+            if (end) break;
+        }
+        if (g < list.nb) {
+            out[n] = list.cls[g] == 3 ? NP_SV_DOWN : NP_SV_FLAG;
+            memcpy(out + n + 1, &list.bools[g], 4), n += 5;
+        } else {
+            out[n] = NP_SV_KEY;
+            memcpy(out + n + 1, &list.keys[g - list.nb], 8), n += 9;
+        }
+        pending[np++] = g;
+    }
+    n = 0;
+    for (uint32_t k = 0; k < list.ne; k++) {   /* (a quest's step further than told or heard) */
+        if (elevel[k] <= 0 || elevel[k] > 255 || (uint8_t)elevel[k] <= told_step[k] || (uint8_t)elevel[k] <= lobby_step[k]) continue;
+        out[n] = NP_SV_STEP, memcpy(out + n + 1, &list.ename[k], 4), out[n + 5] = (uint8_t)elevel[k], n += 6;
+        told_step[k] = (uint8_t)elevel[k];
+    }
+    if (n && !hos_netplay_save_out(session, out, n))
+        for (uint32_t k = 0; k < list.ne; k++) told_step[k] = 0;   /* (no room: told again next time) */
 }
 
 /* each flag's entry, again whenever the game data's tables moved */
@@ -356,7 +435,14 @@ void hos_netplay_save_frame(Ctx *c, int event, int64_t map, uint32_t scene) {
         call3(c, in.key ? KEY_SET : BOOL_SET, gdm, 1, in.value);
         hos_log("netplay: another's one-off %s 0x%llx set", in.key ? "key" : "flag", (unsigned long long)in.value);
     }
-    if (now >= next_read) {   /* (4 times a second: ours for the lobby, and what the lobby has that we lack) */
+    const int s = hos_netplay_save_session();
+    if (s != session) {   /* (another join, or none: nothing told or heard yet) */
+        session = s, wanting = 0;
+        memset(told, 0, sizeof told), memset(lobby, 0, sizeof lobby), memset(want, 0, sizeof want);
+        memset(told_step, 0, list.ne + 1), memset(lobby_step, 0, list.ne + 1);
+    }
+    if (session) heard();
+    if (now >= next_read && session) {   /* (4 times a second: ours for the lobby, and what the lobby has that we lack) */
         next_read = now + 250000000LL;
         static uint8_t offer[MAX_PAGES][PAGE];
         int started = list.n_start > 0;   /* (past the intro: the down flags read) */
@@ -367,9 +453,9 @@ void hos_netplay_save_frame(Ctx *c, int event, int64_t map, uint32_t scene) {
             const uint32_t g = list.down[k];
             if (!((local[g >> 8][(g >> 3) & 31] >> (g & 7)) & 1) && list.at[g] >= 0) offer[g >> 8][(g >> 3) & 31] |= (uint8_t)(1u << (g & 7));
         }
-        hos_netplay_save_local(list.digest, &offer[0][0], list.pages);
+        tell((const uint8_t (*)[PAGE])offer);
         wanting = 0;
-        if (hos_netplay_save_lobby(list.digest, &lobby[0][0], list.pages)) {
+        {
             for (int p = 0; p < list.pages; p++)
                 for (int i = 0; i < PAGE; i++)
                     wanting |= (want[p][i] = lobby[p][i] & (uint8_t)~local[p][i] & (uint8_t)~own[p][i]) != 0;
