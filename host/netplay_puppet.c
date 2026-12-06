@@ -23,8 +23,8 @@
    [ctl+0x40]: the live values by type at +0x10 (7 string pointers), +0x18 (37 ints), +0x28 (100 floats), +0x30 (94 bools),
    +0x38 (a vector), in the same order in every game (the same ASB). A command is played with f_802222a0(request): +0 the
    actor, +8 its name, +0x10 the slot, +0x14 the rate, +0x18 and +0x1c -1, +0x20 skip if the slot plays it already.
-   HOS_NETPLAY_LOOPBACK=1: a puppet of Link's age 1.5 m beside him, given his commands and blackboard each frame, and wearing
-   what he wears (his gear as it is sent) */
+   HOS_NETPLAY_LOOPBACK=1: a puppet of Link's age 1.5 m beside him, given his commands and blackboard each frame, and wearing and
+   holding what he does (his gear and his hands as they are sent) */
 #include "hos.h"
 #include "netplay_proto.h"
 #include "netplay_anim.h"
@@ -43,6 +43,8 @@ void hos_netplay_anim_local(const NetAnim *a);
 int hos_netplay_peer_anim(int id, NetAnim *out);
 int hos_netplay_peer_gear(int id, char out[][64], int kinds);
 void hos_netplay_gear_local(const char g[][64], int kinds);
+size_t hos_netplay_peer_hands(int id, uint8_t *out, size_t cap, uint32_t *seq);
+void hos_netplay_hands_local(const uint8_t *body, size_t n);
 void hos_netplay_save_frame(Ctx *c, int event, int64_t map, uint32_t scene);   /* host/netplay_save.c */
 void hos_netplay_autoconnect(void);   /* host/netplay.c: connected again at the start when left connected */
 int oot_paused(void);   /* host/radial_menu_game.c: the pause menu open (or the game's own pause before or after it) */
@@ -60,6 +62,14 @@ int oot_paused(void);   /* host/radial_menu_game.c: the pause menu open (or the 
    that is the pouch's for Link alone) */
 #define UNEQUIP_FN 0x810cceb0ULL
 #define UNEQUIP_HEAD 13
+/* (the game's sleep and wake, as Link's EquipmentUser puts what he puts away to sleep (f_82e1d1b0) and wakes what he takes out
+   (f_82e1cdb0): an actor's +0x30 keeps why it sleeps, a bit a reason (its low 10). SLEEP_FN(actor, a reason's index) adds one
+   (the EquipmentUser's: 0); WAKE_FN(actor, the reasons' bits, &its place) takes them away, and the actor wakes when none is
+   left. Its place: the game's transform argument, PLACE_VT, the position at +0x8, the rows at +0x14, the scale at +0x38, +0x50 3) */
+#define SLEEP_FN 0x800b9230ULL
+#define WAKE_FN 0x800b4f30ULL
+#define PLACE_VT 0x84998a58ULL
+#define SCALE_ONE_AT 0x83f05008ULL
 #define MANAGER_AT 0x84eb1888ULL
 #define DEFAULT_STRING_AT 0x84c9dad0ULL
 #define SLOTS (NP_MAX_PLAYERS + 1)   /* (a slot per player id; slot 0 the test actor) */
@@ -68,7 +78,8 @@ int oot_paused(void);   /* host/radial_menu_game.c: the pause menu open (or the 
 /* (a slot's block of guest memory: the argument, the name and its text, the handle slot) */
 enum { B_ARG = 0x0, B_NAME = 0x100, B_HANDLE = 0x110, B_TEXT = 0x120, B_PLAY = 0x200, B_CMDS = 0x300, CMD_CAP = 0x40, CMD_SLOTS = 16,
        GEAR_KINDS = 18, B_GEAR = B_CMDS + CMD_CAP * CMD_SLOTS * 2, B_GEAR_PTRS = B_GEAR + 0x40 * GEAR_KINDS,
-       B_SIZE = B_GEAR_PTRS + 8 * GEAR_KINDS };   /* (the commands' names, two buffers a slot in turn; the gear's names and their pointers) */
+       B_WAKE = B_GEAR_PTRS + 8 * GEAR_KINDS, B_SIZE = B_WAKE + 0x60 };   /* (the commands' names, two buffers a slot in turn; the gear's
+                                                                                names and their pointers; a wake's place) */
 enum { FREE, ASKED, LIVE, FAILED };
 
 typedef struct {
@@ -81,12 +92,21 @@ typedef struct {
     int gear_tries[GEAR_KINDS];     /* (asks for the piece now wanted: 3 at most, never an actor made each second for ever) */
     int64_t off_since[GEAR_KINDS];  /* (its player has not worn what it wears since; 0 not) */
     int64_t gear_read_at;           /* (when its player's gear was last put on it) */
+    uint32_t hands_seq;             /* (its player's hands as last put on it: their appearance's count) */
+    int64_t hands_at;               /* (when they were last put on) */
+    int64_t hand_at[24];            /* (by EquipmentUser slot: when its piece was last made, woken or put to sleep) */
+    int hand_tries[24];             /* (makes of the piece now wanted there: 3 at most) */
     int64_t asked_at, said_at, failed_at;
     float pos[3], rot[9];   /* (where it is shown now) */
 } Slot;
 static Slot slots[SLOTS];
 static char map_now[96];
 static int64_t map_since;
+static volatile uint64_t placed[SLOTS][8];   /* (by player and hand slot, the sword and shield their hands put: in_table) */
+static volatile int held_any;
+static void let_go(int i) {   /* (a puppet's pieces left to the game again: it went, or another is made) */
+    for (int k = 0; k < 8; k++) __atomic_store_n(&placed[i][k], 0, __ATOMIC_RELAXED);
+}
 
 static int ok(uint64_t a, uint64_t n) { return a >= 0x10000 && hos_guest_range(a, n); }   /* (the image's data as well as the heap) */
 static uint64_t ld64(uint64_t a) { return ok(a, 8) ? *(const uint64_t *)GP(a) : 0; }
@@ -157,6 +177,7 @@ static int alive(const Slot *s) {
 }
 
 static void drop(Ctx *c, Slot *s, int i, const char *why) {
+    let_go(i);
     if (s->phase == LIVE && alive(s)) call5(c, DELETE_FN, s->actor, 0, 0, 0, 0);
     if (s->phase != FREE) hos_log("netplay: puppet %d: away (%s)", i, why);
     s->phase = FREE, s->actor = 0;
@@ -401,6 +422,198 @@ static void apply_gear(Ctx *c, Slot *s, int id, char (*mine)[64]) {
     }
 }
 
+/* (Triforce) What is in hand. Link's pieces hang from his bones: a piece's first component has the bone's index in the top half
+   of +0x138 and the piece's placement from that bone at +0x140 (a 3x4; drawn, the sword hangs from his hand's bone unturned). What
+   he takes out sleeps while it is put away (its slot's number -1) and is woken in his hand. His EquipmentUser does this from his
+   own actions alone: a puppet playing the same animation keeps its sword where it was made, on its back. So each awake piece of
+   the hand slots is sent with the appearance (NP_APPEAR_HANDS: its bone, its placement when not unturned at it, and the name of
+   what was taken out). A puppet's sword and shield are hung the same way (and the game's placing of a put-away piece is left
+   undone for them: placed); what was taken out is made (hand_make: the Deku Stick, the Megaton Hammer) and held as the game
+   holds Link's (hold), so its EquipmentUser hangs it in the hand itself, and put away again when its player puts it away */
+static const uint8_t hand_slots[] = {0, 1, 2, 3, 4, 5, 6, 7};   /* (the sword's 0, the shield's 4; what is taken out 1 to 3, 5 to 7) */
+static const float unturned[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+static int hand_item(int slot) { return slot != 0 && slot != 4; }   /* (asleep while put away; the sword and the shield never) */
+/* the equip slot kind a hand slot's piece is made with on a puppet; -1 none, such a piece is only woken and hung if the puppet
+   has it. Slot 1's (kind 1: the Deku Stick, the Megaton Hammer) alone: the Slingshot's actor (slot 3, kind 5) faulted in its
+   first update on a puppet */
+static int hand_make(int slot) { return slot == 1 ? 1 : -1; }
+static void row_name(uint64_t a, char out[48]) {   /* (a piece's ActorInfo row, +0x260: Weapon_DekuStick; its actor's +0x20 Item_DekuStick) */
+    const uint64_t p = ld64(a + 0x260);
+    int i = 0;
+    for (; p && i < 47 && ok(p + (uint64_t)i, 1) && *(const char *)GP(p + (uint64_t)i); i++) out[i] = *(const char *)GP(p + (uint64_t)i);
+    out[i] = 0;
+}
+static uint64_t bind_of(uint64_t a) {   /* (a piece's first component's bind: +0x138 the bone, +0x140 the placement) */
+    const uint64_t c0 = ld64(ld64(a + 0x270));
+    return c0 && ok(c0 + 0x138, 0x38) ? c0 + 0x138 : 0;
+}
+
+/* our Link's hands as the appearance's section: u8 count, then {u8 slot, u8 flags (1 a placement follows, 2 a name), u16 the bone,
+   [12 s16: the placement, in 1/4096], [u8 length, the name]} each */
+static size_t read_hands(uint64_t actor, uint8_t *out, size_t cap) {
+    const uint64_t comps = ld64(actor + 0x270), eu = comps ? ld64(comps + 0x200) : 0;
+    size_t n = 1;
+    out[0] = 0;
+    for (size_t i = 0; eu && i < sizeof hand_slots; i++) {
+        const int k = hand_slots[i];
+        const uint64_t a = slot_actor(eu, k), bind = a ? bind_of(a) : 0;
+        if (!bind || ld32(a + 0x2c) != 4) continue;   /* (awake ones: what is put away sleeps) */
+        float m[12];
+        char name[48] = "";
+        memcpy(m, GP(bind + 8), sizeof m);
+        int moved = 0;
+        for (int j = 0; j < 12; j++) moved |= fabsf(m[j] - unturned[j]) > 1.0f / 8192;
+        if (hand_item(k)) row_name(a, name);
+        const size_t nl = strlen(name);
+        if (n + 4 + (moved ? 24 : 0) + (nl ? 1 + nl : 0) > cap) break;
+        const uint16_t bone = (uint16_t)(ld32(bind) >> 16);
+        out[n++] = (uint8_t)k, out[n++] = (uint8_t)((moved ? 1 : 0) | (nl ? 2 : 0)), out[n++] = (uint8_t)bone, out[n++] = (uint8_t)(bone >> 8);
+        for (int j = 0; moved && j < 12; j++) {
+            const float v = m[j] * 4096.0f;
+            const int16_t q = (int16_t)(v > 32767.0f ? 32767 : v < -32767.0f ? -32767 : lrintf(v));
+            out[n++] = (uint8_t)q, out[n++] = (uint8_t)((uint16_t)q >> 8);
+        }
+        if (nl) out[n++] = (uint8_t)nl, memcpy(out + n, name, nl), n += nl;
+        out[0]++;
+    }
+    return n;
+}
+
+typedef struct { int on; uint16_t bone; float m[12]; char name[48]; } HandWant;
+static int hands_parse(const uint8_t *b, size_t n, HandWant w[24]) {
+    memset(w, 0, sizeof(HandWant) * 24);
+    size_t at = 1;
+    for (int e = 0; n && e < b[0]; e++) {
+        if (at + 4 > n) return 0;
+        const uint8_t k = b[at], fl = b[at + 1];
+        HandWant h = {1, (uint16_t)(b[at + 2] | b[at + 3] << 8), {0}, ""};
+        memcpy(h.m, unturned, sizeof h.m);
+        at += 4;
+        if (fl & 1) {
+            if (at + 24 > n) return 0;
+            for (int j = 0; j < 12; j++) h.m[j] = (float)(int16_t)(b[at + 2 * j] | b[at + 2 * j + 1] << 8) / 4096.0f;
+            at += 24;
+        }
+        if (fl & 2) {
+            if (at + 1 > n || at + 1 + b[at] > n) return 0;
+            const size_t l = b[at] < 47 ? b[at] : 47;
+            memcpy(h.name, b + at + 1, l), h.name[l] = 0;
+            at += 1 + (size_t)b[at];
+        }
+        if (k < 24) w[k] = h;
+    }
+    return n > 0;
+}
+
+/* a puppet's piece woken (from all its reasons; the EquipmentUser's alone, 1, when it reads none), at its own place */
+static void wake(Ctx *c, Slot *s, uint64_t a, uint32_t why) {
+    const uint64_t p = s->block + B_WAKE, vt = PLACE_VT;
+    if (!ok(a + 0x31c, 0x30)) return;
+    memset(GP(p), 0, 0x60);
+    memcpy(GP(p), &vt, 8), memcpy(GP(p + 0x8), GP(a + 0x31c), 12), memcpy(GP(p + 0x14), GP(a + 0x328), 36);
+    if (ok(SCALE_ONE_AT, 12)) memcpy(GP(p + 0x38), GP(SCALE_ONE_AT), 12);
+    *(uint8_t *)GP(p + 0x50) = 3;
+    call5(c, WAKE_FN, a, why ? why : 1, p, 0, 0);
+}
+
+/* (the sword and shield of the puppets that their players' hands put, by player and hand slot (0 none), read from any thread by
+   the hook: a puppet has no actions of its own, so its sword's or shield's attach component would place it as put away each
+   frame whatever bone it hangs from (f_802370a0); those are placed by the network alone. Link's own pieces are never in it) */
+static int in_table(volatile uint64_t (*t)[8], uint64_t a) {
+    if (!a || !__atomic_load_n(&held_any, __ATOMIC_RELAXED)) return 0;
+    for (int i = 0; i < SLOTS; i++)
+        for (int k = 0; k < 8; k++)
+            if (__atomic_load_n(&t[i][k], __ATOMIC_RELAXED) == a) return 1;
+    return 0;
+}
+/* f_802370a0's head (nx2/oot_patches.py), any thread: x0 a piece's attach component, +0x18 its piece. 1: a puppet's sword or
+   shield its player holds or carries, left where the network hung it */
+int hos_netplay_place_skip(Ctx *c) {
+    const uint64_t comp = c->x[0];
+    return comp && ok(comp + 0x18, 8) && in_table(placed, ld64(comp + 0x18));
+}
+
+/* an item a puppet's player holds, or has put away, as the game's own state says it for Link's: its hold component (comps
+   +0x458: +0x98 bits 0 and 1 set and +0x9c 1 held; +0x9c 2 put away), which the EquipmentUser's frame reads (f_8022ec80: held,
+   it hangs the item in the hand), and its slot's record in the EquipmentUser (+0x4b0, 0xa8 a slot: +0xa0 bit 11, put away),
+   which its item component reads (f_8023b950: put away, back to sleep, each frame) */
+static void hold(uint64_t eu, int k, uint64_t a, int on) {
+    const uint64_t hc = ld64(ld64(a + 0x270) + 0x458), rec = eu + 0x4b0 + 0xa8 * (uint64_t)k + 0xa0;
+    if (hc && ok(hc + 0x98, 8)) {
+        const uint8_t f = *(const uint8_t *)GP(hc + 0x98), to = on ? (uint8_t)(f | 3) : (uint8_t)(f & ~2);
+        const uint32_t st = on ? 1 : 2;
+        if (f != to) *(uint8_t *)GP(hc + 0x98) = to;
+        if (ld32(hc + 0x9c) != st) memcpy(GP(hc + 0x9c), &st, 4);
+    }
+    if (ok(rec, 4)) {
+        const uint32_t r = ld32(rec), to = on ? r & ~0x800u : r | 0x800u;
+        if (r != to) memcpy(GP(rec), &to, 4);
+    }
+}
+
+/* a player's hands put on their puppet: their sword and shield hung from the same bones the same way (and placed), what they
+   took out made first when it may be (one try a second, 3 a take-out), held as the game holds Link's (woken, one try a quarter
+   second), and what they put away let go and asleep */
+static void apply_hands(Ctx *c, Slot *s, int id, const uint8_t *b, size_t n) {
+    HandWant w[24];
+    const uint64_t comps = ld64(s->actor + 0x270), eu = comps ? ld64(comps + 0x200) : 0;
+    if (!eu || !hands_parse(b, n, w)) return;
+    const int64_t now = hos_now_ns();
+    for (size_t i = 0; i < sizeof hand_slots; i++) {
+        const int k = hand_slots[i], item = hand_item(k);
+        const HandWant *h = &w[k];
+        const uint64_t a = slot_actor(eu, k), bind = a ? bind_of(a) : 0;
+        char name[48] = "";
+        if (a && item) row_name(a, name);
+        const int same = a && (!item || !strcmp(name, h->name));
+        __atomic_store_n(&placed[id][k], h->on && same && !item && bind ? a : 0, __ATOMIC_RELAXED);
+        if (h->on && same && !item && bind) __atomic_store_n(&held_any, 1, __ATOMIC_RELAXED);
+        if (!item) {   /* (the sword, the shield: hung as their player's) */
+            if (!h->on || !bind) continue;
+            const uint32_t was = ld32(bind), to = (uint32_t)h->bone << 16 | (was & 0xffff);
+            if (was != to) memcpy(GP(bind), &to, 4);
+            if (memcmp(GP(bind + 8), h->m, sizeof h->m)) memcpy(GP(bind + 8), h->m, sizeof h->m);
+            continue;
+        }
+        if (!h->on) {
+            s->hand_tries[k] = 0;
+            if (!a) continue;
+            hold(eu, k, a, 0);
+            if (ld32(a + 0x2c) == 4 && !(ld32(a + 0x30) & 1) && now - s->hand_at[k] >= 250000000LL) {
+                s->hand_at[k] = now;
+                call5(c, SLEEP_FN, a, 0, 0, 0, 0);
+            }
+            continue;
+        }
+        if (!same) {
+            const int kind = hand_make(k);
+            if (kind < 0 || !h->name[0] || s->hand_tries[k] >= 3 || now - s->hand_at[k] < 1000000000LL) continue;
+            s->hand_at[k] = now, s->hand_tries[k]++;
+            const uint64_t text = s->block + B_GEAR + 0x40 * (uint64_t)kind, cell = s->block + B_GEAR_PTRS + 8 * (uint64_t)kind;
+            snprintf((char *)GP(text), 0x40, "%s", h->name);
+            memcpy(GP(cell), &text, 8);
+            const uint64_t r = call7(c, EQUIP_FN, eu, (uint64_t)kind, cell, 2, (uint64_t)-1, 1, 0);
+            hos_log("netplay: puppet %d takes out %s (slot %d, returned %#llx)", id, h->name, k, (unsigned long long)r);
+            continue;
+        }
+        hold(eu, k, a, 1);   /* (then the EquipmentUser hangs it in the hand, as Link's) */
+        const uint32_t why = ld32(a + 0x30) & 0x3ff;
+        if ((why || ld32(a + 0x2c) == 6) && now - s->hand_at[k] >= 250000000LL) s->hand_at[k] = now, wake(c, s, a, why);
+        if (bind) {   /* (and from its player's bone: the hammer hangs from his other hand) */
+            const uint32_t was = ld32(bind), to = (uint32_t)h->bone << 16 | (was & 0xffff);
+            if (was != to) memcpy(GP(bind), &to, 4);
+            if (memcmp(GP(bind + 8), h->m, sizeof h->m)) memcpy(GP(bind + 8), h->m, sizeof h->m);
+        }
+    }
+}
+/* (on each new appearance of its player's, and again a quarter second on: a piece made again since is hung again) */
+static void put_hands(Ctx *c, Slot *s, int id, const uint8_t *b, size_t n, uint32_t seq) {
+    const int64_t now = hos_now_ns();
+    if (seq == s->hands_seq && now - s->hands_at < GEAR_PERIOD_NS) return;
+    s->hands_seq = seq, s->hands_at = now;
+    apply_hands(c, s, id, b, n);
+}
+
 /* the loopback: the puppet given Link's animation through the network's own form (encoded whole, read back), each frame
    (HOS_NETPLAY_LOOPBACK=1) */
 static void loopback(Ctx *c, Slot *s, int age) {
@@ -440,7 +653,7 @@ void hos_netplay_frame(Ctx *c) {
     const int in_map = hos_oot_discord_map(map, sizeof map) && hos_oot_discord_state(&event, &loading, &child) && !loading && map[0];
     const int64_t now = hos_now_ns();
     if (!in_map || strcmp(map, map_now)) {   /* (a new map, or none: its actors went with the old one) */
-        for (int i = 0; i < SLOTS; i++) slots[i].phase = FREE, slots[i].actor = 0;
+        for (int i = 0; i < SLOTS; i++) slots[i].phase = FREE, slots[i].actor = 0, let_go(i);
         snprintf(map_now, sizeof map_now, "%s", in_map ? map : "");
         map_since = now;
         return;
@@ -455,19 +668,25 @@ void hos_netplay_frame(Ctx *c) {
     }
     static int64_t gear_read_at, dressing_since;
     static char g[GEAR_KINDS][64];   /* (our Link's gear as last read: the loopback's puppet wears it too) */
-    /* (what our Link wears, for our appearance (host/netplay.c sends it when it changed): read 4 times a second, in play alone,
-       not in the pause menu; and not while his EquipmentUser is putting a piece on, but once it has been at it 2 s) */
+    static uint8_t hands[NP_HANDS_MAX];   /* (and what is in his hands; the loopback's puppet's too) */
+    static size_t hands_n;
+    static uint32_t hands_seq;
+    /* (what our Link wears and holds, for our appearance (host/netplay.c sends it when it changed): read 4 times a second, in play
+       alone, not in the pause menu; and not while his EquipmentUser is putting a piece on, but once it has been at it 2 s) */
     if (now - gear_read_at >= GEAR_PERIOD_NS && !oot_paused()) {
         const uint64_t me = oot_link_actor();
         const int busy = me && dressing(me);
         if (!busy) dressing_since = 0;
         else if (!dressing_since) dressing_since = now;
-        if (me && (!busy || now - dressing_since > 2000000000LL)) gear_read_at = now, read_gear(me, g, 1), hos_netplay_gear_local(g, GEAR_KINDS);
+        if (me && (!busy || now - dressing_since > 2000000000LL)) {
+            gear_read_at = now, read_gear(me, g, 1), hos_netplay_gear_local(g, GEAR_KINDS);
+            hands_n = read_hands(me, hands, sizeof hands), hands_seq++, hos_netplay_hands_local(hands, hands_n);
+        }
     }
     for (int i = 0; i < SLOTS; i++) {
         Slot *s = &slots[i];
         if (s->phase == ASKED) poll_asked(c, s, i);
-        if (s->phase == LIVE && !alive(s)) s->phase = FREE, s->actor = 0;   /* (the game deleted it: made again) */
+        if (s->phase == LIVE && !alive(s)) s->phase = FREE, s->actor = 0, let_go(i);   /* (the game deleted it: made again) */
         struct { float pos[3], rot[9]; } p;
         int64_t at = 0;
         int want, age = 0;
@@ -480,15 +699,17 @@ void hos_netplay_frame(Ctx *c) {
                 memcpy(p.pos, link, sizeof p.pos), p.pos[0] += loop ? 1.5f : 2.0f, memcpy(p.rot, link_rot, sizeof p.rot);
                 memset(s->cmd, 0, sizeof s->cmd), memset(s->strs, 0, sizeof s->strs), memset(s->worn, 0, sizeof s->worn);
                 memset(s->gear_at, 0, sizeof s->gear_at), memset(s->gear_tries, 0, sizeof s->gear_tries), memset(s->off_since, 0, sizeof s->off_since);
+                s->hands_seq = 0, s->hands_at = 0, memset(s->hand_at, 0, sizeof s->hand_at), memset(s->hand_tries, 0, sizeof s->hand_tries);
                 ask(c, s, i, name, p.pos, p.rot);
             }
             if (s->phase == LIVE) {
-                if (loop) {   /* (beside him wherever he goes, as he faces, and wearing what he wears) */
+                if (loop) {   /* (beside him wherever he goes, as he faces, and wearing and holding what he does) */
                     memcpy(s->pos, link, sizeof s->pos), s->pos[0] += 1.5f, memcpy(s->rot, link_rot, sizeof s->rot);
                     s->age = child;
                     loopback(c, s, child);
                     apply_gear(c, s, 0, g);
                     if (s->phase != LIVE) continue;   /* (made again without a piece) */
+                    put_hands(c, s, 0, hands, hands_n, hands_seq);
                 }
                 put_pose(s->actor, s->pos, s->rot);
             }
@@ -506,6 +727,7 @@ void hos_netplay_frame(Ctx *c) {
             s->age = age;
             memset(s->cmd, 0, sizeof s->cmd), memset(s->strs, 0, sizeof s->strs), memset(s->worn, 0, sizeof s->worn);
             memset(s->gear_at, 0, sizeof s->gear_at), memset(s->gear_tries, 0, sizeof s->gear_tries), memset(s->off_since, 0, sizeof s->off_since);
+            s->hands_seq = 0, s->hands_at = 0, memset(s->hand_at, 0, sizeof s->hand_at), memset(s->hand_tries, 0, sizeof s->hand_tries);
             ask(c, s, i, age ? "NetPuppet_Child" : "NetPuppet_Adult", p.pos, p.rot);
             continue;
         }
@@ -515,6 +737,11 @@ void hos_netplay_frame(Ctx *c) {
             NetAnim an;
             if (hos_netplay_peer_anim(i, &an)) apply_anim(c, s, &an);
             apply_gear(c, s, i, NULL);
+            if (s->phase != LIVE) continue;
+            uint8_t hb[NP_HANDS_MAX];
+            uint32_t seq = 0;
+            const size_t hn = hos_netplay_peer_hands(i, hb, sizeof hb, &seq);   /* (0: their build sends no hands; theirs left as made) */
+            if (hn) put_hands(c, s, i, hb, hn, seq);
             if (now - s->said_at > 5000000000LL) {
                 s->said_at = now;
                 hos_log("netplay: puppet %d at %.2f %.2f %.2f", i, s->pos[0], s->pos[1], s->pos[2]);

@@ -1,0 +1,160 @@
+"""NetPlay's puppets hold what their players hold: the sword and shield drawn or put away, the Deku Stick taken out
+(host/netplay_puppet.c, host/netplay.c, host/netplay_proto.h; no game).
+
+(Triforce) Measured on a flat run with HOS_NETPLAY_LOOPBACK=1 (the puppet beside Link, given what he sends):
+- Link's pieces hang from his bones: a piece's first component has the bone's index in the top half of +0x138 and the
+  piece's 3x4 placement from it at +0x140. Drawn, the sword and the shield hang from his hands' bones; put away, from his back's.
+  His EquipmentUser moves them from his own actions alone: a puppet playing the same animation kept its sword on its back.
+  Written onto a puppet's piece, a bone stays.
+- What he takes out (the Deku Stick) sleeps while it is put away (its slot's number -1) and is woken in his hand: the game's
+  sleep (0x800b9230: the actor, a reason's index; the EquipmentUser's is 0) and wake (0x800b4f30: the actor, the reasons'
+  bits, its place). A stick made on a puppet with the equip call sleeps at once, as Link's does.
+- The Slingshot's actor made on a puppet faults in its first update: such items are not made.
+- The game undoes a puppet's hung pieces each frame (HOS_WATCH, lab): a piece's attach component (f_802370a0) places a piece
+  as put away (the sword's placement on the back, whatever bone it hangs from) unless its owner's own actions hold it, and the
+  EquipmentUser's item component (f_8023b950) puts what its EquipmentUser does not hold back to sleep (the game's sleep, reason 0).
+  Neither happens to Link's pieces.
+
+So each awake piece of the hand slots goes with the appearance (NP_APPEAR_HANDS: its bone, its placement only when it is not
+unturned at that bone, the name of what was taken out), 4 times a second as the gear, and is put on the puppet as it comes: the
+sword and shield hung from the same bones the same way, the placing frame above left undone for them; what was taken out made
+and held as the game holds Link's (its hold component at comps +0x458: +0x98 bits 0 and 1, +0x9c 1; its slot's record in the
+EquipmentUser +0xa0 without bit 11), so the EquipmentUser hangs it in the hand itself and its item component leaves it awake,
+then hung from its player's bone (the hammer hangs from the other hand); let go and asleep when its player puts it away
+(nx2/oot_patches.py: f_802370a0's head asks host/netplay_puppet.c). The appearance goes at once when the game's thread read a
+change and none went in the last quarter second (still at most 4 a second): a drawn sword is not half a second late.
+
+This reads the source:
+- read_hands reads the hand slots through slot_actor, awake pieces alone (state 4), the bone from +0x138's top half, the
+  placement from +0x140 only when not unturned, a name only for what was taken out (not the sword's 0, the shield's 4), never
+  past its buffer; it is read with the gear, by the clock, out of the pause menu and not while Link's EquipmentUser dresses;
+- apply_hands puts to sleep (SLEEP_FN, reason 0) only what was taken out, never the sword or the shield; wakes with WAKE_FN;
+  makes only through hand_make (slot 1, kind 1), 3 tries a second apart; writes the sword's and shield's bone and placement;
+  holds and lets go what was taken out through hold (the game's own fields);
+- a puppet's hands are put on when a new appearance came or a quarter second on, and only from a player whose build sends
+  them (an older build's puppets keep theirs as made);
+- the sword and shield a puppet's player holds are kept (placed) and the hook asks about them by the component's piece; the
+  game's sleep is not hooked; a puppet that goes, a new map or a deleted puppet lets go; nx2/oot_patches.py has the hook in
+  NETPLAY_HOOKS and checks their count;
+- netplay_proto.h has the section's kind 2 and its size; netplay.c reads it into the player (a new appearance clears it),
+  sends it after the gear with the sections' count, sets the appearance dirty only when ours changed, and never sends two
+  appearances less than a quarter second apart.
+
+    python -I -B tests/test_netplay_hands.py
+"""
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def check(ok, why):
+    if not ok:
+        raise SystemExit("FAIL: " + why)
+
+
+def block(text, head):
+    check(head in text, "no " + head.rstrip(" {"))
+    start = text.index(head)
+    end = text.index("{", start) + 1
+    depth = 1
+    while depth:
+        depth += (text[end] == "{") - (text[end] == "}")
+        end += 1
+    return text[start:end]
+
+
+def main():
+    src = (ROOT / "host" / "netplay_puppet.c").read_text(encoding="utf-8")
+    net = (ROOT / "host" / "netplay.c").read_text(encoding="utf-8")
+    proto = (ROOT / "host" / "netplay_proto.h").read_text(encoding="utf-8")
+
+    check(re.search(r"#define SLEEP_FN 0x800b9230ULL", src) and re.search(r"#define WAKE_FN 0x800b4f30ULL", src),
+          "the game's sleep and wake are not named")
+    slots = re.search(r"static const uint8_t hand_slots\[\] = \{([^}]*)\};", src)
+    check(slots and [int(x) for x in slots.group(1).split(",")] == [0, 1, 2, 3, 4, 5, 6, 7], "the hand slots are not 0 to 7")
+    hi = block(src, "static int hand_item(int slot) {")
+    check("slot != 0 && slot != 4" in hi, "the sword or the shield is taken for what is taken out")
+    hm = block(src, "static int hand_make(int slot) {")
+    check("slot == 1 ? 1 : -1" in hm, "a puppet is made more than slot 1's pieces (kind 1: the Deku Stick, the hammer)")
+
+    rh = block(src, "static size_t read_hands(uint64_t actor, uint8_t *out, size_t cap) {")
+    check("slot_actor(eu, k)" in rh and "ld32(a + 0x2c) != 4" in rh, "read_hands does not read awake pieces through slot_actor")
+    check("ld32(bind) >> 16" in rh and "GP(bind + 8)" in rh, "read_hands does not read the bone and the placement")
+    check("fabsf(m[j] - unturned[j])" in rh and "(moved ? 24 : 0)" in rh, "the placement is sent when unturned")
+    check("if (hand_item(k)) row_name(a, name);" in rh, "a name goes for the sword or the shield")
+    check("> cap) break;" in rh, "read_hands may write past its buffer")
+    check(block(src, "static uint64_t bind_of(uint64_t a) {").count("0x138") >= 1, "bind_of does not read +0x138")
+
+    hp = block(src, "static int hands_parse(const uint8_t *b, size_t n, HandWant w[24]) {")
+    check(hp.count("> n) return 0;") >= 3 and "if (k < 24)" in hp, "hands_parse reads past the section")
+
+    ah = block(src, "static void apply_hands(Ctx *c, Slot *s, int id, const uint8_t *b, size_t n) {")
+    sleep = ah.index("SLEEP_FN")
+    item_part = ah[ah.index("if (!item) {"):]
+    check("call5(c, SLEEP_FN, a, 0, 0, 0, 0)" in item_part and "continue;" in ah[ah.index("if (!item) {"):sleep],
+          "apply_hands may put the sword or the shield to sleep, or not with the EquipmentUser's reason")
+    check("wake(c, s, a, why)" in ah and "call5(c, WAKE_FN" in block(src, "static void wake(Ctx *c, Slot *s, uint64_t a, uint32_t why) {"),
+          "a piece is not woken with the game's wake")
+    check("hand_make(k)" in ah and "s->hand_tries[k] >= 3" in ah and "now - s->hand_at[k] < 1000000000LL" in ah and "EQUIP_FN" in ah,
+          "what is taken out is not made through hand_make, 3 tries a second apart")
+    check("h->bone << 16" in ah and "memcpy(GP(bind + 8), h->m" in ah and ah.count("h->bone << 16") == 2,
+          "the bones and placements are not written (the sword's and shield's, and an item's after the game hung it)")
+    check("hold(eu, k, a, 1);" in ah and "hold(eu, k, a, 0);" in ah, "what is taken out is not held, or let go, as the game holds Link's")
+    hd = block(src, "static void hold(uint64_t eu, int k, uint64_t a, int on) {")
+    check("ld64(ld64(a + 0x270) + 0x458)" in hd and "eu + 0x4b0 + 0xa8 * (uint64_t)k + 0xa0" in hd, "hold does not read the item's hold component and slot record")
+    check("f | 3" in hd and "on ? 1 : 2" in hd and "r & ~0x800u : r | 0x800u" in hd, "hold does not write held (3, 1) and put away (bit 11) as the game does")
+
+    ph = block(src, "static void put_hands(Ctx *c, Slot *s, int id, const uint8_t *b, size_t n, uint32_t seq) {")
+    check("seq == s->hands_seq && now - s->hands_at < GEAR_PERIOD_NS" in ph, "a puppet's hands are not put on by appearance and clock")
+
+    # (the game's own frame would undo them: a puppet's sword and shield are left as hung)
+    check("__atomic_store_n(&placed[id][k], h->on && same && !item && bind ? a : 0, __ATOMIC_RELAXED);" in ah,
+          "apply_hands does not keep the sword and shield it hung")
+    check("(!item || !strcmp(name, h->name))" in ah, "a piece other than the one its player holds is kept")
+    ps = block(src, "int hos_netplay_place_skip(Ctx *c) {")
+    check("in_table(placed, ld64(comp + 0x18))" in ps, "the placing hook does not ask about the component's piece")
+    check("hos_netplay_sleep_skip" not in src, "the game's sleep is hooked: the held state keeps what is taken out awake")
+    check(block(src, "static void drop(Ctx *c, Slot *s, int i, const char *why) {").count("let_go(i)") == 1,
+          "a puppet that goes keeps its pieces held")
+    fr = block(src, "void hos_netplay_frame(Ctx *c) {")
+    check("slots[i].actor = 0, let_go(i);" in fr and "s->actor = 0, let_go(i);" in fr, "a new map or a deleted puppet keeps pieces held")
+    patches = (ROOT / "nx2" / "oot_patches.py").read_text(encoding="utf-8")
+    check('PLACE_HEAD = "void f_802370a0(Ctx *__restrict A64_NOESC c) {\\n"' in patches and "hos_netplay_place_skip(c)" in patches,
+          "nx2/oot_patches.py has no hook on f_802370a0")
+    m = re.search(r"NETPLAY_HOOKS = \((.*?)\)\n\n", patches, re.S)
+    check(m and all(h in m.group(1) for h in ("FRAME_HEAD", "EQUIP_HEAD", "PLACE_HEAD")) and "f_800b9230" not in patches,
+          "NETPLAY_HOOKS lacks the frame's, the equip's or the placing's, or hooks the game's sleep")
+    check("frame_sites != len(NETPLAY_HOOKS)" in patches, "the NetPlay hooks' count is not checked against NETPLAY_HOOKS")
+
+    frame = block(src, "void hos_netplay_frame(Ctx *c) {")
+    at = frame.index("static int64_t gear_read_at")
+    scan = frame[at:frame.index("for (int i = 0; i < SLOTS; i++)", at)]
+    check("now - gear_read_at >= GEAR_PERIOD_NS && !oot_paused()" in scan and "dressing(me)" in scan,
+          "our hands are not read by the clock, out of the pause menu, not while dressing")
+    check("read_hands(me, hands, sizeof hands)" in scan and "hos_netplay_hands_local(hands, hands_n)" in scan,
+          "our hands are not read with the gear and given to netplay.c")
+    check("put_hands(c, s, 0, hands, hands_n, hands_seq)" in frame, "the loopback's puppet does not hold what Link holds")
+    check(re.search(r"const size_t hn = hos_netplay_peer_hands\(i, hb, sizeof hb, &seq\);[^\n]*\n\s*if \(hn\) put_hands", frame),
+          "a player's puppet is given hands from a build that sends none")
+
+    check(re.search(r"enum \{ NP_APPEAR_GEAR = 1, NP_APPEAR_HANDS = 2 \};", proto) and re.search(r"#define NP_HANDS_MAX \d+", proto),
+          "netplay_proto.h has no NP_APPEAR_HANDS section or its size")
+    check("e->hands_n = 0" in net and "kind == NP_APPEAR_HANDS && len >= 1 && len <= NP_HANDS_MAX" in net,
+          "netplay.c does not read the hands section (each appearance afresh)")
+    check("ap[len++] = NP_APPEAR_HANDS" in net and "(uint8_t)(with_hands ? 2 : 1)" in net, "netplay.c does not send the hands section")
+    gl = block(net, "void hos_netplay_gear_local(const char g[][64], int kinds) {")
+    hl = block(net, "void hos_netplay_hands_local(const uint8_t *body, size_t n) {")
+    check("if (memcmp(gear_local, now, sizeof now))" in gl and "appear_dirty" in gl, "our gear marks the appearance dirty unchanged")
+    check("memcmp(hands_local, body, n)" in hl and "appear_dirty" in hl, "our hands mark the appearance dirty unchanged")
+    m = re.search(r"if \(alive && sc && \(now >= next_appear \|\| \(InterlockedCompareExchange\(&appear_dirty, 0, 0\) && "
+                  r"now - appear_at >= (\d+)LL\)\)\) \{.*?next_appear = now \+ (\d+)LL;", net, re.S)
+    check(m and int(m.group(1)) == 250000000 and int(m.group(2)) == 250000000,
+          "the appearance may go less than a quarter second after the last")
+    check("appear_at = now;" in net, "the last appearance's time is not kept")
+    print("netplay hands: ok")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

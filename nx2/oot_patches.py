@@ -305,13 +305,20 @@ FRAME_CALL = "    hos_netplay_frame(c);   /* (nx2/oot_patches.py: NetPlay's pupp
 # which wears the other player's gear (host/netplay_puppet.c hos_netplay_equip_skip), not this save's
 EQUIP_HEAD = "void f_82e16c80(Ctx *__restrict A64_NOESC c) {\n"
 EQUIP_CALL = "    if (hos_netplay_equip_skip(c)) { c->x[0] = 0; return; }   /* (nx2/oot_patches.py: NetPlay's puppets) */\n"
+# ((Triforce) NetPlay) a puppet's sword and shield where its player holds or carries them (host/netplay_puppet.c
+# hos_netplay_place_skip): a piece's attach component's frame, f_802370a0 (x0 the component, +0x18 its piece), places a piece put
+# away (on the back) each frame unless its owner's own actions hold it, and a puppet has none
+PLACE_HEAD = "void f_802370a0(Ctx *__restrict A64_NOESC c) {\n"
+PLACE_CALL = "    if (hos_netplay_place_skip(c)) return;   /* (nx2/oot_patches.py: NetPlay's puppets) */\n"
+NETPLAY_HOOKS = ((FRAME_HEAD, FRAME_CALL, "extern void hos_netplay_frame(Ctx *c);"),
+                 (EQUIP_HEAD, EQUIP_CALL, "extern int hos_netplay_equip_skip(Ctx *c);"),
+                 (PLACE_HEAD, PLACE_CALL, "extern int hos_netplay_place_skip(Ctx *c);"))
 
 
 def patch_netplay_frame(source):
     """(source, the NetPlay hooks in it: made here or before)"""
     sites = 0
-    for head, call, decl in ((FRAME_HEAD, FRAME_CALL, "extern void hos_netplay_frame(Ctx *c);"),
-                             (EQUIP_HEAD, EQUIP_CALL, "extern int hos_netplay_equip_skip(Ctx *c);")):
+    for head, call, decl in NETPLAY_HOOKS:
         if head + call in source:
             sites += 1
             continue
@@ -2961,8 +2968,9 @@ def apply(gen, *, protect_hearts=False, required=False):
         print("oot_patches: WARNING: the throw's speed hook was found in %d places, not 1" % throw_sites)
     if protect_hearts and strafe_sites != len(STRAFE_HOOKS):
         print("oot_patches: WARNING: the strafe's hooks were found in %d places, not %d" % (strafe_sites, len(STRAFE_HOOKS)))
-    if protect_hearts and frame_sites != 2:   # ((Triforce) without them NetPlay makes no puppets, or dresses them in this save's gear)
-        print("oot_patches: WARNING: NetPlay's hooks were found in %d places, not 2" % frame_sites)
+    if protect_hearts and frame_sites != len(NETPLAY_HOOKS):   # ((Triforce) without them NetPlay makes no puppets, dresses them in
+        # this save's gear, or their swords stay on their backs)
+        print("oot_patches: WARNING: NetPlay's hooks were found in %d places, not %d" % (frame_sites, len(NETPLAY_HOOKS)))
     if protect_hearts and ledge_sites != len(LEDGE_HOOKS):   # ((Triforce) without them the Ledge Jump row does nothing)
         print("oot_patches: WARNING: the Ledge Jump's hooks were found in %d places, not %d" % (ledge_sites, len(LEDGE_HOOKS)))
     if protect_hearts and lock_sites != 1:   # ((Triforce VR) without it the ZL split does nothing: ZL locks on as before)
