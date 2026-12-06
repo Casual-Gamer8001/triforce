@@ -68,6 +68,7 @@ typedef struct {
     int age, appeared;      /* (their look, as their last appearance said) */
     char gear[GEAR_KINDS][64];   /* (what they wear, by the game's equip slot kind; "" nothing said) */
     uint8_t hands[NP_HANDS_MAX];   /* (what they hold: their appearance's NP_APPEAR_HANDS section; hands_n 0 none, a build without it) */
+    char hero[NP_LOOK_ID_MAX];     /* (the character they play: NP_APPEAR_LOOK; "" Link) */
     size_t hands_n;
     uint32_t appears;   /* (their appearances so far) */
     uint32_t poses;
@@ -311,7 +312,7 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
             AcquireSRWLockExclusive(&peers_lock);
             Peer *e = &peers[p[0]];
             e->age = p[2] ? 1 : 0, e->appeared = 1, e->appears++;
-            memset(e->gear, 0, sizeof e->gear), e->hands_n = 0;
+            memset(e->gear, 0, sizeof e->gear), e->hands_n = 0, e->hero[0] = 0;
             size_t at = 1 + sizeof(NpAppear);
             for (int k = 0; k < p[4] && at + 3 <= n; k++) {   /* (its sections: kind, length, data) */
                 const uint8_t kind = p[at];
@@ -329,6 +330,10 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
                     }
                 }
                 if (kind == NP_APPEAR_HANDS && len >= 1 && len <= NP_HANDS_MAX) memcpy(e->hands, p + at, len), e->hands_n = len;
+                if (kind == NP_APPEAR_LOOK && len >= 1 && p[at] < NP_LOOK_ID_MAX && 1 + (size_t)p[at] <= len) {
+                    memcpy(e->hero, p + at + 1, p[at]), e->hero[p[at]] = 0;
+                    for (char *h = e->hero; *h; h++) if (!((*h >= 'a' && *h <= 'z') || (*h >= '0' && *h <= '9') || *h == '_')) { e->hero[0] = 0; break; }
+                }
                 at += len;
             }
             ReleaseSRWLockExclusive(&peers_lock);
@@ -556,7 +561,15 @@ static DWORD WINAPI net_main(void *arg) {
                     ap[len++] = NP_APPEAR_HANDS, ap[len++] = (uint8_t)hn, ap[len++] = (uint8_t)(hn >> 8);
                     memcpy(ap + len, hands, hn), len += hn;
                 }
-                const NpAppear a = {1, (uint8_t)(oot_childhood() ? 1 : 0), 0, (uint8_t)(with_hands ? 2 : 1)};
+                const char *hos_netplay_char_local(void);   /* (host/netplay_chars.c: the character we play, "" Link) */
+                const char *hero = hos_netplay_char_local();
+                const size_t hl = strlen(hero);
+                const int with_look = hl && hl < NP_LOOK_ID_MAX && len + 4 + hl <= sizeof ap;
+                if (with_look) {
+                    ap[len++] = NP_APPEAR_LOOK, ap[len++] = (uint8_t)(hl + 1), ap[len++] = 0;
+                    ap[len++] = (uint8_t)hl, memcpy(ap + len, hero, hl), len += hl;
+                }
+                const NpAppear a = {1, (uint8_t)(oot_childhood() ? 1 : 0), (uint8_t)(with_look ? 1 : 0), (uint8_t)(1 + with_hands + with_look)};
                 memcpy(ap, &a, sizeof a);
                 if (!appear_told || len != appear_len || memcmp(ap, appear_sent, len)) {
                     alive = send_frame(conn.fd, NP_APPEAR, ap, len);
@@ -752,6 +765,14 @@ int hos_netplay_peer_gear(int id, char out[][64], int kinds) {   /* (what a play
     if (has) memcpy(out, peers[id].gear, sizeof(peers[id].gear[0]) * (size_t)kinds);
     ReleaseSRWLockShared(&peers_lock);
     return has;
+}
+/* the character a player plays (their appearance's NP_APPEAR_LOOK), "" Link or not known */
+void hos_netplay_peer_hero(int id, char *out, size_t cap) {
+    out[0] = 0;
+    if (id < 1 || id > NP_MAX_PLAYERS || !cap) return;
+    AcquireSRWLockShared(&peers_lock);
+    if (peers[id].in && peers[id].appeared) snprintf(out, cap, "%s", peers[id].hero);
+    ReleaseSRWLockShared(&peers_lock);
 }
 /* what a player holds, their last appearance's NP_APPEAR_HANDS section (its length; 0 none: their build sends none), and that
    appearance's count (seq: a new one each time one comes) */

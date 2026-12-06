@@ -38,6 +38,8 @@ int oot_link_pose(float pos[3], float rot[9]);
 int hos_oot_discord_map(char *out, size_t cap);
 int hos_oot_discord_state(int *event, int *loading, int *child);
 int hos_netplay_peer_pose(int id, float pos[3], float rot[9], int *age, int64_t *at);   /* host/netplay.c */
+void hos_netplay_peer_hero(int id, char *out, size_t cap);
+const char *hos_netplay_char_local(void);   /* host/netplay_chars.c */
 int hos_netplay_anim_wanted(void);
 void hos_netplay_anim_local(const NetAnim *a);
 int hos_netplay_peer_anim(int id, NetAnim *out);
@@ -48,6 +50,12 @@ void hos_netplay_hands_local(const uint8_t *body, size_t n);
 void hos_netplay_save_frame(Ctx *c, int event, int64_t map, uint32_t scene);   /* host/netplay_save.c */
 void hos_netplay_autoconnect(void);   /* host/netplay.c: connected again at the start when left connected */
 int oot_paused(void);   /* host/radial_menu_game.c: the pause menu open (or the game's own pause before or after it) */
+const char *hos_netplay_char_actor(int slot, int child, const char *hero);   /* host/netplay_chars.c */
+/* (the actor for slot's puppet of that age playing hero: its character's while that is ready, else Link's) */
+static const char *puppet_actor(int slot, int child, const char *hero) {
+    const char *a = hos_netplay_char_actor(slot, child, hero);
+    return a ? a : child ? "NetPuppet_Child" : "NetPuppet_Adult";
+}
 
 #define CREATE_FN 0x80392a70ULL
 #define TAKE_FN 0x8038fbd0ULL
@@ -99,6 +107,7 @@ typedef struct {
     int hand_tries[24];             /* (makes of the piece now wanted there: 3 at most) */
     int64_t asked_at, said_at, failed_at;
     float pos[3], rot[9];   /* (where it is shown now) */
+    char made_as[40];       /* (the actor asked for: NetPuppet_<Age>, or a character's slot actor) */
 } Slot;
 static Slot slots[SLOTS];
 static char map_now[96];
@@ -151,6 +160,7 @@ static int ask(Ctx *c, Slot *s, int i, const char *name, const float pos[3], con
     memcpy(GP(b + B_ARG + 0x40), &dflt, 8);
     *(uint8_t *)GP(b + B_ARG + 0x98) = 1;
     snprintf((char *)GP(b + B_TEXT), B_SIZE - B_TEXT, "%s", name);
+    snprintf(s->made_as, sizeof s->made_as, "%s", name);
     const uint64_t text = b + B_TEXT, cap = B_SIZE - B_TEXT;
     memcpy(GP(b + B_NAME), &text, 8), memcpy(GP(b + B_NAME + 8), &cap, 8);
     call5(c, CREATE_FN, manager, b + B_NAME, b + B_ARG, b + B_HANDLE, 1);
@@ -690,9 +700,10 @@ int hos_netplay_equip_skip(Ctx *c) {
 /* the frame's head (f_83b6e300), the game's thread, once a frame */
 void hos_netplay_frame(Ctx *c) {
     static int checked;
-    static const char *test_name;
+    static const char *test_name, *ghost;
     static int loop;
-    if (!checked) checked = 1, test_name = getenv("HOS_NETPLAY_TEST_ACTOR"), loop = getenv("HOS_NETPLAY_LOOPBACK") && atoi(getenv("HOS_NETPLAY_LOOPBACK")) == 1;
+    if (!checked) checked = 1, test_name = getenv("HOS_NETPLAY_TEST_ACTOR"), loop = getenv("HOS_NETPLAY_LOOPBACK") && atoi(getenv("HOS_NETPLAY_LOOPBACK")) == 1,
+                  ghost = getenv("HOS_NETPLAY_GHOST");   /* (=<character>: the loopback's puppet plays it, netplay_chars.c) */
     hos_netplay_autoconnect();
     char map[96] = "";
     int event = 0, loading = 0, child = 1;
@@ -739,7 +750,8 @@ void hos_netplay_frame(Ctx *c) {
         if (i == 0) {   /* (the test actor, or the loopback's puppet) */
             int child = 1, ev = 0, ld = 0;
             hos_oot_discord_state(&ev, &ld, &child);
-            const char *name = loop ? (child ? "NetPuppet_Child" : "NetPuppet_Adult") : test_name;
+            const char *name = loop ? puppet_actor(0, child, ghost ? ghost : hos_netplay_char_local()) : test_name;
+            if (loop && s->phase == LIVE && strcmp(s->made_as, name)) drop(c, s, i, "its character is ready");
             want = name && *name && now - map_since > 3000000000LL;
             if (want && s->phase == FREE) {
                 memcpy(p.pos, link, sizeof p.pos), p.pos[0] += loop ? 1.5f : 2.0f, memcpy(p.rot, link_rot, sizeof p.rot);
@@ -767,14 +779,18 @@ void hos_netplay_frame(Ctx *c) {
             if (s->phase == FAILED) s->phase = FREE;
             continue;
         }
+        char hero[NP_LOOK_ID_MAX];
+        hos_netplay_peer_hero(i, hero, sizeof hero);
+        const char *as = puppet_actor(i, age, hero);
         if (s->phase == LIVE && s->age != age) drop(c, s, i, "another age");
+        else if (s->phase == LIVE && strcmp(s->made_as, as)) drop(c, s, i, "another character");
         if (s->phase == FAILED && now - s->failed_at > 5000000000LL) s->phase = FREE;
         if (s->phase == FREE) {
             s->age = age;
             memset(s->cmd, 0, sizeof s->cmd), memset(s->strs, 0, sizeof s->strs), memset(s->worn, 0, sizeof s->worn);
             memset(s->gear_at, 0, sizeof s->gear_at), memset(s->gear_tries, 0, sizeof s->gear_tries), memset(s->off_since, 0, sizeof s->off_since);
             s->hands_seq = 0, s->hands_at = 0, memset(s->hand_at, 0, sizeof s->hand_at), memset(s->hand_tries, 0, sizeof s->hand_tries);
-            ask(c, s, i, age ? "NetPuppet_Child" : "NetPuppet_Adult", p.pos, p.rot);
+            ask(c, s, i, as, p.pos, p.rot);
             continue;
         }
         if (s->phase == LIVE) {

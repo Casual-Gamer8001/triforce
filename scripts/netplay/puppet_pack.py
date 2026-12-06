@@ -33,6 +33,9 @@ DEFAULTS = {
     "XLinkRef": "?Component/XLink/ActorBasic.engine__component__XLinkParam.bgyml",
 }
 ACTOR_PARAM = "Actor/%s.engine__actor__ActorParam.bgyml"
+MODEL_INFO = "Component/ModelInfo/%s.engine__component__ModelInfo.bgyml"
+ANIM_PARAM = "Component/AnimationParam/%s.engine__component__AnimationParam.bgyml"
+GENS = "abc"   # (host/netplay_chars.c GENS: the characters a slot can show in one run)
 ACTOR_INFO = "RSDB/ActorInfo.Product.111.rstbl.byml"
 GAME_ACTOR_INFO = "RSDB/GameActorInfo.Product.111.rstbl.byml"
 
@@ -105,6 +108,14 @@ def puppet(age, player_files):
     return files, name
 
 
+def slot_actors(name):
+    """a puppet's actor for each player slot (host/netplay_puppet.c SLOTS, NP_MAX_PLAYERS + 1) and generation: a character's
+    puppet (host/netplay_chars.c), a slot's own model by name"""
+    with open(os.path.join(ROOT, "host", "netplay_proto.h"), encoding="utf-8") as f:
+        players = int(next(line.split()[2] for line in f if line.startswith("#define NP_MAX_PLAYERS ")))
+    return ["%s_%02d%s" % (name, slot, gen) for slot in range(players + 1) for gen in GENS]
+
+
 def table_rows(age, rows, name, kind):
     """the table's rows with the puppet's added in order (ActorInfo: Link's own row, unnamed, drawn and run at any
     distance, no core level; GameActorInfo: its id alone)"""
@@ -153,7 +164,16 @@ def main():
         sizes[ACTOR_PARAM % name] = max(ap, len(files[ACTOR_PARAM % name])) + (4 << 10)
         tables[ACTOR_INFO] = table_rows(age, tables[ACTOR_INFO], name, "actor")
         tables[GAME_ACTOR_INFO] = table_rows(age, tables[GAME_ACTOR_INFO], name, "game")
-        print("puppet_pack: %s: %d files" % (name, len(files)), flush=True)
+        mi = max(add_anims.restbl_entry(size_t, MODEL_INFO % "Player"), 4 << 10)
+        # (a character's own animations: its project names longer by 4, NP<tag>_; add_anims' grown entry and room)
+        an = max(add_anims.restbl_entry(size_t, ANIM_PARAM % "Player"), 4 << 10) + (4 << 10)
+        for slot_name in slot_actors(name):   # (rows and room alone: host/netplay_chars.c makes their packs while the game runs)
+            tables[ACTOR_INFO] = table_rows(age, tables[ACTOR_INFO], slot_name, "actor")
+            tables[GAME_ACTOR_INFO] = table_rows(age, tables[GAME_ACTOR_INFO], slot_name, "game")
+            sizes[ACTOR_PARAM % slot_name] = sizes[ACTOR_PARAM % name]
+            sizes[MODEL_INFO % slot_name] = mi
+            sizes[ANIM_PARAM % slot_name] = an
+        print("puppet_pack: %s: %d files, %d slot actors" % (name, len(files), len(slot_actors(name))), flush=True)
     for rel, rows in tables.items():
         data = byml.write(rows, 7)
         written[rel + ".zs"] = pack(data)

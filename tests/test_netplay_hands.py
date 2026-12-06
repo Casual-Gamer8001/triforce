@@ -172,11 +172,13 @@ def main():
     check(re.search(r"const size_t hn = hos_netplay_peer_hands\(i, hb, sizeof hb, &seq\);[^\n]*\n\s*if \(hn\) put_hands", frame),
           "a player's puppet is given hands from a build that sends none")
 
-    check(re.search(r"enum \{ NP_APPEAR_GEAR = 1, NP_APPEAR_HANDS = 2 \};", proto) and re.search(r"#define NP_HANDS_MAX \d+", proto),
+    check(re.search(r"enum \{ NP_APPEAR_GEAR = 1, NP_APPEAR_HANDS = 2[,}]", proto) and re.search(r"#define NP_HANDS_MAX \d+", proto),
           "netplay_proto.h has no NP_APPEAR_HANDS section or its size")
     check("e->hands_n = 0" in net and "kind == NP_APPEAR_HANDS && len >= 1 && len <= NP_HANDS_MAX" in net,
           "netplay.c does not read the hands section (each appearance afresh)")
-    check("ap[len++] = NP_APPEAR_HANDS" in net and "(uint8_t)(with_hands ? 2 : 1)" in net, "netplay.c does not send the hands section")
+    check("ap[len++] = NP_APPEAR_HANDS" in net and "(uint8_t)(1 + with_hands + with_look)" in net, "netplay.c does not send the hands section")
+    check("ap[len++] = NP_APPEAR_LOOK" in net and "kind == NP_APPEAR_LOOK" in net and "e->hero[0] = 0" in net,
+          "netplay.c does not send or read the look section (the character a player plays: host/netplay_chars.c)")
     gl = block(net, "void hos_netplay_gear_local(const char g[][64], int kinds) {")
     hl = block(net, "void hos_netplay_hands_local(const uint8_t *body, size_t n) {")
     check("if (memcmp(gear_local, now, sizeof now))" in gl and "appear_dirty" in gl, "our gear marks the appearance dirty unchanged")
