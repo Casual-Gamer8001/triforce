@@ -541,7 +541,7 @@ static int in_table(volatile uint64_t (*t)[8], uint64_t a) {
             if (__atomic_load_n(&t[i][k], __ATOMIC_RELAXED) == a) {
                 const uint64_t p = __atomic_load_n(&live_actor[i], __ATOMIC_RELAXED), cp = p ? ld64(p + 0x270) : 0,
                                eu = cp ? ld64(cp + 0x200) : 0;
-                return eu && slot_actor(eu, k) == a;
+                if (eu && slot_actor(eu, k) == a) return 1;   /* (else stale: the address may be another puppet's piece now) */
             }
     return 0;
 }
