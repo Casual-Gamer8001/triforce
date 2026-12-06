@@ -109,6 +109,17 @@ static int write_file(const char *path, const uint8_t *a, size_t an, const uint8
     return ok;
 }
 /* a zstd frame of raw blocks holding d (the game's decoder takes a frame made without a dictionary: host/prompts.c) */
+static uint64_t zs_size(const char *path) {   /* (a .zs file's unpacked size from its frame header, else its size; 0 none) */
+    HANDLE h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    uint8_t b[18] = {0};
+    DWORD got = 0;
+    LARGE_INTEGER sz = {0};
+    ReadFile(h, b, sizeof b, &got, NULL), GetFileSizeEx(h, &sz);
+    CloseHandle(h);
+    const unsigned long long n = got >= 6 ? ZSTD_getFrameContentSize(b, got) : ZSTD_CONTENTSIZE_ERROR;
+    return n != ZSTD_CONTENTSIZE_ERROR && n != ZSTD_CONTENTSIZE_UNKNOWN ? n : (uint64_t)sz.QuadPart;
+}
 static int write_zs(const char *path, const uint8_t *d, size_t n) {
     const size_t blocks = n ? (n + (128u << 10) - 1) / (128u << 10) : 1;
     uint8_t *out = (uint8_t *)malloc(9 + blocks * 3 + n);
@@ -388,7 +399,12 @@ typedef struct { char fmdb[96], project[96]; char model[MAX_PATH]; } Edition;
 typedef struct { char file[160]; char path[MAX_PATH]; } GearModel;   /* (a gear model the character has: Model/<file>, baked to path) */
 #define GEAR_MODELS 64
 /* (state: 0 not asked, 1 making, 2 ready, 3 none) */
-typedef struct { volatile LONG state; Edition age[2]; char mod[MAX_PATH]; GearModel gear[GEAR_MODELS]; int ngear; } Baked;
+#define DIFF_ANIMS 64
+typedef struct { volatile LONG state; Edition age[2]; char mod[MAX_PATH]; GearModel gear[GEAR_MODELS]; int ngear; uint64_t need[2];
+                 char diff[DIFF_ANIMS][96]; int ndiff; } Baked;
+/* (diff: the animation projects whose file the mod has unlike Link's own: only those are loaded for its puppets, the others are
+   Link's, already loaded, and shared) */
+/* (need: by age, the bytes its puppet loads that our own Link has not: its body, textures, gear and animations, unpacked) */
 static Baked baked[NCHARS];
 
 static int find_mod(const char *dir, const char *sig, int depth, char *out, size_t cap) {
@@ -536,12 +552,60 @@ static uint8_t *body_model(int c, const char *mod, int child, Edition *ed, size_
 
 static int gear_pack(const char *mod, const char *row, uint8_t **pack, size_t *pn, SFile **files, int *nf, char *mi_path, size_t mcap,
                      char *project, char *fmdb, size_t cap);
+/* (1: the character's animations are the ones the game has loaded already, its mod on as our own character: its puppets use them
+   by their own names, none loaded twice. Linkle's adult ones are 267 MB, each file the game's with her face's tracks changed
+   throughout) */
+const char *hos_netplay_char_local(void);
+static int anims_shared(int c) { return c != LINK && !strcmp(hos_netplay_char_local(), characters[c].id); }
+static int anim_differs(int c, const char *project) {   /* (its file not Link's own: its puppets load it) */
+    for (int i = 0; i < baked[c].ndiff; i++) if (!_stricmp(baked[c].diff[i], project)) return 1;
+    return 0;
+}
+static int link_source(const char *rel, char *out, size_t cap);
+/* (in the bake: the mod's animation files of Link's projects (Player_*: a cut scene's are not a puppet's, and Linkle's mod has
+   dozens: they filled the list first) unlike Link's own (as Triforce serves them, add_anims' or the game's), by unpacked
+   bytes; for Link, those our mods have in place of his) */
+static void diff_anims(int c, Baked *b) {
+    char pat[MAX_PATH];
+    snprintf(pat, sizeof pat, "%s/romfs/Model/Player_*.anim.bfres.zs", b->mod);   /* (a puppet's: Link's projects, not the cut scenes') */
+    WIN32_FIND_DATAA fd;
+    HANDLE f = FindFirstFileA(pat, &fd);
+    b->ndiff = 0;
+    if (f == INVALID_HANDLE_VALUE) return;
+    int same = 0;
+    do {
+        const size_t len = strlen(fd.cFileName);
+        if (len <= 14 || len - 14 >= sizeof b->diff[0] || b->ndiff == DIFF_ANIMS) continue;
+        char rel[260], key[260], mine[MAX_PATH], link[MAX_PATH];
+        snprintf(rel, sizeof rel, "Model/%s", fd.cFileName);
+        if (c == LINK) {
+            key_of(rel, key, sizeof key);
+            if (!hos_mods_from_mod(key)) continue;
+            char hos_mods_host[MAX_PATH];
+            int hos_mods_romfs(const char *rel, char *out, size_t cap);
+            if (!hos_mods_romfs(rel, hos_mods_host, sizeof hos_mods_host)) continue;
+            snprintf(mine, sizeof mine, "%s", hos_mods_host);
+        } else snprintf(mine, sizeof mine, "%s/romfs/%s", b->mod, rel);
+        if (!link_source(rel, link, sizeof link)) {   /* (an animation of its own: not Link's, its own name) */
+            continue;
+        }
+        size_t an = 0, bn = 0;
+        uint8_t *a = read_zs(mine, &an), *l = a ? read_zs(link, &bn) : NULL;
+        const int differs = !a || !l || an != bn || memcmp(a, l, an);
+        free(a), free(l);
+        if (differs) memcpy(b->diff[b->ndiff], fd.cFileName, len - 14), b->diff[b->ndiff][len - 14] = 0, b->ndiff++;
+        else same++;
+    } while (FindNextFileA(f, &fd));
+    FindClose(f);
+    hos_log("netplay: %s's animations: %d unlike Link's (loaded for its puppets), %d the same (shared)", characters[c].id, b->ndiff, same);
+}
 /* (the character's edition: its body for each age and its gear, the textures they name renamed together) */
 static int bake_char(int c, Baked *b, const char *out_dir) {
     const char *mod = b->mod;
     Loaded m[2 + GEAR_MODELS] = {{0}};
     int ok = (m[0].d = body_model(c, mod, 0, &b->age[0], &m[0].n)) && (m[1].d = body_model(c, mod, 1, &b->age[1], &m[1].n));
     b->ngear = 0;
+    if (ok) diff_anims(c, b);
     if (ok && c == LINK) hos_mods_each("model/", link_gear, b);
     else if (ok) {
         char pat[MAX_PATH];
@@ -616,9 +680,40 @@ static int bake_char(int c, Baked *b, const char *out_dir) {
             make_dirs(b->gear[i].path);
             ok = write_zs(b->gear[i].path, m[2 + i].d, m[2 + i].n);
         }
+        /* (what its puppet loads that our Link has not, by age: the body, every texture and gear model, the animations its mod has) */
+        uint64_t shared = 0;
+        for (int i = 0; i < ng; i++) shared += m[2 + i].n;
+        for (int i = 0; i < naliases; i++)
+            if (!strncmp(aliases[i].key, "tex/", 4)) shared += zs_size(aliases[i].host);
+        for (int a = 0; a < 2; a++) {
+            b->need[a] = shared + m[a].n;
+            if (anims_shared(c)) continue;   /* (its animations ours: none loaded for it) */
+            char pat[MAX_PATH];
+            snprintf(pat, sizeof pat, "%s/romfs/Model/Player_%s*.anim.bfres.zs", mod, a ? "Child" : "Adult");
+            WIN32_FIND_DATAA fd;
+            HANDLE f = FindFirstFileA(pat, &fd);
+            if (f != INVALID_HANDLE_VALUE) {
+                do {
+                    char rel[260], path[MAX_PATH], key[260];
+                    snprintf(rel, sizeof rel, "Model/%s", fd.cFileName);
+                    key_of(rel, key, sizeof key);
+                    if (c == LINK && !hos_mods_from_mod(key)) continue;   /* (Link's own: loaded already) */
+                    if (strlen(fd.cFileName) > 14) {   /* (the same as Link's: shared) */
+                        char project[96];
+                        snprintf(project, sizeof project, "%.*s", (int)(strlen(fd.cFileName) - 14), fd.cFileName);
+                        if (!anim_differs(c, project)) continue;
+                    }
+                    snprintf(path, sizeof path, "%s/romfs/%s", mod, rel);
+                    b->need[a] += zs_size(path);
+                } while (FindNextFileA(f, &fd));
+                FindClose(f);
+            }
+        }
         hos_log("netplay: %s's puppet: models %s.%s and %s.%s, %d gear models, %d of the game's textures renamed, %d of its own%s",
                 characters[c].id, b->age[0].project, b->age[0].fmdb, b->age[1].project, b->age[1].fmdb, ng, w.textures, w.unique,
                 ok ? "" : " (not written)");
+        hos_log("netplay: %s's puppet loads %llu MB as an adult, %llu MB as a child, beside our own", characters[c].id,
+                (unsigned long long)(b->need[0] >> 20), (unsigned long long)(b->need[1] >> 20));
     }
     for (int i = 0; i < 2 + GEAR_MODELS; i++) free(m[i].d);
     return ok;
@@ -742,6 +837,7 @@ static int make_pack(int child, const char *actor, const char *project, const ch
             char rel[260], host[MAX_PATH];
             if (!pn_ || !pn_->s) continue;
             if (!char_has(c, mod, "Model/", pn_->s, ".anim.bfres.zs")) continue;   /* (not the mod's: Link's own) */
+            if (anims_shared(c) || !anim_differs(c, pn_->s)) continue;   /* (ours already, or Link's own: shared) */
             snprintf(names[i], sizeof names[i], "NP%c_%s", characters[c].tag, pn_->s);
             char src0[200];
             snprintf(src0, sizeof src0, "Model/%s.anim.bfres.zs", pn_->s);
@@ -823,6 +919,7 @@ static int gear_pack(const char *mod, const char *row, uint8_t **pack, size_t *p
     return 0;
 }
 
+static int room_for(int c, int child);   /* (below: room for a character's puppet) */
 /* host/netplay_puppet.c, the game's thread: the actor to wear for a gear actor row (Weapon_Sword_Kokiri) on a puppet playing
    hero: the character's own gear's, or NULL (the game's own row: the character has none of its own, or is not ready) */
 const char *hos_netplay_char_gear(const char *hero, const char *row) {
@@ -831,6 +928,7 @@ const char *hos_netplay_char_gear(const char *hero, const char *row) {
     int c = 0;
     while (c < NCHARS && (!hero || strcmp(characters[c].id, hero))) c++;
     if (c == NCHARS || !row || strlen(row) >= sizeof gear_made[0].row || baked[c].state != 2) return NULL;
+    if (!gear_v[c] && !room_for(c, 0)) return NULL;   /* (no room for its puppet: the game's pieces, as our own Link's) */
     for (int i = 0; i < ngear_made; i++)
         if (gear_made[i].c == c && !strcmp(gear_made[i].row, row)) return gear_made[i].name[0] ? gear_made[i].name : NULL;
     if (ngear_made == (int)(sizeof gear_made / sizeof *gear_made)) return NULL;
@@ -906,6 +1004,15 @@ const char *hos_netplay_char_gear(const char *hero, const char *row) {
     return g->name[0] ? g->name : NULL;
 }
 
+/* host/netplay_puppet.c: the name a player is told to get for hero (its mod is not in this game's mods folder), NULL none: a
+   character we know whose mod was looked for and not found. Linkle's mod page names her "Playable Linkle" */
+const char *hos_netplay_char_missing(const char *hero) {
+    static const char *const shown[] = {NULL, "Linkle"};   /* (as characters[]) */
+    for (int c = 1; c < NCHARS; c++)
+        if (hero && !strcmp(characters[c].id, hero)) return baked[c].state == 3 ? shown[c] : NULL;
+    return NULL;
+}
+
 /* host/netplay.c: the character we play (its mod on: its file in the mods' table), "" Link. The mods are read once, at the start */
 const char *hos_netplay_char_local(void) {
     static volatile LONG looked;
@@ -935,6 +1042,48 @@ int hos_netplay_link_changed(void) {
     return changed;
 }
 
+/* ---- room for a character's puppet: it loads models, textures and animations of its own (Linkle's adult: some 310 MB, 267 of
+   them her animations), where a plain puppet shares our own Link's. Made only while this PC keeps a gigabyte of RAM free after
+   it and the game's own memory (its root heap, NinVirtualAddressHeap) keeps 384 MB free after it, so the game can still make
+   what it makes; else that puppet is a plain one (our own Link's model), its gear the game's. A puppet that has its character
+   keeps it */
+#define ROOM_RAM_SPARE (1024ull << 20)
+#define ROOM_GAME_SPARE (384ull << 20)
+static volatile uint64_t game_free = ~0ull;   /* (the game's root heap's free bytes, hos_netplay_game_free; ~0 not known) */
+void hos_netplay_game_free(uint64_t bytes) { game_free = bytes; }   /* (host/netplay_puppet.c, once a second) */
+static uint64_t ram_free(void) {   /* (this PC's memory free for more, bytes; ~0 not known) */
+#ifdef _WIN32
+    MEMORYSTATUSEX ms;
+    ms.dwLength = sizeof ms;
+    if (!GlobalMemoryStatusEx(&ms)) return ~0ull;
+    return ms.ullAvailPhys < ms.ullAvailPageFile ? ms.ullAvailPhys : ms.ullAvailPageFile;
+#else
+    FILE *f = fopen("/proc/meminfo", "r");
+    char line[128];
+    unsigned long long kb = 0;
+    int got = 0;
+    while (f && !got && fgets(line, sizeof line, f)) got = sscanf(line, "MemAvailable: %llu kB", &kb) == 1;
+    if (f) fclose(f);
+    return got ? kb << 10 : ~0ull;
+#endif
+}
+static int room_for(int c, int child) {
+    static int64_t at;
+    static uint64_t ram;
+    const int64_t now = hos_now_ns();
+    if (!at || now - at > 1000000000LL) at = now, ram = ram_free();
+    const uint64_t need = baked[c].need[child ? 1 : 0], game = game_free;
+    const int ok = (ram == ~0ull || ram >= need + ROOM_RAM_SPARE) && (game == ~0ull || game >= need + ROOM_GAME_SPARE);
+    static int told[NCHARS][2][2];   /* (each answer said once a character and age) */
+    if (!told[c][child ? 1 : 0][ok]++) {
+        char g[24] = "?";
+        if (game != ~0ull) snprintf(g, sizeof g, "%llu", (unsigned long long)(game >> 20));
+        hos_log("netplay: %s %s's puppet (%llu MB; %llu MB of RAM free, %s MB of the game's)%s", ok ? "room for" : "no room for",
+                characters[c].id, (unsigned long long)(need >> 20), (unsigned long long)(ram >> 20), g, ok ? "" : ": shown as our own Link");
+    }
+    return ok;
+}
+
 /* host/netplay_puppet.c, the game's thread: the actor to make for slot's puppet of that age playing hero ("link", "" or an
    unknown one: NULL, the plain NetPuppet_<Age>). NULL too while the character's puppet is being made (asked again later) */
 const char *hos_netplay_char_actor(int slot, int child, const char *hero) {
@@ -954,6 +1103,7 @@ const char *hos_netplay_char_actor(int slot, int child, const char *hero) {
     int g = 0;
     while (g < GENS && bound[child][slot][g] != c + 1) g++;
     if (g == GENS) {
+        if (!room_for(c, child)) return NULL;
         g = 0;
         while (g < GENS && bound[child][slot][g]) g++;
         if (g == GENS) {

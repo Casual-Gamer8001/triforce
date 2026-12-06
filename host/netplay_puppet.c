@@ -28,6 +28,7 @@
 #include "hos.h"
 #include "netplay_proto.h"
 #include "netplay_anim.h"
+#include "../gpu/vk/vk_api.h"   /* (HOS_SHARE_NOTICE) */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,6 +40,10 @@ int hos_oot_discord_map(char *out, size_t cap);
 int hos_oot_discord_state(int *event, int *loading, int *child);
 int hos_netplay_peer_pose(int id, float pos[3], float rot[9], int *age, int64_t *at);   /* host/netplay.c */
 void hos_netplay_peer_hero(int id, char *out, size_t cap);
+void hos_netplay_peer_name(int id, char *out, size_t cap);
+const char *hos_netplay_char_missing(const char *hero);   /* host/netplay_chars.c */
+void hos_netplay_game_free(uint64_t bytes);
+void hos_save_share_say(int row, const char *text);   /* host/save_share.c: HOS_SHARE_NOTICE, the line at the foot of the screen */
 const char *hos_netplay_char_local(void);   /* host/netplay_chars.c */
 int hos_netplay_anim_wanted(void);
 void hos_netplay_anim_local(const NetAnim *a);
@@ -732,6 +737,19 @@ void hos_netplay_frame(Ctx *c) {
     }
     float link[3], link_rot[9];
     if (!oot_link_pose(link, link_rot) || now - map_since < 1000000000LL) return;   /* (the map steady a second first) */
+    {   /* (the game's own memory left, once a second: its root heap, a sead heap (+0x20 its name, vtable +0x80 its free size, as
+           host/oot_heap_retry.c reads them) at the place it has had in every run seen; anything else there and it is not known,
+           ~0, and a character's puppet is made on the PC's RAM alone (host/netplay_chars.c room_for)) */
+        static int64_t free_at;
+        static int said;
+        if (now - free_at >= 1000000000LL) {
+            free_at = now;
+            const uint64_t heap = 0x7fffff0020ULL, name = ld64(heap + 0x20), fn = ld64(ld64(heap) + 0x80);
+            const int is_root = name && ok(name, 22) && !memcmp(GP(name), "NinVirtualAddressHeap", 22) && fn && a64_lookup(fn);
+            hos_netplay_game_free(is_root ? call5(c, fn, heap, 0, 0, 0, 0) : ~0ULL);
+            if (!is_root && !said++) hos_log("netplay: the game's root heap is not where it was: its free memory not known");
+        }
+    }
     hos_netplay_save_frame(c, event, map_since, np_scene_id(map_now));
     if (hos_netplay_anim_wanted()) {   /* (our Link's animation, for the network's tick) */
         NetAnim mine;
@@ -800,6 +818,18 @@ void hos_netplay_frame(Ctx *c) {
         hos_netplay_peer_hero(i, hero, sizeof hero);
         const char *as = puppet_actor(i, age, hero);
         snprintf(s->hero, sizeof s->hero, "%s", hero);
+        {   /* (a character whose mod we have not: shown as Link, and said once a player and character at the foot of the screen) */
+            static char told[NP_MAX_PLAYERS + 1][NP_LOOK_ID_MAX];
+            const char *missing = hos_netplay_char_missing(hero);
+            if (missing && strcmp(told[i], hero)) {
+                char who[NP_NAME + 1], line[64];
+                hos_netplay_peer_name(i, who, sizeof who);
+                snprintf(line, sizeof line, "%s plays %s: get the mod from the Mods page", who[0] ? who : "A player", missing);
+                hos_save_share_say(HOS_SHARE_NOTICE, line);
+                hos_log("netplay: %s", line);
+                snprintf(told[i], sizeof told[i], "%s", hero);
+            }
+        }
         if (s->phase == LIVE && s->age != age) drop(c, s, i, "another age");
         else if (s->phase == LIVE && strcmp(s->made_as, as)) drop(c, s, i, "another character");
         if (s->phase == FAILED && now - s->failed_at > 5000000000LL) s->phase = FREE;

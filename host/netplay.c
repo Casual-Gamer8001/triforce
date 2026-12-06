@@ -766,6 +766,14 @@ int hos_netplay_peer_gear(int id, char out[][64], int kinds) {   /* (what a play
     ReleaseSRWLockShared(&peers_lock);
     return has;
 }
+/* a player's name, "" not known */
+void hos_netplay_peer_name(int id, char *out, size_t cap) {
+    out[0] = 0;
+    if (id < 1 || id > NP_MAX_PLAYERS || !cap) return;
+    AcquireSRWLockShared(&peers_lock);
+    if (peers[id].in) snprintf(out, cap, "%s", peers[id].name);
+    ReleaseSRWLockShared(&peers_lock);
+}
 /* the character a player plays (their appearance's NP_APPEAR_LOOK), "" Link or not known */
 void hos_netplay_peer_hero(int id, char *out, size_t cap) {
     out[0] = 0;
