@@ -67,6 +67,9 @@ cp -a third_party/smaa "$T/third_party/"
 # includes when the build has FSR 4 (--fsr, HOOKSHOT_FSR=1, or --update of a folder built with it): left out, and the update of
 # such a folder stopped at vk_fsr4.cpp ("api/include/ffx_api.h file not found"))
 cp -a third_party/fidelityfx "$T/third_party/"
+# ((Triforce VR) the OpenXR API headers, which gpu/vk/vk_xr.cpp includes (the VR mode): left out, and the image's check of
+# its sources' relative includes (scripts/linux/check_player_build.sh) stopped at vk_xr.cpp
+cp -a third_party/openxr "$T/third_party/"
 # (NVIDIA DLSS, when ticked in the builder: scripts/ngx_sdk.py and the Vulkan back end's sources, compiled with HOOKSHOT_NGX_SDK)
 mkdir -p "$T/scripts"
 cp scripts/ngx_sdk.py "$T/scripts/"
@@ -128,6 +131,9 @@ cp third_party/fidelityfx-sdk/LICENSE.txt third_party/fidelityfx-sdk/PROVENANCE.
 mkdir -p "$T/licenses/reshade_fx" "$T/licenses/stb_image"
 cp third_party/reshade_fx/LICENSE.md third_party/reshade_fx/PROVENANCE.md "$T/licenses/reshade_fx/"
 cp third_party/stb_image/LICENSE third_party/stb_image/PROVENANCE.md "$T/licenses/stb_image/"
+# ((Triforce VR) the OpenXR API headers (Apache-2.0 OR MIT), which gpu/vk/vk_xr.cpp is compiled against
+mkdir -p "$T/licenses/openxr"
+cp third_party/openxr/LICENSE third_party/openxr/PROVENANCE.md "$T/licenses/openxr/"
 # ---- end of the licences ----
 
 # the sysroot: this system's C library (headers, start files, the libraries to link against) and GCC's runtime pieces

@@ -26,6 +26,8 @@ WANT = {
     "licenses/reshade_fx/PROVENANCE.md": "third_party/reshade_fx/PROVENANCE.md",
     "licenses/stb_image/LICENSE": "third_party/stb_image/LICENSE",
     "licenses/stb_image/PROVENANCE.md": "third_party/stb_image/PROVENANCE.md",
+    "licenses/openxr/LICENSE": "third_party/openxr/LICENSE",   # ((Triforce VR) the OpenXR headers vk_xr.cpp is compiled against
+    "licenses/openxr/PROVENANCE.md": "third_party/openxr/PROVENANCE.md",
 }
 
 
