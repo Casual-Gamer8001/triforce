@@ -3,20 +3,23 @@ GameData/GameDataList: python sync_list.py <out> --romfs <romfs>
 
 Shared: the Bools saved in progress.sav (SaveFileIndex 0) that live past a scene and a minigame (ResetTypeValue without bits
 1 and 2), and the Bool64bitKeys of things opened for good (ResetTypeValue 24: chests and the like; 88 and 280 come back, 25
-goes with the scene). Not shared, as the player's own: PlayerStatus' members (age, what he wears), IsGet's (what he has had:
-the items' sync takes them with the pouch) and the flags named in PERSONAL (Navi's hints, the menus' first-time guides).
+goes with the scene). Not shared, as the player's own: PlayerStatus' members (age, what he wears) and the flags named in
+PERSONAL (Navi's hints, the menus' first-time guides), but each bottle's owned flag and the Stone of Agony's got
+(progress_in_status). IsGet's (what has been had once) are progress.
 The flags the game lowers again itself (lowered_flags.txt) keep their place with a class: 1 once (a one-off, sent to the
 same map), 2 own (never shared), 3 down (progress that goes down: the lowering shared); 0 is shared progress. Its start
 flags (on in every save past the intro) gate the down flags.
 Quest steps: the saved Enums whose first value is NotReady (a quest's chain, its RawValues in the order it goes), but the
 minigames' (Step_MiniGame_*, Step_Minigame_*: their names' hashes) and any with a state of being played (PLAYING): one
 player's "playing" is not another's. Each is shared as its step's place in that order, the furthest of the lobby's taken:
-as bits after the flags', n - 1 for an Enum of n values, the first k set for step k (the server's OR of such is the most).
+as bits after the flags', n - 1 for an Enum of n values, the first k set for step k.
+Values (VALUES, by class): the pouch's items (PouchData.<item>.StockNum: owned, 0 or 1; the bottles' too, BottleA to E, their
+contents apart; the trade sequences' apart), counts shared as the lobby's sum (Gold Skulltula tokens, heart pieces, the hearts' and magic's most), and
+what a lobby's rules share or not: the ammo, the masks, the rupees, the bottles' contents (Enums of Empty...).
 Output <out>/netplay/sync.bin, little-endian: "TFSY", u32 version, u32 bools, u32 keys, the bools' name hashes (u32,
 ascending), the keys (u64, ascending), a u8 class for each (the bools', then the keys'), u32 starts and their places in the
-list (u32 each), u32 Enums and each Enum's u32 name hash, u32 n and its n values' hashes (u32, in order).
-host/netplay_save.c reads it; every
-game of a lobby must have the same one (its digest goes first)."""
+list (u32 each), u32 Enums and each Enum's u32 name hash, u32 n and its n values' hashes (u32, in order), u32 values and
+each value's u32 name hash, u8 type (0 Int, 1 Enum), u8 class (VALUE_*), u16 0. host/netplay_save.c reads it."""
 import argparse
 import os
 import struct
@@ -30,9 +33,21 @@ import byml  # noqa: E402
 import ctrlguide  # noqa: E402
 
 LIST = "GameData/GameDataList.Product.110.byml.zs"
-VERSION = 4
+VERSION = 5
 CLASSES = {"once": 1, "own": 2, "down": 3, "start": 4}
-OWN_STRUCTS = ("PlayerStatus", "IsGet")
+OWN_STRUCTS = ("PlayerStatus",)
+VALUE_OWNED, VALUE_COUNT, VALUE_AMMO, VALUE_MASK, VALUE_RUPEES, VALUE_BOTTLE, VALUE_TRADE, VALUE_MOST = 1, 2, 3, 4, 5, 6, 7, 8
+# (the trade sequences' items, each giving way to the next: owned as the others are in a vanilla lobby, the player's own in a
+# randomizer's)
+TRADE = ("Item_WeirdEgg", "Item_AlarmCucco", "Item_ZeldaLetter", "Item_PocketEgg", "Item_PocketCucco", "Item_CojiroCucco",
+         "Item_OddMushroom", "Item_OddPowder", "Item_PoacherSaw", "Item_BrokenSword", "Item_Prescription", "Item_EyeballFrog",
+         "Item_EyeDrop", "Item_ClaimCheck", "Weapon_Sword_Giant", "Weapon_Sword_BrokenGiant")
+AMMO = ("Item_Arrow_Normal", "Item_Bomb", "Item_Bombchu", "Item_DekuNut", "Item_DekuSeed", "Item_DekuStick", "Item_MagicBean",
+        "Item_ScrubBusinessSeed")
+COUNTS = ("Obj_Heart_Piece",)
+MOSTS = ("Item_Token_Gold",)   # (counts that only ever grow: a drop is the game's own reload, never told)
+STATUS_COUNTS = ("MaxLife", "MPMax")
+BOTTLES = ("BottleA", "BottleB", "BottleC", "BottleD", "BottleE")
 PERSONAL = (
     "Navi_Ban", "Sequence_IsChildhood", "Sequence_IsChildEnteringDreamWorld", "Sequence_IsDisablePouchSyncEquipment",
     "Sequence_IsNoPlayShieldHylianNaviHintEvent", "UI_IsFinishChallengeMenuOpenEvent", "UI_IsNeedOpenPlusMenuBootActionGuide",
@@ -47,6 +62,7 @@ PLAYING = {"Playing", "PlayingSecond", "Retry", "Dropout", "Wait", "WaitingReset
 # (the minigames' Enums by name; their hashes are matched by trying the names the game's text and flags use)
 MINIGAME_NAMES = ("BombchuBowling", "DampeRace", "DiggingHole", "Diving", "Fishing", "FrogTenors", "GambleRace", "HitTarget",
                   "HorseRace", "CatchCucco", "FindOutCucco", "HorsebackArchery", "SkullKidSession")
+LIST_ROMFS = []
 HINTS = {
     "DungeonBoss": "Dodongo Ganon",
     "Enemy": "Amos Anubis BabyDodongo Bari Barinade Beamos BigOcto Biri BongoBongo Bubble_Blue Bubble_Green_Big Bubble_Green "
@@ -103,6 +119,44 @@ def quests(data):
     return sorted(out)
 
 
+def values(data, structs):
+    """the shared values: [(name hash, type, class)], by name hash"""
+    pouch = structs[h("PouchData")]["DefaultValue"]
+    names = {h(n): n for n in BOTTLES}
+    for f in os.listdir(LIST_ROMFS[0] + "/Pack/Actor"):
+        if f.endswith(".pack.zs"):
+            names[h(f[:-8])] = f[:-8]
+    out = []
+    for m in pouch:
+        item = names.get(int(m["Hash"]))
+        if item is None:
+            continue
+        cls = (VALUE_AMMO if item in AMMO else VALUE_COUNT if item in COUNTS else VALUE_MOST if item in MOSTS
+               else VALUE_MASK if item.startswith("Armor_Child_Mask_")
+               else VALUE_TRADE if item in TRADE else VALUE_OWNED)
+        out.append((h("PouchData.%s.StockNum" % item), 0, cls))
+    out += [(h("PlayerStatus." + n), 0, VALUE_MOST) for n in STATUS_COUNTS] + [(h("PlayerStatus.CurrentRupee"), 0, VALUE_RUPEES)]
+    out += [(int(e["Hash"]), 1, VALUE_BOTTLE) for e in data["Enum"]
+            if e.get("SaveFileIndex") == 0 and list(e.get("RawValues", ()))[:2] == ["Empty", "RedPotion"]]
+    ints = {int(e["Hash"]) for e in data["Int"]}
+    missing = [v for v, t, _ in out if t == 0 and v not in ints]
+    if missing:
+        raise SystemExit("sync_list: %d values not in the game data list" % len(missing))
+    return sorted(out)
+
+
+def progress_in_status(data, structs):
+    """PlayerStatus' members that are progress: each bottle's owned flag (the Bool beside its BottleItem), the Stone of Agony
+    got"""
+    bools = {int(e["Hash"]) for e in data["Bool"]}
+    out = {h("PlayerStatus.IsEquipAgonyStone")}
+    for e in structs.values():
+        mem = e.get("DefaultValue", ())
+        if any(int(m["Hash"]) == h("BottleItem") for m in mem):
+            out |= {int(m["Value"]) for m in mem if int(m["Value"]) in bools}
+    return out
+
+
 def members(structs, top):
     """the hashes a struct holds, its structs' too"""
     seen, todo = set(), [h(top)]
@@ -121,12 +175,14 @@ def main():
     a.add_argument("--romfs", required=True)
     a = a.parse_args()
     rom = add_anims.Romfs(a.romfs)
+    LIST_ROMFS[:] = [a.romfs]
     root, _ = byml.read(rom.read(LIST))
     data = root["Data"]
     structs = {int(e["Hash"]): e for e in data["Struct"]}
     own = personal()
     for s in OWN_STRUCTS:
         own |= members(structs, s)
+    own -= progress_in_status(data, structs)
     bools = sorted(int(e["Hash"]) for e in data["Bool"]
                    if e.get("SaveFileIndex") == 0 and not e.get("ResetTypeValue", 0) & 3 and int(e["Hash"]) not in own)
     keys = sorted(int(e["Hash"]) for e in data["Bool64bitKey"] if e.get("SaveFileIndex") == 0 and e.get("ResetTypeValue") == 24)
@@ -142,15 +198,22 @@ def main():
     out += struct.pack("<I%dI" % len(start), len(start), *start)
     steps = quests(data)
     out += struct.pack("<I", len(steps))
-    for name, values in steps:
-        out += struct.pack("<II%dI" % len(values), name, len(values), *values)
+    for name, vals in steps:
+        out += struct.pack("<II%dI" % len(vals), name, len(vals), *vals)
+    vals = values(data, structs)
+    out += struct.pack("<I", len(vals))
+    for name, typ, cls in vals:
+        out += struct.pack("<IBBH", name, typ, cls, 0)
     folder = os.path.join(a.out, "netplay")
     os.makedirs(folder, exist_ok=True)
     with open(os.path.join(folder, "sync.bin"), "wb") as f:
         f.write(out)
     print("sync_list: %d flags, %d opened-for-good keys; %d one-off, %d the player's own, %d going down (%d start flags); %d quests"
-          " (%d steps' bits)" % (len(bools), len(keys), classes.count(1), classes.count(2), classes.count(3), len(start), len(steps),
-                                 sum(len(v) - 1 for _, v in steps)), flush=True)
+          " (%d steps' bits); values: %s" % (len(bools), len(keys), classes.count(1), classes.count(2), classes.count(3), len(start),
+                                             len(steps), sum(len(v) - 1 for _, v in steps),
+                                             ", ".join("%d %s" % (sum(1 for _, _, c in vals if c == k), n) for k, n in
+                                                       ((1, "owned"), (2, "counts"), (3, "ammo"), (4, "masks"), (5, "rupees"),
+                                                        (6, "bottle contents"), (7, "trade"), (8, "grow only")))), flush=True)
 
 
 if __name__ == "__main__":

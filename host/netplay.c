@@ -88,6 +88,8 @@ static SRWLOCK save_lock = SRWLOCK_INIT;
 static uint8_t save_out[SAVE_OUT], save_in[SAVE_IN];
 static size_t save_out_n, save_in_n;
 static int save_session, save_lost;   /* (under save_lock: counts the joins; the lobby's items that found no room) */
+static int save_ask, save_seeded, save_state, rules_have;   /* (under save_lock: ASK and SEEDED to send; STATE heard; NP_RULES heard) */
+static NpRules rules_now;   /* (the lobby's) */
 #define FLAG_RING 64
 static NpFlagEvent flags_out[FLAG_RING], flags_in[FLAG_RING];   /* (one-offs: ours to send, others' to set; under save_lock) */
 static unsigned flags_out_r, flags_out_w, flags_in_r, flags_in_w;
@@ -117,6 +119,11 @@ static void settings_path(char *out, size_t cap) {
 static const char *const keys[HOS_NETPLAY_FIELDS] = {"address", "port", "lobby", "password", "name"};
 
 static int auto_connect;   /* (netplay.txt's connected: Connect sets it, Disconnect clears it; under lock) */
+/* the rules a lobby we make gets (netplay.txt: randomizer=0|1, sync_ammo, sync_bottles, sync_masks, sync_rupees, each 0|1;
+   the NetPlay tab's to come), under lock */
+static NpRules make_rules = {1, NP_LOBBY_VANILLA, 0};
+static const struct { const char *key; uint16_t bit; } rule_keys[] = {
+    {"sync_ammo", NP_SYNC_AMMO}, {"sync_bottles", NP_SYNC_BOTTLES}, {"sync_masks", NP_SYNC_MASKS}, {"sync_rupees", NP_SYNC_RUPEES}};
 
 static void load(void) {   /* (under lock) */
     snprintf(fields[HOS_NETPLAY_ADDRESS], 128, "127.0.0.1");
@@ -134,6 +141,10 @@ static void load(void) {   /* (under lock) */
         for (int i = 0; i < HOS_NETPLAY_FIELDS; i++)
             if (keys[i] && !strcmp(line, keys[i])) snprintf(fields[i], (size_t)caps[i], "%s", eq + 1);
         if (!strcmp(line, "connected")) auto_connect = atoi(eq + 1) == 1;
+        if (!strcmp(line, "randomizer")) make_rules.type = atoi(eq + 1) == 1 ? NP_LOBBY_RANDOMIZER : NP_LOBBY_VANILLA;
+        for (size_t i = 0; i < sizeof rule_keys / sizeof *rule_keys; i++)
+            if (!strcmp(line, rule_keys[i].key))
+                make_rules.sync = (uint16_t)(atoi(eq + 1) == 1 ? make_rules.sync | rule_keys[i].bit : make_rules.sync & ~rule_keys[i].bit);
     }
     fclose(f);
 }
@@ -153,6 +164,8 @@ static void save(void) {   /* (under lock) */
     for (int i = 0; i < HOS_NETPLAY_FIELDS; i++)
         if (keys[i]) fprintf(f, "%s=%s\n", keys[i], fields[i]);
     fprintf(f, "connected=%d\n", auto_connect);
+    fprintf(f, "randomizer=%d\n", make_rules.type == NP_LOBBY_RANDOMIZER);
+    for (size_t i = 0; i < sizeof rule_keys / sizeof *rule_keys; i++) fprintf(f, "%s=%d\n", rule_keys[i].key, (make_rules.sync & rule_keys[i].bit) != 0);
     fclose(f);
 }
 
@@ -244,6 +257,7 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
         if (n < NP_NAME + 2) return 0;
         AcquireSRWLockExclusive(&peers_lock), memset(peers, 0, sizeof peers), ReleaseSRWLockExclusive(&peers_lock);
         AcquireSRWLockExclusive(&save_lock), save_out_n = save_in_n = 0, save_session++, save_lost = 0;
+        save_ask = save_seeded = save_state = rules_have = 0;
         flags_out_r = flags_out_w, flags_in_r = flags_in_w;
         ReleaseSRWLockExclusive(&save_lock);
         memcpy(lobby_now, p, NP_NAME), lobby_now[NP_NAME] = 0;
@@ -327,12 +341,27 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
             if (!good && said++ < 5) hos_log("netplay: an animation from %s did not read", e->name);
         }
         return 1;
-    case NP_CREATE_ASK: {   /* (no such lobby yet: made, with the password's verifier) */
-        uint8_t create[NP_NAME + 32];
-        memcpy(create, conn.join, NP_NAME), memcpy(create + NP_NAME, conn.verifier, 32);
+    case NP_CREATE_ASK: {   /* (no such lobby yet: made, with the password's verifier and our rules) */
+        uint8_t create[NP_NAME + 32 + sizeof(NpRules)];
+        AcquireSRWLockShared(&lock);
+        const NpRules r = make_rules;
+        ReleaseSRWLockShared(&lock);
+        memcpy(create, conn.join, NP_NAME), memcpy(create + NP_NAME, conn.verifier, 32), memcpy(create + NP_NAME + 32, &r, sizeof r);
         set_status(HOS_NETPLAY_CONNECTING, "Making lobby '%.*s'...", NP_NAME, (const char *)conn.join);
         return send_frame(conn.fd, NP_CREATE, create, sizeof create);
     }
+    case NP_RULES:
+        if (n == sizeof(NpRules)) {
+            AcquireSRWLockExclusive(&save_lock), memcpy(&rules_now, p, sizeof rules_now), rules_have = 1, ReleaseSRWLockExclusive(&save_lock);
+            hos_log("netplay: the lobby's rules: %s; it shares the ammo %s, the bottles' contents %s, the masks %s, the rupees %s",
+                    rules_now.type == NP_LOBBY_RANDOMIZER ? "a randomizer's" : "vanilla", rules_now.sync & NP_SYNC_AMMO ? "yes" : "no",
+                    rules_now.sync & NP_SYNC_BOTTLES ? "yes" : "no", rules_now.sync & NP_SYNC_MASKS ? "yes" : "no",
+                    rules_now.sync & NP_SYNC_RUPEES ? "yes" : "no");
+        }
+        return 1;
+    case NP_SAVE_STATE:
+        if (n == 1) AcquireSRWLockExclusive(&save_lock), save_state = p[0], ReleaseSRWLockExclusive(&save_lock);
+        return 1;
     case NP_AUDIENCE:
         if (n == 4) audience = (uint32_t)(p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24), lobby_line();
         return 1;
@@ -554,8 +583,13 @@ static DWORD WINAPI net_main(void *arg) {
             AcquireSRWLockExclusive(&save_lock);
             while (mn < save_out_n && mn + np_sv_size(save_out[mn]) <= sizeof m) mn += np_sv_size(save_out[mn]);
             memcpy(m, save_out, mn), memmove(save_out, save_out + mn, save_out_n - mn), save_out_n -= mn;
+            const int ask = save_ask, seeded = save_seeded && !save_out_n;   /* (SEEDED after every item of the seed) */
+            if (ask) save_ask = 0;
+            if (seeded) save_seeded = 0;
             ReleaseSRWLockExclusive(&save_lock);
             if (mn) alive = send_frame(conn.fd, NP_SAVE, m, mn);
+            if (alive && ask) alive = send_frame(conn.fd, NP_SAVE_ASK, NULL, 0);
+            if (alive && seeded) alive = send_frame(conn.fd, NP_SAVE_SEEDED, NULL, 0), hos_log("netplay: our save seeded the lobby's");
         }
         if (alive && now >= next_ping) {
             next_ping = now + 2000000000LL;
@@ -620,6 +654,31 @@ int hos_netplay_save_out(int session, const uint8_t *items, size_t n) {
     if (ok) memcpy(save_out + save_out_n, items, n), save_out_n += n;
     ReleaseSRWLockExclusive(&save_lock);
     return ok;
+}
+/* the lobby's rules (1), 0 not heard; ASK for the lobby's save (ours loaded); SEEDED once our seed's items are sent; STATE
+   heard (NP_SAVE_SEED, NP_SAVE_ALL; 0 none yet) */
+int hos_netplay_save_rules(int session, NpRules *out) {
+    AcquireSRWLockShared(&save_lock);
+    const int has = session == save_session && rules_have;
+    if (has) *out = rules_now;
+    ReleaseSRWLockShared(&save_lock);
+    return has;
+}
+void hos_netplay_save_ask(int session) {
+    AcquireSRWLockExclusive(&save_lock);
+    if (session == save_session) save_ask = 1;
+    ReleaseSRWLockExclusive(&save_lock);
+}
+void hos_netplay_save_seeded(int session) {
+    AcquireSRWLockExclusive(&save_lock);
+    if (session == save_session) save_seeded = 1;
+    ReleaseSRWLockExclusive(&save_lock);
+}
+int hos_netplay_save_state(int session) {
+    AcquireSRWLockShared(&save_lock);
+    const int st = session == save_session ? save_state : 0;
+    ReleaseSRWLockShared(&save_lock);
+    return st;
 }
 size_t hos_netplay_save_in(int session, uint8_t *out, size_t cap, int *lost) {
     AcquireSRWLockExclusive(&save_lock);
