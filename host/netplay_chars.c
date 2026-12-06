@@ -534,6 +534,8 @@ static uint8_t *body_model(int c, const char *mod, int child, Edition *ed, size_
     return model;
 }
 
+static int gear_pack(const char *mod, const char *row, uint8_t **pack, size_t *pn, SFile **files, int *nf, char *mi_path, size_t mcap,
+                     char *project, char *fmdb, size_t cap);
 /* (the character's edition: its body for each age and its gear, the textures they name renamed together) */
 static int bake_char(int c, Baked *b, const char *out_dir) {
     const char *mod = b->mod;
@@ -549,6 +551,35 @@ static int bake_char(int c, Baked *b, const char *out_dir) {
         if (f != INVALID_HANDLE_VALUE) {
             do if (b->ngear < GEAR_MODELS && gear_model(fd.cFileName)) snprintf(b->gear[b->ngear++].file, sizeof b->gear[0].file, "%s", fd.cFileName);
             while (FindNextFileA(f, &fd));
+            FindClose(f);
+        }
+    }
+    if (ok && c != LINK) {   /* (and the models the mod's own gear packs name: Linkle's Zora Tunic, Npc_Hylia_WU_Zelda_Adult.Player_Zelda_Adult_Zora) */
+        char pat[MAX_PATH];
+        snprintf(pat, sizeof pat, "%s/romfs/Pack/Actor/*.pack.zs", mod);
+        WIN32_FIND_DATAA fd;
+        HANDLE f = FindFirstFileA(pat, &fd);
+        if (f != INVALID_HANDLE_VALUE) {
+            do {
+                char row[160];
+                const size_t len = strlen(fd.cFileName);
+                if (len <= 8 || len - 8 >= sizeof row || (_strnicmp(fd.cFileName, "Weapon_", 7) && _strnicmp(fd.cFileName, "Armor_", 6))) continue;
+                memcpy(row, fd.cFileName, len - 8), row[len - 8] = 0;
+                uint8_t *pack = NULL;
+                size_t pn = 0;
+                SFile *files = NULL;
+                int nf = 0;
+                char mi_path[200], project[96], fmdb[96], file[200], path[MAX_PATH];
+                if (gear_pack(mod, row, &pack, &pn, &files, &nf, mi_path, sizeof mi_path, project, fmdb, sizeof fmdb)) {
+                    snprintf(file, sizeof file, "%s.%s.bfres.zs", project, fmdb);
+                    snprintf(path, sizeof path, "%s/romfs/Model/%s", mod, file);
+                    int have = 0;
+                    for (int i = 0; i < b->ngear; i++) have |= !_stricmp(b->gear[i].file, file);
+                    if (!have && b->ngear < GEAR_MODELS && GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES)
+                        snprintf(b->gear[b->ngear++].file, sizeof b->gear[0].file, "%s", file);
+                }
+                free(files), free(pack);
+            } while (FindNextFileA(f, &fd));
             FindClose(f);
         }
     }
@@ -814,8 +845,9 @@ const char *hos_netplay_char_gear(const char *hero, const char *row) {
     if (gear_pack(b->mod, row, &pack, &pn, &f, &nf, mi_path, sizeof mi_path, project, fmdb, sizeof fmdb)) {
         char prefix[110];
         snprintf(prefix, sizeof prefix, "%s.", project);
-        int own = 0;
-        for (int i = 0; i < b->ngear; i++) own += !_strnicmp(b->gear[i].file, prefix, strlen(prefix));
+        int own = 0, models = 0;
+        for (int i = 0; i < b->ngear; i++) models += !_strnicmp(b->gear[i].file, prefix, strlen(prefix));
+        own = models || char_has(c, b->mod, "Pack/Actor/", row, ".pack.zs");   /* (its model, or its pack: Linkle's Zora Tunic) */
         if (own && !gear_v[c] && gear_vs < GEAR_VARIANTS) gear_v[c] = ++gear_vs;
         if (own && gear_v[c]) {
             const int v = gear_v[c];
@@ -858,6 +890,11 @@ const char *hos_netplay_char_gear(const char *hero, const char *row) {
                     for (int i = 0; i < b->ngear; i++)   /* (every model of its project: the bow's arrows' too) */
                         if (!_strnicmp(b->gear[i].file, prefix, strlen(prefix)))
                             snprintf(rel, sizeof rel, "Model/NG%d_%s", v, b->gear[i].file), alias(rel, b->gear[i].path);
+                    if (!models) {   /* (its pack alone the character's: the model it names, as it is) */
+                        char src[260], host[MAX_PATH];
+                        snprintf(src, sizeof src, "Model/%s.%s.bfres.zs", project, fmdb);
+                        if (mod_or_game(b->mod, src, host, sizeof host)) snprintf(rel, sizeof rel, "Model/NG%d_%s.%s.bfres.zs", v, project, fmdb), alias(rel, host);
+                    }
                     snprintf(g->name, sizeof g->name, "%s", name);
                     hos_log("netplay: %s wears its own %s (%s)", characters[c].id, row, name);
                 }
