@@ -117,7 +117,7 @@ def main():
     check("eu + 0x10b0 + 8 * (uint64_t)k" in dr, "dressing does not read the EquipmentUser's pending requests")
     net = (ROOT / "host" / "netplay.c").read_text(encoding="utf-8")
     check("next_appear = next_tick" in net, "netplay.c has no appearance clock")
-    m = re.search(r"if \(alive && sc && now >= next_appear\) \{.*?\n\s*next_appear = now \+ (\d+)LL;", net, re.S)
+    m = re.search(r"if \(alive && sc && \(?now >= next_appear[^{]*\{.*?\n\s*next_appear = now \+ (\d+)LL;", net, re.S)
     check(m and int(m.group(1)) == 250000000, "netplay.c does not look at the appearance a quarter second apart")
     print("netplay gear: ok")
 
