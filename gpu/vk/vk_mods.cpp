@@ -28,6 +28,20 @@
 #undef max
 #include "vk_paths.h"
 #else
+// ((Triforce, 12-05) Linux Mods browser, contributed: libcurl, libwebp and bsdtar are used where they are found, not linked)
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <signal.h>
+#include <spawn.h>
+#include <strings.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <cerrno>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
 // (Linux: the save files' pictures (JPEG, in each save's caption.sav) and the salesman's PNGs through stb_image (third_party,
 // MIT/public domain; private to this file, as vk_texture.cpp's PNG-only copy is to that one). Windows uses WIC below)
 #define STB_IMAGE_IMPLEMENTATION
@@ -43,6 +57,7 @@
 #include "../../third_party/stb_image/stb_image.h"
 #pragma GCC diagnostic pop
 #include <vector>
+extern char** environ;
 #endif
 
 namespace mkwvk {
@@ -399,7 +414,8 @@ std::wstring wide(const std::string& s) {
 }
 
 /// GET url: the body to `sink` piece by piece (with the length the server says, 0 unknown); false with *err on failure
-bool get(const std::string& url, const std::function<bool(const char*, size_t, uint64_t)>& sink, std::string* err) {
+bool get(const std::string& url, const std::function<bool(const char*, size_t, uint64_t)>& sink, std::string* err, bool cancellable = false) {
+    (void)cancellable;   // (WinHTTP stops with the sink: a cancel waits for the next piece)
     Http& h = http();
     if (!h.ok) { *err = "Windows' internet library (winhttp.dll) could not be loaded"; return false; }
     const std::wstring w = wide(url);
@@ -561,6 +577,317 @@ bool write_file(const std::string& path, const std::string& text) {
     return ok;
 }
 
+constexpr const char* kSep = "\\";
+int os_error() { return (int)GetLastError(); }
+bool ci_equal(const char* a, const char* b) { return _stricmp(a, b) == 0; }
+bool make_dir(const std::string& p) { return CreateDirectoryW(wide(p).c_str(), nullptr) || GetLastError() == ERROR_ALREADY_EXISTS; }
+void hide_dir(const std::string& p) { SetFileAttributesW(wide(p).c_str(), FILE_ATTRIBUTE_HIDDEN); }
+bool move_path(const std::string& from, const std::string& to) { return MoveFileW(wide(from).c_str(), wide(to).c_str()) != 0; }
+void* out_open(const std::string& path) {
+    HANDLE h = CreateFileW(wide(path).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    return h == INVALID_HANDLE_VALUE ? nullptr : (void*)h;
+}
+bool out_write(void* f, const char* p, size_t n) {
+    DWORD put = 0;
+    return WriteFile((HANDLE)f, p, (DWORD)n, &put, nullptr) && put == n;
+}
+void out_close(void* f) { if (f) CloseHandle((HANDLE)f); }
+
+// ---- unpacking: Windows' own tar ----
+bool tar_extract(const std::string& archive, const std::string& into, std::string* err) {
+    char sys[MAX_PATH];
+    GetSystemDirectoryA(sys, sizeof sys);
+    const std::string tar = std::string(sys) + "\\tar.exe";
+    if (GetFileAttributesA(tar.c_str()) == INVALID_FILE_ATTRIBUTES) { *err = "Windows' tar.exe was not found (Windows 10 1803 or newer has it)"; return false; }
+    std::wstring cmd = L"\"" + wide(tar) + L"\" -xf \"" + wide(archive) + L"\" -C \"" + wide(into) + L"\"";
+    STARTUPINFOW si{};
+    si.cb = sizeof si;
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        *err = "tar.exe could not start (error " + std::to_string(GetLastError()) + ")";
+        return false;
+    }
+    for (;;) {
+        if (WaitForSingleObject(pi.hProcess, 200) == WAIT_OBJECT_0) break;
+        if (cancel_flag.load()) { TerminateProcess(pi.hProcess, 1); WaitForSingleObject(pi.hProcess, 5000); break; }
+    }
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    if (cancel_flag.load()) { *err = "cancelled"; return false; }
+    if (code != 0) { *err = "the file could not be unpacked (tar.exe ended with " + std::to_string(code) + "): it may be damaged, or a kind tar does not read"; return false; }
+    return true;
+}
+
+#else   // ---- Linux ----
+
+constexpr const char* kSep = "/";
+int os_error() { return errno; }
+bool ci_equal(const char* a, const char* b) { return strcasecmp(a, b) == 0; }
+
+/// The folder the game's library (triforce_vk.so) is in: the game folder
+std::string game_folder() {
+    static const std::string folder = [] {
+        Dl_info di;
+        if (!dladdr((void*)&game_folder, &di) || !di.dli_fname) return std::string(".");
+        char real[PATH_MAX];
+        const std::string s = realpath(di.dli_fname, real) ? real : di.dli_fname;
+        const size_t cut = s.find_last_of('/');
+        return cut == std::string::npos ? std::string(".") : cut ? s.substr(0, cut) : std::string("/");
+    }();
+    return folder;
+}
+
+// ---- libcurl, loaded when first used (no link-time dependency: a PC without it has no Mods page, that is all) ----
+struct Curl {
+    void* lib = nullptr;
+    int (*global_init)(long) = nullptr;
+    void* (*easy_init)() = nullptr;
+    int (*setopt)(void*, int, ...) = nullptr;
+    int (*perform)(void*) = nullptr;
+    int (*getinfo)(void*, int, ...) = nullptr;
+    void (*cleanup)(void*) = nullptr;
+    const char* (*strerror)(int) = nullptr;
+    bool ok = false;
+    Curl() {
+        for (const char* n : {"libcurl.so.4", "libcurl-gnutls.so.4"})
+            if ((lib = dlopen(n, RTLD_NOW | RTLD_LOCAL))) break;
+        if (!lib) return;
+#define GET(f, n) f = (decltype(f))dlsym(lib, n)
+        GET(global_init, "curl_global_init"); GET(easy_init, "curl_easy_init"); GET(setopt, "curl_easy_setopt");
+        GET(perform, "curl_easy_perform"); GET(getinfo, "curl_easy_getinfo"); GET(cleanup, "curl_easy_cleanup");
+        GET(strerror, "curl_easy_strerror");
+#undef GET
+        if (!global_init || !easy_init || !setopt || !perform || !getinfo || !cleanup) return;
+        ok = global_init(3 /* CURL_GLOBAL_DEFAULT */) == 0;
+    }
+};
+Curl& curl() { static Curl* c = new Curl; return *c; }
+
+// (libcurl's numbers, curl/curl.h)
+enum : int {
+    kOptWriteData = 10001, kOptUrl = 10002, kOptErrorBuffer = 10010, kOptUserAgent = 10018, kOptLowSpeedLimit = 19, kOptLowSpeedTime = 20,
+    kOptFollow = 52, kOptMaxRedirs = 68, kOptNoProgress = 43, kOptConnectTimeout = 78, kOptNoSignal = 99, kOptWriteFunction = 20011,
+    kOptXferInfoData = 10057, kOptXferInfoFunction = 20219,
+    kInfoResponseCode = 0x200002, kInfoContentLength = 0x60000F /* CURLINFO_CONTENT_LENGTH_DOWNLOAD_T (curl_off_t) */,
+    kCurlWriteError = 23, kCurlAborted = 42,
+};
+struct CurlJob {
+    void* easy;
+    const std::function<bool(const char*, size_t, uint64_t)>* sink;
+    bool cancellable, started = false, refused = false, stopped = false;
+    long status = 0;
+    uint64_t length = 0;
+};
+size_t curl_write(char* p, size_t size, size_t n, void* user) {
+    CurlJob* j = (CurlJob*)user;
+    Curl& c = curl();
+    if (!j->started) {   // (the headers are in: the answer's code and length, before any of the body)
+        j->started = true;
+        long status = 0;
+        int64_t length = -1;
+        c.getinfo(j->easy, kInfoResponseCode, &status);
+        c.getinfo(j->easy, kInfoContentLength, &length);
+        j->status = status, j->length = length > 0 ? (uint64_t)length : 0;
+        if (status != 200) { j->refused = true; return 0; }   // (an error page's body is not the file)
+    }
+    if (!(*j->sink)(p, size * n, j->length)) { j->stopped = true; return 0; }
+    return size * n;
+}
+int curl_progress(void* user, int64_t, int64_t, int64_t, int64_t) {   // (a cancel while no data comes)
+    return ((CurlJob*)user)->cancellable && cancel_flag.load() ? 1 : 0;
+}
+
+/// GET url: the body to `sink` piece by piece (with the length the server says, 0 unknown); false with *err on failure
+bool get(const std::string& url, const std::function<bool(const char*, size_t, uint64_t)>& sink, std::string* err, bool cancellable = false) {
+    Curl& c = curl();
+    if (!c.ok) { *err = "libcurl (libcurl.so.4) could not be loaded: install curl's library"; return false; }
+    void* e = c.easy_init();
+    if (!e) { *err = "the internet library could not start"; return false; }
+    CurlJob job{e, &sink, cancellable};
+    char errbuf[256] = {};
+    c.setopt(e, kOptUrl, url.c_str());
+    c.setopt(e, kOptFollow, 1L);   // (GameBanana's /dl/ links send to its file server)
+    c.setopt(e, kOptMaxRedirs, 8L);
+    c.setopt(e, kOptUserAgent, "Triforce mod browser");
+    c.setopt(e, kOptConnectTimeout, 15L);
+    c.setopt(e, kOptLowSpeedLimit, 1L);   // (nothing for 30 s: over)
+    c.setopt(e, kOptLowSpeedTime, 30L);
+    c.setopt(e, kOptNoSignal, 1L);
+    c.setopt(e, kOptErrorBuffer, errbuf);
+    c.setopt(e, kOptWriteFunction, (void*)&curl_write);
+    c.setopt(e, kOptWriteData, &job);
+    c.setopt(e, kOptNoProgress, 0L);
+    c.setopt(e, kOptXferInfoFunction, (void*)&curl_progress);
+    c.setopt(e, kOptXferInfoData, &job);
+    const int rc = c.perform(e);
+    long status = job.status;
+    if (!status) c.getinfo(e, kInfoResponseCode, &status);
+    c.cleanup(e);
+    if (rc == 0 && status == 200) return true;
+    if (job.stopped || rc == kCurlAborted) *err = "cancelled";
+    else if (job.refused || (rc == 0 && status != 200)) *err = "GameBanana answered " + std::to_string(status);
+    else {
+        const std::string why = errbuf[0] ? errbuf : c.strerror ? c.strerror(rc) : "error " + std::to_string(rc);
+        *err = "no answer from " + url.substr(0, 60) + " (" + why + "): check the internet connection";
+    }
+    return false;
+}
+bool get_text(const std::string& url, std::string& out, std::string* err) {
+    out.clear();
+    return get(url, [&](const char* p, size_t n, uint64_t) { out.append(p, n); return out.size() < (64u << 20); }, err);
+}
+
+// ---- pictures: stb_image (JPEG and PNG), WebP by libwebp when the PC has it; then an area-average down to max_w ----
+unsigned char* webp_decode(const std::string& bytes, int* w, int* h) {
+    static void* lib = dlopen("libwebp.so.7", RTLD_NOW | RTLD_LOCAL);
+    static auto dec = lib ? (unsigned char* (*)(const unsigned char*, size_t, int*, int*))dlsym(lib, "WebPDecodeRGBA") : nullptr;
+    return dec ? dec((const unsigned char*)bytes.data(), bytes.size(), w, h) : nullptr;
+}
+void webp_free(void* p) {
+    static void* lib = dlopen("libwebp.so.7", RTLD_NOW | RTLD_LOCAL);
+    static auto fr = lib ? (void (*)(void*))dlsym(lib, "WebPFree") : nullptr;
+    if (fr) fr(p);
+    else free(p);
+}
+bool decode(const std::string& bytes, int max_w, std::vector<unsigned char>& rgba, int* w, int* h) {
+    // ((Triforce, 12-05) as the Linux decode before it: nothing to read, a size stb_image's int cannot hold, or no width to fit)
+    rgba.clear();
+    if (bytes.empty() || bytes.size() > 0x7fffffff || max_w < 1) return false;
+    int iw = 0, ih = 0, n = 0;
+    unsigned char* px = nullptr;
+    bool webp = false;
+    if (bytes.size() > 12 && !memcmp(bytes.data(), "RIFF", 4) && !memcmp(bytes.data() + 8, "WEBP", 4)) {
+        px = webp_decode(bytes, &iw, &ih), webp = true;
+    } else if (stbi_info_from_memory((const unsigned char*)bytes.data(), (int)bytes.size(), &iw, &ih, &n) && iw > 0 && ih > 0 &&
+               (int64_t)iw * ih <= 40000000) {   // (a picture of a size no thumbnail has: not made)
+        px = stbi_load_from_memory((const unsigned char*)bytes.data(), (int)bytes.size(), &iw, &ih, &n, 4);
+    }
+    if (px && (iw <= 0 || ih <= 0)) {   // ((Triforce, 12-05) a picture with no size: let go, not kept)
+        if (webp) webp_free(px);
+        else stbi_image_free(px);
+        px = nullptr;
+    }
+    if (!px) return false;
+    int tw = iw, th = ih;
+    if (tw > max_w) th = std::max(1, (int)((double)ih * max_w / iw)), tw = max_w;
+    rgba.resize((size_t)tw * th * 4);
+    if (tw == iw && th == ih) {
+        memcpy(rgba.data(), px, rgba.size());
+    } else {   // (each target pixel the mean of the source pixels it covers)
+        for (int y = 0; y < th; y++) {
+            const int y0 = (int)((int64_t)y * ih / th), y1 = std::max(y0 + 1, (int)((int64_t)(y + 1) * ih / th));
+            for (int x = 0; x < tw; x++) {
+                const int x0 = (int)((int64_t)x * iw / tw), x1 = std::max(x0 + 1, (int)((int64_t)(x + 1) * iw / tw));
+                unsigned sum[4] = {0, 0, 0, 0};
+                for (int sy = y0; sy < y1; sy++)
+                    for (int sx = x0; sx < x1; sx++)
+                        for (int k = 0; k < 4; k++) sum[k] += px[((size_t)sy * iw + sx) * 4 + k];
+                const unsigned cnt = (unsigned)((y1 - y0) * (x1 - x0));
+                for (int k = 0; k < 4; k++) rgba[((size_t)y * tw + x) * 4 + k] = (unsigned char)((sum[k] + cnt / 2) / cnt);
+            }
+        }
+    }
+    if (webp) webp_free(px);
+    else stbi_image_free(px);
+    *w = tw, *h = th;
+    return true;
+}
+
+// ---- files ----
+namespace fs = std::filesystem;
+bool is_dir(const std::string& p) {
+    std::error_code ec;
+    return fs::is_directory(p, ec);
+}
+std::vector<std::string> subdirs(const std::string& dir) {
+    std::vector<std::string> out;
+    std::error_code ec;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string name = it->path().filename().string();
+        std::error_code e2;
+        if (name.empty() || name[0] == '.' || !it->is_directory(e2)) continue;
+        out.push_back(name);
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+std::vector<std::string> files_in(const std::string& dir) {
+    std::vector<std::string> out;
+    std::error_code ec;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code e2;
+        if (!it->is_directory(e2)) out.push_back(it->path().filename().string());
+    }
+    return out;
+}
+void remove_tree(const std::string& dir) {
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+std::string read_file(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    std::ostringstream ss;
+    if (in) ss << in.rdbuf();
+    return ss.str();
+}
+bool write_file(const std::string& path, const std::string& text) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(text.data(), (std::streamsize)text.size());
+    return out.good();
+}
+bool make_dir(const std::string& p) {   // (made, or there already)
+    std::error_code ec;
+    fs::create_directory(p, ec);
+    return !ec || fs::is_directory(p, ec);
+}
+void hide_dir(const std::string&) {}   // (a dot-folder is hidden by its name; host/mods.c skips it)
+bool move_path(const std::string& from, const std::string& to) {
+    std::error_code ec;
+    fs::rename(from, to, ec);
+    if (ec) errno = ec.value();
+    return !ec;
+}
+void* out_open(const std::string& path) { return fopen(path.c_str(), "wb"); }
+bool out_write(void* f, const char* p, size_t n) { return fwrite(p, 1, n, (FILE*)f) == n; }
+void out_close(void* f) { if (f) fclose((FILE*)f); }
+
+// ---- unpacking: bsdtar (libarchive's tar: zip, 7z, rar and the tars), run as a process the cancel can stop ----
+bool tar_extract(const std::string& archive, const std::string& into, std::string* err) {
+    const char* const argv[] = {"bsdtar", "-xf", archive.c_str(), "-C", into.c_str(), nullptr};
+    posix_spawn_file_actions_t fa;
+    posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_addopen(&fa, 1, "/dev/null", O_WRONLY, 0);
+    posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
+    pid_t pid = 0;
+    const int rc = posix_spawnp(&pid, "bsdtar", &fa, nullptr, (char* const*)argv, environ);
+    posix_spawn_file_actions_destroy(&fa);
+    if (rc != 0) {
+        *err = rc == ENOENT ? "bsdtar was not found: install bsdtar (the libarchive package)" : "bsdtar could not start (error " + std::to_string(rc) + ")";
+        return false;
+    }
+    int status = 0;
+    for (;;) {
+        const pid_t r = waitpid(pid, &status, WNOHANG);
+        if (r == pid) break;
+        if (r < 0 && errno != EINTR) { status = -1; break; }
+        if (cancel_flag.load()) { kill(pid, SIGKILL); waitpid(pid, &status, 0); break; }
+        usleep(200 * 1000);
+    }
+    if (cancel_flag.load()) { *err = "cancelled"; return false; }
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        *err = "the file could not be unpacked (bsdtar ended with " + std::to_string(WIFEXITED(status) ? WEXITSTATUS(status) : -1) +
+               "): it may be damaged, or a kind bsdtar does not read";
+        return false;
+    }
+    return true;
+}
+#endif   // _WIN32
+
+std::string join(const std::string& a, const std::string& b) { return a + kSep + b; }
+
 struct Installed {
     int id;
     bool wip;
@@ -571,16 +898,16 @@ bool info_is_wip(const J& j) { return j["gamebanana_model"].str() == "Wip"; }
 /// The folders in the mods folder that came from GameBanana, and the kits installed: the id -> the file's date there
 std::vector<Installed> installed_ids() {
     std::vector<Installed> out;
-    const std::string root = game_folder() + "\\mods";
+    const std::string root = join(game_folder(), "mods");
     for (const std::string& d : subdirs(root)) {
         J j;
-        const std::string text = read_file(root + "\\" + d + "\\triforce_mod.json");
+        const std::string text = read_file(join(join(root, d), "triforce_mod.json"));
         if (text.empty() || !parse(text, j)) continue;
         if (const long long id = j["gamebanana_id"].num()) out.push_back({(int)id, info_is_wip(j), (int64_t)j["file_date"].num()});
     }
     for (const Kit& k : kKits) {
         J j;
-        const std::string text = read_file(game_folder() + "\\kits\\" + k.folder + "\\triforce_kit.json");
+        const std::string text = read_file(join(join(join(game_folder(), "kits"), k.folder), "triforce_kit.json"));
         if (!text.empty() && parse(text, j) && (int)j["gamebanana_id"].num() == k.id) out.push_back({k.id, k.wip, (int64_t)j["file_date"].num()});
     }
     return out;
@@ -796,44 +1123,18 @@ void fetch_thumb(int id, bool wip, std::string url, std::string kept) {
 }
 
 // ---- installing ----
-bool tar_extract(const std::string& archive, const std::string& into, std::string* err) {
-    char sys[MAX_PATH];
-    GetSystemDirectoryA(sys, sizeof sys);
-    const std::string tar = std::string(sys) + "\\tar.exe";
-    if (GetFileAttributesA(tar.c_str()) == INVALID_FILE_ATTRIBUTES) { *err = "Windows' tar.exe was not found (Windows 10 1803 or newer has it)"; return false; }
-    std::wstring cmd = L"\"" + wide(tar) + L"\" -xf \"" + wide(archive) + L"\" -C \"" + wide(into) + L"\"";
-    STARTUPINFOW si{};
-    si.cb = sizeof si;
-    PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(nullptr, &cmd[0], nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
-        *err = "tar.exe could not start (error " + std::to_string(GetLastError()) + ")";
-        return false;
-    }
-    for (;;) {
-        if (WaitForSingleObject(pi.hProcess, 200) == WAIT_OBJECT_0) break;
-        if (cancel_flag.load()) { TerminateProcess(pi.hProcess, 1); WaitForSingleObject(pi.hProcess, 5000); break; }
-    }
-    DWORD code = 1;
-    GetExitCodeProcess(pi.hProcess, &code);
-    CloseHandle(pi.hProcess);
-    CloseHandle(pi.hThread);
-    if (cancel_flag.load()) { *err = "cancelled"; return false; }
-    if (code != 0) { *err = "the file could not be unpacked (tar.exe ended with " + std::to_string(code) + "): it may be damaged, or a kind tar does not read"; return false; }
-    return true;
-}
-
 /// The folders holding romfs (or exefs) under dir, as host/mods.c finds mods (four levels down at most); a folder of the
 /// game's RomFS folders with no romfs above them (some mods are packed so) counts as a romfs itself
 void find_roots(const std::string& dir, int depth, std::vector<std::string>& out, std::vector<std::string>& bare) {
-    if (is_dir(dir + "\\romfs") || is_dir(dir + "\\exefs")) { out.push_back(dir); return; }
+    if (is_dir(join(dir, "romfs")) || is_dir(join(dir, "exefs"))) { out.push_back(dir); return; }
     static const char* const romfs_dirs[] = {"Model", "UI", "Tex", "Pack", "Sound", "Event", "Banc", "Effect", "Mals", "Font2", "Logic",
                                              "Phive", "Scene", "System", "GameData", "Voice", "Movie", "AS", "AI", "Game", "Env"};
     int hits = 0;
     for (const std::string& d : subdirs(dir))
-        for (const char* r : romfs_dirs) hits += _stricmp(d.c_str(), r) == 0;
+        for (const char* r : romfs_dirs) hits += ci_equal(d.c_str(), r);
     if (hits >= 1) { bare.push_back(dir); return; }   // (the game's own folders here: this folder is the RomFS's inside)
     if (depth >= 5) return;
-    for (const std::string& d : subdirs(dir)) find_roots(dir + "\\" + d, depth + 1, out, bare);
+    for (const std::string& d : subdirs(dir)) find_roots(join(dir, d), depth + 1, out, bare);
 }
 
 int next_number(const std::string& root) {   // (after the highest "NN-" there: a new mod wins over those installed before)
@@ -857,13 +1158,13 @@ void set_state(Job j, const std::string& message = std::string()) {
 /// ((Triforce) 11-18, from run_install) The file downloaded into stage_dir (made anew, hidden; its folder made) and unpacked
 /// into stage_dir\unpacked, the progress in inst as it comes; false: the state set (Failed or Cancelled), stage_dir gone
 bool download_unpack(const Mod& m, const File& f, const std::string& stage_dir) {
-    const std::string root = stage_dir.substr(0, stage_dir.find_last_of('\\'));
-    CreateDirectoryW(wide(root).c_str(), nullptr);
+    const std::string root = stage_dir.substr(0, stage_dir.find_last_of(kSep));
+    make_dir(root);
     remove_tree(stage_dir);
-    CreateDirectoryW(wide(stage_dir).c_str(), nullptr);
-    SetFileAttributesW(wide(stage_dir).c_str(), FILE_ATTRIBUTE_HIDDEN);
+    make_dir(stage_dir);
+    hide_dir(stage_dir);
     std::string name = safe_name(f.name.empty() ? "mod.zip" : f.name);
-    const std::string archive = stage_dir + "\\" + name;
+    const std::string archive = join(stage_dir, name);
     logf("mods: installing %s (%d), file %s (%llu bytes) from %s", m.name.c_str(), m.id, f.name.c_str(), (unsigned long long)f.bytes, f.url.c_str());
     // (download, the progress as it comes)
     // ((Triforce) 11-19, ticket "Mods not installing": "no answer from https://gamebanana.com/dl/... (error 12002)", WinHTTP's
@@ -872,8 +1173,8 @@ bool download_unpack(const Mod& m, const File& f, const std::string& stage_dir) 
     std::string err;
     bool got = false, written = true;
     for (int attempt = 1;; attempt++) {
-    HANDLE out = CreateFileW(wide(archive).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (out == INVALID_HANDLE_VALUE) { set_state(Job::Failed, "Could not write in " + root + " (error " + std::to_string(GetLastError()) + ")."); return false; }
+    void* out = out_open(archive);
+    if (!out) { set_state(Job::Failed, "Could not write in " + root + " (error " + std::to_string(os_error()) + ")."); return false; }
     {
         std::lock_guard<std::mutex> g(mu);
         inst.done = 0, inst.rate = 0;
@@ -884,8 +1185,7 @@ bool download_unpack(const Mod& m, const File& f, const std::string& stage_dir) 
     uint64_t last_done = 0;
     written = true;
     got = get(f.url, [&](const char* p, size_t n, uint64_t length) {
-        DWORD put = 0;
-        if (!WriteFile(out, p, (DWORD)n, &put, nullptr) || put != n) { written = false; return false; }
+        if (!out_write(out, p, n)) { written = false; return false; }
         std::lock_guard<std::mutex> g(mu);
         inst.done += n;
         if (length) inst.total = length;
@@ -897,13 +1197,13 @@ bool download_unpack(const Mod& m, const File& f, const std::string& stage_dir) 
             last = now, last_done = inst.done;
         }
         return !cancel_flag.load();
-    }, &err);
-    CloseHandle(out);
+    }, &err, true);
+    out_close(out);
     if (got || !written || cancel_flag.load() || attempt >= 3 ||
         (err.rfind("no answer", 0) != 0 && err.rfind("the download stopped", 0) != 0 && err.rfind("could not reach", 0) != 0))
         break;
     logf("mods: %s: try %d of 3 failed (%s), trying again", m.name.c_str(), attempt, err.c_str());
-    for (int w = 0; w < (attempt == 1 ? 20 : 50) && !cancel_flag.load(); w++) Sleep(100);
+    for (int w = 0; w < (attempt == 1 ? 20 : 50) && !cancel_flag.load(); w++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
     if (cancel_flag.load()) { remove_tree(stage_dir); logf("mods: %s: cancelled", m.name.c_str()); set_state(Job::Cancelled, "Cancelled: nothing was installed."); return false; }
     if (!got || !written) {
@@ -914,8 +1214,8 @@ bool download_unpack(const Mod& m, const File& f, const std::string& stage_dir) 
     }
     // (unpack)
     set_state(Job::Unpacking);
-    const std::string unpacked = stage_dir + "\\unpacked";
-    CreateDirectoryW(wide(unpacked).c_str(), nullptr);
+    const std::string unpacked = join(stage_dir, "unpacked");
+    make_dir(unpacked);
     if (!tar_extract(archive, unpacked, &err)) {
         remove_tree(stage_dir);
         set_state(cancel_flag.load() ? Job::Cancelled : Job::Failed, cancel_flag.load() ? "Cancelled: nothing was installed." : "It could not be unpacked: " + err + ".");
@@ -925,6 +1225,7 @@ bool download_unpack(const Mod& m, const File& f, const std::string& stage_dir) 
 }
 
 // ((Triforce) 11-18) ---- a kit: a program of its own (kKits), in kits\<its folder> beside the game ----
+#ifdef _WIN32
 /// The folder under dir (dir itself, or 3 levels down at most) whose files hold the kit's start file
 std::string find_kit_top(const std::string& dir, const char* start, int depth = 0) {
     for (const std::string& f : files_in(dir))
@@ -1018,18 +1319,26 @@ void run_kit(const Mod& m, const File& f, const Kit& k) {
                              " in a window of its own. Follow its steps there.");
 }
 
+#else
+// (Linux: a kit's start file is a Windows .bat, run in a console of its own: not downloaded here; its page has its own setup)
+void run_kit(const Mod& m, const File&, const Kit&) {
+    logf("mods: %s is a kit (a Windows program of its own): not installed on Linux", m.name.c_str());
+    set_state(Job::Failed, m.name + " is a program of its own, and its start file is for Windows. On Linux, set it up from its page: " + m.page);
+}
+#endif   // _WIN32
+
 void run_install(Mod m, File f) {
     if (const Kit* k = kit_for(m.wip, m.id)) { run_kit(m, f, *k); return; }   // ((Triforce) 11-18) a program of its own: into kits, not mods
-    const std::string game = game_folder(), root = game + "\\mods", stage_dir = root + "\\.triforce-download";
+    const std::string game = game_folder(), root = join(game, "mods"), stage_dir = join(root, ".triforce-download");
     if (!download_unpack(m, f, stage_dir)) return;
     std::string err;
-    const std::string unpacked = stage_dir + "\\unpacked";
+    const std::string unpacked = join(stage_dir, "unpacked");
     std::vector<std::string> roots, bare;
     find_roots(unpacked, 0, roots, bare);
     if (roots.empty() && !bare.empty()) {   // (packed without a romfs folder: one made around the game's folders)
-        const std::string made = stage_dir + "\\wrapped";
-        CreateDirectoryW(wide(made).c_str(), nullptr);
-        if (MoveFileW(wide(bare[0]).c_str(), wide(made + "\\romfs").c_str())) roots.push_back(made);
+        const std::string made = join(stage_dir, "wrapped");
+        make_dir(made);
+        if (move_path(bare[0], join(made, "romfs"))) roots.push_back(made);
     }
     if (roots.empty()) {
         remove_tree(stage_dir);
@@ -1044,7 +1353,7 @@ void run_install(Mod m, File f) {
     std::vector<std::string> old;
     for (const std::string& d : subdirs(root)) {
         J j;
-        const std::string text = read_file(root + "\\" + d + "\\triforce_mod.json");
+        const std::string text = read_file(join(join(root, d), "triforce_mod.json"));
         if (text.empty() || !parse(text, j) || j["gamebanana_id"].num() != m.id) continue;
         if (old.empty()) {
             const char* s = d.c_str();
@@ -1054,13 +1363,13 @@ void run_install(Mod m, File f) {
             while (s[digits] >= '0' && s[digits] <= '9') n = n * 10 + (s[digits] - '0'), digits++;
             if (digits >= 2 && s[digits] == '-') number = n;
         }
-        old.push_back(root + "\\" + d);
+        old.push_back(join(root, d));
     }
     std::vector<std::pair<std::string, std::string>> aside;   // (where each old folder was, where it waits)
     for (size_t k = 0; k < old.size(); k++) {   // (out of the way first: removed once the new one is in, put back if it fails)
-        const std::string gone = stage_dir + "\\old-" + std::to_string(k);
-        if (MoveFileW(wide(old[k]).c_str(), wide(gone).c_str())) aside.emplace_back(old[k], gone);
-        else logf("mods: the old %s could not be moved aside (error %lu)", old[k].c_str(), GetLastError());
+        const std::string gone = join(stage_dir, "old-" + std::to_string(k));
+        if (move_path(old[k], gone)) aside.emplace_back(old[k], gone);
+        else logf("mods: the old %s could not be moved aside (error %d)", old[k].c_str(), os_error());
     }
     if (!old.empty()) logf("mods: %s was installed before (%zu folder(s)): replaced, its place %d kept", m.name.c_str(), old.size(), number);
     // (each folder that holds romfs: one mod in the mods folder, numbered after the ones there; more than one = the mod's
@@ -1071,15 +1380,15 @@ void run_install(Mod m, File f) {
     for (size_t i = 0; i < roots.size(); i++) {
         std::string label = base;
         if (roots.size() > 1) {
-            std::string leaf = roots[i].substr(roots[i].find_last_of('\\') + 1);
+            std::string leaf = roots[i].substr(roots[i].find_last_of(kSep) + 1);
             if (leaf != "unpacked") label += " - " + safe_name(leaf);
         }
         char prefix[16];
         snprintf(prefix, sizeof prefix, "%s%02d-", i || was_off ? "_" : "", number++);
-        std::string target = root + "\\" + prefix + label;
-        for (int k = 2; is_dir(target); k++) target = root + "\\" + prefix + label + " (" + std::to_string(k) + ")";
-        if (!MoveFileW(wide(roots[i]).c_str(), wide(target).c_str())) {
-            err = "could not move it into " + target + " (error " + std::to_string(GetLastError()) + ")";
+        std::string target = join(root, prefix + label);
+        for (int k = 2; is_dir(target); k++) target = join(root, prefix + label + " (" + std::to_string(k) + ")");
+        if (!move_path(roots[i], target)) {
+            err = "could not move it into " + target + " (error " + std::to_string(os_error()) + ")";
             break;
         }
         int64_t date = f.added;
@@ -1088,32 +1397,24 @@ void run_install(Mod m, File f) {
                                  (m.wip ? ",\n  \"gamebanana_model\": \"Wip\"" : "") +   // ((Triforce) 11-18: a WiP's id is its own)
                                  ",\n  \"file\": \"" + json_text(f.name) + "\",\n  \"file_date\": " + std::to_string((long long)date) +
                                  ",\n  \"installed_by\": \"Triforce's Mods menu\"\n}\n";
-        write_file(target + "\\triforce_mod.json", info);
+        write_file(join(target, "triforce_mod.json"), info);
         placed.push_back(target);
     }
     if (placed.empty())   // (nothing new in: the old ones back where they were)
-        for (const auto& [was, gone] : aside) MoveFileW(wide(gone).c_str(), wide(was).c_str());
+        for (const auto& [was, gone] : aside) move_path(gone, was);
     remove_tree(stage_dir);
     if (placed.empty()) { set_state(Job::Failed, "It could not be installed: " + err + "." + (aside.empty() ? "" : " The one installed before is kept.")); return; }
     {
         std::lock_guard<std::mutex> g(mu);
         mark_installed();
     }
-    std::string where = placed[0].substr(placed[0].find_last_of('\\') + 1);
-    std::string msg = "Installed into mods\\" + where + ".";
+    std::string where = placed[0].substr(placed[0].find_last_of(kSep) + 1);
+    std::string msg = std::string("Installed into mods") + kSep + where + ".";
     if (placed.size() > 1) msg += " It came with " + std::to_string(placed.size()) + " options: the first is on, the others are off. Choose in Triforce Setup's Mods page.";
     logf("mods: installed %s into %zu folder(s), the first %s", m.name.c_str(), placed.size(), placed[0].c_str());
     set_state(Job::Done, msg);
 }
-#endif   // _WIN32
-
-std::string ini_path() {
-#ifdef _WIN32
-    return game_folder() + "\\triforce_mods.ini";
-#else
-    return "triforce_mods.ini";
-#endif
-}
+std::string ini_path() { return join(game_folder(), "triforce_mods.ini"); }
 
 }  // namespace
 
@@ -1121,7 +1422,8 @@ bool available() {
 #ifdef _WIN32
     return true;
 #else
-    return false;
+    static const bool have = curl().ok;   // (libcurl, loaded once: the page works where it is)
+    return have;
 #endif
 }
 
@@ -1145,7 +1447,6 @@ int total() {
 
 std::vector<void*> open() {
     std::vector<void*> textures;
-#ifdef _WIN32
     {
         std::lock_guard<std::mutex> g(mu);
         // ((Triforce) the page opened again: the section's list, a search left behind ended)
@@ -1167,12 +1468,10 @@ std::vector<void*> open() {
     }
     const unsigned gen = ++browse.gen;
     work().push([gen] { fetch_page(&browse, gen, 1); });
-#endif
     return textures;
 }
 
 void load_more() {
-#ifdef _WIN32
     int page;
     FeedData* fd;
     unsigned gen;
@@ -1185,7 +1484,6 @@ void load_more() {
         page = fd->pages_loaded + 1, gen = fd->gen;
     }
     work().push([fd, gen, page] { fetch_page(fd, gen, page); });
-#endif
 }
 
 std::vector<void*> search(const std::string& text) {
@@ -1208,12 +1506,8 @@ std::vector<void*> search(const std::string& text) {
         gen = ++found.gen;
         active = &found;
     }
-#ifdef _WIN32
     logf("mods: search \"%s\"", q.c_str());
     work().push([gen] { fetch_page(&found, gen, 1); }, true);   // (before the section's next page)
-#else
-    (void)gen;
-#endif
     return textures;
 }
 std::vector<void*> search_clear() {
@@ -1234,7 +1528,6 @@ bool search_by_name() {
 }
 
 void want_details(int i) {
-#ifdef _WIN32
     int id;
     bool wip;
     {
@@ -1245,13 +1538,9 @@ void want_details(int i) {
         each_with_id(id, wip, [](Mod& m) { if (!m.details_state) m.details_state = 1; });
     }
     work().push([id, wip] { fetch_details(id, wip); }, true);   // (the one looked at: before more pages)
-#else
-    (void)i;
-#endif
 }
 
 void want_thumb(int i) {
-#ifdef _WIN32
     int id;
     bool wip;
     std::string url, kept;
@@ -1264,13 +1553,9 @@ void want_thumb(int i) {
         id = l[i].id, wip = l[i].wip, url = l[i].thumb_url, kept = l[i].thumb_file;
     }
     pictures().push([id, wip, url, kept] { fetch_thumb(id, wip, url, kept); });
-#else
-    (void)i;
-#endif
 }
 
 void install(int i) {
-#ifdef _WIN32
     Mod m;
     File f;
     {
@@ -1286,9 +1571,6 @@ void install(int i) {
     }
     cancel_flag = false;
     work().push([m, f] { run_install(m, f); }, true);
-#else
-    (void)i;
-#endif
 }
 
 void cancel() { cancel_flag = true; }
@@ -1304,71 +1586,20 @@ void clear_done() {
 
 std::atomic<int> accepted_known{-1};   // (read once: the menu asks every frame)
 bool accepted() {
-#ifdef _WIN32
     if (accepted_known.load() < 0) accepted_known = read_file(ini_path()).find("accepted=1") != std::string::npos ? 1 : 0;
     return accepted_known.load() == 1;
-#else
-    return true;
-#endif
 }
 void accept() {
-#ifdef _WIN32
     write_file(ini_path(), "; Triforce's Mods menu: its warning was accepted (delete this file to see it again)\naccepted=1\n");
     accepted_known = 1;
-#endif
 }
 
-std::string mods_folder() {
-#ifdef _WIN32
-    return game_folder() + "\\mods";
-#else
-    return "mods";
-#endif
-}
+std::string mods_folder() { return join(game_folder(), "mods"); }
 
-std::string game_folder_path() {
-#ifdef _WIN32
-    return game_folder();
-#else
-    return ".";
-#endif
-}
+std::string game_folder_path() { return game_folder(); }
 
 bool decode_image(const std::string& bytes, int max_w, std::vector<unsigned char>& rgba, int* w, int* h) {
-#ifdef _WIN32
     return decode(bytes, max_w, rgba, w, h);
-#else
-    // (as WIC's above: RGBA, at most max_w wide, the height in proportion; a box filter where it is shrunk)
-    rgba.clear();
-    if (bytes.empty() || bytes.size() > 0x7fffffff || max_w < 1) return false;
-    int iw = 0, ih = 0, comp = 0;
-    unsigned char* px = stbi_load_from_memory((const stbi_uc*)bytes.data(), (int)bytes.size(), &iw, &ih, &comp, 4);
-    if (!px) return false;
-    if (iw < 1 || ih < 1) {
-        stbi_image_free(px);
-        return false;
-    }
-    int tw = iw, th = ih;
-    if (tw > max_w) th = std::max(1, (int)((double)ih * max_w / iw)), tw = max_w;
-    rgba.resize((size_t)tw * th * 4);
-    if (tw == iw && th == ih) memcpy(rgba.data(), px, rgba.size());
-    else
-        for (int y = 0; y < th; y++) {
-            const int y0 = (int)((int64_t)y * ih / th), y1 = std::max(y0 + 1, (int)((int64_t)(y + 1) * ih / th));
-            for (int x = 0; x < tw; x++) {
-                const int x0 = (int)((int64_t)x * iw / tw), x1 = std::max(x0 + 1, (int)((int64_t)(x + 1) * iw / tw));
-                unsigned sum[4] = {0, 0, 0, 0};
-                for (int sy = y0; sy < y1; sy++)
-                    for (int sx = x0; sx < x1; sx++)
-                        for (int k = 0; k < 4; k++) sum[k] += px[((size_t)sy * iw + sx) * 4 + k];
-                const unsigned n = (unsigned)((y1 - y0) * (x1 - x0));
-                for (int k = 0; k < 4; k++) rgba[((size_t)y * tw + x) * 4 + k] = (unsigned char)((sum[k] + n / 2) / n);
-            }
-        }
-    stbi_image_free(px);
-    *w = tw, *h = th;
-    return true;
-#endif
 }
 
 }  // namespace mkwvk::mods

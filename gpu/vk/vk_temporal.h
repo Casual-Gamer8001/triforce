@@ -37,6 +37,7 @@ bool temporal_wanted();       // (temporal_mode() != GAME)
 /// ndc * distance * inv_p00 and inv_p11. false: none of that size, gone since, or not a plain perspective
 struct TemporalAoCamera {
     VkImageView depth = VK_NULL_HANDLE;
+    Texture* depth_texture = nullptr;   // ((Triforce, 12-05) its texture: read-only while it is sampled (depth_layouts.h))
     float a = 0.0f, b = 0.0f, inv_p00 = 0.0f, inv_p11 = 0.0f;
     bool flip = false;
     float near_z = 0.0f, far_z = 0.0f;   // (for the log)
@@ -115,11 +116,24 @@ struct CaptureDraw {
     VkPrimitiveTopology topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     bool restart = false;             // (primitive restart, as the draw has it)
     uint64_t stream_pos = 0;          // (Triforce: its place in the stream, as SkinnedDraw's)
+    bool ui = false;                  // ((Triforce) a tagged world-space piece, a speech bubble (NvnState::ui_tag): no depth; vk_world_gate.h)
+    // ((Triforce) RX_VK_FG_BLENDED_MOTION) a draw blended over the scene, depth tested and writing no depth (the hookshot's laser):
+    // like ui, kept out of the upscaler's list and drawn into a frame generator's motion only (vk_temporal.cpp ui_motion), in
+    // a batch of its own and paired with its own kind's draws of the frame before. Never both this and ui. Its depth target is
+    // set (the draw is into the scene); blend is its colour target 0's blend state (nvn_blend_st, the log's)
+    bool blended = false;
+    uint64_t blend = 0;
+    // ((Triforce) a blended draw that tested no depth (the arrows): drawn with the UI rule, not the in-front one. instances: the copies
+    // an instanced draw stores, each its own record (temporal_capture_draw gives 1 to each record); inst of inst_n: which copy a
+    // record is, for the log (inst_n 0: not a copy)
+    bool no_depth = false;
+    int instances = 1, inst = 0, inst_n = 0;
 };
 /// Where such a draw's vertex stage stores its positions: CAPTURE_PUSH_OFFSET's push constants (address 0: nowhere)
 struct CaptureSlot {
     uint64_t address = 0;
     uint32_t first = 0, count = 0;   // (the vertex index of the first slot, the slots)
+    uint32_t span = 0;               // (the slots one copy of an instanced draw writes; 0: one copy, the vertex's own slot)
 };
 /// The slot for a draw about to be recorded, when the chain wants its positions (*out left zero when not); the draw must be
 /// recorded after it, as it is described
@@ -145,12 +159,30 @@ struct Frame;
 /// frame's draws, as an engine's upscale does: f null when FSR 3.1 was to draw and its inputs were not made, the draws only
 /// let go. Returns the draws drawn again. Before the bloom the chain does the same itself (temporal_pre_tonemap)
 int temporal_fsr3_motion(VkCommandBuffer cmd, const fsr3_inputs::Frame* f);
+/// ((Triforce) vk_world_gate.h) The tagged world-space pieces (speech bubbles) drawn again, each with its own motion,
+/// into f's motion over what temporal_fsr3_motion (or the chain's copy) put there: no depth test, over the piece's whole quad.
+/// For the motion a frame generator reads (AMD FSR 3.1 frame interpolation), never the one an upscaler
+/// reads. Call it at the present, after the HUD stage of f's frame (where a bubble is recorded) and right before the generator
+/// reads f.motion (12b: not at the upscale, which is before the bubble exists); a piece stamped with another frame than f's is
+/// refused (counted, said every 600th). A piece with no match in the frame before writes nothing. Returns the pieces drawn
+int temporal_fsr3_ui_motion(VkCommandBuffer cmd, const fsr3_inputs::Frame& f);
 
 /// (local, RenoDX port) Whether f is the scene's colour format: the game's B10G11R11, or the RGBA16F the host chose for the
 /// run once an upscale's input was RGBA16F
 bool temporal_scene_format(VkFormat f);
-/// ((Triforce) reshade/fx_runtime.cpp) The scene's depth for a ReShade preset that reads it, a depth-only view, or null
-VkImageView temporal_reshade_depth(uint32_t width, uint32_t height);
+/// ((Triforce) The cover of the blended redraws: the scene's colour before the frame's first selected draw and after the run of them
+/// (vk_draw.cpp cover_scene_draw). due: this frame's first selected draw into this scene target, so a pair is claimed for it (false:
+/// not the first, or a target that cannot be copied: the log says why once). copy: the picture before, made outside a pass.
+/// selected: a selected draw was recorded into the target. run_end: a draw that is not selected, into the target, after them: the
+/// run's end; after_copy: the picture after, made there outside a pass. A frame without that copy gets it when its captures are taken
+bool temporal_cover_due(const Texture* color, uint32_t level, uint32_t layer, uint32_t w, uint32_t h);
+bool temporal_cover_copy(VkCommandBuffer cmd, Texture* color, uint32_t level, uint32_t layer, uint32_t w, uint32_t h);
+void temporal_cover_selected(const Texture* color, uint32_t level, uint32_t layer);
+bool temporal_cover_run_end(const Texture* color, uint32_t level, uint32_t layer);
+bool temporal_cover_after_copy(VkCommandBuffer cmd);
+/// ((Triforce) reshade/fx_runtime.cpp) The scene's depth for a ReShade preset that reads it, a depth-only view, or null.
+/// ((Triforce, 12-05) texture: its texture, read-only while the preset samples it (depth_layouts.h))
+VkImageView temporal_reshade_depth(uint32_t width, uint32_t height, Texture** texture = nullptr);
 
 /// A gameplay upscale's dispatch (program `key`; vk_draw.cpp's temporal_stand_in finds them: the 4/3 network fd029a317a9a4b94
 /// at the game's usual 3/4, the same-size pass 9dc98871eb7fc101 at full size, and one network of its own for each other

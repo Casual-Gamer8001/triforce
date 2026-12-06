@@ -1,8 +1,14 @@
 #version 460
 // (hookshot) The write-back's diff (vk_memory.cpp, "the write-back's diff"): a mirror's run copied back to guest memory where it
 // differs from the shadow (the pool's copy of what guest memory holds), the shadow kept the same. One workgroup a chunk of a
-// run (64 KB at most), from a table the CPU wrote. A chunk of 16-byte vectors goes a subgroup's span at a time, written whole
-// when any of its vectors differs (whole lines over PCIe: word by word it went at ~1 GB/s); a chunk's odd words one by one.
+// run (64 KB at most), from a table the CPU wrote. A chunk of 16-byte vectors goes a vector an invocation: a vector that
+// differs is written whole, one that does not is never written; a chunk's odd words one by one. ((Triforce, 12-04) #bug-tracker
+// "Lock on reticles randomly missing some of the reticles": a vector the GPU did not change may be older in the mirror than in
+// guest memory, a CPU write after the mirror had the page (the game's worker threads go on writing after a submission). A
+// subgroup's span written whole when any vector of it differed put the mirror's older words over such writes: the Z-target's
+// four arrows are four 256-byte particle records born 0, 4, 8 and 12 frames after the lock, and records 1 and 3, sharing a
+// 512-byte span with 0 and 2 that the effect's GPU pass changes each frame, went back to the effect heap's fill. The vector,
+// not the word, is the unit: word by word costs ~4x the write-back's GPU time.)
 // glslangValidator -V --target-env vulkan1.3 --vn WB_DIFF_COMP_SPV -o wb_diff_comp_spv.h wb_diff.comp
 #extension GL_EXT_buffer_reference : require
 #extension GL_EXT_buffer_reference_uvec2 : require
@@ -28,19 +34,11 @@ void main() {
     const Chunk c = pc.table.c[ci];
     if (c.vecs != 0u) {
         Vecs m = Vecs(c.mirror), s = Vecs(c.shadow), g = Vecs(c.guest);
-        const uint n = (c.count + 255u) & ~255u;   // (every invocation through the loop alike: the vote takes them all)
-        for (uint i = gl_LocalInvocationID.x; i < n; i += 256u) {
-            const bool in_run = i < c.count;
-            uvec4 v = uvec4(0u);
-            bool differs = false;
-            if (in_run) {
-                v = m.v[i];
-                differs = any(notEqual(v, s.v[i]));
-            }
-            if (subgroupAny(differs) && in_run) {
-                g.v[i] = v;
-                s.v[i] = v;
-            }
+        for (uint i = gl_LocalInvocationID.x; i < c.count; i += 256u) {
+            const uvec4 v = m.v[i];
+            if (!any(notEqual(v, s.v[i]))) continue;
+            g.v[i] = v;
+            s.v[i] = v;
         }
     } else {
         Words m = Words(c.mirror), s = Words(c.shadow), g = Words(c.guest);

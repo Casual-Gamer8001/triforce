@@ -102,7 +102,7 @@ public sealed partial class Backend
     async Task CharOpen()
     {
         var g = GameDir;
-        if (g != null) try { Colors.LeftOvers(g); } catch (Exception) { }
+        if (g != null) try { Colors.LeftOvers(g); Colors.Follow(g); } catch (Exception) { }
         SendChar();
         // (the exact previews first, then the calibration: once per game, in the background; the page tints live once it is there)
         CharPreviewSoon("child", 0); CharPreviewSoon("adult", 0);
@@ -130,7 +130,7 @@ public sealed partial class Backend
         var o = new JsonObject
         {
             ["game"] = g != null,
-            ["tool"] = new JsonObject { ["have"] = tool.Have, ["busy"] = randoToolBusy, ["frac"] = randoToolFrac, ["size"] = Size(tool.File.Size), ["version"] = Ootrr.Version },
+            ["tool"] = new JsonObject { ["have"] = tool.Have, ["busy"] = randoToolBusy, ["frac"] = randoToolFrac, ["size"] = Size(tool.File.Size), ["version"] = tool.Version },
             ["hero"] = choice.Hero,
             ["linkle"] = g == null ? null : WithLinkleProgress(Linkle.Find(Rando.Manager, g) is { } lm ? new JsonObject { ["have"] = true, ["on"] = lm.On } : new JsonObject { ["have"] = false }),
             ["parts"] = new JsonArray((choice.Hero == "linkle" ? Linkle.Parts : LinkColors.Parts).Select(p => (JsonNode?)new JsonObject
@@ -155,12 +155,12 @@ public sealed partial class Backend
     {
         if (!LinkScene.Looks.Contains(look) || GameDir is not { } g) return;
         var n = Interlocked.Increment(ref charN);
+        var hero = CharChoice.Hero;
         try
         {
             var data = await Task.Run(() =>
             {
                 var romfs = Path.Combine(g, "romfs");
-                var hero = CharChoice.Hero;
                 var her = hero == "linkle" ? Linkle.Find(Rando.Manager, g) : null;
                 if (hero == "linkle" && her == null) throw new IOException("Linkle is not in the mods folder");
                 using IGameSource src = her != null ? Linkle.Source(her, g) : new FolderSource(romfs);
@@ -179,13 +179,13 @@ public sealed partial class Backend
                 };
                 var names = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var p in (JsonArray)scene.Info["parts"]!)
-                    foreach (var role in new[] { "alb", "nrm", "nrm2", "ao", "lut", "grey", "emc" })
+                    foreach (var role in new[] { "alb", "nrm", "nrm2", "ao", "lut", "grey", "emc", "sclera", "irismask" })
                         if ((string?)p![role] is { } name && !have.Contains(name)) names.Add(name);
                 Parallel.ForEach(names, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(2, Environment.ProcessorCount / 2) }, name =>
                 {
                     try
                     {
-                        var max = name.EndsWith("_Alb", StringComparison.Ordinal) || name.StartsWith("eye:", StringComparison.Ordinal) ? LinkScene.MaxTexture : LinkScene.MaxTexture / 2;
+                        var max = name.EndsWith("_Alb", StringComparison.Ordinal) ? LinkScene.MaxTexture : LinkScene.MaxTexture / 2;
                         if (LinkScene.Texture(src, zs, hero == "linkle" ? Linkle.Original(name) : name, max) is { } t)
                             lock (files) files["tex/" + name + ".bin"] = TexFile(t.W, t.H, t.Rgba);
                     }
@@ -193,8 +193,14 @@ public sealed partial class Backend
                 });
                 return files;
             });
-            lock (charGate) foreach (var (k, v) in data) charFiles[k] = v;
-            Send(new JsonObject { ["t"] = "charLook", ["look"] = look, ["n"] = n, ["hero"] = CharChoice.Hero });
+            lock (charGate)
+            {
+                // ((Triforce, 12-05) a look made for the other hero while the page switched: dropped. Her textures carry Link's
+                // names (her mod replaces his), so its files, kept, took the place of his and he was drawn in hers)
+                if (CharChoice.Hero != hero) return;
+                foreach (var (k, v) in data) charFiles[k] = v;
+            }
+            Send(new JsonObject { ["t"] = "charLook", ["look"] = look, ["n"] = n, ["hero"] = hero });
         }
         catch (Exception e) when (e is IOException || e is InvalidDataException || e is NotSupportedException || e is DirectoryNotFoundException)
         {
@@ -271,11 +277,12 @@ public sealed partial class Backend
         finally { charCalBusy = false; SendChar(); }
     }
 
-    /// <summary>A name for this game's files (the folder and Link's model as they are): the calibration is kept under it.</summary>
-    static string GameStamp(string g)
+    /// <summary>A name for this game's files (the folder and Link's model as they are) and the OOTRR in use: the calibration is
+    /// kept under it.</summary>
+    string GameStamp(string g)
     {
         var f = new FileInfo(Path.Combine(g, "romfs", "Model", "Player_Child.Player_Child.bfres.zs"));
-        var key = g.ToLowerInvariant() + "|" + (f.Exists ? f.Length + "-" + f.LastWriteTimeUtc.Ticks : "none") + "|" + Ootrr.Version;
+        var key = g.ToLowerInvariant() + "|" + (f.Exists ? f.Length + "-" + f.LastWriteTimeUtc.Ticks : "none") + "|" + Colors.Tool.Version;
         return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(key)))[..16].ToLowerInvariant();
     }
 
@@ -394,6 +401,8 @@ public sealed partial class Backend
     {
         if (GameDir is not { } g) return;
         if (!Colors.Tool.Have) { CharInstallAsk(); return; }
+        // ((Triforce, 12-05) OOTRR is being updated on the Randomizer page: the program changes under the colours' build)
+        if (Volatile.Read(ref randoUpdating) == 1) { Toast("Wait for OOTRR's update on the Randomizer page to finish.", "error"); return; }
         if (Interlocked.CompareExchange(ref charApplying, 1, 0) != 0) return;
         LinkColors.Choice choice;
         lock (charGate) choice = CharChoice.Copy();

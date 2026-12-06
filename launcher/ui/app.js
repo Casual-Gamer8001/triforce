@@ -868,7 +868,8 @@ function onBench(b) {
 /* ---------------- messages from the launcher ---------------- */
 onHost(m => {
   switch (m.t) {
-    case 'hello': document.documentElement.classList.toggle('nochrome', !m.chrome); break;
+    // ((Triforce, 12-05) season: the seasonal look the launcher names (Logic/Season.cs), drawn by season.js / season.css)
+    case 'hello': document.documentElement.classList.toggle('nochrome', !m.chrome); if (window.seasonSet) seasonSet(m.season || ''); break;
     case 'max': document.documentElement.classList.toggle('maxed', m.on); break;
     case 'state': {
       const had = { music: S.media.music, sfx: S.media.sfx };
@@ -882,7 +883,8 @@ onHost(m => {
         if (!had.music && S.media.music && screen) { const want = MUSIC[screen]; curTrack = null; music(want === 'itemget' ? 'fairy' : want); }
       }
       drawPill(); drawHome(); drawReveal(); drawSaves(); drawSettings(); if (m.mods) drawMods(); nowPlaying();
-      if (m.rando && m.rando.schema) S.randoSchema = m.rando.schema;   // (OOTRR's settings come once; the rows every time)
+      // (OOTRR's settings come once; the rows every time. ((Triforce, 12-05) null: none read yet, or OOTRR was updated)
+      if (m.rando && m.rando.schema !== undefined) S.randoSchema = m.rando.schema;
       if (m.randoMade) S.rtab = 'seeds';
       if ((m.rando || m.randoMade) && typeof drawRando === 'function') drawRando();
       if (m.char && typeof drawChar === 'function') drawChar();

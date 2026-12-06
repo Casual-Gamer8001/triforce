@@ -17,8 +17,10 @@ Each is a runtime switch where it can be, so the game's own path stays reachable
   also asks for the recompute, and on the fixed path the flags +0xe20 bits 3/4 (a hardcoded 0.75 / 0.5 in place of the scale)
   are not looked at.
 - The OptimizeChangeBank thread's allocations tried again when their heap is full (host/oot_heap_retry.c): f_804566e0's two
-  calls of f_80522050, its GPU memory (GPU_ALLOC_SITES), and its two tryAllocs of CPU buffers (HEAP_ALLOC_SITES). They went on
-  with a null pointer and crashed writing through it (issue 1697). The supported build only.
+  calls of f_80522050, its GPU memory (GPU_ALLOC_SITES), its two tryAllocs of CPU buffers (HEAP_ALLOC_SITES), and the
+  tryAllocs of the objects and buffers made for it further down (OBJECT_ALLOC_SITES). They went on with a null pointer and
+  crashed writing through it (issue 1697). One that came from a parent hands the rest of its build to that parent, and
+  f_804566e0's two reads of its heap get the build's own (REST_OWN_SITES, REST_END_SITES). The supported build only.
 - ((Triforce) 11-19) The texture data compaction thread's step called through the host (host/oot_tex_compact.c): f_807da3f0's
   call of f_807da480. The host counts the cycles it starts and, with HOS_OOT_TEX_COMPACT_MS set, holds them to a pace; unset,
   the step runs as shipped. The supported build only.
@@ -52,6 +54,7 @@ import os
 import re
 import sys
 import whole_write   # (rewrites written beside and moved over: issue 1197)
+import oot_wide   # ((Triforce) the area title card's frame in strips: oot_wide.title_card_file)
 
 # ((Triforce, 11-26, LX-2 on v0.8.3) A lift with the flags as each function's locals (nx2/local_flags.py, on by default)
 # reads and writes c->z as fz_ (likewise fn_, fc_, fv_), and its scalar FCMP calls a64_fcmp32k, in nx2/local_flags.py's
@@ -636,6 +639,63 @@ def patch_gameplay_hud_screen(source):
         '#include "a64.h"\n', '#include "a64.h"\nextern void hos_gameplay_hud_screen(Ctx *c, A64Fn update);\n', 1)
 
 
+# ((Triforce) world-space UI in made frames, host/hos_ui_tag.c) the draws of a speech bubble's picture (f_81550720, the drawer in
+# x0) and text (f_8155cd80, the text drawer in x0) wrapped, so a per-thread flag is set while they record and cleared on every way out.
+# The picture and text drawers are sibling classes (vtables 0x8489ae08 and 0x8489aec8; slot 0 is the shared f_8154eaa0): slot 5 is
+# the draw, f_81550720 for the picture and f_8155cd80 for the text, the same code shape (x0 the drawer, the packed words at
+# [x0+0x48]). Each class has its own pack, slot 4: f_815505b0 (main+0x15306f4) for the picture, f_8155cbe0 (main+0x153cd44) for the
+# text, both noting the drawer for host/hos_ui_tag.c's table (nx2/oot_wide.py). [x0+8] of a text drawer is the text box's object
+# (its string at +0x118), not a pane. patch_text_draw's f_8152b670 (the box's draw) is not wrapped.
+# The pane's draw (main+0x1538880..0x1538ccc, x19 the pane) calls f_8154abb0 (the drawer is [pane+8], slot 5 the draw) for a plain
+# text, and f_81559230(x0, x1 = the pane, ...) at main+0x1538940 for a pane with a text effect. f_81559230 calls f_8154abb0 for the
+# main text (so f_8155cd80 runs inside it) and draws the effect passes (outline, shadow: f_81559630 and others) itself: wrapped as a
+# third kind, the drawer taken from [x1+8]; the wrapper inside keeps the flag the outer one set.
+PICTURE_DRAW_HEAD = "void f_81550720(Ctx *__restrict A64_NOESC c) {\n"
+WORLD_TEXT_HEAD = "void f_8155cd80(Ctx *__restrict A64_NOESC c) {\n"
+EFFECTS_HEAD = "void f_81559230(Ctx *__restrict A64_NOESC c) {\n"
+WORLD_DECL = "extern void hos_ui_world_draw(Ctx *c, A64Fn body, int kind);\n"
+
+
+def _world_wrap(source, head, body_name, kind):
+    """the function that starts with head wrapped: its body kept beside it as body_name, the entry calling
+    hos_ui_world_draw(c, body, kind) (0 picture, 1 text, 2 text effects); None without the function (or its end), source as is when made before"""
+    start = source.find(head)
+    if start < 0:
+        return None
+    call = "hos_ui_world_draw(c, %s, %d);" % (body_name, kind)
+    if call in source:   # (made before: a lift patched again)
+        return source
+    end = source.find("\n}", start)
+    if end < 0:
+        return None
+    end += 2
+    body = source[start:end].replace(head, "void %s(Ctx *__restrict A64_NOESC c) {\n" % body_name, 1)
+    wrapper = (head + "    void %s(Ctx *__restrict A64_NOESC c);\n    %s\n}\n\n" % (body_name, call))
+    out = source[:start] + wrapper + body + source[end:]
+    if WORLD_DECL not in out:
+        out = out.replace('#include "a64.h"\n', '#include "a64.h"\n' + WORLD_DECL, 1)
+    return out
+
+
+def patch_world_picture(source):
+    """f_81550720, a picture pane's draw (drawer in x0), wrapped: host/hos_ui_tag.c tags its draws when the pack
+    (main+0x15306f4, nx2/oot_wide.py) took the drawer for a speech bubble"""
+    return _world_wrap(source, PICTURE_DRAW_HEAD, "ui_world_picture_body", 0)
+
+
+def patch_world_text(source):
+    """f_8155cd80, the text drawer's draw (slot 5, the sibling of f_81550720; x0 the drawer, the text pane at [x0+8]), wrapped:
+    host/hos_ui_tag.c tags its draws when the text pack (main+0x153cd44) took the drawer for a speech bubble. patch_text_draw's
+    f_8152b670 is left alone"""
+    return _world_wrap(source, WORLD_TEXT_HEAD, "ui_world_text_body", 1)
+
+
+def patch_world_text_effects(source):
+    """f_81559230, the text's effect passes (outline, shadow; x1 the pane, the drawer at [x1+8]), wrapped: host/hos_ui_tag.c tags
+    them when that drawer was noted by the text pack for a speech bubble. The main text inside it goes through f_8155cd80's own wrapper"""
+    return _world_wrap(source, EFFECTS_HEAD, "ui_world_effects_body", 2)
+
+
 MOD_SIZE_CALL = "c->x[30] = 0x801b64e4ULL; f_836e3d30(c);\n"
 MOD_SIZE_HOOK = ("    c->x[0] = hos_mods_table_size(c->x[0], recomp_load64(c, c->x[29] + 24));"
                  "   /* (nx2/oot_patches.py: room for the mods' files, host/mods.c) */\n")
@@ -929,9 +989,11 @@ def patch_whole_frames(s):
 # Above a Frame rate cap of 60, three places that need whole 60 fps frames (host/oot_high_fps.h has why and the logic; at a cap of
 # 60 the host hands back what the game computed):
 # - the sound manager's job, f_80435300 (phase in w2; phase 0 loads the game step, [[slot]]+0x10, and hands it to the sound
-#   engine): its head asks hos_oot_sound_gate whether to run now (60 Hz above 60 fps, the other phases following phase 0), and
-#   the step it loads goes through hos_oot_sound_step (a whole one while the gate holds the job). After zortos293/Lichii PR #1289
-#   (auz466), which does the same as a code patch for the emulator.
+#   engine): its head asks hos_oot_sound_gate whether to run now (phases 1 and 2 at 60 Hz above 60 fps, following phase 0's
+#   choice; phase 0 on every frame), and the step it loads goes through hos_oot_sound_job_step (a whole one while the gate holds
+#   the job to whole steps, 0 on a frame it held). After zortos293/Lichii PR #1289 (auz466), which does the same as a code patch
+#   for the emulator. Phase 0's two loops over its modules (f_80435860) skip the music manager and the song playbacks' note
+#   module on a frame the gate held (patch_sound_modules: hos_oot_sound_module_held), so those two still count the job's runs.
 # - the music manager's update, f_83373400 (game::Bgm, run by that job, so at 60 Hz too): its own loads of the time object's step
 #   (+16) and seconds (+24) go through hos_oot_sound_step and hos_oot_sound_seconds, so while the gate holds the job it counts a
 #   whole step, not the frame's part of one (handed the part, its clock ran at 60 / fps of the real one). Its head takes the
@@ -947,10 +1009,24 @@ SOUND_OLD = ("    c->x[8]=" + SOUND_SLOT + ";\n"
              "    c->x[8]=recomp_load64(c,c->x[8] + 0);\n"
              "    { { uint64_t _v=recomp_load32(c,(c->x[8]+16ULL)); a64_vset64(c->vreg[0],_v); } }\n")
 SOUND_NEW = SOUND_OLD.replace("uint64_t _v=recomp_load32(c,(c->x[8]+16ULL));",
-                              "uint64_t _v=hos_oot_sound_step((uint32_t)recomp_load32(c,(c->x[8]+16ULL)));")
+                              "uint64_t _v=hos_oot_sound_job_step((uint32_t)recomp_load32(c,(c->x[8]+16ULL)));")
 SOUND_GATE = ("    if (!hos_oot_sound_gate(c, (uint32_t)c->x[2], " + SOUND_SLOT + " + 2192)) return;"
               "   /* (nx2/oot_patches.py: the sound job at 60 Hz above 60 fps) */\n")
-SOUND_DECL = "extern int hos_oot_sound_gate(Ctx *c, uint32_t phase, uint64_t slot);\nextern uint32_t hos_oot_sound_step(uint32_t step_bits);\n"
+SOUND_DECL = "extern int hos_oot_sound_gate(Ctx *c, uint32_t phase, uint64_t slot);\nextern uint32_t hos_oot_sound_job_step(uint32_t step_bits);\n"
+# Phase 0's second half, f_80435860: its two loops over the modules ([x0+232]), the first calling each one's vt+0x28 (return
+# address 0x804358a8), the second its vt+0x30 (0x804358d8). On a frame the gate held, hos_oot_sound_module_held skips the call
+# of the music manager (x0's vtable 0x84bf67c8, game::Bgm: its vt+0x28 is f_83373400) and of the song playbacks' note module
+# (vtable 0x84bf6df0: its vt+0x30 is f_806aa3b0), the two that count the job's runs (host/oot_high_fps.h)
+SOUND_MODULES_HEAD = "void f_80435860(Ctx *__restrict A64_NOESC c) {\n"
+SOUND_MODULE_TEST = ("if (!hos_oot_sound_module_held(recomp_load64(c,c->x[0] + 0) == 0x84bf67c8ULL || "
+                     "recomp_load64(c,c->x[0] + 0) == 0x84bf6df0ULL)) ")
+SOUND_MODULES = (("{ uint64_t _t = c->x[9]; c->x[30] = 0x804358a8ULL; A64_ICALL(c, _t); }\n",
+                  SOUND_MODULE_TEST + "{ uint64_t _t = c->x[9]; c->x[30] = 0x804358a8ULL; A64_ICALL(c, _t); }"
+                  "   /* (nx2/oot_patches.py: held frames skip the music manager and the song notes) */\n"),
+                 ("{ uint64_t _t = c->x[8]; c->x[30] = 0x804358d8ULL; A64_ICALL(c, _t); }\n",
+                  SOUND_MODULE_TEST + "{ uint64_t _t = c->x[8]; c->x[30] = 0x804358d8ULL; A64_ICALL(c, _t); }"
+                  "   /* (nx2/oot_patches.py: held frames skip the music manager and the song notes) */\n"))
+SOUND_MODULES_DECL = "extern int hos_oot_sound_module_held(int counts_runs);\n"
 BGM_HEAD = "void f_83373400(Ctx *__restrict A64_NOESC c) {\n"
 BGM_OLD = ("    { { uint64_t _v=recomp_load32(c,(c->x[8]+16ULL)); a64_vset64(c->vreg[8],_v); } }\n"
            "    { { uint64_t _v=recomp_load32(c,(c->x[8]+24ULL)); a64_vset64(c->vreg[9],_v); } }\n")
@@ -1123,6 +1199,26 @@ def _function(s, head_text):
         return None
     end = s.find("\nvoid f_", head + len(head_text))
     return head, end if end >= 0 else len(s)
+
+
+def patch_sound_modules(s):
+    """Phase 0's module calls: (s, 1) when f_80435860 is in s with both (made now or before), (s, 0) when it is not here or
+    its code differs (another game version: left as it is)"""
+    at = _function(s, SOUND_MODULES_HEAD)
+    if at is None:
+        return s, 0
+    head, end = at
+    body = s[head:end]
+    if all(body.count(new) == 1 for _, new in SOUND_MODULES):
+        return s, 1
+    if any(body.count(old) != 1 or new in body for old, new in SOUND_MODULES):
+        return s, 0
+    for old, new in SOUND_MODULES:
+        body = body.replace(old, new, 1)
+    s = s[:head] + body + s[end:]
+    if SOUND_MODULES_DECL not in s:
+        s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + SOUND_MODULES_DECL, 1)
+    return s, 1
 
 
 def patch_sound_job(s):
@@ -1701,6 +1797,85 @@ def patch_text_speed(s):
     return s.replace('#include "a64.h"\n', '#include "a64.h"\n' + TEXT_DECL, 1)
 
 
+# ((Triforce, 12-04) the sages' words read aloud keep the game's text pace, host/nn_vi.c hos_oot_text_opened) f_80a8c460, a
+# dialog screen's text lookup (build e0f3ccfa): right after its call of f_80a8b060 (w0 0: found; x20 the address of the message
+# file's name pointer), the host is told which file was opened.
+TEXT_OPENED_HEAD = "void f_80a8c460(Ctx *__restrict A64_NOESC c) {"
+TEXT_OPENED_OLD = ("c->x[30] = 0x80a8c4b0ULL; f_80a8b060(c);\n"
+                   "if ((uint32_t)c->x[0] != 0) { goto L_80a8c628; }\n")
+TEXT_OPENED_ADD = "    hos_oot_text_opened((uint32_t)c->x[0], c->x[20]);   /* (nx2/oot_patches.py: the sages' words) */\n"
+TEXT_OPENED_DECL = "extern void hos_oot_text_opened(uint32_t result, uint64_t file_slot);\n"
+
+
+def patch_text_opened(s):
+    """The hook after f_80a8c460's text lookup; None when the file has no such function, s unchanged when its code differs
+    (another game version) or it is there already."""
+    head = s.find(TEXT_OPENED_HEAD)
+    if head < 0:
+        return None
+    end = s.find("\nvoid f_", head + len(TEXT_OPENED_HEAD))
+    body = s[head:end if end >= 0 else len(s)]
+    if TEXT_OPENED_ADD in body or body.count(TEXT_OPENED_OLD) != 1:
+        return s
+    at = head + body.index(TEXT_OPENED_OLD) + len("c->x[30] = 0x80a8c4b0ULL; f_80a8b060(c);\n")
+    s = s[:at] + TEXT_OPENED_ADD + s[at:]
+    return s.replace('#include "a64.h"\n', '#include "a64.h"\n' + TEXT_OPENED_DECL, 1)
+
+
+# ((Triforce) 12-05) The box lights' pool, f_831eaa90: a box light taken from it kept the previous owner's 52 parameter bytes
+# (rotation, half-extents, blend vectors, dimming factor) when its new owner loads none, a dark rectangle with a sharp edge
+# in Ganon's Tower (host/oot_box_light.c). Right after its acquire callback (return address 0x831eab10, the pool's and the
+# light's locks still held), hos_oot_box_light_acquired puts a box light (x20) back to the constructor's values.
+BOX_LIGHT_HEAD = "void f_831eaa90(Ctx *__restrict A64_NOESC c) {"
+BOX_LIGHT_OLD = "{ uint64_t _t = c->x[8]; c->x[30] = 0x831eab10ULL; A64_ICALL(c, _t); }\n"
+BOX_LIGHT_ADD = "    hos_oot_box_light_acquired(c);   /* (nx2/oot_patches.py: a reused box light starts neutral) */\n"
+BOX_LIGHT_DECL = "extern void hos_oot_box_light_acquired(Ctx *c);\n"
+
+
+def patch_box_light(s):
+    """The hook after f_831eaa90's acquire callback; None when the file has no such function, s unchanged when its code
+    differs (another game version) or it is there already."""
+    head = s.find(BOX_LIGHT_HEAD)
+    if head < 0:
+        return None
+    end = s.find("\nvoid f_", head + len(BOX_LIGHT_HEAD))
+    body = s[head:end if end >= 0 else len(s)]
+    if BOX_LIGHT_ADD in body or body.count(BOX_LIGHT_OLD) != 1:
+        return s
+    at = head + body.index(BOX_LIGHT_OLD) + len(BOX_LIGHT_OLD)
+    s = s[:at] + BOX_LIGHT_ADD + s[at:]
+    return s.replace('#include "a64.h"\n', '#include "a64.h"\n' + BOX_LIGHT_DECL, 1)
+
+
+# ((Triforce) 12-05) The foliage's impostor views on the performance path: f_80587c80 picks a model's quality flags, the scene's
+# (w8) or, on the performance path (the 30 FPS mode's test, x10 & 0x18), w8 without bit 12 and with bit 16 ("finish the change
+# of impostor view at once") always set. Above 30 fps whole leaf clusters then changed outline in one frame as the branches
+# swayed (the Graveyard's trees against the sky, Kokiri Forest, Hyrule Field). After that orr (0x80588010), bit 16 is the
+# scene's again: a scene that asks for an immediate change keeps it, the others fade at the real frame rate.
+FOLIAGE_HEAD = "void f_80587c80(Ctx *__restrict A64_NOESC c) {"
+FOLIAGE_AND = "    { uint64_t _r = c->x[8] & 0xffffefffULL; _r &= 0xFFFFFFFFULL; c->x[9] = _r; }\n"
+FOLIAGE_ORR = "    { uint64_t _r = c->x[9] | 0x10000ULL; _r &= 0xFFFFFFFFULL; c->x[9] = _r; }\n"
+FOLIAGE_ADD = ("    c->x[9] = (c->x[9] & ~0x10000ULL) | (c->x[8] & 0x10000ULL);"
+               "   /* (nx2/oot_patches.py: the scene's impostor fade on the performance path) */\n")
+
+
+def patch_foliage_fade(s):
+    """The scene's bit 16 after f_80587c80's orr; None when the file has no such function, s unchanged when its code differs
+    (another game version) or it is there already."""
+    head = s.find(FOLIAGE_HEAD)
+    if head < 0:
+        return None
+    end = s.find("\nvoid f_", head + len(FOLIAGE_HEAD))
+    body = s[head:end if end >= 0 else len(s)]
+    if FOLIAGE_ADD in body or body.count(FOLIAGE_ORR) != 1 or body.count(FOLIAGE_AND) != 1:
+        return s
+    at_and, at_orr = body.index(FOLIAGE_AND), body.index(FOLIAGE_ORR)
+    if not 0 < at_orr - at_and < 400:   # (the and, the test of the 30 FPS mode's bits, the orr: one after the other)
+        return s
+    at = head + at_orr + len(FOLIAGE_ORR)
+    return s[:at] + FOLIAGE_ADD + s[at:]
+
+
 # (local, RenoDX port) The scene's colour target, "agl::RenderDisplay(color)": the game picks engine format 26 (R11G11B10F) or 44
 # (RGBA16F) at main+0x65234c (0x8067234c; RenoDX's addon.cpp names the place for build e0f3ccfa). RenoDX's tone mapping wants
 # RGBA16F, whose values may be negative, with HDR Native: host/nn_vi.c hos_scene_rgba16f says when. The other choice of that
@@ -1729,33 +1904,59 @@ GPU_ALLOC_SITES = (0x80456f1c, 0x80457098)   # (the calls' return addresses)
 GPU_ALLOC_OLD = "c->x[30] = %#xULL; f_80522050(c);"
 GPU_ALLOC_NEW = "c->x[30] = %#xULL; hos_oot_gpu_alloc(c, f_80522050);   /* (nx2/oot_patches.py: host/oot_heap_retry.c) */"
 GPU_ALLOC_DECL = "void hos_oot_gpu_alloc(Ctx *A64_NOESC c, A64Fn game);\n"
-# f_804566e0's tryAllocs of the CPU buffers at its MatBlock's +200 (its bump allocator's memory) and +168, each sized for the
-# model (x0 the heap, x1 the size, x2 the alignment): a null result tried in the heap's parents (hos_oot_heap_retry)
-HEAP_ALLOC_SITES = (0x80456910, 0x80456da4)
+# The CPU allocations of a material block's build, each a heap's tryAlloc (x0 the heap, x1 the size, x2 the alignment)
+# whose result the game does not check: a null one is tried in the heap's parents (hos_oot_heap_retry), and the parent
+# that had room is written to the heaps' holder, so what the build takes afterwards comes from it. A place is its
+# call's return address and the way it reads the holder (the +8 of which is the heap it has just loaded);
+# hos_oot_heap_refuse is the test switches' (HOS_GPU_ALLOC_TEST_FAIL, HOS_GPU_ALLOC_TEST_FILL). The call's text is the
+# same at each.
+# f_804566e0's two buffers, at its MatBlock's +200 (its bump allocator's memory) and +168, each sized for the model; the
+# holder is its second argument, kept at sp+56
+HEAP_ALLOC_SITES = ((0x80456910, "recomp_load64(c, c->x[31] + 56)"), (0x80456da4, "recomp_load64(c, c->x[31] + 56)"))
 HEAP_ALLOC_OLD = "{ uint64_t _t = c->x[8]; c->x[30] = %#xULL; A64_ICALL(c, _t); }\n"
-HEAP_ALLOC_NEW = ("{ const uint64_t _hh = c->x[0], _hn = c->x[1], _ha = c->x[2];   /* (nx2/oot_patches.py: host/oot_heap_retry.c) */\n"
-                  "  if (hos_oot_heap_refuse()) c->x[0] = 0;\n"
+HEAP_ALLOC_NEW = ("{ const uint64_t _hh = c->x[0], _hn = c->x[1], _ha = c->x[2], _ho = %s;   /* (nx2/oot_patches.py: host/oot_heap_retry.c) */\n"
+                  "  if (hos_oot_heap_test_enabled && hos_oot_heap_refuse(c, _hh, _ho, %#xULL)) c->x[0] = 0;\n"
                   "  else { uint64_t _t = c->x[8]; c->x[30] = %#xULL; A64_ICALL(c, _t); }\n"
-                  "  if (!c->x[0]) hos_oot_heap_retry(c, _hh, _hn, _ha, %#xULL); }\n")
-HEAP_ALLOC_DECL = "int hos_oot_heap_refuse(void);\nvoid hos_oot_heap_retry(Ctx *c, uint64_t heap, uint64_t size, uint64_t align, uint64_t lr);\n"
+                  "  if (!c->x[0]) hos_oot_heap_retry(c, _hh, _hn, _ha, %#xULL, _ho); }\n")
+HEAP_ALLOC_DECL = ("extern int hos_oot_heap_test_enabled;\n"
+                   "int hos_oot_heap_refuse(Ctx *c, uint64_t heap, uint64_t holder, uint64_t lr);\n"
+                   "void hos_oot_heap_retry(Ctx *c, uint64_t heap, uint64_t size, uint64_t align, uint64_t lr, uint64_t holder);\n")
+# What f_804566e0 reaches through f_8044cb30 and f_8044db80, each handing the holder down as its last argument:
+# f_8044f420's 0x238-byte object for each entry of its list (0x8044f66c; the holder is x21), cleared at once (write guest
+# 0x20, thread OptimizeChangeBanc, lr 0x8044f684, crossing Gerudo Valley's bridge as adult Link); the two buffers f_8044ed60
+# takes for that object (the holder is x22 there); f_80443000's buffer and its 0x310-byte object (the holder is its fourth
+# argument, kept at sp+0)
+OBJECT_ALLOC_SITES = ((0x8044f670, "c->x[21]"), (0x8044efc8, "c->x[22]"), (0x8044f074, "c->x[22]"),
+                      (0x80443200, "recomp_load64(c, c->x[31] + 0)"), (0x80443e30, "recomp_load64(c, c->x[31] + 0)"))
+# f_804566e0's two reads of its heap, the heap's getFreeSize before and after for the MatBlock's count of the memory the
+# build took (0x80456928 and 0x80457188): a build handed to a parent has its own heap read both times
+# (hos_oot_heap_rest_own, hos_oot_heap_rest_end, which also puts it back in the holder). The call's text is
+# HEAP_ALLOC_OLD's again, kept as it is with one line before it
+REST_OWN_SITES = (0x8045692c,)
+REST_END_SITES = (0x8045718c,)
+REST_NEW = ("    hos_oot_heap_rest_%s(c, recomp_load64(c, c->x[31] + 56));   /* (nx2/oot_patches.py: host/oot_heap_retry.c) */\n"
+            + HEAP_ALLOC_OLD)
+REST_DECL = "void hos_oot_heap_rest_own(Ctx *c, uint64_t holder);\nvoid hos_oot_heap_rest_end(Ctx *c, uint64_t holder);\n"
 
 
 def patch_heap_retry(s):
-    """The four places above in one file's text: (text, [GPU sites, CPU sites] made now or found made). apply() wants
-    [2, 2] over the whole lift and warns otherwise"""
-    found = [0, 0]
+    """The places above in one file's text: (text, [GPU sites, the two buffers, the other allocations, the two reads] made
+    now or found made). apply() wants [2, 2, 5, 2] over the whole lift and warns otherwise"""
+    found = [0, 0, 0, 0]
     decls = []
-    for kind, sites, old, new, decl in ((0, GPU_ALLOC_SITES, GPU_ALLOC_OLD, GPU_ALLOC_NEW, GPU_ALLOC_DECL),
-                                        (1, HEAP_ALLOC_SITES, HEAP_ALLOC_OLD, HEAP_ALLOC_NEW, HEAP_ALLOC_DECL)):
-        for lr in sites:
-            o, n = old % lr, (new % lr if kind == 0 else new % (lr, lr))
-            if n in s:
-                found[kind] += 1
-            elif s.count(o) == 1 and s.count('#include "a64.h"\n') == 1:
-                s = s.replace(o, n, 1)
-                found[kind] += 1
-                if decl not in decls:
-                    decls.append(decl)
+    places = [(0, GPU_ALLOC_OLD % lr, GPU_ALLOC_NEW % lr, GPU_ALLOC_DECL) for lr in GPU_ALLOC_SITES]
+    places += [(kind, HEAP_ALLOC_OLD % lr, HEAP_ALLOC_NEW % (holder, lr, lr, lr), HEAP_ALLOC_DECL)
+               for kind, sites in ((1, HEAP_ALLOC_SITES), (2, OBJECT_ALLOC_SITES)) for lr, holder in sites]
+    places += [(3, HEAP_ALLOC_OLD % lr, REST_NEW % (which, lr), REST_DECL)
+               for which, sites in (("own", REST_OWN_SITES), ("end", REST_END_SITES)) for lr in sites]
+    for kind, o, n, decl in places:
+        if n in s:
+            found[kind] += 1
+        elif s.count(o) == 1 and s.count('#include "a64.h"\n') == 1:
+            s = s.replace(o, n, 1)
+            found[kind] += 1
+            if decl not in decls:
+                decls.append(decl)
     for decl in decls:
         if decl not in s:
             s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + decl, 1)
@@ -2528,6 +2729,9 @@ def apply(gen, *, protect_hearts=False, required=False):
             "ocarina note wait": 0}
     if protect_hearts:   # (the supported build's: these places are its functions)
         done["menu focus hook"] = 0
+        done["text opened hook"] = 0   # ((Triforce, 12-04) patch_text_opened: the sages' words read aloud)
+        done["box light reset"] = 0   # ((Triforce, 12-05) patch_box_light: a reused box light starts neutral)
+        done["foliage impostor fade"] = 0   # ((Triforce, 12-05) patch_foliage_fade: the scene's fade on the performance path)
         done["menu tick hook"] = 0
         done["gameplay HUD map hook"] = 0   # ((Triforce) host/hos_wide_ui.c hos_gameplay_hud_screen)
         done["player heart protection"] = 0
@@ -2540,10 +2744,13 @@ def apply(gen, *, protect_hearts=False, required=False):
             done[name] = 0
         done["scene colour target format"] = 0   # (local, RenoDX port)
         done.update({"text draw hook": 0, "glyph hook": 0, "text layout hook": 0})   # ((Triforce) the prompts' live part)
+        done.update({"world UI picture wrapper": 0, "world UI text wrapper": 0, "world UI text effects wrapper": 0})   # ((Triforce) host/hos_ui_tag.c)
     step_sites, step_files = 0, []   # (the divides with the hook, and the files that have it)
     whole_sites = 0   # (the counters of WHOLE_SITES with the whole frames: patch_whole_frames)
     loop_sites = pose_sites = 0   # (patch_loop_steps, patch_loop_pose: a one-frame loop's two clock advances and its drawn time)
     sound_jobs = solver_sites = 0   # (patch_sound_job, patch_solver_steps: the places found with their hooks)
+    sound_modules = 0   # (patch_sound_modules: phase 0's two module calls, one function)
+    title_sites, title_files = [0, 0, 0], []   # ((Triforce) oot_wide.title_card_file: preparation, draw, reset; the files with any)
     bgm_time_sites = bgm_flags_sites = 0   # (patch_bgm_time, patch_bgm_flags: the music manager's update, once each)
     floor_sites = sim_sites = record_sites = 0   # (patch_floor_carry, patch_sim_steps, patch_record_clock: the same)
     battle_sites = 0   # (patch_battle_steps: Link's two state steps)
@@ -2558,7 +2765,7 @@ def apply(gen, *, protect_hearts=False, required=False):
     status_sites = 0  # (patch_status_screen)
     zstd_sites = 0   # (patch_host_zstd: its two calls, the supported build's alone)
     mod_size_sites = 0   # ((Triforce) patch_mod_sizes: its one call, the supported build's alone)
-    heap_sites = [0, 0]   # (the GPU memory's sites, the CPU buffers': patch_heap_retry, the supported build only)
+    heap_sites = [0, 0, 0, 0]   # (the GPU memory's, the two CPU buffers', the other allocations', the two reads': patch_heap_retry, the supported build only)
     tex_compact_sites = 0   # ((Triforce) patch_tex_compact: its one call, the supported build's alone)
     ocb_sites = 0   # ((Triforce) 11-24: patch_ocb_hold: the preload manager's choice, the supported build's alone)
     tex_ask_sites = 0   # ((Triforce) patch_tex_ask: its one test, the supported build's alone)
@@ -2589,6 +2796,14 @@ def apply(gen, *, protect_hearts=False, required=False):
         with open(path, encoding="utf-8", newline="") as f:
             s = f.read()
         out = s
+        if protect_hearts:   # ((Triforce, 12-05) the area title card's frame in strips: three places, paired after the loop)
+            out, prepare, draw, reset = oot_wide.title_card_file(out)
+            for k, n in enumerate((prepare, draw, reset)):
+                title_sites[k] += n
+            if prepare or draw or reset:
+                title_files.append(path)
+            if out != s:
+                print("oot_wide: the area title card's frame in strips in", os.path.basename(path))
         d = patch_dynres(out)
         if d is not None:
             out = d
@@ -2599,6 +2814,27 @@ def apply(gen, *, protect_hearts=False, required=False):
             out = t
             done["text speed block"] += 1
             print("oot_patches: text speed scale in", os.path.basename(path))
+        topen = patch_text_opened(out)
+        if topen is not None:
+            if TEXT_OPENED_ADD in topen:   # (made now, or by an earlier run over this file)
+                done["text opened hook"] += 1
+            if topen != out:
+                print("oot_patches: the text opened hook (the sages' words) in", os.path.basename(path))
+            out = topen
+        box = patch_box_light(out) if protect_hearts else None
+        if box is not None:
+            if BOX_LIGHT_ADD in box:   # (made now, or by an earlier run over this file)
+                done["box light reset"] += 1
+            if box != out:
+                print("oot_patches: the box lights' reset on reuse in", os.path.basename(path))
+            out = box
+        leaves = patch_foliage_fade(out) if protect_hearts else None
+        if leaves is not None:
+            if FOLIAGE_ADD in leaves:   # (made now, or by an earlier run over this file)
+                done["foliage impostor fade"] += 1
+            if leaves != out:
+                print("oot_patches: the foliage's impostor fade on the performance path in", os.path.basename(path))
+            out = leaves
         focus = patch_menu_focus(out) if protect_hearts else None
         if focus is not None:
             out = focus
@@ -2621,6 +2857,14 @@ def apply(gen, *, protect_hearts=False, required=False):
                 out = hooked
                 done[name] += 1
                 print("oot_patches: the button prompts'", name, "in", os.path.basename(path))
+        for name, patch in ((("world UI picture wrapper", patch_world_picture),
+                             ("world UI text wrapper", patch_world_text),
+                             ("world UI text effects wrapper", patch_world_text_effects)) if protect_hearts else ()):   # ((Triforce) after the hooks above)
+            wrapped = patch(out)
+            if wrapped is not None:
+                out = wrapped
+                done[name] += 1
+                print("oot_patches: the", name, "in", os.path.basename(path))
         movie = patch_movie_frames(out)
         if movie is not None:
             if MOVIE_NEW in movie:   # (made now, or by an earlier run over this file)
@@ -2737,9 +2981,9 @@ def apply(gen, *, protect_hearts=False, required=False):
             step_files.append(path)
         if sites:
             print("oot_patches: the frame's time at %d step divide(s) in %s" % (sites, os.path.basename(path)))
-        heap, found = patch_heap_retry(out) if protect_hearts else (out, [0, 0])
-        heap_sites[0] += found[0]
-        heap_sites[1] += found[1]
+        heap, found = patch_heap_retry(out) if protect_hearts else (out, [0, 0, 0, 0])
+        for k in range(4):
+            heap_sites[k] += found[k]
         if heap != out:
             print("oot_patches: heap-full retries of the OptimizeChangeBank allocations in", os.path.basename(path))
         out = heap
@@ -2761,6 +3005,11 @@ def apply(gen, *, protect_hearts=False, required=False):
         sound_jobs += found
         if sound != out:
             print("oot_patches: the sound job at 60 Hz above 60 fps in", os.path.basename(path))
+        out = sound
+        sound, found = patch_sound_modules(out)
+        sound_modules += found
+        if sound != out:
+            print("oot_patches: the sound job's module calls held with it above 60 fps in", os.path.basename(path))
         out = sound
         bgm, found = patch_bgm_time(out)
         bgm_time_sites += found
@@ -2941,8 +3190,18 @@ def apply(gen, *, protect_hearts=False, required=False):
             out = waited
         if out != s:
             whole_write.write_whole(path, out, newline="")
+    if protect_hearts and title_sites != [1, 1, 1]:   # ((Triforce) all three or none: the game's own drawing of the frame)
+        print("oot_wide: WARNING: the title card's preparation, draw and reset were found %s times: the game's own frame" % title_sites)
+        for path in title_files:
+            with open(path, encoding="utf-8", newline="") as f:
+                source = f.read()
+            original = oot_wide.title_card_original(source)
+            if original != source:
+                whole_write.write_whole(path, original, newline="")
     if sound_jobs != 1:   # (without it, above 60 fps sounds and then the music can stop after a few loading zones)
         print("oot_patches: WARNING: the sound job was found %d times, not once" % sound_jobs)
+    if sound_modules != 1:   # (without it the job is held whole above 60 fps, as before: a one-frame sound event can be lost)
+        print("oot_patches: WARNING: the sound job's module calls were found %d times, not once" % sound_modules)
     if (loop_sites, pose_sites) != (len(LOOP_SITES), 1):   # (without them, above 60 fps a pose held by a one-frame loop twitches)
         print("oot_patches: WARNING: a one-frame loop's clock advances were found at %d of %d places, its drawn time at %d of 1"
               % (loop_sites, len(LOOP_SITES), pose_sites))
@@ -3042,7 +3301,8 @@ def apply(gen, *, protect_hearts=False, required=False):
         print("oot_patches: WARNING: the texture compaction's ask was found at %d of 1 place" % tex_ask_sites)
     if protect_hearts and zstd_sites != len(ZSTD_SITES):   # (without them HOS_HOST_ZSTD does nothing, or half: host/hos_zstd.c)
         print("oot_patches: WARNING: the host's zstd decoder's calls were found at %d of %d places" % (zstd_sites, len(ZSTD_SITES)))
-    if protect_hearts and heap_sites != [len(GPU_ALLOC_SITES), len(HEAP_ALLOC_SITES)]:   # (the supported build's functions)
+    if protect_hearts and heap_sites != [len(GPU_ALLOC_SITES), len(HEAP_ALLOC_SITES), len(OBJECT_ALLOC_SITES),
+                                         len(REST_OWN_SITES) + len(REST_END_SITES)]:   # (the supported build's functions)
         print("oot_patches: WARNING: the OptimizeChangeBank allocations were found %s times, not once each: a full heap is "
               "not tried again" % heap_sites)
     for what, n in done.items():

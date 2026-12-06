@@ -183,6 +183,10 @@ void fail(const char* why) { std::printf("MODEL: %s\n", why); m.bad++; }
 void touch() { if (m.on_present_thread) m.thread_calls++; }
 void queue_flush_locked() {}
 void device_wait_idle_locked() { touch(); m.idle = true, m.in_flight = false; m.order.push_back("idle"); }
+// ((Triforce) the present-side waits timed (vk_replay.cpp gpu_timed): only the wait itself here; and a held image's chain let
+// go before its remake (vk_main.cpp retire_swapchain), which no case here holds an image for)
+template <class F> auto gpu_timed(const char*, F f) { return f(); }
+void retire_swapchain() {}
 void reflex_swapchain_destroyed() { m.reflex_off++; m.order.push_back("reflex"); }
 void swap_views_drop() {
     touch();

@@ -80,7 +80,7 @@ NS, WHOLE = build_functions()
 def translator_files(vk):
     """The translator's files as nx2/build.py lists them for its stamps (eden, sirit, compat; then the four of gpu/vk)"""
     files = [os.path.join(d, f) for top in ("eden", "sirit", "compat") for d, _, fs in os.walk(os.path.join(vk, top)) for f in fs]
-    return sorted(files), [os.path.join(vk, n) for n in ("vk_shader.cpp", "vk_bank.cpp", "vk_state.h", "vk_api.h")]
+    return sorted(files), [os.path.join(vk, n) for n in ("vk_shader.cpp", "vk_bank.cpp", "vk_state.h", "vk_fg_blended.h", "vk_api.h")]
 
 
 def stamped(path, vk=VK):
@@ -178,7 +178,7 @@ class StampTests(unittest.TestCase):
         self.vk = Path(self.temp.name) / "gpu" / "vk"
         self.files = {"eden/a.cpp": "int a = 1;\n", "eden/raw.cpp": RAW, "sirit/b.h": "struct B {};\n", "sirit/notes.txt": "notes\n",
                       "compat/c.h": "struct C {};\n", "vk_shader.cpp": SHADER, "vk_bank.cpp": "int bank;\n",
-                      "vk_state.h": "struct State {};\n", "vk_api.h": "enum { HOS_OPT_X = 1 };\n", "vk_draw.cpp": "int draw;\n"}
+                      "vk_state.h": "struct State {};\n", "vk_fg_blended.h": "int arrows;\n", "vk_api.h": "enum { HOS_OPT_X = 1 };\n", "vk_draw.cpp": "int draw;\n"}
         self.write(self.files)
 
     def write(self, files):
@@ -290,7 +290,7 @@ class StampTests(unittest.TestCase):
 
         stamp, files = now()
         self.assertEqual(sorted(files), ["compat/c.h", "eden/a.cpp", "eden/raw.cpp", "sirit/b.h", "sirit/notes.txt", "vk_bank.cpp",
-                                         "vk_shader.cpp", "vk_state.h"], "the record's files are not the translation stamp's")
+                                         "vk_fg_blended.h", "vk_shader.cpp", "vk_state.h"], "the record's files are not the translation stamp's")
         changed, said = note()
         self.assertEqual(changed, (None, None))
         self.assertIn("translation stamp %s (no record of the last release's" % stamp, said)
@@ -397,9 +397,19 @@ class StampTests(unittest.TestCase):
             [front + "ir/" + n for n in ("ir_emitter.cpp", "ir_emitter.h", "opcodes.cpp", "opcodes.h", "opcodes.inc")] +
             [front + "maxwell/translate/impl/internal_stage_buffer_entry_read.cpp", front + "maxwell/translate_program.cpp",
              "eden/shader_recompiler/ir_opt/collect_shader_info_pass.cpp", "eden/shader_recompiler/ir_opt/sim_turf_pool_pass.h",
+             # ((Triforce) 11-28, released in v0.9.0: mesh stages' loaded-pointer reads to the run-time search (Jabu-Jabu's
+             # bars). 12-05: no storage buffer base through a truth value (Gerudo Valley's far wall), textures bound from one
+             # shifted word (environment.h, texture_pass.cpp), the Lens of Truth's eye at the picture's shape (lens_eye_pass.h))
+             "eden/shader_recompiler/ir_opt/global_memory_to_storage_buffer_pass.cpp", "eden/shader_recompiler/environment.h",
+             "eden/shader_recompiler/ir_opt/texture_pass.cpp", "eden/shader_recompiler/ir_opt/lens_eye_pass.h",
              "eden/shader_recompiler/runtime_info.h", "eden/shader_recompiler/profile.h", "eden/shader_recompiler/shader_info.h",
              "sirit/include/sirit/sirit.h", "sirit/src/instructions/arithmetic.cpp", "sirit/src/instructions/atomic.cpp", "sirit/src/instructions/group.cpp",
-             "vk_shader.cpp"])
+             "vk_shader.cpp",
+             # (the world-space UI tag, RX_VK_FG_WORLD_HUD: NvnState gained ui_tag, so vk_state.h's text moved the stamp once more)
+             "vk_state.h",
+             # ((Triforce, 12-05) the hookshot laser's per-copy capture, RX_VK_FG_BLENDED_MOTION: the capturing vertex stage's
+             # store (emit_spirv_special.cpp), and the per-copy program list it is translated with, in the stamp itself)
+             spirv + "emit_spirv_special.cpp", "vk_fg_blended.h"])
         self.assertEqual(sorted(changed), moved_by,
                          "the translation's text differs from %s's in other files than the 11-24 batch's: %s" % (release, named))
         # (and so the stamp is not the release's: every player's shader caches start again at this update, once)

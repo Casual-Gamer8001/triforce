@@ -72,12 +72,29 @@ void CapturePosition(EmitContext& ctx) {
         const Id pointer{ctx.TypePointer(spv::StorageClass::PushConstant, type)};
         return ctx.OpLoad(type, ctx.OpAccessChain(pointer, ctx.rescaling_push_constants, ctx.Const(member)));
     };
-    const Id address{push(ctx.U64, ctx.capture_address_member_index)};
+    const Id word{push(ctx.U64, ctx.capture_address_member_index)};
     const Id first{push(ctx.U32[1], ctx.capture_first_member_index)};
     const Id count{push(ctx.U32[1], ctx.capture_count_member_index)};
-    const Id slot{ctx.OpISub(ctx.U32[1], ctx.OpLoad(ctx.U32[1], ctx.capture_vertex_index), first)};
+    const Id own{ctx.OpISub(ctx.U32[1], ctx.OpLoad(ctx.U32[1], ctx.capture_vertex_index), first)};
     const Id zero{ctx.Constant(ctx.U64, u64{0})};
-    const Id wanted{ctx.OpLogicalAnd(ctx.U1, ctx.OpINotEqual(ctx.U1, address, zero), ctx.OpULessThan(ctx.U1, slot, count))};
+    Id address{word};
+    Id slot{own};
+    Id wanted{};
+    if (ctx.wants_capture_instances) {
+        // (vk_fg_blended.h fgbm_capture_slot: the address in the word's low 48 bits, the copy's span above them; a span of 0, every
+        // single-instance draw, stores at the vertex's own slot as the code below always did)
+        address = ctx.OpBitwiseAnd(ctx.U64, word, ctx.Constant(ctx.U64, u64{0xffffffffffffull}));
+        const Id span{ctx.OpUConvert(ctx.U32[1], ctx.OpShiftRightLogical(ctx.U64, word, ctx.Const(48u)))};
+        const Id copy{ctx.profile.support_vertex_instance_id
+                          ? ctx.OpLoad(ctx.U32[1], ctx.instance_id)
+                          : ctx.OpISub(ctx.U32[1], ctx.OpLoad(ctx.U32[1], ctx.instance_index), ctx.OpLoad(ctx.U32[1], ctx.base_instance))};
+        slot = ctx.OpIAdd(ctx.U32[1], own, ctx.OpIMul(ctx.U32[1], span, copy));
+        const Id inside{ctx.OpLogicalOr(ctx.U1, ctx.OpIEqual(ctx.U1, span, ctx.Const(0u)), ctx.OpULessThan(ctx.U1, own, span))};
+        wanted = ctx.OpLogicalAnd(ctx.U1, ctx.OpINotEqual(ctx.U1, address, zero),
+                                  ctx.OpLogicalAnd(ctx.U1, inside, ctx.OpULessThan(ctx.U1, slot, count)));
+    } else {
+        wanted = ctx.OpLogicalAnd(ctx.U1, ctx.OpINotEqual(ctx.U1, address, zero), ctx.OpULessThan(ctx.U1, slot, count));
+    }
     const Id store_label{ctx.OpLabel()};
     const Id end_label{ctx.OpLabel()};
     ctx.OpSelectionMerge(end_label, spv::SelectionControlMask::MaskNone);

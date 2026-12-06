@@ -35,4 +35,10 @@ inline bool chain(bool dlssg, const char* fg_own, const char* dlssg_own) {
     return !dlssg || set_on(dlssg_own);
 }
 
+/// ((Triforce, 12-05, the owner's smear of Link at full size) Whether, with the game's own upscale and AMD FSR 3.1's frame
+/// interpolation or NGX's frame generation asked (vk_temporal.cpp temporal_fg_motion), the scene's draws store their positions so
+/// that what moves by itself is drawn into those generators' motion (vk_temporal.cpp temporal_scene_size). native_own:
+/// RX_VK_FG_NATIVE_OWN_MOTION; fg_own: RX_VK_FG_OWN_MOTION (null when unset). Either at 0: the camera's alone, as before
+inline bool native(const char* native_own, const char* fg_own) { return !camera_alone(native_own) && !camera_alone(fg_own); }
+
 }   // namespace fg_motion

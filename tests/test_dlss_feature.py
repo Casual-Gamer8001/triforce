@@ -109,7 +109,8 @@ def main():
     check('#include "dlss_feature.h"' in src, "vk_dlss.cpp does not use the rule")
     prep = block(src, "int prepare(VkCommandBuffer cmd, uint32_t rw, uint32_t rh, uint32_t ow, uint32_t oh, bool hdr, uint32_t* in_w,")
     at = [prep.index(part) for part in (
-        "const bool same_feature = s.feature && s.feature_ow == ow && s.feature_oh == oh && s.feature_preset == preset && s.feature_hdr == hdr;",
+        "const bool same_feature = s.feature && s.feature_ow == ow && s.feature_oh == oh && s.feature_preset == preset &&",
+        "s.feature_hdr == hdr && !other_mode;",   # ((Triforce) and the quality mode the Render resolution row asks for)
         "if (same_feature && dlss_feature::takes(s.feature_exact, s.feature_rw, s.feature_rh, s.min_rw, s.min_rh, rw, rh))",
         "return *in_w = s.feature_rw, *in_h = s.feature_rh, 1;",
         "const bool found_range = dlss_feature::found_range(same_feature, s.feature_exact, s.feature_rw, s.feature_rh, rw, rh);",

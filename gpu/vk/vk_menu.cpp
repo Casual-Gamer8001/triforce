@@ -63,6 +63,7 @@
 #include "vk_ui.h"
 #include "vk_menu_keys.h"   // (which gamepad buttons confirm and go back: those A and B are bound to)         // (how it looks: Dear ImGui, vk_imgui.h)
 #include "vk_dlss.h"
+#include "dlss_checks.h"   // ((Triforce) 12-02) dlssg_offered's rule
 #include "vk_fsr3.h"      // (the Upscaler row: whether AMD FSR 3.1 runs on this GPU)
 #include "vk_fsr3fi.h"    // (the Frame generation row: whether FSR 3.1 makes the frame)
 #include "vk_framegen.h"   // ((Triforce) 11-24: framegen_maker, who made the last frames: perf_framegen_text)
@@ -76,6 +77,7 @@
 #include "vk_reflex.h"
 #include "vk_antilag.h"
 #include "upscaler_rows.h"
+#include "../../host/fullscreen_style.h"   // ((Triforce) the Fullscreen row: how the framed fullscreen window is told from a window)
 #include "output_modes.h"   // ((Triforce) the Output resolution's display modes and common sizes: mode_sizes
 #include "fps_levels.h"   // ((Triforce) the FPS counter row's levels between On and Full: draw_fps, fps_detail_sample
 #include "auto_settings.h"   // ((Triforce) the Graphics tab's Auto (this PC) row: auto_apply, menu_auto_tune
@@ -146,6 +148,7 @@ int applied_upscale_pre() { return __atomic_load_n(&applied_rows[2], __ATOMIC_RE
 int menu_steady_row() { return __atomic_load_n(&opts.steady_fps, __ATOMIC_RELAXED); }
 static std::atomic<int> compare_play{0};   // ((Triforce, 11-30) the ReShade comparison's way to play: see compare_from_game
 int menu_compare_play() { return compare_play.load(std::memory_order_relaxed) == 1; }
+extern std::atomic<bool> present_native_pq;   // (vk_replay.cpp; at namespace scope: inside the anonymous namespace it names nothing)
 
 namespace {
 
@@ -511,6 +514,8 @@ const char* hn_upscaler(int v, int variant) {
         "DLSS and DLAA: DLSS's runtime was not found (the game folder's ngx folder, see the readme).",
         "DLSS and DLAA: NVIDIA's NGX on Linux loads DLSS's runtime only from a folder named in ASCII (see the readme).",
         "DLSS and DLAA: NVIDIA's NGX started but gave DLSS nothing to work with (see the log).",
+        // ((Triforce) NGX did not start, or did not load the runtime that is there, for a reason it did not say is the GPU)
+        "DLSS and DLAA: NVIDIA's NGX could not start DLSS (the log says why).",
     };
     static const char* const fsr_no[FSR_WHY_COUNT] = {
         nullptr,
@@ -1549,6 +1554,10 @@ const char* tx_sword_button(int v) { return v ? "B" : "Y"; }
 const char* tx_shield_button(int v) { return v ? "ZR" : "None"; }
 const char* tx_rstick_mode(int v) { return v ? "C Buttons" : "Camera"; }
 const char* tx_item_overlay(int v) { return v == 1 ? "Radial Menu" : v == 2 ? "N64" : "Item Bar"; }
+const char* tx_camera_follow(int v) {   // ((Triforce, 12-04) the Camera follows again row)
+    static const char* const t[] = {"Off (R3 or ZL)", "After 1 s", "After 2 s", "After 3 s", "After 5 s"};
+    return t[std::clamp(v, 0, 4)];
+}
 // (hookshot) Menu size: how large the overlays are drawn (vk_ui.h unit); Auto is Large in fullscreen at 1080 lines and up while
 // a controller is the menu's input, else Medium
 bool pad_last = false;   // (a controller was the menu's last input: its buttons in the prompts)
@@ -1626,6 +1635,11 @@ MENU_HINTS(hn_gpu, 0, "The best dedicated GPU.")
 /// (Triforce) The Frame generation row's AMD FSR 4 (framegen_rows.h FSR4): what makes the frame, or, for a choice saved
 /// where it could, why AMD's library cannot here (fsr4fg::why) and what makes the frame in its place. Variants: every line
 /// it can show
+/// ((Triforce) 12-02) The two run-time conditions of the HDR pause the method help names (merged_rows.h fg_hdr_note): the game's
+/// picture is HDR Native's on an HDR screen (present_native_pq, not the HDR row alone: Native on an SDR screen pauses nothing), and
+/// RenoDX's RGBA16F scene, decided at the start and kept for the run
+bool fg_native_output() { return present_native_pq.load(std::memory_order_relaxed); }
+bool fg_renodx_scene() { return temporal_scene_format(VK_FORMAT_R16G16B16A16_SFLOAT); }
 const char* hn_framegen_fsr4(int variant) {
     // ((Triforce, FG-1, FG-2, FG-5) AMD's library of either version, the HUD kept out of what it moves, and paused while
     // HDR Native or RenoDX's RGBA16F scene holds it from every present (fsr4fg::held, not the HDR row alone: HDR Native
@@ -1633,8 +1647,10 @@ const char* hn_framegen_fsr4(int variant) {
     // renderer's own makes the frame, as at 2x (framegen_rows.h held_made). The last variant is that pause)
     static const char* const ok = "One made frame between each two of the game's, by AMD's frame generation library (its version "
                                   "is on the row) from the scene's depth and motion, the HUD kept where the game drew it.";
-    static const char* const native = "Paused with HDR Native or RenoDX: AMD's needs the picture without the HUD, which only the "
-                                      "game encodes there. The renderer's own makes the one frame, as at 2x; HDR Expanded works.";
+    static const char* const native = "Paused with HDR Native on an HDR screen: AMD's needs the picture without the HUD, which only "
+                                      "the game encodes there. The renderer's own makes the frame; HDR Expanded keeps AMD's.";
+    static const char* const renodx = "Paused in this run by RenoDX's HDR: AMD's needs the picture without the HUD. The renderer's own "
+                                      "makes the frame; HDR Expanded keeps AMD's after a restart.";
     static const char* const no[framegen_rows::FG_WHY_COUNT] = {
         nullptr,
         "AMD FSR is not in this build: the renderer's own makes the one frame, as at 2x.",
@@ -1646,15 +1662,18 @@ const char* hn_framegen_fsr4(int variant) {
         "AMD's frame generation failed in this run (the log says where): the renderer's own makes the frame."};
     if (variant < 0) {
         const int w = (int)fsr4fg::why_known();   // ((Triforce) as known: "not known yet" until menu_ahead has asked)
-        if (w == framegen_rows::FG_OK) return framegen_rows::held_whole_run(fsr4fg::held()) ? native : ok;
+        if (w == framegen_rows::FG_OK) {
+            const mr7::HdrNote note = mr7::fg_hdr_note(mr7::FGM_FSR4, fg_native_output(), fg_renodx_scene());
+            return note == mr7::HDRNOTE_RESTART ? renodx : note == mr7::HDRNOTE_PAUSED ? native : ok;
+        }
         return no[std::clamp(w, 1, (int)framegen_rows::FG_WHY_COUNT - 1)];
     }
     return variant == 0 ? ok : variant < (int)framegen_rows::FG_WHY_COUNT ? no[variant]
-                                                                           : variant == (int)framegen_rows::FG_WHY_COUNT ? native : nullptr;
+                                                                           : variant == (int)framegen_rows::FG_WHY_COUNT ? native
+                                                                           : variant == (int)framegen_rows::FG_WHY_COUNT + 1 ? renodx : nullptr;
 }
 /// Frame generation: how many frames are made for each of the game's
 const char* hn_framegen(int v, int variant) {
-    if (v == framegen_rows::FSR4) return hn_framegen_fsr4(variant);   // (Triforce: AMD's library makes the frame)
     // ((Triforce) 11-24: by AMD FSR 3.1 where the Frame generation by row has it make them and it runs, from the scene's depth and
     // motion: vk_framegen.cpp. Variant 1 is the longest such text, for the menu's height)
     if (v >= 2 && v <= 8 && (variant < 0 ? fsr3fi::frames_wanted() != 0 : variant == 1)) {
@@ -1681,26 +1700,76 @@ const char* hn_fg_by(int v, int variant) {
     static const char* const fsr = "AMD FSR 3.1's frame interpolation, from the scene's depth and motion, the HUD kept still: "
                                    "less ghosting, more GPU time. Any GPU.";
     static const char* const cannot = "This GPU lacks what AMD FSR 3.1's passes need: Triforce's own makes the frames.";
-    static const char* const native = "Paused with HDR Native: Triforce's own makes the frames, in their 10 bits.";
+    static const char* const native = "Paused with HDR Native on an HDR screen: Triforce's own makes the frames, in their 10 bits; "
+                                      "HDR Expanded keeps AMD FSR 3.1.";
     if (variant >= 0) return variant == 0 ? own : variant == 1 ? fsr : variant == 2 ? cannot : variant == 3 ? native : nullptr;
     if (v != framegen_rows::BY_FSR3) return own;
-    if (opts.hdr == 2) return native;   // (the picture is HDR Native's where the display has HDR: vk_fsr3fi.cpp frames_wanted)
+    // (the picture is HDR Native's where the display has HDR, not the HDR row alone: vk_fsr3fi.cpp frames_wanted)
+    if (mr7::fg_hdr_note(mr7::FGM_FSR3, fg_native_output(), fg_renodx_scene()) == mr7::HDRNOTE_PAUSED) return native;
     return !dev.device || fsr3fi::capable() ? fsr : cannot;
 }
-/// ((Triforce, options_version 7) The Frame generation row: the renderer's own and AMD FSR 4's (opts.framegen), then NVIDIA
-/// DLSS 2x to 4x (opts.dlssg), which was a row of its own: merged_rows.h)
-const char* tx_framegen_row(int v) {
-    static const char* const dlss[] = {"NVIDIA DLSS 2x", "NVIDIA DLSS 3x", "NVIDIA DLSS 4x"};
-    return v >= mr7::FG_DLSS ? dlss[std::clamp(v - mr7::FG_DLSS, 0, 2)] : tx_framegen(v);
+/// ((Triforce, options_version 12) The Frame generation row (the method): what makes the made frames (merged_rows.h Method)
+const char* tx_fg_method(int v) {
+    static const char* const t[] = {"Off", "Triforce", "AMD FSR 3.1", "AMD FSR", "NVIDIA DLSS"};
+    if (v != mr7::FGM_FSR4) return t[std::clamp(v, 0, (int)mr7::FGM_LAST)];
+    static char label[32];   // (Triforce: named by the version AMD's library makes the frames with, as before: tx_framegen)
+    return framegen_rows::row_label(label, sizeof label, fsr4fg::version());
 }
-/// Frame generation: the renderer's own and AMD FSR 4's lines (hn_framegen), and for NVIDIA DLSS what runs, or that it starts
-/// with the next start (hn_dlssg)
-const char* hn_framegen_row(int v, int variant) {
-    if (v < mr7::FG_DLSS) return hn_framegen(v, variant);
+/// ...and the Frame generation multiplier row under it: how many frames are made for each of the game's
+const char* tx_fg_mult(int v) {
+    static const char* const t[] = {"Auto", "2x", "3x", "4x", "5x", "6x", "7x", "8x"};   // (1 is Auto: merged_rows.h FGX_AUTO)
+    return t[std::clamp(v, (int)mr7::FGX_AUTO, (int)mr7::FGX_MAX) - 1];
+}
+bool dlssg_note_wanted(int variant);   // ((Triforce) 12-02) below, with dlssg_offered
+/// NVIDIA DLSS's line: what runs, or that it starts with the next start (hn_dlssg)
+const char* hn_fg_dlss(int variant) {
+#ifndef _WIN32
+    // ((Triforce) 12-02) through NGX: the longest line, the runtime NGX loads, and after a failure what makes the frames instead
+    // (variant 0: the longest line; 1 to 3: every line it can show; below 0: the one for now)
+    if (variant > 3) return nullptr;
+    static char line[200];
+    if (variant == 0) return "NVIDIA DLSS frame generation, from the scene's depth and motion, the HUD laid over each made frame: RTX 40 (2x) and 50 (2x to 4x) cards.";
+    const int now = variant > 0 ? variant : dlss_fg_failed() ? 1 : dlss_fg_version()[0] ? 3 : 2;
+    if (now == 1) {
+        snprintf(line, sizeof line, "NVIDIA DLSS frame generation failed and is off for this session: %s makes the frames at %dx.",
+                 dlss_checks::ngx_fallback(fsr3fi::capable()) == dlss_checks::FALLBACK_FSR3 ? "AMD FSR 3.1" : "Triforce's own",
+                 dlss_checks::kNgxFallbackMult);
+        return line;
+    }
+    if (now == 2) return "Runs through NVIDIA's NGX, with the DLSS-G runtime beside DLSS's.";
+    snprintf(line, sizeof line, "Runs on the DLSS-G runtime %s.", dlss_fg_version());
+    return line;
+#else
     if (variant > 1) return nullptr;
     if (variant == 0) return "NVIDIA DLSS frame generation, from the scene's depth and motion, with NVIDIA Reflex: RTX 40 and 50 cards.";
     if (variant == 1) return hn_dlssg(1, 0);
     return mkwvk::dlssg::asked() ? mkwvk::dlssg::status() : "Starts with the next start of the game.";
+#endif
+}
+/// The Frame generation row's line: Off's, Triforce's and AMD FSR 3.1's (hn_fg_by), AMD FSR 4's, or NVIDIA DLSS's. Variants: every
+/// line there is, the ones with the Smooth Motion sentence first, then DLSS's
+const char* hn_fg_method(int v, int variant) {
+    static const char* const off = "Only the game's own frames: no added delay.";
+    constexpr int kBy = 4, kFsr4 = (int)framegen_rows::FG_WHY_COUNT + 2, kPlain = 1 + kBy + kFsr4;
+    const char* base;
+    if (variant < 0) {
+        if (v == mr7::FGM_DLSS) return hn_fg_dlss(-1);
+        base = v == mr7::FGM_TRIFORCE ? hn_fg_by(0, -1) : v == mr7::FGM_FSR3 ? hn_fg_by(1, -1) : v == mr7::FGM_FSR4 ? hn_framegen_fsr4(-1) : off;
+    } else if (variant >= kPlain) {
+        return hn_fg_dlss(variant - kPlain);
+    } else {
+        base = variant == 0 ? off : variant <= kBy ? hn_fg_by(0, variant - 1) : hn_framegen_fsr4(variant - 1 - kBy);
+    }
+    // ((Triforce) 12-02) a sentence on why NVIDIA DLSS is not among the choices, while NVIDIA Smooth Motion hides it
+    if (!base || !dlssg_note_wanted(variant)) return base;
+    static char with[2][512];   // (the longest line there is, and the sentence: tests/test_dlss_checks.py)
+    char* out = with[variant > 0];
+    return dlss_checks::with_smooth_motion_note(out, sizeof with[0], base);
+}
+/// The Frame generation multiplier row's line: for Auto and each count (hn_framegen), with AMD FSR 3.1's wording while it makes them
+const char* hn_fg_mult(int v, int variant) {
+    if (variant < 0) return hn_framegen(std::clamp(v, (int)mr7::FGX_AUTO, (int)mr7::FGX_MAX), -1);
+    return variant == 0 ? hn_framegen(mr7::FGX_AUTO, 0) : variant == 1 ? hn_framegen(mr7::FGX_MAX, 1) : variant == 2 ? hn_framegen(mr7::FGX_MAX, 0) : nullptr;
 }
 MENU_HINTS(hn_output_res, 0, "The game's own size.",
            "The sharpest on a 2560x1440 screen: nothing to scale to the window.",
@@ -1724,15 +1793,16 @@ const char* hn_sharpness(int v, int variant) {
     return variant < 3 ? t[variant] : nullptr;
 }
 MENU_HINTS(hn_ultrawide, 0, "The game's own shape.",
-           "A 16:10 picture whatever the screen (as a 1920x1200 or 2560x1600 screen), the world a little narrower at the sides: "
-           "the window opens in that shape, and a screen of another shape shows it between black bars.",
+           // ((Triforce, 12-05) host/oot_wide_lens.h: a narrower shape adds above and below, not less at the sides)
+           "A 16:10 picture whatever the screen (as a 1920x1200 or 2560x1600 screen), all of the 16:9 view and a little more above "
+           "and below: the window opens in that shape, and a screen of another shape shows it between black bars.",
            "A 21:9 picture whatever the screen (64:27, as a 2560x1080 screen): the window opens in that shape, and a screen of "
            "another shape shows it between black bars. The HUD keeps its 16:9 shape in the middle.",
            "A 32:9 picture whatever the screen (as a 5120x1440 screen): the window opens in that shape, and a screen of "
            "another shape shows it between black bars. The HUD keeps its 16:9 shape in the middle.",
            // ((Triforce, 11-22, N64 Classic, step 6) the 1998 TV's shape)
-           "A 4:3 picture whatever the screen, the shape of a TV of 1998: the world narrower at the sides, the HUD across its "
-           "width, and a screen of another shape shows it between black bars. With N64 Classic, its 3D is 320 x 240.")
+           "A 4:3 picture whatever the screen, the shape of a TV of 1998: all of the 16:9 view and more above and below, the HUD "
+           "across its width, and a screen of another shape shows it between black bars. With N64 Classic, its 3D is 320 x 240.")
 /// The Ultrawide row's line: its value's (variant 0), or what sets the shape in its place (shape_owner): the Output
 /// resolution's own shape (1), HOS_ASPECT (2)
 const char* hn_shape(int v, int variant) {
@@ -1846,13 +1916,13 @@ static_assert(mod_cheat_rows::kSlots == 96, "MOD_CHEAT_ROWS8 below is used twelv
 // them, made from the saved ones before each tick and each drawing (merged_sync) and written back to them by set_row
 // (merged_store). Never saved themselves (ini_row): the saved values keep their own keys, in the hidden rows below)
 struct Merged {
-    int hdr = 0, framegen = 0, pacing = 0, latency = 0;
+    int hdr = 0, fg_method = 0, fg_mult = 1, pacing = 0, latency = 0;
     int vr_mode = 2, view3d = 0;   // ((Triforce VR) VR mode: vr_view with vr_camera; 3D Style's Mode: vr with flat3d)
 };
 Merged merged;
 bool is_merged(const int* v) {
-    return v == &merged.hdr || v == &merged.framegen || v == &merged.pacing || v == &merged.latency || v == &merged.vr_mode ||
-           v == &merged.view3d;
+    return v == &merged.hdr || v == &merged.fg_method || v == &merged.fg_mult || v == &merged.pacing || v == &merged.latency ||
+           v == &merged.vr_mode || v == &merged.view3d;
 }
 
 // ((Triforce, options_version 7, the owner: "group them correctly, such as HDR should be its own group, the upscaling should be
@@ -1959,7 +2029,8 @@ Row rows[] = {
     MENU_HEADING(TAB_DISPLAY, "Ultrawide"),
     {TAB_DISPLAY, "Aspect ratio", &opts.ultrawide, 0, 4, 1, tx_shape,
      "The picture's shape for a 16:9 Output resolution: the game's own 16:9, or a fixed 16:10, 21:9 or 32:9 at the same height, "
-     "for a screen or a window of that shape, or 4:3, a TV's of 1998. A screen of another shape shows the picture between black bars. An Output "
+     "for a screen or a window of that shape, or 4:3, a TV's of 1998. Every shape shows all that 16:9 shows: a wider one adds at "
+     "the sides, a narrower one above and below. A screen of another shape shows the picture between black bars. An Output "
      "resolution that is not 16:9 has its own shape, shown here. Applies after a restart.", hn_shape, true},
     // (Triforce: host/oot_wide_hud.c)
     // ((Triforce) Screen edges: host/hos_wide_ui.c plans the HUD's layouts for the picture at each present, so it changes at once)
@@ -2164,15 +2235,16 @@ Row rows[] = {
     {TAB_SIM_TURF, "Reset current area", nullptr, 0, 0, 0, nullptr,
      "This area's edits gone: the game's own simulated turf here again.", hn_sim_turf_reset},
     MENU_HEADING(TAB_GRAPHICS, "Frame generation"),
-    // (Frame generation and DLSS frame generation in one row, merged_rows.h: the renderer's own, AMD FSR 4 where its library
-    // makes the frames, NVIDIA DLSS where it can run (vk_dlssg.cpp: read at the start, so it takes a restart))
-    {TAB_GRAPHICS, "Frame generation", &merged.framegen, 0, mr7::FG_DLSS_LAST, 1, tx_framegen_row,
+    // (Who makes the made frames, merged_rows.h Method: Off, Triforce's own, AMD FSR 3.1's frame interpolation (vk_fsr3fi.h), AMD FSR 4
+    // where its library makes the frames, NVIDIA DLSS where it can run (vk_dlssg.cpp: read at the start, so it takes a restart on Windows))
+    {TAB_GRAPHICS, "Frame generation", &merged.fg_method, 0, mr7::FGM_LAST, 1, tx_fg_method,
      "Makes frames between the game's own, for smoother motion, at a little input delay. Fast motion and camera cuts can "
-     "show artifacts. NVIDIA DLSS applies after a restart.", hn_framegen_row, true, true},
-    // ((Triforce) 11-24) who makes them at Auto and 2x to 8x: the renderer's own (the default, as before) or AMD FSR 3.1's frame
-    // interpolation, vk_fsr3fi.h. Shown with those values alone (row_shown)
-    {TAB_GRAPHICS, "Frame generation by", &opts.fg_by, 0, framegen_rows::kByMax, 1, tx_fg_by,
-     "Who makes the frames at Auto and 2x to 8x.", hn_fg_by, false, true},
+     "show artifacts.", hn_fg_method, true, true},
+    // (How many: Auto and 2x to 8x for Triforce and AMD FSR 3.1, 2x up to the card's most for NVIDIA DLSS. Shown with those methods
+    // alone (row_shown))
+    {TAB_GRAPHICS, "Frame generation multiplier", &merged.fg_mult, mr7::FGX_AUTO, mr7::FGX_MAX, 1, tx_fg_mult,
+     "How many frames are made for each of the game's. Auto: one frame for each refresh of the screen. A fixed multiplier above what "
+     "the refresh can show wastes frames, which Auto avoids.", hn_fg_mult, true, true},
     MENU_HEADING(TAB_GRAPHICS, "Frame rate & latency"),
     {TAB_GRAPHICS, "Frame rate cap", &opts.fps_cap, -3, 7, 1, tx_fps_cap,   // (6: Monitor's rate, 7: Uncapped, fps_cap.h)
      "The most frames the game renders a second; made frames come on top. 60 is the safe choice: past it some cutscenes and "
@@ -2266,8 +2338,9 @@ Row rows[] = {
      hn_speed},
     // (Triforce: host/oot_fov.c, the camera's angle as the game builds its projection; taken at once)
     {TAB_SYSTEM, "Field of view", &opts.fov, 50, 150, 5, tx_fov,
-     "How much of the world the camera shows while you play: higher is wider. Cutscenes keep their own view.", nullptr, false,
-     true},
+     "How much of the world the camera shows while you play: higher is wider. It sets the 16:9 view, so a value looks the same "
+     "on every screen: a wider screen adds at the sides, a narrower one above and below. Cutscenes keep their own view.", nullptr,
+     false, true},
     // (Triforce: host/oot_damage.c, Link's life as the game writes it after a hit; taken at once)
     {TAB_SYSTEM, "Damage taken", &opts.damage_taken, 0, 3, 1, tx_damage_taken,
      "How much of his hearts Link loses from a hit. Half rounds up to the next quarter heart. Healing stays as it is.",
@@ -2518,6 +2591,14 @@ Row rows[] = {
      "D-pad slots, which work with the alternative inventory overlays. Assignable+Navi: used without the C Buttons, gives "
      "Navi's slot back on D-pad up, making the D-pad a non-destructive extension of the N64's C buttons.",
      nullptr, false, true, -1, false, "dpad"},
+    // (Triforce: nx2/oot_patches.py patch_camera_centering, host/mouse_native.c hos_disable_camera_centering; taken at once)
+    {TAB_CONTROLS, "Camera centering", &opts.camera_centering, 0, 1, 1, tx_onoff,
+     "Whether the camera turns by itself the way Link moves. Off: it stays where you put it, which suits the mouse; the "
+     "game's own recentring still works.", nullptr, false, true},
+    // ((Triforce, 12-04) host/mouse_native.c camera_follow_again; taken at once)
+    {TAB_CONTROLS, "Camera follows again", &opts.camera_follow, 0, 4, 1, tx_camera_follow,
+     "After you turn the camera with the right stick, the game leaves it there until R3 or ZL. With a time here the camera "
+     "goes back to following Link once the stick has been let go that long.", nullptr, false, true},
     {TAB_MOTION, "Motion controls", &opts.gyro, 0, 1, 1, tx_gyro,
      "Aims and looks with the controller's gyroscope where the game uses motion, as on the Switch: Switch Pro controllers "
      "and pads in Switch mode, DualSense and DualShock 4.", hn_gyro, false, true},
@@ -2801,8 +2882,8 @@ Row rows[] = {
 
     // ---- (Triforce, options_version 7) The saved values the merged rows above stand for (merged_rows.h): no tab shows them.
     // Each keeps its key in triforce_options.ini (the row's name: ini_key), loaded and saved as before, for the renderer and the
-    // host read them, some before the menu (host/nn_vi.c renodx_hdr= and steady_frame_rate=, vk_dlssg.cpp
-    // dlss_frame_generation=). Their merged rows take the restarts (restart_value_of) ----
+    // host read them, some before the menu (host/nn_vi.c renodx_hdr= and steady_frame_rate=). Their merged rows take the
+    // restarts (restart_value_of) ----
     {TAB_HIDDEN, "HDR", &opts.hdr, 0, 2, 1, tx_hdr, nullptr},
     // ((Triforce VR) the saved values that VR mode and 3D Style's Mode stand for)
     {TAB_HIDDEN, "VR", &opts.vr, 0, 1, 1, tx_onoff,
@@ -2821,8 +2902,8 @@ Row rows[] = {
      "Google Cardboard, or for showing a stream in 3D; with this one, while VR runs, the desktop shows both of the headset's "
      "eyes side by side.", nullptr, false, true, -1, false, "flat3d"},
     {TAB_HIDDEN, "RenoDX HDR", &opts.renodx, 0, 1, 1, tx_onoff, nullptr},
-    {TAB_HIDDEN, "Frame generation", &opts.framegen, 0, framegen_rows::kRowMax, 1, tx_framegen, nullptr},
-    {TAB_HIDDEN, "DLSS frame generation", &opts.dlssg, 0, 3, 1, tx_dlssg, nullptr},
+    {TAB_HIDDEN, "Frame generation method", &opts.fg_method, 0, mr7::FGM_LAST, 1, tx_fg_method, nullptr},
+    {TAB_HIDDEN, "Frame generation multiplier", &opts.fg_mult, mr7::FGX_AUTO, mr7::FGX_MAX, 1, tx_fg_mult, nullptr},
     {TAB_HIDDEN, "Frame pacing", &opts.pace, 0, 1, 1, tx_onoff, nullptr},
     {TAB_HIDDEN, "Steady frame rate", &opts.steady_fps, 0, 2, 1, tx_steady_fps, nullptr},
     {TAB_HIDDEN, "NVIDIA Reflex", &opts.reflex, 0, 2, 1, tx_latency, nullptr},
@@ -3322,10 +3403,24 @@ const char* restart_names[mr::kMax];
 /// value 1 while the host keeps one back, 0 (the start's) when not (takes_restart))
 std::atomic<int> res_held{0};
 bool takes_restart(const Row& r) { return r.value && (r.restart || r.value == &opts.resolution); }
+int restart_slot_of(const Row& r);
 int restart_value_of(const Row& r) {
     if (r.value == &merged.hdr) return opts.hdr == 2 && opts.renodx ? 1 : 0;
-    if (r.value == &merged.framegen) return opts.dlssg;
     if (r.value == &merged.view3d) return opts.vr;   // ((Triforce VR) VR on or off alone: the 3D styles apply at once)
+    // ((Triforce) 12-02) Windows' DLSS needs a device feature asked for up front, so the state it starts with (DLSS or not, and its
+    // multiplier) is what a restart is asked for; NGX needs none (vk_dlss.cpp dlss_device_extensions), so Linux never asks
+    // (merged_rows.h fg_restart_value). The rule itself is plain, and tested
+    if (r.value == &merged.fg_method || r.value == &merged.fg_mult) {
+#ifdef _WIN32
+        constexpr bool windows = true;
+#else
+        constexpr bool windows = false;
+#endif
+        // (the shown multiplier is what runs, clamped to the method. The names: only the row that changed, as it was at the start)
+        const int slot = restart_slot_of(r);
+        return mr7::fg_restart_row_value(windows, r.value == &merged.fg_mult, (mr7::Method)merged.fg_method, merged.fg_mult, slot >= 0,
+                                         slot >= 0 ? restart_state.start[slot] : 0);
+    }
     if (r.value == &opts.resolution) return res_held.load(std::memory_order_relaxed) != 0;
     if (r.value == &opts.vr_resolution) return opts.vr_output_height;   // ((Triforce VR) the headset's frame saved for the next start
     // ((Triforce) Audio output: Mono is stereo's layout, the game asked for the same speakers; its average is taken at once)
@@ -3336,6 +3431,7 @@ void restart_init() {
     static bool done = false;
     if (done) return;
     done = true;
+    for (int i = 0; i < kRows; i++) restart_slot[i] = -1;   // (no start value yet: restart_value_of takes the plain one)
     for (int i = 0; i < kRows; i++) {
         restart_slot[i] = takes_restart(rows[i]) ? restart_state.add(restart_value_of(rows[i])) : -1;
         if (restart_slot[i] >= 0) restart_names[restart_slot[i]] = rows[i].name;
@@ -3491,27 +3587,77 @@ bool rdx_applies(const int* v) {
     return true;
 }
 /// (Triforce) The Frame generation row offers AMD FSR 4 only where AMD's library can make the frames (vk_fsr4.h fsr4fg), and
-/// ((Triforce, options_version 7) NVIDIA DLSS 2x to 4x, which was a row of its own, only where DLSS frame generation can run:
-/// a build with it, on an NVIDIA RTX card DLSS runs on, or where it was asked for at this start). Asked when the menu opens, as
-/// the Upscaler's choices are. The saved value's own row (TAB_HIDDEN) ends at AMD FSR 4, so an options file with it loads as
-/// it is, before the graphics card is known; a saved AMD FSR 4 that cannot run here stays saved, shows as 2x (tx_framegen)
-/// and the arrows step from it as from 8x. As known: the library is asked off the menu's thread (menu_ahead), and the row is
-/// set again once it has answered
-int framegen_list[mr7::FG_DLSS_LAST + 1];
-int framegen_count = 0;
+/// ((Triforce, options_version 12) NVIDIA DLSS only where DLSS frame generation can run: a build with it, on an NVIDIA RTX card
+/// DLSS runs on, or where it was asked for at this start). Asked when the menu opens, as the Upscaler's choices are. The saved
+/// method's own row (TAB_HIDDEN) takes all five, so an options file with it loads as it is, before the graphics card is known;
+/// a saved AMD FSR 4 that cannot run here stays saved and shows as Triforce 2x, a saved NVIDIA DLSS that is not offered shows as
+/// Off (merged_sync), and the arrows step from there. As known: the library is asked off the menu's thread (menu_ahead), and the
+/// row is set again once it has answered (framegen_row_sync, which keeps the answers: merged_sync runs every tick and asks nobody)
+int fg_method_list[mr7::FGM_LAST + 1];
+int fg_method_count = 0;
+bool fg_dlss_offered = true;   // (as known: NVIDIA DLSS offered until it is asked)
+int fg_dlss_max = mr7::kDlssMultMax;
+/// ((Triforce) 12-02) Linux: NGX's answer (vk_dlss.h) and NVIDIA Smooth Motion (NVPRESENT_ENABLE_SMOOTH_MOTION) on or not decide it;
+/// Windows: Streamline's, as before (the rule: dlss_checks.h)
 bool dlssg_offered() {
-    return mkwvk::dlssg::built() &&
-           (mkwvk::dlssg::asked() || (dev.device && dev.props.vendorID == 0x10DE && dlss_why() == DLSS_OK));
+#ifdef _WIN32
+    constexpr bool linux_build = false;
+#else
+    constexpr bool linux_build = true;
+#endif
+    const bool smooth = linux_build && dlss_checks::smooth_motion_on(getenv("NVPRESENT_ENABLE_SMOOTH_MOTION"));
+    const bool ngx = linux_build && dlss_fg_available();
+    static bool said = false;   // (once a session)
+    if (dlss_checks::say_hidden_once(dlss_checks::hidden_by_smooth_motion(linux_build, ngx, smooth), &said))
+        fprintf(stderr, "vk: dlssg: NVIDIA DLSS frame generation is not offered: NVIDIA Smooth Motion is on\n");
+    return dlss_checks::dlssg_offered(
+        linux_build, !linux_build && mkwvk::dlssg::built(), !linux_build && mkwvk::dlssg::asked(),
+        !linux_build && dev.device && dev.props.vendorID == 0x10DE && dlss_why() == DLSS_OK, ngx, smooth);
+}
+/// The hint's sentence about Smooth Motion: for the text shown now only while it hides NVIDIA DLSS, for the measured ones always
+bool dlssg_note_wanted(int variant) {
+#ifdef _WIN32
+    return dlss_checks::smooth_motion_note_wanted(false, variant, false);
+#else
+    return dlss_checks::smooth_motion_note_wanted(
+        true, variant, dlss_checks::hidden_by_smooth_motion(true, dlss_fg_available(),
+                                                            dlss_checks::smooth_motion_on(getenv("NVPRESENT_ENABLE_SMOOTH_MOTION"))));
+#endif
+}
+/// ((Triforce) 12-02) The largest NVIDIA DLSS multiplier offered: Linux, what NGX says the card makes (RTX 50: 4x, RTX 40: 2x; asked
+/// by dlssg_offered first); Windows, Streamline's, as before (4x)
+int dlssg_max_mult() {
+#ifdef _WIN32
+    return 4;
+#else
+    return dlss_checks::ngx_max_multiplier(dlss_fg_max_frames());
+#endif
 }
 void framegen_row_sync() {
-    static_assert(framegen_rows::kRowMax == 9 && mr7::FG_DLSS == framegen_rows::kRowMax + 1,
-                  "the Frame generation row's own values end at 9, NVIDIA DLSS's follow");
-    framegen_count = mr7::framegen_choices(framegen_list, fsr4fg::offered_known(), dlssg_offered());
+    fg_dlss_offered = dlssg_offered();   // (NGX asked here: the card's multipliers follow)
+    fg_dlss_max = fg_dlss_offered ? dlssg_max_mult() : mr7::kDlssMultMax;
+    const bool fsr4 = fsr4fg::offered_known();
+    fg_method_count = 0;
+    for (int m = mr7::FGM_OFF; m <= mr7::FGM_LAST; m++)
+        if ((m != mr7::FGM_FSR4 || fsr4) && (m != mr7::FGM_DLSS || fg_dlss_offered)) fg_method_list[fg_method_count++] = m;
+}
+/// The multiplier row shows with the methods that take one: Triforce, AMD FSR 3.1 and NVIDIA DLSS (not Off and AMD FSR 4)
+bool framegen_mult_shown() {
+    return merged.fg_method == mr7::FGM_TRIFORCE || merged.fg_method == mr7::FGM_FSR3 || merged.fg_method == mr7::FGM_DLSS;
+}
+/// The run-time values the renderer reads (opts.framegen, fg_by, dlssg) from the saved method and multiplier
+void framegen_runtime() {
+    mr7::method_runtime(mr7::fg_method_clamp(opts.fg_method), opts.fg_mult, opts.framegen, opts.fg_by, opts.dlssg);
 }
 /// ((Triforce, options_version 7) The merged rows' values, from the saved ones: before each tick's input and each drawing)
 void merged_sync() {
     merged.hdr = mr7::hdr_row(opts.hdr, opts.renodx);
-    merged.framegen = mr7::framegen_row(opts.framegen, opts.dlssg);
+    // (a saved NVIDIA DLSS where it is not offered shows as Off, and the file keeps it: nothing here saves)
+    const mr7::Method saved = mr7::fg_method_clamp(opts.fg_method);
+    const mr7::FgPick shown = saved == mr7::FGM_DLSS && !fg_dlss_offered ? mr7::FgPick{mr7::FGM_OFF, mr7::fg_mult_clamp(opts.fg_mult)}
+                                                                         : mr7::fg_shown(saved, opts.fg_mult, fsr4fg::offered_known(), fg_dlss_max);
+    merged.fg_method = shown.method, merged.fg_mult = shown.mult;
+    framegen_runtime();
     merged.pacing = mr7::pacing_row(opts.pace, opts.steady_fps);
     merged.latency = mr7::latency_row(latency_vendor(), opts.reflex, opts.antilag);
     merged.vr_mode = !opts.vr_view ? 0 : opts.vr_camera ? 1 : 2;   // (Theater; Immersive: third person; Full Dive: first)
@@ -3521,20 +3667,35 @@ void merged_sync() {
 /// ...and a merged row's new value into the saved ones it stands for
 void merged_store(const int* v) {
     if (v == &merged.hdr) mr7::hdr_set(merged.hdr, opts.hdr, opts.renodx);
-    if (v == &merged.framegen) mr7::framegen_set(merged.framegen, opts.framegen, opts.dlssg);
+    // (a method change keeps the saved multiplier: the row shows and runs what the method takes of it, merged_sync. Only the
+    // multiplier row saves one)
+    if (v == &merged.fg_method) opts.fg_method = mr7::fg_method_clamp(merged.fg_method);
+    if (v == &merged.fg_mult) opts.fg_mult = mr7::fg_mult_clamp(merged.fg_mult);
+    if (v == &merged.fg_method || v == &merged.fg_mult) framegen_runtime();
     if (v == &merged.pacing) mr7::pacing_set(merged.pacing, opts.pace, opts.steady_fps);
     if (v == &merged.latency) mr7::latency_set(merged.latency, latency_vendor(), opts.reflex, opts.antilag);
     if (v == &merged.vr_mode) opts.vr_view = merged.vr_mode > 0, opts.vr_camera = merged.vr_mode == 1;
     if (v == &merged.view3d) opts.vr = merged.view3d & 1, opts.flat3d = merged.view3d >> 1;
 }
+/// ((Triforce, 12-05) The HDR row's Native + RenoDX only where it can show: a build with RenoDX's shaders, on a display that lists
+/// an HDR10 surface (dev.hdr10_listed). A player picked it on a display without HDR10 and, after the restart it asks for, had
+/// RenoDX's HDR picture with no HDR output to show it. Off, Expanded and Native stay offered: they keep the SDR picture there, and the
+/// row's hint says why (hn_hdr_mode). A saved Native + RenoDX still loads as saved; the arrows step from it to what is offered)
+bool hdr_renodx_offered() { return renodx_built() && dev.hdr10_listed; }
 /// A merged row's next value from v (dir): its choices here
 int merged_step(const int* value, int v, int dir) {
-    if (value == &merged.framegen) {
-        if (!framegen_count) framegen_row_sync();
-        return mr7::step_in(framegen_list, framegen_count, v, dir);
+    if (value == &merged.fg_method) {
+        if (!fg_method_count) framegen_row_sync();
+        return mr7::step_in(fg_method_list, fg_method_count, v, dir);
+    }
+    if (value == &merged.fg_mult) {   // (NVIDIA DLSS: 2x up to the card's most, no Auto; the others Auto and 2x to 8x)
+        int list[mr7::FGX_MAX], n = 0;
+        for (int k = merged.fg_method == mr7::FGM_DLSS ? 2 : (int)mr7::FGX_AUTO; k <= (merged.fg_method == mr7::FGM_DLSS ? fg_dlss_max : (int)mr7::FGX_MAX); k++)
+            list[n++] = k;
+        return mr7::step_in(list, n, v, dir);
     }
     int list[16], n = 0;
-    const int hi = value == &merged.vr_mode ? 2 : value == &merged.view3d ? 11 : value == &merged.hdr ? (renodx_built() ? 3 : 2)
+    const int hi = value == &merged.vr_mode ? 2 : value == &merged.view3d ? 11 : value == &merged.hdr ? (hdr_renodx_offered() ? 3 : 2)
                  : value == &merged.pacing ? 3 : mr7::latency_hi(latency_vendor());
     if (value == &merged.view3d) {   // ((Triforce VR) the flat screen's styles, then VR with each: no Crossed eyes, no Above and below
         static const int order[] = {0, 2, 4, 10, 1, 3, 5, 11};
@@ -3634,8 +3795,8 @@ bool row_shown(int i) {
            // ((Triforce) 11-24: the Output device row where the host lists devices, or one was chosen)
            (rows[i].value != &output_pick || (can_outputs() && (!output_devices.empty() || output_missing))) &&
            (rows[i].value != &merged.latency || latency_vendor() != mr7::LATENCY_NONE) &&
-           // ((Triforce) 11-24: Frame generation by with Frame generation at Auto or 2x to 8x, the renderer's own values)
-           (rows[i].value != &opts.fg_by || framegen_rows::by_applies(opts.framegen)) &&
+           // ((Triforce) the multiplier with the methods that take one)
+           (rows[i].value != &merged.fg_mult || framegen_mult_shown()) &&
 #ifdef _WIN32   // ((Triforce) the Fullscreen screen with two screens or more: host/display.c, Windows only)
            (rows[i].value != &opts.fs_screen || fs_screen_labels.size() > 1) &&
 #else
@@ -3753,7 +3914,7 @@ const char* ini_key(const Row& r) {
     // readers before the menu find them: host/hos_main.c ultrawide=, host/oot_wide_hud.c ultrawide_hud=. (Triforce,
     // options_version 7) The rows renamed as their groups came, a group's name taken off theirs)
     static const char* const kept[][2] = {   // (the row's name now, the key its value was saved under)
-        {"Aspect ratio", "ultrawide"}, {"HUD position", "ultrawide_hud"},
+        {"Frame generation", "frame_generation_method"}, {"Aspect ratio", "ultrawide"}, {"HUD position", "ultrawide_hud"},
         {"Menu sides", "ultrawide_menus"}, {"Paper white", "hdr_paper_white"}, {"Peak brightness", "hdr_peak_brightness"},
         {"UI brightness", "renodx_ui_brightness"}, {"Tonemapper", "renodx_tonemapper"}, {"Gamma correction", "renodx_gamma_correction"},
         {"Color space", "renodx_color_space"}, {"Exposure", "renodx_exposure"}, {"Middle gray", "renodx_midgray"},
@@ -4140,8 +4301,9 @@ void save() {
     static_assert(merged_rows::kVersion == 8, "the options file's version as merged_rows.h migrates to it");
     // (Triforce) 9: stock and native output numbers share one schema, see output_sizes.h; 10: Plus is Tab alone, Enter no
     // longer its second key, see host/nn_hid.c binds_load (the keys alone: every rule here that reads a 9 reads a 10 the same);
-    // 11: Threaded rendering Auto by default, see menu_init (every rule that reads a 10 reads an 11 the same))
-    out += "options_version=11\n";
+    // 11: Threaded rendering Auto by default, see menu_init (every rule that reads a 10 reads an 11 the same); 12: frame generation
+    // is a method and a multiplier, see merged_rows.h fg_resolve (the keys it had are dropped))
+    out += "options_version=12\n";
     out += others;
     if (!can_bind()) out += kept;
     // (the stick's and the camera's rows, HOS_KEY_MOVE_* and HOS_KEY_CAM_*, have no pad_ line; (Triforce, 11-24) the
@@ -6588,8 +6750,13 @@ void draw_mods(ui::Ctx& c) {
         ui::text_mid_centre(c, c.f.strong, 14 * s, x + 14 * s, ty + th * 0.5f, ui::kDim, "R");
     }
     if (!mods::available()) {
+#ifdef _WIN32
         caption(c, hx0, hx1, "Mods", "Browsing and installing mods from inside the game is not available on this system yet. Put a mod's "
                 "folder (the one holding romfs) into the mods folder beside the game.", nullptr, nullptr);
+#else   // ((Triforce, 12-05) Linux: the page runs on curl's library, loaded when found (vk_mods.cpp))
+        caption(c, hx0, hx1, "Mods", "Browsing and installing mods needs curl's library (libcurl.so.4), which this system does not have: "
+                "install it, or put a mod's folder (the one holding romfs) into the mods folder beside the game.", nullptr, nullptr);
+#endif
         const ui::Prompt p[] = {{ui::kBack, "Back"}};
         ui::prompt_bar(c, p, 1);
         return;
@@ -9200,6 +9367,7 @@ void menu_init() {
         bool v2 = false;
         int version = 0;
         int old_dynres = -1;   // (the row before Resolution: 0, the full scale, is its 100%; 1 is Auto)
+        merged_rows::FgFile fgfile;   // ((Triforce, options_version 12) the frame generation keys, old and new)
         merged_rows::Before7 before7;   // ((Triforce) the keys a file before options_version 7 had for rows that are gone)
         int old_dpad = -1, old_scheme = -1, old_radial = -1;   // ((Triforce) 12-02: assignable_dpad (1 Navi, 2 four), vr_scheme (0 Full
                                                                // Gesture, 1 Simplified), radial_menus (0 off, 1 on))
@@ -9223,6 +9391,7 @@ void menu_init() {
             v2 |= !strcmp(line, "options_version");
             if (!strcmp(line, "options_version")) version = atoi(eq + 1);
             if (!strcmp(line, "dynamic_resolution")) old_dynres = atoi(eq + 1);
+            merged_rows::fg_file_line(fgfile, line, atoi(eq + 1));
             if (!strcmp(line, "handheld_profile")) before7.handheld = atoi(eq + 1) != 0;
             if (!strcmp(line, "stick_dead_zone")) before7.stick_shared = atoi(eq + 1);
             if (!strcmp(line, "microphone_device")) {   // (hookshot: the microphone, by its name)
@@ -9236,10 +9405,22 @@ void menu_init() {
         if (!new_dpad && old_dpad > 0) opts.radial_dpad = old_dpad == 1 ? 3 : 2;   // ((Triforce) 12-02: the rows' new orders)
         if (!new_scheme && old_scheme >= 0) opts.vr_scheme = old_scheme == 1 ? 0 : 1;
         if (!new_overlay && old_radial >= 0) opts.radial_menus = old_radial ? 1 : 0;
-        if (!fs_screen_want.empty()) {   // ((Triforce) 11-24) the Fullscreen screen found by its name and size where it is now; gone: Automatic
-            opts.fs_screen = 0;
-            for (size_t i = 0; i < fs_screen_labels.size(); i++)
-                if (fs_key(fs_screen_labels[i]) == fs_screen_want) opts.fs_screen = (int)i + 1;
+        {   // ((Triforce) 11-24) the Fullscreen screen found by its name and size where it is now; gone: Automatic
+            // ((Triforce, 12-05) and by the file's own number first: 0 is Automatic whatever name an earlier choice left (Setup
+            // writes the number alone, and a player who set Automatic there still got "monitor 2" from the old name), and a number
+            // past the screens there are now, with no name, is Automatic too, not the last screen (the rows' clamp made it the
+            // laptop's own panel, which the next save then wrote down by name for good))
+            const auto at = ini_base.find("fullscreen_screen");
+            const long raw = at == ini_base.end() ? (long)opts.fs_screen : atol(at->second.c_str());
+            if (raw <= 0) {
+                opts.fs_screen = 0;
+            } else if (!fs_screen_want.empty()) {
+                opts.fs_screen = 0;
+                for (size_t i = 0; i < fs_screen_labels.size(); i++)
+                    if (fs_key(fs_screen_labels[i]) == fs_screen_want) opts.fs_screen = (int)i + 1;
+            } else if (raw > (long)fs_screen_labels.size()) {
+                opts.fs_screen = 0;
+            }
         }
         {   // ((Triforce) Custom's size from the file's own two numbers, not each kept to its row's ends: custom_rows_read)
             const auto side = [](const char* key) {
@@ -9328,6 +9509,9 @@ void menu_init() {
                                           ini_base.count("output_width") || ini_base.count("output_height") || ini_base.count("output_custom_size"));
         merged_rows::migrate(legacy_output && version == 8 ? 7 : version, before7,
                              opts.output_res, opts.lstick_dead_zone, opts.rstick_dead_zone);
+        // the new keys as saved, or the old ones converted when neither is there
+        const merged_rows::FgPick fgpick = merged_rows::fg_file_pick(fgfile);
+        opts.fg_method = fgpick.method, opts.fg_mult = fgpick.mult;
     }
     // An opt-in profile for 4 GB cards: keep existing options authoritative, but make a first run usable on
     // low-VRAM hardware without requiring the menu to render first. ((Triforce, options_version 7) What the Quality preset's
@@ -9341,7 +9525,10 @@ void menu_init() {
     }
     // ((Triforce, FG-9) the row's whole range, 0 Off to 9 AMD's frame generation, for a lab run's pin: 2 to 8 alone before.
     // (options_version 7) The merged Frame generation row follows it at merged_sync below)
-    if (const char* e = getenv("RX_VK_FRAMEGEN_MULT")) opts.framegen = framegen_rows::env_row(e);
+    if (const char* e = getenv("RX_VK_FRAMEGEN_MULT")) {
+        const mr7::FgPick pin = mr7::fg_convert(framegen_rows::env_row(e), opts.fg_method == mr7::FGM_FSR3, 0);
+        opts.fg_method = pin.method, opts.fg_mult = pin.mult;
+    }
     if (const char* e = getenv("RX_VK_PACE")) opts.pace = atoi(e) != 0;
     // ((Triforce, options_version 7) Reflex holding the frame rate cap with DLSS frame generation, for a run: off otherwise,
     // until it has been played (vk_menu.h reflex_limit). The same switch as without frame generation, vk_reflex.cpp reflex_pace)
@@ -9921,7 +10108,13 @@ void fullscreen_tick() {
         return;
     }
     if (settle > 0) { settle--; return; }
-    const int now = !(GetWindowLongA(main_window, GWL_STYLE) & WS_CAPTION);
+    // ((Triforce) HOS_FULLSCREEN_FRAMED's fullscreen window keeps its caption's style: the host marks it, host/fullscreen_style.h)
+#ifdef _WIN32
+    const bool framed = GetPropA(main_window, HOS_FS_FRAMED_PROP) != nullptr;
+#else
+    const bool framed = false;   // (the switch is Windows' window code's: host/display.c)
+#endif
+    const int now = hos_fullscreen_shown(GetWindowLongA(main_window, GWL_STYLE), WS_CAPTION, framed);
     if (now != applied) {
         opts.fullscreen = applied = now;
         menu_refresh = true;
@@ -9993,14 +10186,15 @@ bool perf_fg_running() { return mkwvk::dlssg::multiplier() > 1 || framegen_on();
 const char* perf_framegen_text(char* out, size_t n) {
     if (mkwvk::dlssg::multiplier() > 1) snprintf(out, n, "NVIDIA DLSS %dx", mkwvk::dlssg::multiplier());
     else if (!framegen_on()) snprintf(out, n, "Off");
+    else if (framegen_ngx_makes()) snprintf(out, n, "NVIDIA DLSS %dx", framegen_multiplier());   // ((Triforce) 12-02: through NGX, Linux)
     else if (opts.framegen == framegen_rows::FSR4 && fsr4fg::offered_known()) {
         const char* ver = fsr4fg::version();
         if (ver[0]) snprintf(out, n, "AMD FSR 4 library (%s)", ver);
         else snprintf(out, n, "AMD FSR 4 library");
     } else if (fsr3fi::frames_wanted() && framegen_maker() == kMakerFsr3) {   // ((Triforce) 11-24: who made the last set)
-        snprintf(out, n, "AMD FSR 3.1, %s", tx_framegen(opts.framegen));
+        snprintf(out, n, "AMD FSR 3.1, %s%s", tx_framegen(framegen_row_now()), framegen_ngx_failed() ? " (DLSS failed)" : "");
     } else {
-        snprintf(out, n, "Triforce's own, %s", tx_framegen(opts.framegen));
+        snprintf(out, n, "Triforce's own, %s%s", tx_framegen(framegen_row_now()), framegen_ngx_failed() ? " (DLSS failed)" : "");
     }
     return out;
 }
@@ -12150,7 +12344,7 @@ void menu_tick() {
         if (fps_take(now, shown_frames.load(), game_frames.load(), &next, &last_shown, &last_game, &shown, &game)) {
             snprintf(fps_text, sizeof fps_text, "%.0f", shown);
             // ((Triforce, 11-16) the game's own rate beside it with DLSS frame generation too, while it generates)
-            if (opts.framegen >= 1 || mkwvk::dlssg::multiplier() > 1) snprintf(fps_sub, sizeof fps_sub, "%.0f", game);
+            if (opts.framegen >= 1 || mkwvk::dlssg::multiplier() > 1 || framegen_ngx_makes()) snprintf(fps_sub, sizeof fps_sub, "%.0f", game);
             else fps_sub[0] = 0;
             if (opts.show_fps == 2) perf_sample(shown, game);   // (Triforce: the Full overlay's lines)
             if (fps_levels::shows_time(opts.show_fps)) fps_detail_sample();   // ((Triforce) the levels between On and Full

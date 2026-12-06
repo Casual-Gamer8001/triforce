@@ -1,7 +1,7 @@
 // (Triforce) NVIDIA DLSS Frame Generation through NVIDIA's Streamline, after NX2navi's runtime/vk_dlssg.c and
 // runtime/dlssg/nx2_sl.cpp (its additions are in the public domain, over an MIT base).
 //
-// Asked for by the Insert menu's DLSS frame generation row (2x, 3x, 4x; dlss_frame_generation= in the options file) or
+// Asked for by the Insert menu's DLSS frame generation row (2x, 3x, 4x; frame_generation_method= and frame_generation_multiplier= in the options file) or
 // RX_VK_DLSSG=<2|3|4>, read once at the start: Streamline has to be up before the Vulkan instance is made, and the
 // instance, the device and every function of both are then fetched through its interposer (the SDK's manual hooking:
 // its vkCreateInstance and vkCreateDevice add the extensions, features and queues DLSS-G needs, and its swapchain
@@ -46,6 +46,7 @@
 
 #include "dlss_math.h"
 #include "dlssg_pace.h"   // (Triforce: who holds the frame limit, Reflex or the game's own wait)
+#include "merged_rows.h"
 #include "vk_fsr3_inputs.h"
 #include "vk_menu.h"
 #include "vk_paths.h"
@@ -68,20 +69,19 @@ namespace mkwvk::dlssg {
 
 namespace {
 
-/// dlss_frame_generation= in triforce_options.ini (the menu's own load comes after the instance is made)
-int ini_value() {
+/// What triforce_options.ini says of frame generation (the menu's own load comes after the instance is made): frame_generation_method
+/// and frame_generation_multiplier, or for a file not yet saved by this version the older keys, converted as the menu converts them
+merged_rows::FgFile ini_value() {
+    merged_rows::FgFile fg;
     char exe[MAX_PATH];
     const DWORD n = game_module_path(exe, MAX_PATH);
     std::string dir(exe, n);
     const std::string path = dir.substr(0, dir.find_last_of("\\/") + 1) + "triforce_options.ini";
-    int v = 0;
     if (FILE* f = fopen(path.c_str(), "r")) {
-        char line[160];
-        while (fgets(line, sizeof line, f))
-            if (!strncmp(line, "dlss_frame_generation=", 22)) v = atoi(line + 22);
+        merged_rows::fg_file_read(f, fg);
         fclose(f);
     }
-    return v;
+    return fg;
 }
 
 const char* state_line = "Not asked for.";
@@ -90,12 +90,10 @@ const char* state_line = "Not asked for.";
 
 int asked() {
     static const int v = [] {
-        const char* e = getenv("RX_VK_DLSSG");
+        const char* e = getenv("RX_VK_DLSSG");   // (the switch: the multiplier itself, 0 off)
         // ((Triforce VR) none with the VR row on: the headset's runtime makes the instance's and the device's extensions its own)
         if (vk_xr_row_on()) return 0;
-        const int row = e && *e ? atoi(e) : ini_value();   // (the row: 0 off, 1 2x, 2 3x, 3 4x; the switch: the multiplier itself)
-        const int mult = e && *e ? row : row > 0 ? row + 1 : 0;
-        return mult >= 2 ? (mult > 4 ? 4 : mult) : 0;
+        return merged_rows::fg_dlss_asked(e, e && *e ? merged_rows::FgFile{} : ini_value());
     }();
     return v;
 }
@@ -111,7 +109,10 @@ bool built() {
 #ifndef HOOKSHOT_DLSSG
 
 PFN_vkGetInstanceProcAddr early() {
-    if (asked()) logf("vk: dlssg: this build has no NVIDIA DLSS frame generation (built without NVIDIA's Streamline SDK)");
+    // ((Triforce) 12-02: said once; vk_reflex.cpp asks every frame, and with NGX making the frames on Linux, vk_dlss.cpp,
+    // the line came 60 times a second)
+    static std::atomic<bool> said{false};
+    if (asked() && !said.exchange(true)) logf("vk: dlssg: this build has no NVIDIA DLSS frame generation (built without NVIDIA's Streamline SDK)");
     if (asked()) state_line = "This build was made without NVIDIA's Streamline SDK.";
     return nullptr;
 }
@@ -126,6 +127,8 @@ bool pace(int64_t) { return false; }
 void submit_end() {}
 void frame(VkCommandBuffer, uint32_t, uint32_t) {}
 void present_marker(bool) {}
+bool hudless_wanted() { return false; }
+void hudless(VkCommandBuffer, VkImage, VkImageView, VkFormat, uint32_t, uint32_t) {}
 int multiplier() { return 1; }
 const char* status() { return state_line; }
 void shutdown() {}
@@ -667,6 +670,59 @@ void present_marker(bool after) {
     if (presented == 600 || presented % 3600 == 0)
         logf("vk: dlssg: %llu presents, %llu frames shown, %u shown for the last one, status %u", (unsigned long long)presented,
              (unsigned long long)shown, s.numFramesActuallyPresented, (unsigned)s.status);
+}
+
+bool hudless_wanted() {
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_DLSSG_HUDLESS");
+        return !(e && *e && atoi(e) == 0);
+    }();
+    return on;
+}
+
+// (Triforce) The HUD-less colour. Streamline's DLSS-G makes its frames from the swapchain image, the game's HUD (the hearts,
+// the minimap, the button prompts) and the overlays in it, and could move them with the scene in the frames it makes.
+// Given the picture from before the HUD in the swapchain image's own form (its size, format and passes), what differs from
+// it in the swapchain image is the HUD, which DLSS-G then keeps where it is. On the thread that makes the presents, as frame
+void hudless(VkCommandBuffer cmd, VkImage image, VkImageView view, VkFormat format, uint32_t w, uint32_t h) {
+    if (!active() || !hudless_wanted() || !p_tag) return;
+    const uint32_t n = frame_no.load();
+    sl::FrameToken* t = token(n);
+    if (!t) return;
+    // (every 600 presents with frame generation on: how many of them gave it the picture from before the HUD)
+    static uint32_t counted, on, given;
+    static bool told, refused_told;
+    const bool generating = shown_mult.load(std::memory_order_relaxed) > 1;
+    on += generating;
+    if (++counted % 600 == 0) {
+        if (on)
+            logf("vk: dlssg: of the last 600 presents %u with frame generation on, %u of them given the picture from before the "
+                 "HUD", on, given);
+        on = given = 0;
+    }
+    const sl::ViewportHandle vp(0);
+    if (!image || !w || !h) {   // (none this present: the last one's is not kept for it)
+        sl::ResourceTag none(nullptr, sl::kBufferTypeHUDLessColor, sl::ResourceLifecycle::eOnlyValidNow);
+        p_tag(*t, vp, &none, 1, (sl::CommandBuffer*)cmd);
+        return;
+    }
+    sl::Resource r(sl::ResourceType::eTex2d, (void*)image, nullptr, (void*)view, (uint32_t)VK_IMAGE_LAYOUT_GENERAL);
+    r.width = w, r.height = h, r.nativeFormat = (uint32_t)format, r.mipLevels = 1, r.arrayLayers = 1;
+    r.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    sl::Extent ext{0, 0, w, h};
+    // (eOnlyValidNow: Streamline copies it in cmd now, as the next present writes the same image again)
+    sl::ResourceTag tag(&r, sl::kBufferTypeHUDLessColor, sl::ResourceLifecycle::eOnlyValidNow, &ext);
+    const sl::Result res = p_tag(*t, vp, &tag, 1, (sl::CommandBuffer*)cmd);
+    if (res != sl::Result::eOk) {
+        if (!refused_told) refused_told = true, logf("vk: dlssg: Streamline refused the picture from before the HUD (%d)", (int)res);
+        return;
+    }
+    given += generating;
+    if (!told) {
+        told = true;
+        logf("vk: dlssg: frame generation given the picture from before the HUD (Streamline's HUD-less colour, %ux%u, format %d; "
+             "RX_VK_DLSSG_HUDLESS=0: the swapchain image alone)", w, h, (int)format);
+    }
 }
 
 int multiplier() { return active() ? shown_mult.load(std::memory_order_relaxed) : 1; }

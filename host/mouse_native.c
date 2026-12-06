@@ -44,6 +44,9 @@ extern double hos_mouse_sens;
 int hos_script_mouse_take(int32_t *dx, int32_t *dy);                            /* nn_hid.c: a test script's MX=, MY= */
 double hos_mouse_sensitivity(void);                                             /* nn_hid.c: the sensitivity before a read set it */
 int hos_input_movie_active(void);                                               /* input_movie.c */
+int hos_input_last(void);                                                       /* nn_hid.c: 1 keys or mouse, 2 a controller */
+void hos_input_mouse_used(void);                                                /* nn_hid.c: the mouse turned the camera */
+int64_t hos_oot_player_seen_ns(void);                                           /* hos_main.c: when Link's update last ran, 0 never */
 int hos_input_movie_cam_begin(MovieCam *c, uint32_t *block, uint32_t *inputs);
 void hos_input_movie_cam_end(const MovieCam *c);
 
@@ -53,6 +56,11 @@ enum { LIMITS_AT = 0x178, PITCH_AT = 0x18c, YAW_AT = 0x1a4, STATE_AT = 0x204 };
 /* (the camera's state at +0x204: 3 while it follows Link by itself, where the right stick takes it over, 4 the player's) */
 #define STATE_FOLLOWS 3
 #define STATE_PLAYER 4
+/* ((Triforce, 12-04) after a map's load, the camera's updates in which the game's angles are still the mouse's start (the
+   new map's camera is put behind Link over its first frames), and how long Link's update may be away before it counts as a
+   load (a map loading, a cutscene, a menu: Link is not updated) */
+#define SETTLE_UPDATES 30
+#define LINK_AWAY_NS 80000000LL
 
 static volatile LONG64 last_hook_ns;
 static volatile LONG64 last_camera;
@@ -62,6 +70,7 @@ static volatile LONG stick_held;        /* (nn_hid.c: the camera's keys or a pad
 static uint64_t own_camera;             /* (the camera target_yaw and target_pitch belong to) */
 static float target_yaw, target_pitch;  /* (the mouse's angles: the game's own follow is undone every frame) */
 static int target_ok;
+static int settle;                      /* (updates left in which the game's angles are the mouse's start: settling) */
 static long long applied, cameras_seen;
 
 static float getf(uint64_t a) { float f; memcpy(&f, GP(a), 4); return f; }
@@ -158,9 +167,67 @@ static void camera_state_note(uint64_t cam) {
             (now - first_ns) / 1e9, who);
 }
 
+/* ((Triforce, 12-04) #bug-tracker "Camera centering not working sometimes when I first load up the game" (Switch Pro controller,
+   two players, a child among them): the game's camera follows Link only until the right stick turns it (its state 3 -> 4, the
+   player's), then stays where it was put until R3 or ZL, wherever Link goes. The Controls tab's Camera follows again row
+   (HOS_OPT_CAMERA_FOLLOW: 0 the game's own, 1..4 after 1, 2, 3 or 5 s) puts the camera back in its follow state once the right
+   stick (or the camera's keys, or the mouse as the stick) has been let go that long, as if R3 had been pressed but without
+   its snap: the game's own follow turns it behind Link from where it is. HOS_CAMERA_FOLLOW_MS=<ms> over the row (0 off) */
+static long long follow_after_ms(void) {
+    static int env_read;
+    static long long env_ms = -1;
+    if (!env_read) {
+        env_read = 1;
+        const char *e = getenv("HOS_CAMERA_FOLLOW_MS");
+        if (e && *e) env_ms = atoll(e);
+    }
+    if (env_ms >= 0) return env_ms;
+    static const int ms[] = {0, 1000, 2000, 3000, 5000};
+    const int row = rx_option(HOS_OPT_CAMERA_FOLLOW, 0);
+    return row > 0 && row < 5 ? ms[row] : 0;
+}
+static void camera_follow_again(uint64_t cam) {
+    static int64_t let_go_ns;
+    static long long told;
+    const int64_t now = hos_now_ns();
+    if (stick_held) {
+        let_go_ns = now;
+        return;
+    }
+    const long long after = follow_after_ms();
+    if (after <= 0 || !let_go_ns || now - let_go_ns < after * 1000000LL) return;
+    uint32_t state;
+    memcpy(&state, GP(cam + STATE_AT), 4);
+    if (state != STATE_PLAYER) return;
+    state = STATE_FOLLOWS;
+    memcpy(GP(cam + STATE_AT), &state, 4);
+    let_go_ns = 0;   /* (once a let-go: the next turn of the stick starts it again) */
+    if (told++ < 4) hos_log("camera: follows Link again, %lld ms after the right stick was let go (Camera follows again)", after);
+}
+
+/* ((Triforce, 12-04) #bug-tracker "Game camera turning briefly to the side after dialog/transition") Whether the game's angles
+   are the mouse's start at this update because a map loaded: the player camera is the same object across a load and keeps
+   its yaw in the map's own frame, so the angles held in the map left, put back over the new map's camera (which the game puts
+   behind Link), point another way there: a swing of 45 to 90 degrees after the load. While Link's update is away (a map
+   loads, a cutscene plays) and for SETTLE_UPDATES after he is back, the game's angles are taken; the mouse still turns them */
+static int settling(void) {
+    const int64_t seen = hos_oot_player_seen_ns();
+    if (seen && hos_now_ns() - seen > LINK_AWAY_NS) {
+        settle = SETTLE_UPDATES;
+        return 1;
+    }
+    if (settle > 0) {
+        settle--;
+        return 1;
+    }
+    return 0;
+}
+
 void hos_mouse_camera(uint64_t cam) {
     if (!cam) return;
     camera_state_note(cam);
+    /* (read at every update, whatever the camera's state or the row: a load may pass while another camera has the view) */
+    const int settling_now = settling();
     {   /* ((Triforce) the R Stick Mode C buttons' first person (host/vr_game.c): the camera's own yaw turned with the view, by the
            offset between it and the camera's way when first person began, so it is behind Link when first person ends */
         int vr_game_flat_fp_yaw(double *yaw_deg, double *view0_deg, unsigned *begun);
@@ -181,6 +248,14 @@ void hos_mouse_camera(uint64_t cam) {
        off. With one, every update goes through it, the native camera on or not) */
     const int recorded = hos_input_movie_active();
     int native = recorded ? -1 : native_on();
+    /* ((Triforce, 12-04) the Camera follows again row (above): whatever the mouse camera's row says; nothing of the guest's
+       read while the row is Off, and none of it during an input recording (its own decisions) */
+    if (!recorded && follow_after_ms() > 0 && looks_like_camera(cam)) camera_follow_again(cam);
+    {   /* ((Triforce, 11-28) HOS_LAB_YAW_LOG=1, the lab's: the camera's yaw every 60th update, to see it follow Link */
+        static int on = -1, n;
+        if (on < 0) on = getenv("HOS_LAB_YAW_LOG") != NULL;
+        if (on && !recorded && looks_like_camera(cam) && (n++ % 60) == 0) hos_log("camera: yaw %.1f", (double)getf(cam + YAW_AT));
+    }
     if (!native || !looks_like_camera(cam)) return;
     MovieCam mc;
     int movie = -1;   /* (-1 none, 0 recording, 1 playing) */
@@ -194,8 +269,24 @@ void hos_mouse_camera(uint64_t cam) {
         movie = hos_input_movie_cam_begin(&mc, (uint32_t *)GP(cam + MOVIE_VIEW_AT), inputs);
     }
     if (native < 0) native = movie == 1 ? mc.native : native_on();
+    /* ((Triforce, 11-28) #bug-tracker "Left Stick no longer turns the camera" (mouse_camera=1, a Switch Pro Controller): the
+       angles below are put back every frame so that the mouse's view does not drift back toward Link, which also undid the
+       game's own following for a player on a controller, captured mouse or not ("a tiny bit of jerky camera motion, then it
+       stops", until ZL). Now held only while the keys or the mouse were used last (nn_hid.c hos_input_last): after a
+       controller the game follows Link as it does, and the mouse moved again takes the camera from where it is. A replay
+       has the recording's decision (mc.native) */
+    if (movie != 1 && native && hos_input_last() == 2) {
+        int32_t dx, dy;
+        if (hos_mouse_take(&dx, &dy) && (dx || dy)) {
+            hos_mouse_give_back(dx, dy);
+            hos_input_mouse_used();
+        } else {
+            native = 0;
+        }
+    }
     if (movie == 0) mc.native = (uint8_t)native;
     if (!native) {
+        target_ok = 0;   /* (the mouse's next turn starts from the camera as the game left it) */
         if (movie >= 0) hos_input_movie_cam_end(&mc);   /* (recorded: also a replay's, when it is recorded too) */
         return;
     }
@@ -233,8 +324,8 @@ void hos_mouse_camera(uint64_t cam) {
     }
     if (InterlockedExchange64(&last_camera, (LONG64)cam) != (LONG64)cam && cameras_seen++ < 8)
         hos_log("mouse native: the player camera at %#llx turns with the mouse", (unsigned long long)cam);
-    /* (a new camera, or one the game's own stick turned: its angles now are where the mouse starts from) */
-    if (!target_ok || own_camera != cam || held) {
+    /* (a new camera, one the game's own stick turned, or a new map's: its angles now are where the mouse starts from) */
+    if (!target_ok || own_camera != cam || held || (movie != 1 && settling_now)) {
         own_camera = cam;
         target_yaw = getf(cam + YAW_AT);
         target_pitch = getf(cam + PITCH_AT);

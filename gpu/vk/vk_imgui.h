@@ -53,6 +53,10 @@ bool begin(uint32_t w, uint32_t h);
 const Fonts& fonts();
 /// The start-up screen's logo (assets/hookshot.png), or null; its width over its height in *aspect
 ImTextureData* logo(float* aspect);
+/// ((Triforce, 12-05) Where the crest's own box (the plain crest's 512 x 468: its stones' layout) lies in the logo, x0 y0 x1 y1 as
+/// shares of the logo: 0 0 1 1 but for a seasonal crest, whose Santa hat rises over the crest (nx2/logo_rgba.py, from the PNG's
+/// text chunks); *season: the logo's season, "christmas" or ""
+void logo_box(float box[4], const char** season = nullptr);
 /// The frame's drawing over the window's image `index` (TRANSFER_DST_OPTIMAL before and after): new glyphs and textures
 /// copied in on cmd first (no wait on the queue), then one render pass
 void record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h);

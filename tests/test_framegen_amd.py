@@ -191,7 +191,7 @@ def checks(t):
     # FG-6, FG-9
     check("return opts.framegen == 2 && asked() && !dlssg::active() && capable() ? 1u : 0u;" in function(fi, "uint32_t frames_wanted() {"),
           "FSR 3.1's interpolation runs whatever the row says")
-    check('if (const char* e = getenv("RX_VK_FRAMEGEN_MULT")) opts.framegen = framegen_rows::env_row(e);' in menu,
+    check('if (const char* e = getenv("RX_VK_FRAMEGEN_MULT")) {' in menu and "const mr7::FgPick pin = mr7::fg_convert(framegen_rows::env_row(e), opts.fg_method == mr7::FGM_FSR3, 0);" in menu,
           "RX_VK_FRAMEGEN_MULT cannot pin AMD's frame generation")
 
 
@@ -209,7 +209,7 @@ MUTATIONS = [
     ("the frames not made again", "fg", " && fg.format == format) return true;", ") return true;"),
     ("the window texture's view", "replay", "retyped_view ? retyped_view : texture_view(tex, t", "texture_view(tex, t"),
     ("FSR 3.1 whatever the row", "fi", "return opts.framegen == 2 && asked()", "return asked()"),
-    ("the old pin", "menu", "opts.framegen = framegen_rows::env_row(e);", "opts.framegen = std::min(std::max(atoi(e), 2), 8);"),
+    ("the old pin", "menu", "mr7::fg_convert(framegen_rows::env_row(e), opts.fg_method == mr7::FGM_FSR3, 0);", "mr7::FgPick{mr7::FGM_TRIFORCE, std::min(std::max(atoi(e), 2), 8)};"),
 ]
 
 

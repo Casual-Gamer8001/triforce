@@ -363,7 +363,10 @@ def main():
           < cut.index("return;") < cut.index("__atomic_add_fetch(&short_capped, 1, __ATOMIC_RELAXED);"),
           "the yielding is not inside the cap's gate, or a sleeper over the cap does not go on to the timer")
     check("int serial;" in block(thread, "struct HosThread {") and
-          "__atomic_store_n(&t->serial, short_sleep_serial_name(t->name), __ATOMIC_RELAXED);" in block(thread, "void hos_thread_set_name(HosThread *t, const char *name) {") and
+          # ((Triforce, 12-05) the name is copied first and set under thread_name_lock: the serial from that copy)
+          any(needle in block(thread, "void hos_thread_set_name(HosThread *t, const char *name) {") for needle in
+              ("__atomic_store_n(&t->serial, short_sleep_serial_name(t->name), __ATOMIC_RELAXED);",
+               "__atomic_store_n(&t->serial, short_sleep_serial_name(copy), __ATOMIC_RELAXED);")) and
           "__atomic_store_n(&t->serial, short_sleep_serial_name(t->name), __ATOMIC_RELAXED);" in block(thread, "Ctx *hos_boot_main_thread(uint64_t stack_size) {"),
           "a thread is not marked as one the frame waits on where it is named")
     check("if (short_sleep_yields(ns, how, guest)) {" in body, "the yield is not the rule's: the game's and the host's sleeps are not told apart")

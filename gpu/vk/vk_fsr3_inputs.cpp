@@ -28,6 +28,7 @@
 #include "vk_draw.h"   // (descriptors_disturbed)
 #include "vk_fsr3.h"
 #include "vk_fsr3fi.h"
+#include "vk_framegen.h"   // ((Triforce) 12-02: framegen_ngx_makes)
 #include "vk_fsr4.h"   // (Triforce: fsr4fg, AMD FSR 4's frame generation takes these inputs too)
 #include "vk_texture.h"
 #include "vk_temporal.h"   // ((Triforce) temporal_scene_format: the run's scene format, B10G11R11 or RenoDX's RGBA16F)
@@ -251,7 +252,9 @@ VkImageView depth_view(Texture* t) {
 
 // (Triforce: or NVIDIA DLSS frame generation, which takes the same depth and motion: vk_dlssg.cpp; or AMD FSR 4's frame
 // generation, the Frame generation row's AMD FSR 4: vk_fsr4.h fsr4fg)
-bool wanted() { return fsr3_wanted() || fsr3fi::frames_wanted() != 0 || dlssg::active() || fsr4fg::frames_wanted(); }
+bool wanted() {
+    return fsr3_wanted() || fsr3fi::frames_wanted() != 0 || dlssg::active() || fsr4fg::frames_wanted() || framegen_ngx_makes();   // ((Triforce) 12-02: NGX takes the same depth and motion)
+}
 
 void note_output(uint32_t width, uint32_t height) {
     State& s = st();
@@ -335,7 +338,9 @@ bool prepare(VkCommandBuffer cmd, Texture* in, VkImageView in_view, Frame& out, 
         ~Disturbed() { descriptors_disturbed(); }
     } disturbed;
     // ((Triforce, FG-4) the motion a copy's destination too: the chain's, with what moves by itself, copied over it: chain_motion)
-    if (!make_image(cmd, s.color, VK_FORMAT_R16G16B16A16_SFLOAT, rw, rh) || !make_image(cmd, s.depth, VK_FORMAT_R32_SFLOAT, rw, rh) ||
+    // ((Triforce) the depth a colour attachment too: the blended draws' redraw writes it, vk_temporal.cpp ui_motion)
+    const VkImageUsageFlags depth_extra = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    if (!make_image(cmd, s.color, VK_FORMAT_R16G16B16A16_SFLOAT, rw, rh) || !make_image(cmd, s.depth, VK_FORMAT_R32_SFLOAT, rw, rh, depth_extra) ||
         !make_image(cmd, s.motion, VK_FORMAT_R16G16_SFLOAT, rw, rh, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT))
         return fail("its images were not made");
 
@@ -382,8 +387,11 @@ bool prepare(VkCommandBuffer cmd, Texture* in, VkImageView in_view, Frame& out, 
 
     full_barrier(cmd);   // (the scene's colour and depth, written before)
     {
+        // ((Triforce, 12-05) the scene's depth read-only for the pass, home again after it (depth_layouts.h); GENERAL with
+        // RX_VK_DEPTH_LAYOUTS=0)
+        const DepthLayoutScope depth_read(cmd, cam.depth, depth_read_layout());
         const VkDescriptorImageInfo info[5] = {{s.point, in_view, VK_IMAGE_LAYOUT_GENERAL},
-                                               {s.point, dview, VK_IMAGE_LAYOUT_GENERAL},
+                                               {s.point, dview, depth_read_layout()},
                                                {VK_NULL_HANDLE, s.color.view, VK_IMAGE_LAYOUT_GENERAL},
                                                {VK_NULL_HANDLE, s.depth.view, VK_IMAGE_LAYOUT_GENERAL},
                                                {VK_NULL_HANDLE, s.motion.view, VK_IMAGE_LAYOUT_GENERAL}};
@@ -481,6 +489,12 @@ bool chain_motion(VkCommandBuffer cmd, VkImage motion, uint32_t width, uint32_t 
              "(%ux%u; RX_VK_FG_OWN_MOTION=0: the camera's alone)", (unsigned long long)s.frame.frame, width, height);
     }
     return true;
+}
+
+void own_drawn(int draws) {
+    State& s = st();
+    std::lock_guard lk(s.mu);
+    if (s.have_frame && s.frame.frame == texture_frame_no()) s.frame.own_draws = std::max(0, draws);
 }
 
 bool take(Frame& out) {

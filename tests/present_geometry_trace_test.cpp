@@ -40,6 +40,7 @@ void logf(const char* format, ...) {
 void vkCmdClearColorImage(int, VkImage, int, const VkClearColorValue*, int, const VkImageSubresourceRange*) { ++clears; }
 void image_barrier(int, VkImage, int, int) {}
 void full_barrier(int) {}
+int framegen_row_now() { return opts.framegen; }
 VkImageView framegen_scaled_view() { return 19; }
 VkImage framegen_hdr(int, VkImageView, uint32_t, uint32_t, const int*, uint32_t, uint32_t) {
     ++hdr_calls; return encoded ? 29 : VK_NULL_HANDLE;

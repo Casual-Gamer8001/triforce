@@ -214,7 +214,9 @@ MENU = CHECK + r'''
 #include <algorithm>
 #include <cstring>
 #include "framegen_rows.h"
+#include "merged_rows.h"
 namespace framegen_rows = mkwvk::framegen_rows;
+namespace mr7 = mkwvk::merged_rows;
 namespace fsr4fg {
 framegen_rows::Why now = framegen_rows::FG_OK;
 const char* in_use = "3.1.6";
@@ -228,6 +230,9 @@ framegen_rows::Held held_now = framegen_rows::HELD_NONE;
 framegen_rows::Held held() { return held_now; }
 }
 struct { int hdr = 0; } opts;   // ((Triforce, FG-5) the HDR row: 2 Native, which alone is no pause (no HDR display, say)
+// ((Triforce) the two run-time conditions the menu reads (vk_menu.cpp fg_native_output, fg_renodx_scene), as fsr4fg::held names them
+bool fg_native_output() { return fsr4fg::held_now == framegen_rows::HELD_HDR_NATIVE; }
+bool fg_renodx_scene() { return fsr4fg::held_now == framegen_rows::HELD_HDR_SCENE; }
 /* TX */
 /* HN */
 int main() {
@@ -247,14 +252,19 @@ int main() {
             const char* line = hn_framegen_fsr4(-1);
             CHECK(line && *line);
             CHECK((std::strstr(line, "AMD's frame generation library (its version") != nullptr) == (w == framegen_rows::FG_OK && !paused));
-            CHECK((std::strstr(line, "Paused with HDR Native or RenoDX") != nullptr) == (w == framegen_rows::FG_OK && paused));
+            // (HDR Native on an HDR screen: paused now, HDR Expanded keeps AMD's; RenoDX's scene: only after a restart)
+            CHECK((std::strstr(line, "Paused with HDR Native on an HDR screen") != nullptr) == (w == framegen_rows::FG_OK && held == framegen_rows::HELD_HDR_NATIVE));
+            CHECK((std::strstr(line, "Paused in this run by RenoDX") != nullptr) == (w == framegen_rows::FG_OK && held == framegen_rows::HELD_HDR_SCENE));
             // (paused, the frame is still made: by the renderer's own, as a saved 9 ran on a card without AMD's)
-            if (w == framegen_rows::FG_OK && paused) CHECK(std::strstr(line, "renderer's own makes the one frame, as at 2x"));
+            if (w == framegen_rows::FG_OK && held == framegen_rows::HELD_HDR_NATIVE)
+                CHECK(std::strstr(line, "The renderer's own makes the frame; HDR Expanded keeps AMD's.") && !std::strstr(line, "after a restart"));
+            if (w == framegen_rows::FG_OK && held == framegen_rows::HELD_HDR_SCENE)
+                CHECK(std::strstr(line, "The renderer's own makes the frame; HDR Expanded keeps AMD's after a restart."));
             if (w != framegen_rows::FG_OK && w != framegen_rows::FG_NOT_YET) CHECK(std::strstr(line, "the renderer's own makes"));
             bool listed = false;   // (the menu measures every line a value can show: the one shown now is among them)
             int k = 0;
             for (; const char* t = hn_framegen_fsr4(k); k++) listed |= t == line;
-            CHECK(listed && k == framegen_rows::FG_WHY_COUNT + 1);
+            CHECK(listed && k == framegen_rows::FG_WHY_COUNT + 2);
         }
     fsr4fg::now = framegen_rows::FG_OK, fsr4fg::in_use = "4.0.2";
     CHECK(!std::strcmp(tx_framegen(9), "AMD FSR (4.0.2)"));   // (an RX 9000's)
@@ -262,7 +272,8 @@ int main() {
     CHECK(!std::strcmp(tx_framegen(9), "AMD FSR"));   // (offered, its version not read)
     // (said to the player: the HUD is kept out of what is moved, and HDR Native pauses it)
     CHECK(std::strstr(hn_framegen_fsr4(0), "HUD kept where the game drew it"));
-    CHECK(std::strstr(hn_framegen_fsr4(framegen_rows::FG_WHY_COUNT), "HDR Native") && !hn_framegen_fsr4(framegen_rows::FG_WHY_COUNT + 1));
+    CHECK(std::strstr(hn_framegen_fsr4(framegen_rows::FG_WHY_COUNT), "HDR Native") && std::strstr(hn_framegen_fsr4(framegen_rows::FG_WHY_COUNT + 1), "after a restart") &&
+          !hn_framegen_fsr4(framegen_rows::FG_WHY_COUNT + 2));
     std::puts("PASS: the row's names for an options file's values, AMD's by its version, what a saved AMD FSR shows where it "
               "cannot run, and its pause with HDR Native or RenoDX's scene");
 }
@@ -785,23 +796,22 @@ def source_checks():
 
     # the default stays Off, and the row's table takes an options file's AMD FSR 4 before the graphics card is known
     need(header, "int framegen = 0;", "vk_menu.h (the Frame generation row's default)")
-    # ((Triforce, options_version 7) the saved value's own row is hidden and ends at AMD FSR 4 (kRowMax, 9), so a file's 9
-    # loads before the card is known; the Graphics tab's Frame generation row is merged_rows.h's, its choices framegen_list)
-    need(menu, '{TAB_HIDDEN, "Frame generation", &opts.framegen, 0, framegen_rows::kRowMax, 1, tx_framegen, nullptr}',
+    # ((Triforce, options_version 12) the saved method's own row is hidden and ends at NVIDIA DLSS (FGM_LAST), so a file's AMD FSR 4
+    # loads before the card is known; the Graphics tab's Frame generation row is merged_rows.h's, its choices fg_method_list)
+    need(menu, '{TAB_HIDDEN, "Frame generation method", &opts.fg_method, 0, mr7::FGM_LAST, 1, tx_fg_method, nullptr}',
          "vk_menu.cpp rows[]")
     sync = function(menu, "void framegen_row_sync() {")
-    need(sync, "mr7::framegen_choices(framegen_list, fsr4fg::offered_known(), dlssg_offered())",
-         "framegen_row_sync")   # ((Triforce) as known: menu_ahead)
-    need(sync, "framegen_rows::kRowMax == 9", "framegen_row_sync")
+    need(sync, "fsr4fg::offered_known()", "framegen_row_sync")   # ((Triforce) as known: menu_ahead)
     if menu.count("framegen_row_sync();") < 2:
         raise SystemExit("vk_menu.cpp: the Frame generation row's end is not set at both places the menu opens")
-    need(function(menu, "const char* hn_framegen(int v, int variant) {"), "if (v == framegen_rows::FSR4) return hn_framegen_fsr4(variant);",
-         "hn_framegen")
+    hn_method = function(menu, "const char* hn_fg_method(int v, int variant) {")
+    need(hn_method, "v == mr7::FGM_FSR4 ? hn_framegen_fsr4(-1)", "hn_fg_method")
+    need(hn_method, "hn_framegen_fsr4(variant - 1 - kBy)", "hn_fg_method")
     # the made frame: asked of AMD's library first, at the row's AMD FSR 4 only; what it does not make falls to the renderer's own,
     # and a new history gets no made frame at all
-    need(function(framegen, "int multiplier() {"), "if (opts.framegen == framegen_rows::FSR4) return 2;", "vk_framegen.cpp multiplier")
+    need(function(framegen, "int multiplier() {"), "if (row == framegen_rows::FSR4) return 2;", "vk_framegen.cpp multiplier")
     record = function(framegen, "bool framegen_record(")
-    for what in ("if (opts.framegen == framegen_rows::FSR4) {", "fsr4_frame(cmd, *set, cur, uw, uh, sequence, blend)",
+    for what in ("if (frow == framegen_rows::FSR4) {", "fsr4_frame(cmd, *set, cur, uw, uh, sequence, blend)",
                  "none = framegen_rows::game_frame_alone(by_fsr4);", "if (set->made == 0 && !none && blend && m > 1) {",
                  "fg.src_w = sw, fg.src_h = sh, fg.source = source;"):
         need(record, what, "framegen_record")
@@ -835,9 +845,11 @@ def source_checks():
         raise SystemExit("vk_fsr4.cpp: fsr4fg::held is not outside the build's FSR sections (the menu reads it in every build)")
     need(function(fsr4, "framegen_rows::Made generate("), "return fgr::held_made(held);", "vk_fsr4.cpp generate")
     hn = function(menu, "const char* hn_framegen_fsr4(int variant) {")
-    need(hn, "framegen_rows::held_whole_run(fsr4fg::held()) ? native : ok", "hn_framegen_fsr4")
+    need(hn, "mr7::fg_hdr_note(mr7::FGM_FSR4, fg_native_output(), fg_renodx_scene())", "hn_framegen_fsr4")
+    need(function(menu, "bool fg_native_output() {"), "present_native_pq.load(", "vk_menu.cpp fg_native_output")
+    need(function(menu, "bool fg_renodx_scene() {"), "temporal_scene_format(VK_FORMAT_R16G16B16A16_SFLOAT)", "vk_menu.cpp fg_renodx_scene")
     if "opts.hdr" in hn:
-        raise SystemExit("hn_framegen_fsr4: the pause is read from the HDR row, not from what holds AMD's library (fsr4fg::held)")
+        raise SystemExit("hn_framegen_fsr4: the pause is read from the HDR row, not from the run's conditions (fg_native_output, fg_renodx_scene)")
     need(fsr4, "s.desc.header.pNext = &s.hudless.header;", "vk_fsr4.cpp make (the HUD-less format linked)")
     # its inputs are gathered while it is asked, its context looked after each present, and the exit reaches it
     need(inputs, "|| fsr4fg::frames_wanted()", "vk_fsr3_inputs.cpp wanted()")
@@ -864,12 +876,18 @@ def source_checks():
     # the rows are documented
     readme = (ROOT / "readme.md").read_text(encoding="utf-8")
     row = [line for line in readme.splitlines() if line.startswith("| Frame generation |")]
-    if len(row) != 1 or "AMD FSR (" not in row[0] or "2x up to 8x" not in row[0] or "3.1.6" not in row[0]:
-        raise SystemExit("readme.md: the Frame generation row does not list its choices with AMD FSR and its version")
+    if len(row) != 1 or "AMD FSR (" not in row[0] or "AMD FSR 3.1" not in row[0] or "3.1.6" not in row[0]:
+        raise SystemExit("readme.md: the Frame generation row does not list its methods with AMD FSR and its version")
+    mult = [line for line in readme.splitlines() if line.startswith("| Frame generation multiplier |")]
+    if len(mult) != 1 or "Auto, 2x up to 8x" not in mult[0]:
+        raise SystemExit("readme.md: the Frame generation multiplier row does not list Auto and 2x up to 8x")
     dev = (ROOT / "docs" / "development.md").read_text(encoding="utf-8")
-    key = [line for line in dev.splitlines() if line.startswith("| `frame_generation` |")]
-    if len(key) != 1 or "9 AMD FSR frame generation" not in key[0] or "2 to 8 the multiplier" not in key[0]:
-        raise SystemExit("docs/development.md: frame_generation's values do not list 9, AMD FSR frame generation")
+    key = [line for line in dev.splitlines() if line.startswith("| `frame_generation_method` |")]
+    if len(key) != 1 or "3 AMD FSR 4" not in key[0] or "2 AMD FSR 3.1" not in key[0]:
+        raise SystemExit("docs/development.md: frame_generation_method's values do not list AMD FSR 3.1 and AMD FSR 4")
+    mult = [line for line in dev.splitlines() if line.startswith("| `frame_generation_multiplier` |")]
+    if len(mult) != 1 or "2 to 8 the multiplier" not in mult[0]:
+        raise SystemExit("docs/development.md: frame_generation_multiplier's values do not list 2 to 8")
     need(dev, "`RX_VK_FSR4_FG=0/1/4`", "docs/development.md (the switches)")
     need(dev, "`RX_VK_FRAMEGEN_MULT=<0..9>`", "docs/development.md (the row's pin, 9 among it)")
     need(dev, "`RX_VK_FG_OWN_MOTION=0`", "docs/development.md (frame generation's motion)")

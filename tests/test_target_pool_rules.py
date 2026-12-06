@@ -164,6 +164,27 @@ int main() {
     }
     CHECK(class_bytes(0, 128 * MB) == 0 && class_bytes(129 * MB, 128 * MB) == 0);
     CHECK(class_key(3, 65536) != class_key(4, 65536) && class_key(3, 65536) != class_key(3, 131072));
+
+    // (RX_VK_TARGET_POOL_HOLD: off unless set; 1 is the 128-present window; at least 3 presents)
+    CHECK(hold_window(nullptr) == 0 && hold_window("") == 0 && hold_window("0") == 0 && hold_window("-4") == 0);
+    CHECK(hold_window("1") == Demand::kWindow && hold_window("2") == Demand::kPresents && hold_window("300") == 300);
+    {   // a shape asked for in 3 presents of the window keeps the most one present asked for; one asked for once keeps none
+        Demand d;
+        d.asked(10), d.asked(10);
+        CHECK(d.stock(10) == 0);                        // (one present only)
+        d.asked(20);
+        CHECK(d.stock(20) == 0);
+        d.asked(30), d.asked(30), d.asked(30);
+        CHECK(d.stock(30) == 3 && d.stock(100) == 3);   // (3 presents; the most in one is 3)
+        CHECK(d.stock(10 + 128) == 3);                  // (the oldest of the last 3 presents still in the window)
+        CHECK(d.stock(10 + 129) == 0);                  // (out of it: fewer than 3 presents in the window)
+        CHECK(!d.stale(30 + 128) && d.stale(30 + 129));
+        d.asked(140);
+        CHECK(d.stock(140) == 3 && d.stock(20 + 129) == 0);   // (20, 30 and 140 the last 3; 30's peak; then 20 out of the window)
+        Demand once;
+        once.asked(5);
+        CHECK(once.stock(5) == 0 && once.stock(6) == 0 && once.stale(5 + 129));
+    }
     return fails ? 1 : 0;
 }
 """
@@ -199,6 +220,12 @@ def main():
     check('getenv("RX_VK_TARGET_POOL_TRIM")' in trim and 'target_pool::idle_presents(getenv("RX_VK_POOL_IDLE"),' in trim,
           "the trim's switches are not read")
     check("pool_tier = target_pool::tier(known, pressure, allowed);" in tex, "the tier is not set where the pressure is known")
+    # (RX_VK_TARGET_POOL_HOLD: a take notes the shape's demand, a held image is not trimmed under the bound nor taken by size)
+    check("pool_demand[key].asked(frame_no, pool_hold_window());" in take, "a take does not note the shape's demand")
+    check(trim.index("if (pool_bytes <= cap && pool_held(it->key)) {") < trim.index("pool_destroy(*it);"),
+          "the trim lets go of an image held for its shape under the bound")
+    take_memory = block(tex, "bool pool_take_memory(")
+    check(take_memory.count("pool_held(it->key)") == 2, "the take by size can take an image held for its own shape")
     dev = (ROOT / "docs" / "development.md").read_text(encoding="utf-8")
     check("`RX_VK_TARGET_POOL_MB=<MB>`, `RX_VK_POOL_IDLE=<presents>`, `RX_VK_TARGET_POOL_TRIM=0`" in dev,
           "docs/development.md: the pool's switches are not in the table")

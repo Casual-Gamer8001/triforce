@@ -40,7 +40,7 @@ public static class GameOptionsSchema
     public const string VersionKey = "options_version";
     public const string MicDeviceKey = "microphone_device";
     /// <summary>The merged rows' keys (the launcher's alone: no line has them, their Parts' keys are the file's).</summary>
-    public const string HdrKey = "@hdr", FrameGenKey = "@frame_generation", PacingKey = "@frame_pacing", LatencyKey = "@low_latency";
+    public const string HdrKey = "@hdr", FrameGenKey = "@frame_generation", FrameGenMultKey = "@frame_generation_multiplier", PacingKey = "@frame_pacing", LatencyKey = "@low_latency";
 
     /// <summary>The names of the graphics cards, in the order the game counts them (its GPU device row's 1 is the first),
     /// for the GPU device row's labels. The launcher sets it (UseSystemGpus: Gpus.List()). The game lists the cards
@@ -173,7 +173,6 @@ public static class GameOptionsSchema
     /// the launcher does not know; here they are counted in the game's order (the game also keeps fullscreen_screen_name).</summary>
     static string TxFsScreen(int v, IGameOptionValues? o) => v <= 0 ? "Automatic" : "Screen " + v.ToString(CultureInfo.InvariantCulture);
     static string TxVsync(int v, IGameOptionValues? o) => v == 2 ? "Every refresh" : v != 0 ? "On" : "Off";
-    static string TxFgBy(int v, IGameOptionValues? o) => OrFirst(new[] { "Triforce", "AMD FSR 3.1" }, v);
     static string TxColourVision(int v, IGameOptionValues? o) => OrFirst(new[] { "Off", "Protan (red-green)", "Deutan (red-green)", "Tritan (blue-yellow)" }, v);
     static string TxGrassDistance(int v, IGameOptionValues? o) => OrFirst(new[] { "Game's", "2x", "3x", "4x" }, v);
     static string TxShadowRes(int v, IGameOptionValues? o) => OrFirst(new[] { "Game's", "High", "Highest" }, v);
@@ -217,6 +216,8 @@ public static class GameOptionsSchema
     static string TxMenuSounds(int v, IGameOptionValues? o) => v != 0 ? Pct(v) : "Off";
     static string TxSprint(int v, IGameOptionValues? o) => v == 1 ? "Left stick click" : v == 2 ? "B" : "Off";
     static string TxSprintMode(int v, IGameOptionValues? o) => v != 0 ? "Hold" : "Toggle";
+    static string TxCameraFollow(int v, IGameOptionValues? o) =>   // ((Triforce, 12-05) as vk_menu.cpp tx_camera_follow)
+        Math.Clamp(v, 0, 4) switch { 1 => "After 1 s", 2 => "After 2 s", 3 => "After 3 s", 4 => "After 5 s", _ => "Off (R3 or ZL)" };
     /// <summary>tx_own_dead_zone: -1 is XInput's own (~24%), the Default (options_version 8: the shared Stick dead zone is gone).</summary>
     static string TxOwnDeadZone(int v, IGameOptionValues? o) => v < 0 ? "Default (24%)" : Pct(v);
     static string TxWalkKey(int v, IGameOptionValues? o) => OrFirst(new[] { "Off", "Caps Lock", "Shift", "Ctrl", "Tab" }, v);
@@ -251,13 +252,13 @@ public static class GameOptionsSchema
         : v > 0 ? "Controller waits " + v.ToString(CultureInfo.InvariantCulture) + " ms" : "0 ms";
     // ((Triforce) and the levels between On and Full, saved after Full's 2: gpu/vk/fps_levels.h)
     static string TxPerf(int v, IGameOptionValues? o) => v switch { 1 => "On", 2 => "Full", 3 => "Frame time", 4 => "Graph", 5 => "Breakdown", 6 => "Dev", _ => "Off" };
-    static string TxDlssg(int v) => v == 1 ? "2x" : v == 2 ? "3x" : v == 3 ? "4x" : "Off";
     /// <summary>tx_framegen where AMD's library can make the frames, before it has said its version (the game then shows
     /// "AMD FSR (4.0.2)" and the like; elsewhere a saved 9 as 2x).</summary>
-    static string TxFramegen(int v) => Pick(new[] { "Off", "Auto", "2x", "3x", "4x", "5x", "6x", "7x", "8x", "AMD FSR" }, v);
-    /// <summary>tx_framegen_row: the renderer's own and AMD's (opts.framegen), then NVIDIA DLSS 2x to 4x (opts.dlssg).</summary>
-    static string TxFramegenRow(int v, IGameOptionValues? o) =>
-        v >= FgDlss ? new[] { "NVIDIA DLSS 2x", "NVIDIA DLSS 3x", "NVIDIA DLSS 4x" }[Math.Clamp(v - FgDlss, 0, 2)] : TxFramegen(v);
+    /// <summary>Frame generation's method (vk_menu.cpp tx_fg_method). FSR 4 is "AMD FSR" here: its version is the game's to show.</summary>
+    static string TxFgMethod(int v, IGameOptionValues? o) => Pick(new[] { "Off", "Triforce", "AMD FSR 3.1", "AMD FSR", "NVIDIA DLSS" }, v);
+    /// <summary>Its multiplier (tx_fg_mult). Where the method has none (Off, FSR 4) the row does not apply.</summary>
+    static string TxFgMult(int v, IGameOptionValues? o) =>
+        o != null && o.Get(FrameGenKey) is FgOff or FgFsr4 ? "Not used" : v <= 1 ? "Auto" : v + "x";
     /// <summary>tx_gpu: 0 "Auto", then "&lt;n&gt;: &lt;name&gt;" counted from 0 (GpuNames), "&lt;n&gt;: Device &lt;n&gt;" without a name.</summary>
     static string TxGpu(int v, IGameOptionValues? o)
     {
@@ -505,12 +506,20 @@ public static class GameOptionsSchema
 
     // ---- the merged rows (merged_rows.h) ----
 
-    const int HdrRenodx = 3, FgDlss = 10;
+    const int HdrRenodx = 3;
+    /// <summary>Frame generation's saved values (merged_rows.h): the method, the multiplier, and the methods that matter here.</summary>
+    public const string FgMethodKey = "frame_generation_method", FgMultKey = "frame_generation_multiplier";
+    public const int FgOff = 0, FgTriforce = 1, FgFsr3 = 2, FgFsr4 = 3, FgDlss = 4, FgMultAuto = 1, FgMultMax = 8, FgDlssMultMax = 4;
+    /// <summary>((Triforce) 12-02) Is a Frame generation method offered on this PC, as the game's menu offers them (vk_menu.cpp
+    /// fsr4fg offered, dlssg_offered): NVIDIA DLSS with an NVIDIA card and DLSS in the build, AMD's frame generation (FSR 4) with an
+    /// AMD card. The saved method is always offered, so the row can show it.</summary>
+    public static bool FgMethodOffered(int method, int now, bool dlssg, bool amd) =>
+        method == now || method switch { FgDlss => dlssg, FgFsr4 => amd, _ => true };
     /// <summary>The saved values the merged rows stand for (vk_menu.cpp's TAB_HIDDEN rows), by key: each keeps its line.</summary>
     public static readonly IReadOnlyDictionary<string, GameOptionPart> Parts = new GameOptionPart[]
     {
         new("hdr", 0, 2, 0, TxHdr), new("renodx_hdr", 0, 1, 0, v => v != 0 ? "On" : "Off"),
-        new("frame_generation", 0, 9, 0, TxFramegen), new("dlss_frame_generation", 0, 3, 0, TxDlssg),
+        new(FgMethodKey, FgOff, FgDlss, FgOff, v => TxFgMethod(v, null)), new(FgMultKey, FgMultAuto, FgMultMax, FgMultAuto, v => TxFgMult(v, null)),
         new("frame_pacing", 0, 1, 1, v => v != 0 ? "On" : "Off"), new("steady_frame_rate", 0, 2, 0, TxSteadyFps),
         new("nvidia_reflex", 0, 2, 2, v => Pick(LatencyNames, v)), new("amd_anti-lag_2", 0, 1, 0, v => v != 0 ? "On" : "Off"),
     }.ToDictionary(p => p.Key, StringComparer.Ordinal);
@@ -520,9 +529,8 @@ public static class GameOptionsSchema
     static (string[] Parts, GameOptionMerge Merge) MergeHdr => (new[] { "hdr", "renodx_hdr" }, new GameOptionMerge(
         p => p[0] == 2 && p[1] != 0 ? HdrRenodx : Math.Clamp(p[0], 0, 2),
         (row, _) => new[] { row >= HdrRenodx ? 2 : Math.Max(row, 0), row >= HdrRenodx ? 1 : 0 }));
-    static (string[] Parts, GameOptionMerge Merge) MergeFramegen => (new[] { "frame_generation", "dlss_frame_generation" }, new GameOptionMerge(
-        p => p[1] is >= 1 and <= 3 ? FgDlss + p[1] - 1 : p[0],
-        (row, _) => row >= FgDlss ? new[] { 0, Math.Min(row - FgDlss + 1, 3) } : new[] { Math.Max(row, 0), 0 }));
+    /// <summary>The two frame generation rows are a part each: the row is its saved value (vk_menu.cpp's TAB_HIDDEN rows).</summary>
+    static (string[] Parts, GameOptionMerge Merge) MergeAlone(string key) => (new[] { key }, new GameOptionMerge(p => p[0], (row, _) => new[] { row }));
     static (string[] Parts, GameOptionMerge Merge) MergePacing => (new[] { "frame_pacing", "steady_frame_rate" }, new GameOptionMerge(
         p => p[1] == 1 ? 2 : p[1] == 2 ? 3 : p[0] != 0 ? 1 : 0,
         (row, _) => new[] { row != 0 ? 1 : 0, row == 2 ? 1 : row == 3 ? 2 : 0 }));
@@ -578,7 +586,7 @@ public static class GameOptionsSchema
     static GameOptionRow Merged(GameOptionTab tab, string section, string name, int lo, int hi, int step,
         (string[] Parts, GameOptionMerge Merge) merge, Func<int, IGameOptionValues?, string> format, bool restart, bool exempt, string help)
     {
-        var key = name switch { "HDR" => HdrKey, "Frame generation" => FrameGenKey, "Frame pacing" => PacingKey, _ => LatencyKey };
+        var key = name switch { "HDR" => HdrKey, "Frame generation" => FrameGenKey, "Frame generation multiplier" => FrameGenMultKey, "Frame pacing" => PacingKey, _ => LatencyKey };
         Func<IReadOnlyList<GameOptionChoice>> list = key == LatencyKey
             ? () => Enumerable.Range(0, LatencyHi(LatencyNow()) + 1).Select(v => new GameOptionChoice(v, format(v, null))).ToList()
             : () => Enumerable.Range(lo, hi - lo + 1).Select(v => new GameOptionChoice(v, format(v, null))).ToList();
@@ -607,7 +615,7 @@ public static class GameOptionsSchema
         Row(GameOptionTab.Display, "Screen", "GPU device", 0, 8, 1, 0, GameOptionKind.Choice, TxGpu, true, true,
             "Which graphics card the game runs on. Applies after a restart."),
         Row(GameOptionTab.Display, "Ultrawide", "Aspect ratio", 0, 4, 1, 0, GameOptionKind.Choice, TxUltrawide, true, false,
-            "The picture's shape for a 16:9 Output resolution: the game's own 16:9, or a fixed 16:10, 21:9 or 32:9 at the same height, for a screen or a window of that shape, or 4:3, a TV's of 1998. A screen of another shape shows the picture between black bars. An Output resolution that is not 16:9 has its own shape, shown here. Applies after a restart."),
+            "The picture's shape for a 16:9 Output resolution: the game's own 16:9, or a fixed 16:10, 21:9 or 32:9 at the same height, for a screen or a window of that shape, or 4:3, a TV's of 1998. Every shape shows all that 16:9 shows: a wider one adds at the sides, a narrower one above and below. A screen of another shape shows the picture between black bars. An Output resolution that is not 16:9 has its own shape, shown here. Applies after a restart."),
         Row(GameOptionTab.Display, "Ultrawide", "HUD position", 0, 1, 1, 0, GameOptionKind.Choice, TxWideHud, false, true,
             "With a picture wider than 16:9: where corner HUD elements, tips and notices sit. Middle: in the middle 16:9, as on a normal screen. Screen edges: out in the screen's corners. Changes at once."),
         Row(GameOptionTab.Display, "Ultrawide", "Menu sides", 0, 3, 1, 1, GameOptionKind.Choice, TxWideMenus, false, false,
@@ -704,10 +712,10 @@ public static class GameOptionsSchema
         // ((Triforce, N64 Classic) the row; its Remembered page's rows (n64_rem_*) are kept keys, set in the game)
         Row(GameOptionTab.Graphics, "N64 Classic", "N64 Classic", 0, 2, 1, 0, GameOptionKind.Choice, TxN64, false, true,
             "The game as the 1998 cartridge on a TV of then. F7 turns it on and off. Changes at once."),
-        Merged(GameOptionTab.Graphics, "Frame generation", "Frame generation", 0, 12, 1, MergeFramegen, TxFramegenRow, true, true,
-            "Makes frames between the game's own, for smoother motion, at a little input delay. Fast motion and camera cuts can show artifacts. NVIDIA DLSS applies after a restart."),
-        Row(GameOptionTab.Graphics, "Frame generation", "Frame generation by", 0, 1, 1, 0, GameOptionKind.Choice, TxFgBy, false, true,
-            "Who makes the frames at Auto and 2x to 8x."),
+        Merged(GameOptionTab.Graphics, "Frame generation", "Frame generation", FgOff, FgDlss, 1, MergeAlone(FgMethodKey), TxFgMethod, true, true,
+            "Makes frames between the game's own, for smoother motion, at a little input delay. Fast motion and camera cuts can show artifacts."),
+        Merged(GameOptionTab.Graphics, "Frame generation", "Frame generation multiplier", FgMultAuto, FgMultMax, 1, MergeAlone(FgMultKey), TxFgMult, true, true,
+            "How many frames are made for each of the game's. Auto: one frame for each refresh of the screen. A fixed multiplier above what the refresh can show wastes frames, which Auto avoids."),
         Row(GameOptionTab.Graphics, "Frame rate & latency", "Frame rate cap", -3, 7, 1, 0, GameOptionKind.Choice, TxFpsCap, false, true,
             "The most frames the game renders a second; made frames come on top. 60 is the safe choice: past it some cutscenes and bosses can misbehave. 30, 40 and 45 are for a PC that holds one of them where 60 swings. Monitor's rate: the refresh rate of the screen the game starts on. Uncapped: as fast as the PC can, still at real time; with VSync on, the screen's refresh rate is the limit. Changes at once."),
         Row(GameOptionTab.Graphics, "Frame rate & latency", "VSync", 0, 2, 1, 1, GameOptionKind.Choice, TxVsync, false, true,
@@ -743,7 +751,7 @@ public static class GameOptionsSchema
         Row(GameOptionTab.System, "Game", "Game speed", 0, 1, 1, 1, GameOptionKind.Choice, TxSpeed, false, false,
             "How the game keeps time when it runs below 60 fps."),
         Row(GameOptionTab.System, "Game", "Field of view", 50, 150, 5, 100, GameOptionKind.Slider, TxFov, false, true,
-            "How much of the world the camera shows while you play: higher is wider. Cutscenes keep their own view."),
+            "How much of the world the camera shows while you play: higher is wider. It sets the 16:9 view, so a value looks the same on every screen: a wider screen adds at the sides, a narrower one above and below. Cutscenes keep their own view."),
         Row(GameOptionTab.System, "Game", "Damage taken", 0, 3, 1, 1, GameOptionKind.Choice, TxDamageTaken, false, true,
             "How much of his hearts Link loses from a hit. Half rounds up to the next quarter heart. Healing stays as it is."),
         Row(GameOptionTab.System, "Game", "Skip title screen", 0, 1, 1, 0, GameOptionKind.Choice, TxOnoff, false, true,
@@ -823,6 +831,9 @@ public static class GameOptionsSchema
             "Toggle: a press starts the sprint, the next press or stopping ends it. Hold: Link sprints while the button is held."),
         Row(GameOptionTab.Controls, "Gameplay", "Camera centering", 0, 1, 1, 1, GameOptionKind.Choice, TxOnoff, false, true,
             "Whether the camera turns by itself the way Link moves. Off: it stays where you put it, which suits the mouse; the game's own recentring still works."),
+        // ((Triforce, 12-05) the game's row since 12-04 (vk_menu.cpp tx_camera_follow), missing here: the launcher showed no way to set it)
+        Row(GameOptionTab.Controls, "Gameplay", "Camera follows again", 0, 4, 1, 0, GameOptionKind.Choice, TxCameraFollow, false, true,
+            "After you turn the camera with the right stick, the game leaves it there until R3 or ZL. With a time here the camera goes back to following Link once the stick has been let go that long."),
         Row(GameOptionTab.Controls, "Motion", "Motion controls", 0, 1, 1, 1, GameOptionKind.Choice, TxGyro, false, true,
             "Aims and looks with the controller's gyroscope where the game uses motion, as on the Switch: Switch Pro controllers and pads in Switch mode, DualSense and DualShock 4."),
         Row(GameOptionTab.Controls, "Motion", "Motion sensitivity X", 10, 600, 10, 100, GameOptionKind.Slider, TxPercent, false, true,
@@ -906,6 +917,9 @@ public static class GameOptionsSchema
         ["reflex_frame_limit"] = "a row gone in options_version 8 (off, its old default): dropped at the game's next save",
         ["handheld_profile"] = "a row gone in options_version 8: a file before 8 with it on gets the Output resolution's 1536x864 (handheld) once (GameOptionsFile), then the game drops the line",
         ["stick_dead_zone"] = "a row gone in options_version 8: a file before 8 gets its share in each stick's own dead zone that had none (GameOptionsFile), then the game drops the line",
+        ["frame_generation"] = "Frame generation's old key (PR 3: frame_generation_method and frame_generation_multiplier): read to convert a file that has neither new key (GameOptionsFile), left as it is; the game drops it at its next save",
+        ["frame_generation_by"] = "Frame generation by's old key: read to convert, like frame_generation; left as it is",
+        ["dlss_frame_generation"] = "the old NVIDIA DLSS frame generation key: read to convert, like frame_generation; left as it is",
         ["menu_size"] = "the old Menu size row, gone from the menu (the game's menus have one size): the game keeps the line and reads nothing from it",
         ["dynamic_resolution"] = "the Render resolution's old key: read once by the game where the file has no resolution line",
         ["debug_tab"] = "an old line (Alt+G's Debug tab): the game drops it at its next save",

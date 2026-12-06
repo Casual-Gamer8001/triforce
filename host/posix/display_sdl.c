@@ -15,13 +15,20 @@
 
 /* (the window's app id: the applications menu's entry names it as its StartupWMClass, builder/linux/hookshot_builder.py) */
 #define HOS_APP_ID "io.github.NotRexed.Hookshot"
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <windows.h>
 #include "../../gpu/vk/vk_api.h"
+#include "../hos_video_order.h"   /* ((Triforce) the driver order a run asks for) */
 
 int rx_start(void *hwnd);
+/* ((Triforce) a variable with a value: a wrapper that exports a name and sets it to nothing is a placeholder, not evidence) */
+static int hos_env_set(const char *name) {
+    const char *v = getenv(name);
+    return v && *v;
+}
 void rx_resize(int width, int height);
 void rx_close_asked(void);
 void hos_sdl_pads_pump(void);   /* host/pad_sdl.c: controllers, on this thread, as SDL's queue wants */
@@ -62,16 +69,6 @@ static volatile LONG ptr_x, ptr_y, ptr_in, ptr_held, ptr_pressed, ptr_wheel;   /
 static volatile int menu_open;   /* (WM_APP + 8: the menu's state, as the window last heard it) */
 int rx_option(int id, int otherwise);
 void rx_option_set(int id, int value);
-static void typed_utf8(const char *t) {   /* ((Triforce) SDL's UTF-8 text to code points for the menu) */
-    const unsigned char *p = (const unsigned char *)t;
-    while (*p) {
-        unsigned cp = *p++;
-        int more = cp >= 0xF0 ? 3 : cp >= 0xE0 ? 2 : cp >= 0xC0 ? 1 : 0;
-        if (more) cp &= 0x3F >> more;
-        for (; more && (*p & 0xC0) == 0x80; more--) cp = cp << 6 | (*p++ & 0x3F);
-        if (!more && cp >= 0x20 && cp != 0x7F) rx_option_set(HOS_OPT_TEXT_CHAR, (int)cp);
-    }
-}
 static void *window;
 int hos_mouse_pointer(MkwVkPointer *out) {
     memset(out, 0, sizeof *out);
@@ -89,7 +86,97 @@ int hos_mouse_pointer(MkwVkPointer *out) {
     if (wheel % 120) InterlockedExchangeAdd(&ptr_wheel, wheel % 120);   /* (a part of a notch: kept for the next) */
     return ptr_in && hos_posix_window[0];
 }
+/* ((Triforce) 11-17; Linux 12-05, contributed) Text typed while the menu wants it (the Mods screen's search: rx_option
+   HOS_OPT_TEXT_WANTED), to the menu as code points (HOS_OPT_TEXT_CHAR), as host/display.c does: the characters, 8 Backspace,
+   127 Ctrl+Backspace; Ctrl+V the clipboard's text. Enter, Esc and Tab stay the menu's keys */
+int rx_option(int id, int otherwise);
+void rx_option_set(int id, int value);
+static int text_on;   /* (SDL's text input is on: this thread's) */
+static void typed_utf8(const char *t, int paste) {
+    const unsigned char *u = (const unsigned char *)t;
+    for (int n = 0; *u && n < 100; n++) {
+        unsigned cp;
+        int len;
+        if (*u < 0x80) cp = *u, len = 1;
+        else if ((*u & 0xE0) == 0xC0) cp = *u & 0x1F, len = 2;
+        else if ((*u & 0xF0) == 0xE0) cp = *u & 0x0F, len = 3;
+        else if ((*u & 0xF8) == 0xF0) cp = *u & 0x07, len = 4;
+        else { u++; continue; }
+        int ok = 1;
+        for (int i = 1; i < len; i++) {
+            if ((u[i] & 0xC0) != 0x80) { ok = 0; break; }   /* (also stops at the string's end) */
+            cp = cp << 6 | (u[i] & 0x3F);
+        }
+        if (!ok) { u++; continue; }
+        u += len;
+        if (cp >= 0xD800 && cp < 0xE000) continue;
+        if (paste && (cp < 0x20 || cp == 0x7f)) cp = ' ';   /* (a line's end, a tab: a space, never the menu's own codes) */
+        if (cp < 0x20 || cp == 0x7f) continue;
+        rx_option_set(HOS_OPT_TEXT_CHAR, (int)cp);
+    }
+}
+static void typed_key(int scancode, uint16_t mod) {   /* (a key down while text is on) */
+    const int ctrl = (mod & 0x00C0) != 0;
+    if (scancode == 42) rx_option_set(HOS_OPT_TEXT_CHAR, ctrl ? 127 : 8);   /* Backspace */
+    else if (scancode == 25 && ctrl) {   /* Ctrl+V */
+        char clip[512];
+        if (hos_sdl_clipboard_text(clip, sizeof clip)) typed_utf8(clip, 1);
+    }
+}
+
 static uint32_t sdl_button_bit(int b) { return b == 1 ? HOS_MOUSE_LEFT : b == 3 ? HOS_MOUSE_RIGHT : b == 2 ? HOS_MOUSE_MIDDLE : 0; }
+
+/* ---- ((Triforce) the cursor over the window, as host/display.c's on Windows (gm_cursor_shown): shown until the pads or the
+   keys are used (nn_hid.c: hos_player_input_ns), and again once the mouse is (moved, or a button pressed). Before, it was
+   hidden only while the mouse was captured, so a player on a controller had it in the middle of the picture. While it is
+   hidden a move of up to 4 units (SDL's window units) does not bring it back, nor does the first move after the window
+   changed size (SDL can report the cursor at rest at its new point in the window: F10). The Insert menu shows it, for its
+   clicks; a move under it counts as the mouse used. Without the focus it is shown. The capture's relative mode hides it
+   on its own. ((Triforce) 12-05) It hides after the mouse has been still for the idle delay while the window has the
+   focus, too, unless the Insert menu has the pointer (its clicks need it shown); coming back to the window starts that
+   delay again. Window thread only ---- */
+int64_t hos_player_input_ns(void);
+static int gm_shown = 1, gm_rebase = 1, cursor_hidden, gm_focused;
+static float gm_mx, gm_my;
+static int64_t gm_mouse_ns;
+/* (the idle delay: 2.5 s, as on Windows, where the timer asks every 250 ms) */
+#define GM_IDLE_HIDE_NS 2500000000LL
+static void gm_mouse_init(void) { hos_sdl_mouse_position(&gm_mx, &gm_my); gm_rebase = 0; }
+static void gm_mouse_used(void) { gm_mouse_ns = hos_now_ns(), gm_shown = 1; }
+static int gm_cursor_shown(void) {
+    if (gm_shown && hos_player_input_ns() > gm_mouse_ns) gm_shown = 0;
+    return gm_shown;
+}
+/* the idle delay, asked before the cursor is applied. Coming back in front starts it again, and shows a cursor only the
+   delay had hidden (not one the pads or keys hid). The free cursor only: the capture's relative mode hides it, and its
+   motion is the camera's */
+static void gm_focus_changed(int focused) {
+    if (focused && !gm_focused && hos_player_input_ns() <= gm_mouse_ns) gm_mouse_used();
+    gm_focused = focused;
+}
+static void gm_idle_tick(void) {
+    const int focused = hos_posix_window[0];
+    gm_focus_changed(focused);
+    if (focused && gm_shown && !menu_open && !mouse_captured && hos_now_ns() - gm_mouse_ns >= GM_IDLE_HIDE_NS) gm_shown = 0;
+}
+/* a move to (x, y): from the last point a move counted at, any other point while shown, more than 4 units away while hidden */
+static void gm_mouse_moved(float x, float y) {
+    if (gm_rebase) {
+        gm_rebase = 0, gm_mx = x, gm_my = y;
+        return;
+    }
+    const float slack = gm_cursor_shown() ? 0.0f : 4.0f;
+    if (fabsf(x - gm_mx) <= slack && fabsf(y - gm_my) <= slack) return;
+    gm_mx = x, gm_my = y;
+    gm_mouse_used();
+}
+static void cursor_apply(void) {
+    gm_idle_tick();
+    const int hide = !menu_open && hos_posix_window[0] && !gm_cursor_shown();
+    if (hide == cursor_hidden) return;
+    cursor_hidden = hide;
+    hos_sdl_cursor(!hide);
+}
 
 /* ---- keys: SDL's scancodes (USB HID usages) as Windows' virtual keys ---- */
 static void keys_update(void) {
@@ -147,6 +234,7 @@ static void mouse_capture(int on) {
     InterlockedExchange(&mouse_dx, 0);
     InterlockedExchange(&mouse_dy, 0);
     if (on) esc_had_capture = 0;
+    else if (gm_cursor_shown()) gm_mouse_ns = hos_now_ns();   /* ((Triforce) the free cursor's idle delay starts now, the pads' rule asked first) */
     hos_sdl_relative_mouse(window, on);
 }
 static void set_fullscreen(int on) {
@@ -268,8 +356,17 @@ int hos_display_init(void) {
        Under gamescope (XDG_CURRENT_DESKTOP names it: Steam Deck game mode) SDL keeps its own order.) */
     const char* desktop = getenv("XDG_CURRENT_DESKTOP");
     const int gamescope = desktop && strstr(desktop, "gamescope");
-    if (!getenv("SDL_VIDEODRIVER") && !getenv("SDL_VIDEO_DRIVER") && !gamescope)
-        hos_sdl_hint(hos_sdl_load() == 3 ? "SDL_VIDEO_DRIVER" : "SDL_VIDEODRIVER", "wayland,x11");
+    /* ((Triforce) started by Steam on a Steam Deck's desktop session, an X11 window first. Steam is an X11 client and does
+       not follow the focus of a native Wayland window, so it kept the desktop layout bound to the controller and the
+       player's presses arrived as the desktop's keys (a face button opening the in-game menu, L2 sending Escape). Given an
+       X11 window it follows the focus and hands the controller to the game, as in Game Mode. Only the Deck: elsewhere the
+       cost of leaving Wayland's mailbox present is unmeasured (host/hos_video_order.h). A variable Steam sets is the
+       evidence of its launch; one set to nothing is a wrapper's placeholder) */
+    const int steam_launch = hos_env_set("SteamGameId") || hos_env_set("SteamAppId") ||
+                             hos_env_set("STEAM_COMPAT_CLIENT_INSTALL_PATH");
+    const char *order = hos_sdl_video_order(steam_launch, gamescope != 0, hos_sdl_is_deck());
+    if (!hos_env_set("SDL_VIDEODRIVER") && !hos_env_set("SDL_VIDEO_DRIVER") && order)
+        hos_sdl_hint(hos_sdl_load() == 3 ? "SDL_VIDEO_DRIVER" : "SDL_VIDEODRIVER", order);
     /* (SDL2 on Wayland: libdecor from the start. SDL2 2.32 asks for the compositor's decorations before the window's first
        configure, and a compositor that answers "the client draws them" (COSMIC) has it unmap and map the window again
        with libdecor inside that wait, which then waits forever on a field the switch cleared: no window, no renderer.
@@ -337,6 +434,7 @@ void hos_display_loop(void) {
     }
     if (getenv("HOS_FULLSCREEN") && atoi(getenv("HOS_FULLSCREEN"))) set_fullscreen(1);
     __atomic_store_n(&refresh_now, hos_sdl_refresh_mhz(window), __ATOMIC_RELAXED);
+    gm_mouse_init();   /* ((Triforce) the cursor's point before the first motion, even if the pads are used first) */
     CloseHandle(CreateThread(NULL, 0, renderer_main, NULL, 0, NULL));
     DWORD refresh_asked = GetTickCount();
     for (;;) {
@@ -345,22 +443,15 @@ void hos_display_loop(void) {
             refresh_asked = GetTickCount();
             __atomic_store_n(&refresh_now, hos_sdl_refresh_mhz(window), __ATOMIC_RELAXED);
         }
-        /* ((Triforce) text typed while the menu wants it (a NetPlay field, the Mods search), as host/display.c's typed_text:
-           characters as code points, 8 Backspace, 127 Ctrl+Backspace; Enter, Esc and Tab stay the menu's keys) */
-        const int text_on = menu_open && rx_option(HOS_OPT_TEXT_WANTED, 0);
-        static int text_was;
-        if (text_on != text_was) text_was = text_on, hos_sdl_text_input(window, text_on);
         if (hos_sdl_wait_event(&e, 4)) {
             do {
                 switch (e.type) {
-                case HOS_SDL_EV_TEXT:
-                    if (text_on) typed_utf8(e.text);
-                    break;
                 case HOS_SDL_EV_QUIT:
                 case HOS_SDL_EV_CLOSE:
                     rx_close_asked();   /* (a start still preparing the shaders keeps what it made) */
                     hos_window_closed_exit();
                 case HOS_SDL_EV_RESIZED:
+                    gm_rebase = 1;
                     if (renderer) {
                         int w = 0, h = 0;
                         hos_sdl_pixel_size(window, &w, &h);
@@ -369,8 +460,10 @@ void hos_display_loop(void) {
                     break;
                 case HOS_SDL_EV_FOCUS_GAINED:
                     hos_posix_window[0] = 1;
+                    gm_focus_changed(1);
                     break;
                 case HOS_SDL_EV_FOCUS_LOST:
+                    gm_focus_changed(0);
                     hos_posix_window[0] = 0;
                     mouse_capture(0);
                     hos_input_clear_toggles();
@@ -392,13 +485,17 @@ void hos_display_loop(void) {
                         if (!menu_open && mouse_captured) esc_had_capture = 1;
                         mouse_capture(0);
                     }
+                    if (text_on) typed_key(scancode, (uint16_t)mod);
                     if (!e.repeat && ((scancode == 67 && !(mod & 0x0FC3)) || (scancode == 40 && (mod & 0x300)))) set_fullscreen(!fullscreen);   /* F10, Alt+Enter (Triforce: F11 is off) */
-                    if (text_on && scancode == 42) rx_option_set(HOS_OPT_TEXT_CHAR, (mod & 0x00C0) ? 127 : 8);   /* ((Triforce) Backspace, Ctrl+Backspace) */
                     break;
                 }
+                case HOS_SDL_EV_TEXT:
+                    if (text_on) typed_utf8(e.text, 0);
+                    break;
                 case HOS_SDL_EV_MOUSE_DOWN:
                     ptr_x = (LONG)e.x, ptr_y = (LONG)e.y, ptr_in = 1;
                     InterlockedOr(&ptr_held, (LONG)sdl_button_bit(e.button));
+                    gm_mouse_used();
                     if (menu_open) InterlockedOr(&ptr_pressed, (LONG)sdl_button_bit(e.button));   /* (the menu's click) */
                     else if (renderer && !mouse_captured) mouse_capture(1);
                     break;
@@ -410,7 +507,7 @@ void hos_display_loop(void) {
                     if (menu_open) InterlockedExchangeAdd(&ptr_wheel, (LONG)(e.wheel * 120));
                     break;
                 case HOS_SDL_EV_MOUSE_MOTION:
-                    if (!mouse_captured) ptr_x = (LONG)e.x, ptr_y = (LONG)e.y, ptr_in = 1;
+                    if (!mouse_captured) ptr_x = (LONG)e.x, ptr_y = (LONG)e.y, ptr_in = 1, gm_mouse_moved(e.x, e.y);
                     if (mouse_captured) {   /* (SDL3's motion comes in fractions of a pixel: the remainders kept for the next) */
                         static float rx, ry;
                         rx += e.dx, ry += e.dy;
@@ -427,6 +524,10 @@ void hos_display_loop(void) {
         if (asked >= 0) set_fullscreen(asked);
         const int menu = __atomic_exchange_n(&menu_asked, -1, __ATOMIC_ACQ_REL);
         if (menu >= 0) menu_mouse(menu);
+        {   /* (text input follows the menu's want: SDL sends text events only then) */
+            const int want = menu_open && rx_option(HOS_OPT_TEXT_WANTED, 0);
+            if (want != text_on) text_on = want, hos_sdl_text_input(window, want);
+        }
         if (__atomic_load_n(&restart_asked, __ATOMIC_ACQUIRE)) {
             hos_relaunch_ask();
             rx_close_asked();
@@ -459,5 +560,6 @@ void hos_display_loop(void) {
             ExitProcess(1);
         }
         keys_update();
+        cursor_apply();
     }
 }

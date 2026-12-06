@@ -245,7 +245,10 @@ INTEL_WIN = "INTEL_PROPRIETARY_WINDOWS"
 SWITCH_CASES = ([(None, "NVIDIA_PROPRIETARY", 0x2684, 0, 1)] +
                 [(None, INTEL_WIN, MTL, MEASURED, 1), (None, INTEL_WIN, ARL, MEASURED + 100, 1),
                  (None, INTEL_WIN, MTL, 101 << 14 | 9174, 0), (None, INTEL_WIN, MTL, 101 << 14 | 6000, 0)] +
-                [(None, INTEL_WIN, g, MEASURED, 0) for g in (IRIS_XE, ARC_A770)] +
+                [(None, INTEL_WIN, IRIS_XE, MEASURED, 0)] +
+                # ((Triforce, 12-05) Alchemist, Arc A-series, from 101.9175: its laptop parts (0x5690) too)
+                [(None, INTEL_WIN, ARC_A770, MEASURED, 1), (None, INTEL_WIN, 0x5690, MEASURED, 1),
+                 (None, INTEL_WIN, ARC_A770, MEASURED - 1, 0), ("0", INTEL_WIN, ARC_A770, MEASURED, 0)] +
                 [(None, INTEL_WIN, BMG, BMG_MEASURED, 1), (None, INTEL_WIN, BMG_B570, MEASURED, 1),
                  (None, INTEL_WIN, BMG, 101 << 14 | 9153, 0), (None, INTEL_WIN, ARC_A770, BMG_MEASURED, 0),
                  (None, "INTEL_OPEN_SOURCE_MESA", BMG, BMG_MEASURED, 0), ("0", INTEL_WIN, BMG, BMG_MEASURED, 0)] +

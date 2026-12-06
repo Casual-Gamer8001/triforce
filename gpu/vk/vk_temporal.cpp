@@ -38,6 +38,24 @@
 // while it upscales, this chain stands aside, but for ((Triforce, FSR3-03) temporal_motion_wanted) what moves by itself:
 // the draws store their positions as for an engine, and the chain draws them again into FSR's motion (fsr3_motion:
 // temporal_fsr3_motion in place of the upscale's dispatch, pre_fsr3 before the bloom).
+//  - ((Triforce) RX_VK_FG_WORLD_HUD) a tagged piece of the world's UI (a speech bubble, host/hos_ui_tag.h) over near
+//    scenery has a motion of its own: the scene's behind it differs from the bubble's by 40-90 px, a 20-45 px error in a made
+//    frame. With the world HUD on and a frame generator reading the motion, its first draw stores its positions too (vk_draw.cpp
+//    push_capture; CaptureDraw::ui), kept apart from the scene's (take_captures leaves them in the list, stamped with their frame),
+//    and ui_motion draws them at the present, after the HUD stage of their own frame (12b: a bubble is recorded there, after the
+//    upscale's take) and right before the frame generator reads its motion (vk_framegen.cpp fsr3fi_frames),
+//    over the whole quad with no depth test, into the motion of the frame generator's inputs ONLY: never the chain's own, never
+//    what an upscaler reads. A piece with no match the frame before (its key) writes nothing; one stamped with another frame is
+//    refused. Depth is not touched: the bubble's pixels keep the scene's depth behind them in what the generator is given. The
+//    risk: a bubble in front of the scene is taken for the scene at its edges by depth aware logic (FSR 3.1's disocclusion check
+//    reads that depth), where it was without them the same, with the scene's motion.
+//  - ((Triforce) RX_VK_FG_BLENDED_MOTION) a draw blended over the scene that tests depth and writes none (the hookshot's aiming
+//    laser) has no motion of its own for the upscaler (the 11-26 rule: vk_draw.cpp own_motion), so a frame generator moved its
+//    pixels with the scene behind them, and a turn of the camera doubled the line in made frames. It is stored and kept apart
+//    as the UI pieces are (CaptureDraw::blended; take_captures leaves it in the list), and ui_motion draws it at the same
+//    present, in a batch of its own after the pieces', into the frame generator's motion only, from its positions this frame and
+//    the frame before's of its own kind (blended_before: never a bubble's), where it is nearer than the scene's depth or within
+//    the tolerance of it (dlss_actor.h kModeFront). The upscaler's list, slots and motion are as without it.
 // RX_VK_DLSS_DEBUG=motion: the motion vectors shown instead of the picture (|x|, |y| over 16 px as red and green, the actors'
 // in it); =characters: a grey picture, blue where a draw moves by itself (not as the camera moves what is there: a still
 // character is grey), brighter the further apart, up to 8 px; =alternate: every other frame the game's own upscale (a test's reference beside the engine's). (The names are
@@ -61,6 +79,7 @@
 #include "dlss_actor.h"
 #include "dlss_checks.h"
 #include "dlss_math.h"
+#include "fg_motion.h"   // ((Triforce, 12-05) native: RX_VK_FG_NATIVE_OWN_MOTION, temporal_scene_size)
 #include "flat_map.h"   // ((Triforce, 12-03) index_ranges)
 #include "redraw_state.h"    // ((Triforce, the upscaler audit's UPS-03) what a redraw still has to set)
 #include "framegen_rows.h"   // ((Triforce) pose_of, camera_cut: a camera cut starts a new history)
@@ -74,8 +93,11 @@
 #include "vk_draw.h"
 #include "vk_gprof.h"   // ((Triforce, 12-03) the chain's parts timed by name: RX_VK_PASS_TIMING)
 #include "vk_fsr3.h"   // (fsr3_wanted: AMD FSR 3.1 upscales with inputs of its own)
+#include "vk_fg_blended.h"   // ((Triforce) fgbm_chain_keeps)
+#include "vk_world_gate.h"   // ((Triforce) world_ui_piece_drawn)
 #include "vk_fsr3_inputs.h"   // ((Triforce, FSR3-03) its inputs' Frame and scene sizes: temporal_fsr3_motion)
 #include "vk_fsr3fi.h"   // ((Triforce) frames_wanted: AMD FSR 3.1's frame interpolation asked, temporal_fg_motion)
+#include "vk_framegen.h"   // ((Triforce) 12-02: framegen_ngx_makes)
 #include "vk_fsr4.h"
 #include "vk_xess.h"     // ((Triforce) Intel XeSS, the chain's third engine)
 #include "xess_rules.h"  // (RX_VK_XESS as it is read)
@@ -256,6 +278,11 @@ int64_t now_ns() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
+// (begin_redraw takes a slot of the cameras' ring each time: the skinned redraw, the scene's, and at the present the UI pieces' and
+// the blended draws', at most four a frame. The ring covers three frames of them, one more than the two that can be in flight, so
+// a slot the GPU may still read is not written again)
+constexpr int kUploadsPerFrame = 4, kUploadFrames = 3;
+
 struct State {
     std::mutex mu;
     Engine engines[3];               // (DLSS, FSR 4, (Triforce) Intel XeSS: engine_of)
@@ -375,7 +402,8 @@ struct State {
     int pose_at = 0;            // (this frame's)
     VkPipelineLayout actor_layout = VK_NULL_HANDLE;   // (the redraws': the bones' and the stored positions')
     VkPipeline actor = VK_NULL_HANDLE, capture = VK_NULL_HANDLE;
-    bool actor_tried = false, capture_tried = false, layout_tried = false;
+    VkPipeline capture_depth = VK_NULL_HANDLE;   // ((Triforce) capture's, with the frame generator's depth too)
+    bool actor_tried = false, capture_tried = false, layout_tried = false, capture_depth_tried = false;
     // (capture motion: the draws that stored their positions since the last upscale, where (temporal_capture_draw); the
     // frame before's, by draw (dlss_actor::key), from the upscale at captured_frame; the buffers they are in, a ring, each a
     // frame's: written by the scene's draws, read at that frame's upscale and the next one's, then left for frames in flight)
@@ -390,6 +418,8 @@ struct State {
         float place[3]{};
         bool origin_ok = false; // ((Triforce) not skinned: its object's origin as read at the draw, its place if its model has copies)
         float origin[3]{};
+        uint64_t frame = 0;     // ((Triforce) texture_frame_no when it was recorded: a UI piece is drawn in its own frame only)
+        bool used = false;      // ((Triforce) a UI piece ui_motion drew already (or refused): never again, never counted late)
     };
     // (the camera read last for a stored draw, most draws of a frame having the same one)
     uint64_t capture_camera = 0, capture_camera_view = 0;
@@ -397,11 +427,22 @@ struct State {
     bool capture_camera_own = false;
     uint64_t capture_unjittered = 0;   // (stored draws whose own camera's jitter is not the scene's, since the last status line)
     std::vector<Captured> captured;
+    // ((Triforce) the tagged UI pieces among them (Captured::frame: the frame they were recorded in) stay in
+    // captured past take_captures (a bubble is recorded in the HUD stage, after the upscale's take), and ui_motion takes them at
+    // the present of their own frame; the frame before's are ui_before (by key, of the frame ui_frame). ui_refused: pieces it left
+    // out for another frame's stamp
+    std::unordered_map<uint64_t, Captured> ui_before;
+    uint64_t ui_frame = 0, ui_refused = 0, blended_refused = 0;
+    // ((Triforce) the blended draws' (CaptureDraw::blended) frame before, as ui_before, of the same frame ui_frame, apart so a
+    // bubble and a blended draw never pair; blended_log_at: the last log line (RX_VK_FG_BLENDED_MOTION_LOG))
+    std::unordered_map<uint64_t, Captured> blended_before;
+    std::chrono::steady_clock::time_point blended_log_at{};
     // ((Triforce, 11-21, the upscaler audit's UPS-02) both keep their memory from frame to frame (capture_tables.h): as
     // std::unordered_map they took a node from the heap for every stored draw every frame, and gave it back the frame after.
     // RX_VK_CAPTURE_TABLES=0: as before
     const bool capture_tables_kept = capture_tables::kept(getenv("RX_VK_CAPTURE_TABLES"));
     capture_tables::Nth captured_models{capture_tables_kept};   // (by model: its draws so far this frame, for the key's nth)
+    capture_tables::Nth blended_models{capture_tables_kept};    // (the same for the blended draws: they never shift the scene's nth)
     capture_tables::Before<Captured> captured_before{capture_tables_kept};
     // ((Triforce) the models drawn 2+ times this frame and the frame before (copies: their object's origin is read at the draw),
     // and where in `captured` each model's first draw is (read once its second shows up))
@@ -443,7 +484,7 @@ struct State {
         VkBuffer buffer = VK_NULL_HANDLE;
         VmaAllocation memory = nullptr;
         void* map = nullptr;
-    } uploads[6];               // (the cameras: a ring, one in use stays so for a few frames, as what later() frees)
+    } uploads[kUploadsPerFrame * kUploadFrames];   // (the cameras: a ring, one in use stays so for a few frames, as what later() frees)
     int upload_at = 0;
     uint64_t actor_draws = 0, actor_frames = 0, actor_skipped = 0;
     int64_t actor_ns = 0;       // (the CPU's time in it, since the last status line)
@@ -601,6 +642,104 @@ bool make_image(VkCommandBuffer cmd, Image& im, VkFormat format, uint32_t w, uin
     di.imageMemoryBarrierCount = 1, di.pImageMemoryBarriers = &b;
     vkCmdPipelineBarrier2(cmd, &di);
     return true;
+}
+
+/// ((Triforce) The scene's colour before the frame's first selected draw (before) and after the run of them (after, copied where the
+/// run ends, else when the captures are taken), for the blended redraws to keep to the pixels the draws painted. Its own lock: the
+/// draws are recorded on several threads, and the chain's holds its own for a whole upscale
+/// One frame's pair: the scene's colour before the selected draws and after them. A small ring of them, each kept for the frame whose
+/// first selected draw copied it (the number Captured::frame carries: texture_frame_no when the draws were recorded), so a frame's
+/// redraw at the present finds its own pair whichever frame has copied since. The images are made again only when the size changes
+struct CoverSlot {
+    Image before, after;
+    Texture* scene = nullptr;
+    uint32_t level = 0, layer = 0, width = 0, height = 0, id = 0;
+    uint64_t noted = 0;                          // (texture_destroyed_count when the scene was noted: the texture gone since is not copied)
+    uint64_t frame = ~0ull;                      // (the frame of this pair; ~0 while it holds none)
+    bool has_before = false, has_after = false;
+};
+constexpr int kCoverRing = 3;
+struct Cover {
+    std::mutex mu;
+    CoverSlot slot[kCoverRing];
+    uint64_t frame = ~0ull;                      // (the frame whose first selected draw was claimed)
+    uint64_t copies = 0;
+    // (what the present's redraws found, since the log line last told: bound, or why not)
+    uint64_t bound = 0, no_copy = 0, no_after = 0, late_take = 0, no_image = 0, last_inputs = ~0ull;
+    // (the pictures after made at the end of a run of selected draws, and those made at the take for want of one)
+    uint64_t afters = 0, afters_at_take = 0;
+    // (set by a selected draw of the frame being recorded, cleared by the first draw into the same target that is not selected: that
+    // draw's copy of the picture after is the run's end. Read without the lock by every draw, so atomic)
+    std::atomic<bool> run_open{false};
+    bool told = false;
+};
+Cover& cover_state() {
+    static Cover c;
+    return c;
+}
+/// The pair kept for a frame, or null
+CoverSlot* cover_find(Cover& c, uint64_t frame) {
+    for (CoverSlot& s : c.slot)
+        if (s.frame == frame) return &s;
+    return nullptr;
+}
+/// The pair for a frame's first selected draw: a free one, else the oldest frame's
+CoverSlot* cover_claim(Cover& c, uint64_t frame) {
+    CoverSlot* at = &c.slot[0];
+    for (CoverSlot& s : c.slot) {
+        if (s.frame == ~0ull) { at = &s; break; }
+        if (s.frame < at->frame) at = &s;
+    }
+    at->frame = frame, at->has_before = at->has_after = false;
+    return at;
+}
+/// Why the selected draws are redrawn whole, once
+void cover_tell(Cover& c, const char* why) {
+    if (c.told) return;
+    c.told = true;
+    logf("vk: blended cover: %s: the selected draws are redrawn whole", why);
+}
+/// The picture after the draws of the frame the captures taken now were recorded in (key: their Captured::frame): the scene's colour
+/// as it is when the captures are taken (the chain has not written to it yet), once, and only for a frame whose before picture was made
+/// and only in that frame (a take in a later one finds the target drawn into again). Outside a pass
+bool cover_copy_after(VkCommandBuffer cmd, Cover& c, CoverSlot* s) {
+    if (texture_destroyed_since(s->id, s->noted)) return false;
+    if (!make_image(cmd, s->after, s->before.format, s->width, s->height, VK_IMAGE_USAGE_TRANSFER_DST_BIT)) return cover_tell(c, "its picture after was not made"), false;
+    full_barrier(cmd);   // (the draws into the target, and the picture before's copy)
+    VkImageCopy r{};
+    r.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, s->level, s->layer, 1};
+    r.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    r.extent = {s->width, s->height, 1};
+    vkCmdCopyImage(cmd, s->scene->image, VK_IMAGE_LAYOUT_GENERAL, s->after.image, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
+    full_barrier(cmd);   // (the copy, before the present's redraws sample it)
+    s->has_after = true;
+    return true;
+}
+/// The fallback: only for a frame whose run of selected draws made no copy of its own (nothing was drawn into the target after them
+/// that the renderer told apart, or they were recorded where it could not)
+void cover_after(VkCommandBuffer cmd, uint64_t key) {
+    if (key == ~0ull) return;
+    Cover& c = cover_state();
+    std::lock_guard lk(c.mu);
+    CoverSlot* s = cover_find(c, key);
+    if (!s || !s->has_before || s->has_after || !s->scene) return;
+    if (key != texture_frame_no()) return (void)++c.late_take;
+    if (cover_copy_after(cmd, c, s)) ++c.afters_at_take;
+}
+/// What the present's redraws found since the last call, as text for the log line (and counted again from zero)
+std::string cover_found() {
+    Cover& c = cover_state();
+    std::lock_guard lk(c.mu);
+    std::string o = " (bound " + std::to_string((unsigned long long)c.bound) + ", not: no copy of the inputs' frame " +
+                    std::to_string((unsigned long long)c.no_copy) + ", copy but no after " + std::to_string((unsigned long long)c.no_after) +
+                    ", after skipped in a later frame " + std::to_string((unsigned long long)c.late_take) + ", images missing " +
+                    std::to_string((unsigned long long)c.no_image) + "; afters " + std::to_string((unsigned long long)c.afters) +
+                    ", afters at take " + std::to_string((unsigned long long)c.afters_at_take) + "; last inputs' frame " + std::to_string((long long)c.last_inputs) +
+                    ", frames held";
+    for (const CoverSlot& s : c.slot) o += " " + std::to_string((long long)s.frame);
+    o += ")";
+    c.bound = c.no_copy = c.no_after = c.late_take = c.no_image = c.afters = c.afters_at_take = 0;
+    return o;
 }
 
 /// One compute pipeline of a layout; pipe stays null when it fails
@@ -900,12 +1039,15 @@ bool make_redraw_layout() {
         logf("vk: upscaler: no buffer device addresses or 64-bit integers in shaders: camera motion alone");
         return false;
     }
-    VkDescriptorSetLayoutBinding b[2]{};
+    VkDescriptorSetLayoutBinding b[4]{};
     b[0] = {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     b[1] = {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    // ((Triforce) the scene's colour before and after the selected draws: the blended redraws' cover)
+    b[2] = {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    b[3] = {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
-    li.bindingCount = 2, li.pBindings = b;
+    li.bindingCount = 4, li.pBindings = b;
     VkDescriptorSetLayout set{};
     if (vkCreateDescriptorSetLayout(dev.device, &li, nullptr, &set) != VK_SUCCESS) return false;
     static_assert(sizeof(ActorPush) >= sizeof(dlss_actor::CapturePush), "the redraws' push constants");
@@ -917,8 +1059,9 @@ bool make_redraw_layout() {
 }
 
 /// A redraw's pipeline: a vertex stage, then dlss_actor.frag into the motion (RG16F). per_draw: the topology and primitive
-/// restart set for each draw, as the game drew it (the stored positions'; the bones' draw triangle lists)
-VkPipeline make_redraw(const uint32_t* vcode, size_t vsize, bool per_draw) {
+/// restart set for each draw, as the game drew it (the stored positions'; the bones' draw triangle lists). depth: ((Triforce)
+/// a second colour attachment, R32F, written R only and blended with MAX (dlss_actor.frag's depth_out)
+VkPipeline make_redraw(const uint32_t* vcode, size_t vsize, bool per_draw, bool depth = false) {
     State& s = st();
     VkShaderModule m[2]{};
     const uint32_t* code[2] = {vcode, DLSS_ACTOR_FRAG_SPV};
@@ -946,17 +1089,21 @@ VkPipeline make_redraw(const uint32_t* vcode, size_t vsize, bool per_draw) {
     rs.polygonMode = VK_POLYGON_MODE_FILL, rs.cullMode = VK_CULL_MODE_NONE, rs.lineWidth = 1.0f;
     VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
     ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-    VkPipelineColorBlendAttachmentState ba{};
-    ba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT;
+    VkPipelineColorBlendAttachmentState ba[2]{};
+    ba[0].colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT;
+    // (the depth is reversed, nearer greater: MAX keeps what is there where that is nearer; the image is not sampled here)
+    ba[1].colorWriteMask = VK_COLOR_COMPONENT_R_BIT, ba[1].blendEnable = VK_TRUE;
+    ba[1].srcColorBlendFactor = ba[1].dstColorBlendFactor = ba[1].srcAlphaBlendFactor = ba[1].dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    ba[1].colorBlendOp = ba[1].alphaBlendOp = VK_BLEND_OP_MAX;
     VkPipelineColorBlendStateCreateInfo cb{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-    cb.attachmentCount = 1, cb.pAttachments = &ba;
+    cb.attachmentCount = depth ? 2 : 1, cb.pAttachments = ba;
     const VkDynamicState dyn[4] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY,
                                    VK_DYNAMIC_STATE_PRIMITIVE_RESTART_ENABLE};
     VkPipelineDynamicStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
     ds.dynamicStateCount = per_draw ? 4 : 2, ds.pDynamicStates = dyn;
-    const VkFormat format = VK_FORMAT_R16G16_SFLOAT;
+    const VkFormat format[2] = {VK_FORMAT_R16G16_SFLOAT, VK_FORMAT_R32_SFLOAT};
     VkPipelineRenderingCreateInfo ri{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
-    ri.colorAttachmentCount = 1, ri.pColorAttachmentFormats = &format;
+    ri.colorAttachmentCount = depth ? 2 : 1, ri.pColorAttachmentFormats = format;
     VkGraphicsPipelineCreateInfo gi{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
     gi.pNext = &ri;
     gi.stageCount = 2, gi.pStages = stages;
@@ -992,6 +1139,23 @@ bool make_capture_pipeline() {
     return s.capture != VK_NULL_HANDLE;
 }
 
+/// ((Triforce) The capture pipeline with the depth attachment, once (false: none, or the
+/// depth cannot be blended on this device: the blended draws write no depth)
+bool make_capture_depth_pipeline() {
+    State& s = st();
+    if (s.capture_depth) return true;
+    if (s.capture_depth_tried) return false;
+    s.capture_depth_tried = true;
+    VkFormatProperties fp{};
+    vkGetPhysicalDeviceFormatProperties(dev.physical, VK_FORMAT_R32_SFLOAT, &fp);
+    const VkFormatFeatureFlags need = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT;
+    if ((fp.optimalTilingFeatures & need) != need) return logf("vk: blended depth: R32F cannot be blended here: no depth written"), false;
+    if (!make_redraw_layout()) return false;
+    s.capture_depth = make_redraw(DLSS_CAPTURE_VERT_SPV, sizeof DLSS_CAPTURE_VERT_SPV, true, true);
+    if (!s.capture_depth) logf("vk: blended depth: the pipeline was not made: no depth written");
+    return s.capture_depth != VK_NULL_HANDLE;
+}
+
 /// A range of guest memory as this recording binds it, by its device address (the pools and their mirrors have them)
 uint64_t device_address(const BufferRef& r) {
     if (!r) return 0;
@@ -1023,12 +1187,21 @@ struct RedrawTarget {
     const float* jitter_before = nullptr;
 };
 
+/// The scene's colour before and after the selected draws, and the cover's threshold, for a redraw that keeps to the pixels they painted
+/// ((Triforce) null: the redraw covers nothing)
+struct CoverViews {
+    VkImageView before = VK_NULL_HANDLE, after = VK_NULL_HANDLE;
+    uint32_t threshold = 0;
+};
+
 /// A redraw into the motion begun: the cameras' buffer written (this frame's as drawn, the frame before's without its jitter
 /// (before), this frame's jitter, the render size, the view and projection, the planes, the tolerance, the frame before's
 /// jitter (jitter_before: the stored positions'; null none), the prep pass's reproject), pipe bound with it and the scene's depth, the motion the
-/// target (motion: the chain's, or FSR 3.1's inputs'). False: nothing begun
+/// target (motion: the chain's, or FSR 3.1's inputs'). depth, percent: ((Triforce) pipe is the one with
+/// the second attachment, which is depth, and the shader moves what it writes there that many percent nearer. False: nothing begun
 bool begin_redraw(VkCommandBuffer cmd, VkPipeline pipe, const Camera& cam, const float* before, const float* jitter_before,
-                  const float* reproject, uint32_t rw, uint32_t rh, VkImageView dview, VkImageView motion) {
+                  const float* reproject, uint32_t rw, uint32_t rh, VkImageView dview, VkImageView motion, uint32_t mode = 0,
+                  VkImageView depth = VK_NULL_HANDLE, float percent = 0.0f, const CoverViews* cover = nullptr) {
     State& s = st();
     State::Upload& u = s.uploads[s.upload_at];
     s.upload_at = (s.upload_at + 1) % (int)(sizeof s.uploads / sizeof s.uploads[0]);
@@ -1043,15 +1216,22 @@ bool begin_redraw(VkCommandBuffer cmd, VkPipeline pipe, const Camera& cam, const
     head[64] = cam.near_z, head[65] = cam.far_z;
     const uint32_t tolerance = redraw_tolerance();
     std::memcpy(head + dlss_actor::kToleranceWord, &tolerance, 4);
+    // ((Triforce) the frame generator's redraws' depth mode (dlss_actor.h kModeUi, kModeFront; 0, the actor rule, is the zeros)
+    // the shader reads this word)
+    if (mode) std::memcpy(&head[dlss_actor::kUiWord], &mode, 4);
     if (jitter_before) head[dlss_actor::kJitterBeforeWord] = jitter_before[0], head[dlss_actor::kJitterBeforeWord + 1] = jitter_before[1];
     // (this frame's clip space to the frame before's, as the prep pass has it: the mark's comparison)
     std::memcpy(head + dlss_actor::kReprojectWord, reproject, 64);
+    if (depth) head[dlss_actor::kDepthPercentWord] = percent;
+    // (the cover's threshold: 0 covers nothing)
+    if (cover) std::memcpy(head + dlss_actor::kCoverWord, &cover->threshold, 4);
     flush_mapped(u.memory, dlss_actor::kHeadWords * 4);
-    VkRenderingAttachmentInfo ca{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-    ca.imageView = motion, ca.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-    ca.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    VkRenderingAttachmentInfo ca[2]{{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO}, {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO}};
+    ca[0].imageView = motion, ca[0].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    ca[0].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, ca[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    ca[1] = ca[0], ca[1].imageView = depth;
     VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
-    ri.renderArea = {{0, 0}, {rw, rh}}, ri.layerCount = 1, ri.colorAttachmentCount = 1, ri.pColorAttachments = &ca;
+    ri.renderArea = {{0, 0}, {rw, rh}}, ri.layerCount = 1, ri.colorAttachmentCount = depth ? 2 : 1, ri.pColorAttachments = ca;
     vkCmdBeginRendering(cmd, &ri);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
     const VkViewport viewport{0, 0, (float)rw, (float)rh, 0.0f, 1.0f};
@@ -1059,12 +1239,22 @@ bool begin_redraw(VkCommandBuffer cmd, VkPipeline pipe, const Camera& cam, const
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     vkCmdSetScissor(cmd, 0, 1, &scissor);
     const VkDescriptorBufferInfo bi{u.buffer, 0, dlss_actor::kHeadWords * 4};
-    const VkDescriptorImageInfo ii{s.point, dview, VK_IMAGE_LAYOUT_GENERAL};
-    VkWriteDescriptorSet w[2]{{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
+    // ((Triforce, 12-05) the scene's depth read-only: its callers (chain, fsr3_motion) hold it so (depth_layouts.h))
+    const VkDescriptorImageInfo ii{s.point, dview, depth_read_layout()};
+    // (the cover's two pictures; without a cover the depth view stands in, which the shader does not read while the threshold is 0.
+    // ((Triforce, 12-05) the stand-in is the depth view as ii has it, read-only: the cover's pictures are colour copies, GENERAL))
+    const VkDescriptorImageInfo before_info = cover && cover->before ? VkDescriptorImageInfo{s.point, cover->before, VK_IMAGE_LAYOUT_GENERAL} : ii;
+    const VkDescriptorImageInfo after_info = cover && cover->after ? VkDescriptorImageInfo{s.point, cover->after, VK_IMAGE_LAYOUT_GENERAL} : ii;
+    VkWriteDescriptorSet w[4]{{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET},
+                              {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
     w[0].dstBinding = 0, w[0].descriptorCount = 1, w[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, w[0].pBufferInfo = &bi;
     w[1].dstBinding = 1, w[1].descriptorCount = 1, w[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     w[1].pImageInfo = &ii;
-    vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.actor_layout, 0, 2, w);
+    w[2].dstBinding = 2, w[2].descriptorCount = 1, w[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    w[2].pImageInfo = &before_info;
+    w[3].dstBinding = 3, w[3].descriptorCount = 1, w[3].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    w[3].pImageInfo = &after_info;
+    vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.actor_layout, 0, 4, w);
     return true;
 }
 
@@ -1225,16 +1415,52 @@ constexpr int kCaptureBuffers = (int)(sizeof(State::capture_buffers) / sizeof(St
 constexpr uint64_t kCaptureMost = 256ull << 20;     // (a frame's buffer grows to this at most)
 constexpr uint32_t kCaptureMostSlots = 1u << 20;    // (a draw's)
 
+/// ((Triforce) a UI piece that is not drawn for lack of its own frame's present (stamp: Captured::frame): counted, and
+/// said at the first and then every 600th, as the pieces' motion would have been another frame's
+void ui_refuse(State& s) {
+    if (s.ui_refused++ % 600 == 0)
+        logf("vk: upscaler: a tagged UI piece's stored positions were of another frame than the one the generator reads: left out "
+             "(%llu so far)", (unsigned long long)s.ui_refused);
+}
+
+/// (the same for a blended draw (CaptureDraw::blended), counted apart)
+void blended_refuse(State& s) {
+    if (s.blended_refused++ % 600 == 0)
+        logf("vk: frame generation motion: a blended draw's stored positions were of another frame than the one the generator reads: "
+             "left out (%llu so far)", (unsigned long long)s.blended_refused);
+}
+
+/// ((Triforce) The fallback for the picture after the selected draws, before the captures are taken: the scene's colour as it is now,
+/// for the frame the blended draws among them were recorded in, when the run's end made no copy of its own. Outside a pass
+static void cover_take(VkCommandBuffer cmd) {
+    uint64_t key = ~0ull;
+    for (const State::Captured& k : st().captured)
+        if (k.k.blended) key = k.frame;
+    cover_after(cmd, key);
+}
+
 /// This frame's stored draws, taken at its upscale; the ring moves on (the next frame's go into the next buffer, made again
 /// larger when this one ran out)
 std::vector<State::Captured> take_captures() {
     State& s = st();
     std::vector<State::Captured> c = std::move(s.captured);
-    s.captured.clear(), s.captured_models.clear(), capture_tables::empty_for_next(s.capture_first);
+    s.captured.clear(), s.captured_models.clear(), s.blended_models.clear(), capture_tables::empty_for_next(s.capture_first);
     std::swap(s.multi_before, s.multi_now), capture_tables::empty_for_next(s.multi_now);
     // ((Triforce, UPS-02) the next frame's list at this frame's size from its start: moved from, it grew from nothing again
     // every frame, a dozen times over)
     s.captured.reserve(capture_tables::room(c.size(), s.capture_tables_kept));
+    // ((Triforce) the UI pieces apart (and the blended draws, CaptureDraw::blended: never the upscaler's): the scene's naming and pairing never see them, and theirs not the scene's.
+    // They are not taken here: a bubble is recorded in the HUD stage, after this, and ui_motion takes the frame's at its present.
+    // Those of this frame already recorded stay in the list for it; an earlier frame's that no present drew are let go)
+    const auto scene_end = std::stable_partition(c.begin(), c.end(), [](const State::Captured& k) { return fgbm_chain_keeps(k.k.ui, k.k.blended); });
+    const uint64_t now = texture_frame_no();
+    for (auto it = scene_end; it != c.end(); ++it) {
+        if (it->frame == now) s.captured.push_back(std::move(*it));
+        else if (!it->used) it->k.blended ? blended_refuse(s) : ui_refuse(s);
+    }
+    c.erase(scene_end, c.end());
+    // (what stays is of this frame: the next frame's first capture is not a frame later than the list's, though the list is not empty)
+    s.capture_frame = fgbm_capture_frame_after_take(s.capture_frame, now, !s.captured.empty());
     // (Triforce: in stream order and named again, as the skinned draws are in actor_motion)
     stream_order::renumber(c, [](const State::Captured& k) { return k.k.stream_pos; },
                            [](State::Captured& k) -> uint64_t& { return k.key; });
@@ -1598,7 +1824,8 @@ void drop_all() {
             b = {};
         }
     s.poses.clear(), s.skins.clear(), s.model_bones.clear();
-    s.captured.clear(), s.captured_models.clear(), s.captured_before.clear(), s.index_ranges.clear();
+    s.captured.clear(), s.captured_models.clear(), s.blended_models.clear(), s.captured_before.clear(), s.index_ranges.clear();
+    s.ui_before.clear(), s.blended_before.clear(), s.ui_frame = 0;
     s.capture_first.clear(), s.multi_now.clear(), s.multi_before.clear();
     s.capture_used = 0, s.captured_frame = 0;
     if (!s.depth_views.empty()) {
@@ -1625,6 +1852,70 @@ bool temporal_scene_format(VkFormat f) {
         return renodx_built() && hdr_at_start == 2 && renodx_chosen();
     }();
     return f == VK_FORMAT_B10G11R11_UFLOAT_PACK32 || (f == VK_FORMAT_R16G16B16A16_SFLOAT && rgba16f_run);
+}
+
+bool temporal_cover_due(const Texture* color, uint32_t level, uint32_t layer, uint32_t w, uint32_t h) {
+    Cover& c = cover_state();
+    std::lock_guard lk(c.mu);
+    if (!color || !color->image || !w || !h) return cover_tell(c, "no scene target"), false;
+    if (!temporal_scene_format(color->format) || color->type != VK_IMAGE_TYPE_2D || color->samples != VK_SAMPLE_COUNT_1_BIT ||
+        level >= color->levels || layer >= color->layers || std::max(1u, color->width >> level) != w || std::max(1u, color->height >> level) != h)
+        return cover_tell(c, "the scene's target is not a supported plain scene image"), false;
+    if (!(color->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) || !(color->usage & VK_IMAGE_USAGE_SAMPLED_BIT))
+        return cover_tell(c, "the scene's target cannot be copied and sampled"), false;
+    const uint64_t now = texture_frame_no();
+    if (!fgbm_cover_first(c.frame, now)) return false;   // (once a frame, whichever thread records the first selected draw)
+    c.frame = now;
+    cover_claim(c, now);
+    return true;
+}
+
+bool temporal_cover_copy(VkCommandBuffer cmd, Texture* color, uint32_t level, uint32_t layer, uint32_t w, uint32_t h) {
+    Cover& c = cover_state();
+    std::lock_guard lk(c.mu);
+    CoverSlot* s = cover_find(c, c.frame);   // (the pair claimed for this frame)
+    if (!s) return cover_tell(c, "no pair for the frame"), false;
+    s->has_before = s->has_after = false;
+    if (!color || !make_image(cmd, s->before, color->format, w, h, VK_IMAGE_USAGE_TRANSFER_DST_BIT))
+        return cover_tell(c, "its picture before was not made"), false;
+    full_barrier(cmd);   // (the draws before, into the target)
+    VkImageCopy r{};
+    r.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level, layer, 1};
+    r.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    r.extent = {w, h, 1};
+    vkCmdCopyImage(cmd, color->image, VK_IMAGE_LAYOUT_GENERAL, s->before.image, VK_IMAGE_LAYOUT_GENERAL, 1, &r);
+    s->scene = color, s->level = level, s->layer = layer, s->width = w, s->height = h, s->id = color->id, s->noted = texture_destroyed_count();
+    s->has_before = true, ++c.copies;
+    return true;
+}
+
+void temporal_cover_selected(const Texture* color, uint32_t level, uint32_t layer) {
+    Cover& c = cover_state();
+    if (c.run_open.load(std::memory_order_relaxed)) return;
+    std::lock_guard lk(c.mu);
+    const CoverSlot* s = cover_find(c, c.frame);
+    if (s && s->has_before && s->scene == color && s->level == level && s->layer == layer && c.frame == texture_frame_no())
+        c.run_open.store(true, std::memory_order_relaxed);
+}
+
+bool temporal_cover_run_end(const Texture* color, uint32_t level, uint32_t layer) {
+    Cover& c = cover_state();
+    if (!c.run_open.load(std::memory_order_relaxed)) return false;
+    std::lock_guard lk(c.mu);
+    const CoverSlot* s = cover_find(c, c.frame);
+    if (!s || s->scene != color || s->level != level || s->layer != layer) return false;   // (another target's draw: the run goes on)
+    c.run_open.store(false, std::memory_order_relaxed);
+    return c.frame == texture_frame_no();
+}
+
+bool temporal_cover_after_copy(VkCommandBuffer cmd) {
+    Cover& c = cover_state();
+    std::lock_guard lk(c.mu);
+    CoverSlot* s = cover_find(c, c.frame);
+    if (!s || !s->has_before || !s->scene || c.frame != texture_frame_no()) return false;
+    if (!cover_copy_after(cmd, c, s)) return false;
+    ++c.afters;
+    return true;
 }
 
 void temporal_note_scene_draw(const Texture* color0, uint32_t width, uint32_t height, Texture* depth, uint64_t camera,
@@ -1695,7 +1986,7 @@ bool temporal_xr_scene(const Texture* out, uint32_t level, float view[12], VkIma
 /// ((Triforce) reshade/fx_runtime.cpp) The scene's depth for a ReShade preset that reads it, as a depth-only view: this frame's
 /// (or the one before's: a present between replay batches moves the frame on), still there, single-sampled, sampleable and of
 /// the picture's shape. Null otherwise: the preset then does not run that frame. Says why once per reason
-VkImageView temporal_reshade_depth(uint32_t width, uint32_t height) {
+VkImageView temporal_reshade_depth(uint32_t width, uint32_t height, Texture** texture) {
     State& s = st();
     s.reshade_w.store(width, std::memory_order_relaxed), s.reshade_h.store(height, std::memory_order_relaxed);
     std::lock_guard lk(s.mu);
@@ -1718,6 +2009,7 @@ VkImageView temporal_reshade_depth(uint32_t width, uint32_t height) {
     if (!view) return missing("no depth-only view");
     depth->last_frame = texture_frame_no();
     depth->last_value = std::max(depth->last_value, vk_retirement_value());
+    if (texture) *texture = depth;
     return view;
 }
 
@@ -1764,6 +2056,7 @@ bool temporal_ao_camera(uint32_t width, uint32_t height, TemporalAoCamera* out) 
     const VkImageView v = depth_view(cam.depth);
     if (!v) return false;
     out->depth = v;
+    out->depth_texture = cam.depth;   // ((Triforce, 12-05) read-only while sampled: vk_aa.cpp ao_after)
     // (camera_from_projection gives the factors for FSR's reversed copy when the game's runs the other way: undone here, the
     // shader flipping d instead)
     out->a = c.device_to_view_depth[0], out->b = c.device_to_view_depth[1], out->flip = c.flip_depth;
@@ -1777,14 +2070,41 @@ bool temporal_ao_camera(uint32_t width, uint32_t height, TemporalAoCamera* out) 
     return true;
 }
 
+namespace {
+/// ((Triforce, 12-05) RX_VK_FG_NATIVE_OWN_MOTION, read once, said once: whether frame generation's motion has what moves by
+/// itself drawn in with the game's own upscale (temporal_fg_motion: no engine of the chain, no FSR 3.1 upscaling). On unless set
+/// to 0; RX_VK_FG_OWN_MOTION=0 (the camera's alone for every generator) turns it off too, as the redraws are let go then
+/// (vk_fsr3.cpp fsr3_upscale) and the stored positions would be work for nothing
+bool fg_native_own_switch() {
+    static const bool on = [] {
+        const char* native_own = getenv("RX_VK_FG_NATIVE_OWN_MOTION");
+        const bool v = fg_motion::native(native_own, getenv("RX_VK_FG_OWN_MOTION"));
+        logf("vk: frame generation's motion with the game's own upscale: %s",
+             v ? "the scene's draws store their positions and what moves by itself is drawn into it (RX_VK_FG_NATIVE_OWN_MOTION=0: "
+                 "the camera's alone, as before)"
+               : fg_motion::camera_alone(native_own) ? "the camera's alone (RX_VK_FG_NATIVE_OWN_MOTION=0)"
+                                                     : "the camera's alone (RX_VK_FG_OWN_MOTION=0)");
+        return v;
+    }();
+    return on;
+}
+}  // namespace
+
 bool temporal_scene_size(uint32_t width, uint32_t height) {
     const State& s = st();
     // ((Triforce, FSR3-03) or, while AMD FSR 3.1 upscales, the scene its own inputs take (vk_fsr3_inputs.cpp scene_size): in
     // place of the upscale's dispatch only FSR 3.1's inputs see the output, so the chain's stays unknown, and no draw of
     // the scene would store its positions for FSR's motion)
+    // ((Triforce, 12-05) or, with the game's own upscale and FSR 3.1's frame interpolation or NGX's frame generation asked
+    // (temporal_fg_motion), the scene FSR's inputs take too: the owner's smear of Link and everyone in the made frames at full
+    // size (2560x1440 from 2560x1440, no upscaler). The chain's output is never noted then (temporal_upscale returns at once
+    // with no engine), so no draw of the scene stored its positions and no skinned draw was taken: frame generation had the
+    // camera's motion alone at any Render resolution with the game's upscale, though fsr3_upscale asked for the redraws
+    // since 11-24. RX_VK_FG_NATIVE_OWN_MOTION=0: as before)
     return dlss_checks::scene_size_fits(width, height, s.out_w.load(std::memory_order_relaxed),
                                         s.out_h.load(std::memory_order_relaxed)) ||
-           (fsr3_wanted() && fsr3_inputs::scene_size(width, height));
+           (fsr3_wanted() && fsr3_inputs::scene_size(width, height)) ||
+           (fsr3_inputs::scene_size(width, height) && temporal_fg_motion() && fg_native_own_switch());
 }
 
 MkwVkJitter temporal_jitter_sample() {
@@ -1966,7 +2286,14 @@ bool temporal_motion_wanted() { return temporal_wanted() || fsr3_wanted() || tem
 // ((Triforce) 11-24) And AMD FSR 3.1's frame interpolation (the Frame generation by row) with no engine drawing and no FSR 3.1
 // upscaling: its inputs are made at the gameplay upscale's dispatch all the same (vk_fsr3.cpp fsr3_upscale), and the same
 // redraws give what moves by itself its own motion there. Before, it had the camera's motion alone with the game's own upscaler
-bool temporal_fg_motion() { return temporal_mode() == ur::GAME && !fsr3_wanted() && fsr3fi::frames_wanted() != 0; }
+// ((Triforce, 12-05) and it still had: no draw of the scene was of a scene size then, temporal_scene_size, so the redraws had
+// nothing to draw. The line "AMD FSR 3.1's frame interpolation has what moves by itself in its motion" never came)
+bool temporal_fg_motion() {   // ((Triforce) 12-02: or NVIDIA DLSS frame generation through NGX, which takes the same motion)
+    // ((Triforce, 12-05) and AMD FSR 4's frame generation, which reads the same inputs (vk_fsr4.h fsr4fg): at the game's own upscale
+    // it had the camera's motion alone, and Link and the others smeared in its made frames as in FSR 3.1's before b675ed6a0)
+    return temporal_mode() == ur::GAME && !fsr3_wanted() &&
+           (fsr3fi::frames_wanted() != 0 || framegen_ngx_makes() || fsr4fg::frames_wanted());
+}
 bool temporal_capture_wanted() { return motion_mode() == kMotionCapture && temporal_motion_wanted(); }
 
 void temporal_capture_draw(const CaptureDraw& k, CaptureSlot* out) {
@@ -1975,7 +2302,7 @@ void temporal_capture_draw(const CaptureDraw& k, CaptureSlot* out) {
     const bool placed = skin_place.ok && skin_place.stream_pos == k.stream_pos && skin_place.vbuf == k.vbuf &&
                         skin_place.program == k.program && skin_place.count == k.count;
     skin_place.ok = false;
-    if (!k.depth || k.count <= 0 || !temporal_capture_wanted()) return;
+    if ((!k.depth && !k.ui) || k.count <= 0 || !temporal_capture_wanted()) return;
     State& s = st();
     std::lock_guard lk(s.mu);
     struct Timed {
@@ -1994,8 +2321,8 @@ void temporal_capture_draw(const CaptureDraw& k, CaptureSlot* out) {
     // (a frame went by without an upscale taking them (a loading screen, a menu over the scene): what was kept is stale, its
     // buffer given out again. Left to pile up, the buffer ran out there, and was made twice as large for nothing)
     const uint64_t frame = texture_frame_no();
-    if (frame > s.capture_frame + 1 || s.captured.size() >= 32768) {
-        s.captured.clear(), s.captured_models.clear(), s.capture_first.clear(), s.multi_now.clear(), s.multi_before.clear();
+    if (fgbm_capture_stale(frame, s.capture_frame, s.captured.size())) {
+        s.captured.clear(), s.captured_models.clear(), s.blended_models.clear(), s.capture_first.clear(), s.multi_now.clear(), s.multi_before.clear();
         s.capture_used = 0, s.capture_full = false;
     }
     if (s.captured.empty()) s.capture_frame = frame;
@@ -2042,16 +2369,22 @@ void temporal_capture_draw(const CaptureDraw& k, CaptureSlot* out) {
             return;
         }
     }
-    const uint64_t bytes = (uint64_t)n * 16;
+    // ((Triforce) RX_VK_FG_BLENDED_MOTION) the copies of an instanced draw (the arrows' four): one area, n slots a copy, one record
+    // each. A span or an area the push word cannot hold (fgbm_word_pack's) is not captured: the draw then stores nothing
+    const int copies = k.blended && k.instances >= 2 && k.instances <= 8 ? k.instances : 1;
+    if (copies > 1 && (n > FGBM_WORD_SPAN_MAX || (uint64_t)n * copies > kCaptureMostSlots)) return;
+    const uint64_t bytes = (uint64_t)n * copies * 16;
+    if (copies > 1 && (b.address + b.size) >> 48) return;
     if (s.capture_used + bytes > b.size) {
         s.capture_full = true;
         return;
     }
     // (its name across frames: as the actor motion's, the n-th draw of a model this frame the n-th the frame before)
     const uint64_t model = dlss_actor::key(k.vbuf, k.ibuf, k.count, k.base_vertex, k.program, 0);
-    const int nth = s.captured_models.next(model >> 8);
+    const int nth = k.blended ? s.blended_models.next(model >> 8) : s.captured_models.next(model >> 8);
     State::Captured c;
     c.k = k, c.key = dlss_actor::key(k.vbuf, k.ibuf, k.count, k.base_vertex, k.program, nth);
+    c.frame = frame;
     c.address = b.address + s.capture_used, c.first = first, c.count = n;
     if (placed) {
         c.placed = true;
@@ -2062,7 +2395,7 @@ void temporal_capture_draw(const CaptureDraw& k, CaptureSlot* out) {
     // copies of its model (capture_motion decides which are). Read only for a model that has copies: its 2nd or later draw, or
     // its 1st when it had a 2nd the frame before; its 1st otherwise is read when its 2nd shows up. Read as submitted; not
     // readable or not a world matrix: none, and its copies then go by unsure_copies as before)
-    if (!placed && place_pairing() && !copy_order()) {
+    if (!placed && !k.ui && !k.blended && place_pairing() && !copy_order()) {
         const auto read_origin = [](State::Captured& d) {
             float m[12], o[3];
             if (d.k.object && d.k.object_size >= 0x30 && memory_read_as_submitted(d.k.object, m, sizeof m) &&
@@ -2097,12 +2430,26 @@ void temporal_capture_draw(const CaptureDraw& k, CaptureSlot* out) {
         c.own = s.capture_camera_own;
         c.jitter[0] = s.capture_camera_jitter[0], c.jitter[1] = s.capture_camera_jitter[1];
     }
-    s.captured.push_back(c);
-    s.capture_used += bytes, s.capture_slots += n;
-    out->address = c.address, out->first = first, out->count = n;
+    // (each copy's record points at its part of the area, with the pairing key of a draw of its own: the nth of the model, in the
+    // copies' order; the redraw reads the positions by vertex index as for any record)
+    for (int i = 0; i < copies; i++) {
+        State::Captured ci = c;
+        ci.address = c.address + (uint64_t)i * n * 16;
+        if (copies > 1) {
+            ci.k.instances = 1, ci.k.inst = i, ci.k.inst_n = copies;
+            if (i) ci.key = dlss_actor::key(k.vbuf, k.ibuf, k.count, k.base_vertex, k.program, s.blended_models.next(model >> 8));
+        }
+        s.captured.push_back(ci);
+    }
+    s.capture_used += bytes, s.capture_slots += (uint64_t)n * copies;
+    out->address = c.address, out->first = first, out->count = n * copies, out->span = copies > 1 ? n : 0;
 }
 
 namespace {
+/// (Triforce, RX_VK_CHECKPOINTS) The game's upscale network's program the chain below runs at, for its passes' markers (U, E, O:
+/// checkpoint_kinds.h); 0 before the bloom. Four NVIDIA device losses with DLSS on stopped at that network's draw marker, with
+/// nothing of the chain after it marked: the GPU could have been in its inputs, the evaluate or its output pass
+thread_local uint64_t chain_key = 0;
 bool chain(VkCommandBuffer cmd, int mode, Engine& engine, const Camera& cam, const std::vector<State::Captured>& captures,
            VkImageView in_view, uint32_t rw, uint32_t rh, uint32_t ow, uint32_t oh, VkImageView out_view, const Texture* pre,
            VkFormat in_format, VkFormat out_format);
@@ -2187,6 +2534,7 @@ bool pre_dispatch(VkCommandBuffer cmd, int mode, Texture* in, VkImageView in_vie
         // engine made again for LDR colour and then again for HDR, a stall each)
         if (s.pre_drawn && ++s.pre_miss_run <= 2 && in && s.cam.valid && in->width == s.cam.width) {
             s.cam.valid = false, s.skins.clear();
+            cover_take(cmd);
             (void)take_captures();
             if (out && temporal_scene_format(out->format)) note_output(out, out_level);
             if (pre_copy(cmd, nullptr, in, in_view, out, out_view, out_level)) return true;
@@ -2217,6 +2565,9 @@ int fsr3_motion(VkCommandBuffer cmd, const fsr3_inputs::Frame& f, const std::vec
     struct Disturbed {   // (the redraws bind pipelines and push descriptors of their own)
         ~Disturbed() { descriptors_disturbed(); }
     } disturbed;
+    // ((Triforce, 12-05) the scene's depth read-only for the redraws and the debug view below, home again after them
+    // (depth_layouts.h); GENERAL with RX_VK_DEPTH_LAYOUTS=0)
+    const DepthLayoutScope depth_read(cmd, o.depth, depth_read_layout());
     const RedrawTarget into{f.motion, o.last, o.jitter_before};
     const int actors = motion_mode() == kMotionCapture
                            ? capture_motion(cmd, cam, o.before, o.reproject, f.width, f.height, dview, o.history, captures, into)
@@ -2238,8 +2589,8 @@ int fsr3_motion(VkCommandBuffer cmd, const fsr3_inputs::Frame& f, const std::vec
         std::memcpy(pc.reproject, o.reproject, sizeof pc.reproject);
         pc.jitter[0] = o.jitter[0], pc.jitter[1] = o.jitter[1];
         pc.size[0] = (int32_t)f.width, pc.size[1] = (int32_t)f.height, pc.flags = show_own ? 4 | 8 : 4;
-        const VkDescriptorImageInfo info[5] = {{s.point, dview, VK_IMAGE_LAYOUT_GENERAL},
-                                               {s.point, dview, VK_IMAGE_LAYOUT_GENERAL},
+        const VkDescriptorImageInfo info[5] = {{s.point, dview, depth_read_layout()},
+                                               {s.point, dview, depth_read_layout()},
                                                {VK_NULL_HANDLE, f.color, VK_IMAGE_LAYOUT_GENERAL},
                                                {VK_NULL_HANDLE, f.depth, VK_IMAGE_LAYOUT_GENERAL},
                                                {VK_NULL_HANDLE, f.motion, VK_IMAGE_LAYOUT_GENERAL}};
@@ -2256,6 +2607,221 @@ int fsr3_motion(VkCommandBuffer cmd, const fsr3_inputs::Frame& f, const std::vec
         full_barrier(cmd);
     }
     return actors;
+}
+
+/// ((Triforce) RX_VK_FG_BLENDED_MOTION_LOG=1) A line of the blended draws of this frame at most once a second: how many there are,
+/// how many found their copy of the frame before (hits) and how many did not (misses), then each kind of draw with its count and
+/// how many of those paired: program key, topology (Vulkan's), vertices, the copy of an instanced draw (inst i/n) and the blend of
+/// colour target 0 (src_rgb/dst_rgb/eq_rgb, src_a/dst_a/eq_a: NVN's codes). paired[i] says whether list[i] was drawn into the motion.
+/// Format: "vk: blended motion: N draws, H paired, M not, D wrote depth: [program P topo T verts V[ inst i/n] blend rgb S/D/E a S/D/E xN paired K] ..."
+/// (depth_draws: how many of the blended draws wrote the generator's depth this frame)
+void blended_log(State& s, const std::vector<State::Captured>& list, const std::vector<char>& paired, size_t hits, int misses,
+                 int depth_draws, uint64_t cover_copies) {
+    static const bool on = getenv("RX_VK_FG_BLENDED_MOTION_LOG") && atoi(getenv("RX_VK_FG_BLENDED_MOTION_LOG")) != 0;
+    if (!on || list.empty()) return;
+    const auto t = std::chrono::steady_clock::now();
+    if (t - s.blended_log_at < std::chrono::seconds(1)) return;
+    s.blended_log_at = t;
+    std::string line = "vk: blended motion: " + std::to_string(list.size()) + " draws, " + std::to_string(hits) + " paired, " +
+                       std::to_string(misses) + " not, " + std::to_string(depth_draws) + " wrote depth";
+    // (the cover's threshold, the copies of the scene's colour made so far, and what the redraws found of them since the last line)
+    line += " cover " + std::to_string(dlss_actor::kCoverThreshold) + " copies " + std::to_string((unsigned long long)cover_copies) + cover_found();
+    line += ":";
+    struct Sig {
+        uint64_t program, blend;
+        int topo, verts, n, paired, inst, inst_n;
+    };
+    std::vector<Sig> sigs;
+    for (size_t i = 0; i < list.size(); ++i) {
+        const auto& c = list[i];
+        Sig* at = nullptr;
+        for (auto& g : sigs)
+            if (g.program == c.k.program && g.blend == c.k.blend && g.topo == (int)c.k.topology && g.verts == c.k.count &&
+                g.inst == c.k.inst && g.inst_n == c.k.inst_n) at = &g;
+        if (!at) {
+            sigs.push_back({c.k.program, c.k.blend, (int)c.k.topology, c.k.count, 0, 0, c.k.inst, c.k.inst_n});
+            at = &sigs.back();
+        }
+        ++at->n;
+        if (i < paired.size() && paired[i]) ++at->paired;
+    }
+    for (const auto& g : sigs) {
+        const uint64_t w = g.blend;   // (a byte each: src_rgb, dst_rgb, eq_rgb, src_a, dst_a, eq_a, as vk_draw.cpp packs them)
+        char buf[240], inst[24] = "";
+        if (g.inst_n > 0) std::snprintf(inst, sizeof inst, " inst %d/%d", g.inst + 1, g.inst_n);
+        std::snprintf(buf, sizeof buf, " [program %016llx topo %d verts %d%s blend rgb %u/%u/%u a %u/%u/%u x%d paired %d]",
+                      (unsigned long long)g.program, g.topo, g.verts, inst, (unsigned)(w & 0xff), (unsigned)(w >> 8 & 0xff),
+                      (unsigned)(w >> 16 & 0xff), (unsigned)(w >> 24 & 0xff), (unsigned)(w >> 32 & 0xff), (unsigned)(w >> 40 & 0xff),
+                      g.n, g.paired);
+        line += buf;
+    }
+    logf("%s", line.c_str());
+}
+
+/// ((Triforce) RX_VK_FG_WORLD_HUD) The tagged UI pieces (speech bubbles: CaptureDraw::ui) drawn into the motion of
+/// the frame generator's inputs (f.motion), after the scene's pieces: each one's own motion over the whole of its quad, with no
+/// depth test (dlss_actor.frag: the ui word), from its positions this frame and the frame before's of the same key
+/// (dlss_actor::key). A piece with no match the frame before writes nothing: it keeps the scene's motion behind it.
+/// When: at the present, after the HUD stage of the frame (a bubble is recorded there, after the upscale's take_captures, so
+/// any earlier point had the frame before's pieces against the one before that), right before the generator reads f.motion
+/// (vk_framegen.cpp fsr3fi_frames). f is the inputs of this frame (its frame is f.frame: the present's counter may be one on, texture_frame()
+/// having run); a piece whose stamp (Captured::frame) is not f.frame is left out, counted (ui_refuse), by world_ui_piece_drawn. Nothing is drawn without UI pieces: the command
+/// stream is the one it was. RX_VK_FG_OWN_MOTION=0 (the camera's motion alone): none.
+/// The blended draws also write the generator's depth, nearer than their own (25 % of the way).
+/// What it does not touch: the depth (the bubble's pixels keep the scene's depth behind them in what the generator reads; a
+/// bubble nearer than the scene could be taken for the scene at its edges by depth aware logic, as it was before this, with the
+/// scene's motion behind it) and the chain's own motion, which an upscaler reads (it draws into the generator's inputs only,
+/// and the upscalers have read theirs long before, at the upscale). With the chain's lock held. Returns the pieces drawn
+int ui_motion(VkCommandBuffer cmd, const fsr3_inputs::Frame& f) {
+    State& s = st();
+    const uint64_t now = texture_frame_no();
+    // (this frame's UI pieces and blended draws out of the list, each once; another frame's: refused)
+    std::vector<State::Captured> pieces, blended;
+    for (auto& c : s.captured) {
+        if ((!c.k.ui && !c.k.blended) || c.used) continue;
+        c.used = true;
+        if (c.k.blended && !world_ui_piece_drawn(c.frame, f.frame, now)) blended_refuse(s);
+        else if (!world_ui_piece_drawn(c.frame, f.frame, now)) ui_refuse(s);
+        else if (c.k.blended) blended.push_back(c);
+        else pieces.push_back(c);
+    }
+    if (pieces.empty() && blended.empty() && s.ui_before.empty() && s.blended_before.empty()) return 0;
+    // (each kind in its own stream order and names: they never pair across kinds)
+    stream_order::renumber(pieces, [](const State::Captured& k) { return k.k.stream_pos; },
+                           [](State::Captured& k) -> uint64_t& { return k.key; });
+    stream_order::renumber(blended, [](const State::Captured& k) { return k.k.stream_pos; },
+                           [](State::Captured& k) -> uint64_t& { return k.key; });
+    const fsr3_inputs::Frame::Own& o = f.own;
+    static const bool camera_only = getenv("RX_VK_FG_OWN_MOTION") && atoi(getenv("RX_VK_FG_OWN_MOTION")) == 0;
+    const bool usable = !camera_only && o.depth && f.motion && f.color && f.depth && f.width && f.height;
+    const bool old_ok = o.history && s.ui_frame && s.ui_frame == o.last;
+    // (what this frame's pieces are is the next frame's before, whatever follows: its key to the piece, of the frame ui_frame)
+    struct Keep {
+        State& s;
+        const std::vector<State::Captured>& pieces;
+        uint64_t now;
+        const std::vector<State::Captured>* blended = nullptr;
+        ~Keep() {
+            s.ui_before.clear(), s.blended_before.clear();
+            for (const auto& c : pieces) s.ui_before.emplace(c.key, c);
+            if (blended) for (const auto& c : *blended) s.blended_before.emplace(c.key, c);
+            s.ui_frame = now;
+        }
+    } keep{s, pieces, f.frame};
+    keep.blended = &blended;
+    if (!usable || !old_ok || (pieces.empty() && blended.empty())) return 0;
+    if (!make_pipelines(false) || !make_capture_pipeline()) return 0;
+    const VkImageView dview = depth_view(o.depth);
+    if (!dview) return 0;
+    Camera cam;
+    std::memcpy(cam.current, o.current, sizeof cam.current);
+    std::memcpy(cam.view, f.view, sizeof cam.view), std::memcpy(cam.proj, o.projection, sizeof cam.proj);
+    cam.jitter[0] = o.jitter[0], cam.jitter[1] = o.jitter[1];
+    camera_planes(cam);
+    cam.width = f.width, cam.height = f.height, cam.depth = o.depth;
+    struct Redraw {
+        dlss_actor::CapturePush push;
+        const State::Captured* c;
+        BufferRef ib;
+    };
+    // (a draw and its copy of the frame before: what the redraw pushes, as the pieces and the blended draws both have it)
+    const auto redraw_of = [&](const State::Captured& c, const State::Captured& b, Redraw* out) {
+        BufferRef ib{};
+        if (c.k.itype != dlss_actor::kNoIndices) {
+            ib = gpu_buffer_bind(c.k.ibuf, (uint64_t)c.k.count << c.k.itype, false);
+            if (!ib) return false;
+        }
+        dlss_actor::CapturePush push{c.address, b.address, c.first, b.first, c.count, b.count, {}, {}};
+        for (int i = 0; i < 2; i++) {
+            push.jitter_now[i] = c.own ? c.jitter[i] : cam.jitter[i];
+            push.jitter_before[i] = b.own ? b.jitter[i] : f.own.jitter_before[i];
+        }
+        *out = {push, &c, ib};
+        return true;
+    };
+    std::vector<Redraw> draws, blended_draws, blended_ui;   // (blended_ui: the blended draws that tested no depth)
+    int blended_misses = 0;
+    for (const auto& c : pieces) {
+        const auto was = s.ui_before.find(c.key);
+        if (was == s.ui_before.end()) continue;   // (no match: it writes nothing)
+        Redraw r;
+        if (redraw_of(c, was->second, &r)) draws.push_back(r);
+    }
+    // (the blended draws against their own kind's frame before: the hits and misses the log counts)
+    std::vector<char> blended_paired(blended.size(), 0);
+    for (size_t i = 0; i < blended.size(); ++i) {
+        const auto& c = blended[i];
+        const auto was = s.blended_before.find(c.key);
+        if (was == s.blended_before.end()) { ++blended_misses; continue; }
+        Redraw r;
+        if (redraw_of(c, was->second, &r)) (c.k.no_depth ? blended_ui : blended_draws).push_back(r), blended_paired[i] = 1;
+    }
+    // (the blended draws also write the generator's depth, nearer than their own, when this frame's camera is a plain perspective
+    // one with the game's reversed depth (the conversion needs its planes) and the pipeline with the second attachment could be
+    // made; otherwise they write none)
+    const float depth_percent = 25.0f;
+    const bool depth_wanted = f.camera.flip_depth && cam.near_z > 0.0f && cam.far_z > cam.near_z &&
+                              f.depth_image != VK_NULL_HANDLE && make_capture_depth_pipeline();
+    // ((Triforce) the two blended batches keep to the pixels the selected draws painted, when this frame's picture before was copied and
+    // its picture after taken (the same frame as the inputs'); otherwise they are drawn whole)
+    CoverViews cover;
+    uint64_t cover_copies = 0;
+    {
+        Cover& c = cover_state();
+        std::lock_guard lk(c.mu);
+        cover_copies = c.copies;
+        if (!blended.empty()) {
+            // (the pair of the frame these captures were recorded in: f.frame)
+            c.last_inputs = f.frame;
+            const CoverSlot* k = cover_find(c, f.frame);
+            if (!k || !k->has_before) ++c.no_copy;
+            else if (!k->has_after) ++c.no_after;
+            else if (!k->before.view || !k->after.view) ++c.no_image;
+            else ++c.bound, cover.before = k->before.view, cover.after = k->after.view, cover.threshold = dlss_actor::kCoverThreshold;
+        }
+    }
+    blended_log(s, blended, blended_paired, blended_draws.size() + blended_ui.size(), blended_misses,
+                depth_wanted ? (int)(blended_draws.size() + blended_ui.size()) : 0, cover_copies);
+    if (draws.empty() && blended_draws.empty() && blended_ui.empty()) return 0;
+    struct Disturbed {   // (the redraws bind pipelines and push descriptors of their own)
+        ~Disturbed() { descriptors_disturbed(); }
+    } disturbed;
+    static const bool set_every = redraw_state::every(getenv("RX_VK_REDRAW_STATE"));
+    // (a batch's draws, into the pass begun for it)
+    const auto record = [&](const std::vector<Redraw>& list) {
+        redraw_state::Pass set;
+        set.all = set_every;
+        for (const Redraw& d : list) {
+            const CaptureDraw& k = d.c->k;
+            vkCmdPushConstants(cmd, s.actor_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof d.push, &d.push);
+            if (redraw_state::topology(set, (uint32_t)k.topology)) vkCmdSetPrimitiveTopology(cmd, k.topology);
+            if (redraw_state::restart(set, k.restart)) vkCmdSetPrimitiveRestartEnable(cmd, k.restart ? VK_TRUE : VK_FALSE);
+            if (k.itype != dlss_actor::kNoIndices) {
+                const VkIndexType type = k.itype == 0 ? VK_INDEX_TYPE_UINT8_EXT : k.itype == 1 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
+                if (redraw_state::index(set, (uint64_t)d.ib.buffer, (uint64_t)d.ib.offset, (uint32_t)type))
+                    vkCmdBindIndexBuffer(cmd, d.ib.buffer, d.ib.offset, type);
+                vkCmdDrawIndexed(cmd, (uint32_t)k.count, 1, 0, k.base_vertex, 0);
+            } else {
+                vkCmdDraw(cmd, (uint32_t)k.count, 1, (uint32_t)k.base_vertex, 0);
+            }
+        }
+        vkCmdEndRendering(cmd);
+        full_barrier(cmd);
+    };
+    // (one batch a kind, each with its depth mode: the pieces' first, as they were alone before)
+    int drawn = 0;
+    if (!draws.empty() && begin_redraw(cmd, s.capture, cam, o.before, o.jitter_before, o.reproject, f.width, f.height, dview, f.motion, dlss_actor::kModeUi))
+        record(draws), drawn += (int)draws.size();
+    // (the arrows: no depth test, so the UI rule, writing the generator's depth as the others do)
+    if (!blended_ui.empty() &&
+        begin_redraw(cmd, depth_wanted ? s.capture_depth : s.capture, cam, o.before, o.jitter_before, o.reproject, f.width, f.height, dview,
+                     f.motion, dlss_actor::kModeUi, depth_wanted ? f.depth : VK_NULL_HANDLE, depth_percent, &cover))
+        record(blended_ui), drawn += (int)blended_ui.size();
+    if (!blended_draws.empty() &&
+        begin_redraw(cmd, depth_wanted ? s.capture_depth : s.capture, cam, o.before, o.jitter_before, o.reproject, f.width, f.height, dview,
+                     f.motion, dlss_actor::kModeFront, depth_wanted ? f.depth : VK_NULL_HANDLE, depth_percent, &cover))
+        record(blended_draws), drawn += (int)blended_draws.size();
+    return drawn;
 }
 
 /// AMD FSR 3.1 before the bloom: its picture (vk_fsr3.cpp fsr3_pre) back into the scene's colour target at the scene's
@@ -2322,6 +2888,7 @@ void fg_inputs_from_chain(VkCommandBuffer cmd, Texture* scene, VkImageView view,
         if (!fsr3_inputs::prepare(cmd, scene, view, f, linear)) return;   // (it says why)
         descriptors_disturbed();
     }
+    // ((Triforce) the tagged UI pieces are not drawn here: their own frame's present draws them, after the HUD stage)
     if (s.motion.image) (void)fsr3_inputs::chain_motion(cmd, s.motion.image, rw, rh);
 }
 }  // namespace
@@ -2336,11 +2903,18 @@ int temporal_fsr3_motion(VkCommandBuffer cmd, const fsr3_inputs::Frame* f) {
     if (!f && s.captured.empty()) return 0;   // (nothing stored this frame: the ring of their buffers stays where it is)
     free_dead(false);
     // (this frame's draws that stored their positions, once: the next frame's go into the next buffer of the ring)
+    cover_take(cmd);
     const std::vector<State::Captured> captures = take_captures();
     if (!f) return 0;
     // (the redraws' buffers are the chain's: kept while FSR 3.1 draws, let go 120 frames after, temporal_idle)
     s.asked = texture_frame_no(), s.holding = true;
     return fsr3_motion(cmd, *f, captures);
+}
+
+int temporal_fsr3_ui_motion(VkCommandBuffer cmd, const fsr3_inputs::Frame& f) {
+    State& s = st();
+    std::lock_guard lk(s.mu);
+    return ui_motion(cmd, f);
 }
 
 bool temporal_upscale(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in, VkImageView in_view, Texture* out,
@@ -2375,6 +2949,7 @@ bool temporal_upscale(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in
         ~SkinsDone() { s.skins.clear(); }
     } skins_done{s};
     // (and the draws that stored their positions: the next frame's go into the next buffer of the ring)
+    cover_take(cmd);
     const std::vector<State::Captured> captures = take_captures();
 
     Engine& engine = engine_of(mode);
@@ -2392,6 +2967,7 @@ bool temporal_upscale(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in
         return fail("unexpected scene depth");
     if (!temporal_scene_format(out->format) || out->format != in->format || !dlss_checks::scene_size_fits(rw, rh, ow, oh))
         return fail("unexpected output");
+    chain_key = key;   // ((Triforce) the chain's markers: the network's program)
     if (!chain(cmd, mode, engine, cam, captures, in_view, rw, rh, ow, oh, out_view, nullptr, in->format, out->format)) return false;
     // ((Triforce, FG-4) frame generation's inputs from this frame's scene, with the chain's motion)
     fg_inputs_from_chain(cmd, in, in_view, in->format == VK_FORMAT_R16G16B16A16_SFLOAT, rw, rh);
@@ -2503,7 +3079,7 @@ bool chain(VkCommandBuffer cmd, int mode, Engine& engine, const Camera& cam, con
 
     const auto prep = [&] {
         const VkDescriptorImageInfo info[5] = {{s.point, in_view, VK_IMAGE_LAYOUT_GENERAL},
-                                               {s.point, dview, VK_IMAGE_LAYOUT_GENERAL},
+                                               {s.point, dview, depth_read_layout()},   // ((Triforce, 12-05) read-only: depth_read below)
                                                {VK_NULL_HANDLE, s.color.view, VK_IMAGE_LAYOUT_GENERAL},
                                                {VK_NULL_HANDLE, s.depth.view, VK_IMAGE_LAYOUT_GENERAL},
                                                {VK_NULL_HANDLE, s.motion.view, VK_IMAGE_LAYOUT_GENERAL}};
@@ -2519,6 +3095,10 @@ bool chain(VkCommandBuffer cmd, int mode, Engine& engine, const Camera& cam, con
         vkCmdDispatch(cmd, (rw + 7) / 8, (rh + 7) / 8, 1);
     };
     full_barrier(cmd);   // (the scene's colour and depth, written before)
+    // ((Triforce, 12-05) the scene's depth read-only for the inputs pass and the redraws, home again before the engine's evaluation,
+    // which reads its own copy of it (s.depth): depth_layouts.h; GENERAL with RX_VK_DEPTH_LAYOUTS=0)
+    DepthLayoutScope depth_read(cmd, cam.depth, depth_read_layout());
+    checkpoint_mark(cmd, chain_key, 'U');   // ((Triforce) RX_VK_CHECKPOINTS: the chain's own markers, chain_key)
     {   // ((Triforce, 12-03) the chain's parts by name in RX_VK_PASS_TIMING's report: they were its unnamed "glue")
         GprofSpan gp(cmd, "upscaler: inputs (colour, depth, camera motion)");
         prep();
@@ -2543,6 +3123,7 @@ bool chain(VkCommandBuffer cmd, int mode, Engine& engine, const Camera& cam, con
         prep();
         chain_barrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT);
     }
+    depth_read.end();   // ((Triforce, 12-05) above)
     TemporalFrame f;
     f.color = s.color.shown(), f.depth = s.depth.shown(), f.motion = s.motion.shown(), f.output = s.output.shown();
     f.render_w = rw, f.render_h = rh;
@@ -2556,6 +3137,7 @@ bool chain(VkCommandBuffer cmd, int mode, Engine& engine, const Camera& cam, con
              cam.far_z, cam.fov_y * 57.29578f);
     }
     bool evaluated;
+    checkpoint_mark(cmd, chain_key, 'E');
     {
         GprofSpan gp(cmd, "upscaler: the engine's evaluation");
         evaluated = engine.e->evaluate(cmd, f);
@@ -2570,6 +3152,7 @@ bool chain(VkCommandBuffer cmd, int mode, Engine& engine, const Camera& cam, con
     // dispatch; (Triforce) Intel XeSS has none of its own either, and goes through the same). Where it cannot run (vk_fsr3.h fsr3::rcas_ok) the picture stays as it is, and the window pass sharpens it.
     // ((Triforce) Nor over linear HDR light, before the bloom or RenoDX's RGBA16F scene: RCAS's limiter takes 1.0 for the
     // peak (sharpen_rules.h lone_rcas); there too the window pass sharpens, temporal_sharpens_3d saying so)
+    checkpoint_mark(cmd, chain_key, 'O');
     VkImageView picture = s.output.view;
     const bool scene_rgba16f = in_format == VK_FORMAT_R16G16B16A16_SFLOAT;
     chain_rgba16f.store(scene_rgba16f ? 1 : 0, std::memory_order_relaxed);
@@ -2760,9 +3343,11 @@ Texture* temporal_pre_tonemap(VkCommandBuffer cmd) {
         State& s;
         ~SkinsDone() { s.skins.clear(); }
     } skins_done{s};
+    cover_take(cmd);
     const std::vector<State::Captured> captures = take_captures();
     s.asked = texture_frame_no(), s.holding = true;
     if (f3) return pre_fsr3(cmd, scene, view, rw, rh, ow, oh, captures) ? scene : nullptr;
+    chain_key = 0;   // ((Triforce) the chain's markers: before the bloom, no network's program)
     if (!chain(cmd, mode, *engine, cam, captures, view, rw, rh, ow, oh, view, scene, scene->format, scene->format)) return nullptr;
     // ((Triforce, FG-4) frame generation's inputs from the scene before the bloom (linear), with the chain's motion: the
     // upscale's dispatch after it makes none (vk_fsr3.cpp fsr3_upscale, made_this_frame)

@@ -2,7 +2,7 @@
 // Dear ImGui's draw lists into a picture, by a small software rasterizer (triangles with a colour and a texture coordinate a
 // corner, blended as the window's 8-bit image blends them). tests/startup_screen_preview.py builds and runs it: the previews
 // of every state of the screen, and tests/test_startup_screen.py's checks.
-//   startup_screen_preview <out folder> <romfs folder or -> <fonts folder> [--only name] [--size WxH] [--before]
+//   startup_screen_preview <out folder> <romfs folder or -> <fonts folder> [--only name] [--size WxH] [--before] [--clock seconds]
 // The fonts are the game's own, read from the player's romfs in memory as the game does (never written anywhere), else
 // Libertinus from the fonts folder. Each picture is written as <name>.rgba: width, height (32-bit), then RGBA bytes.
 #define IMGUI_DEFINE_MATH_OPERATORS
@@ -32,10 +32,22 @@ static float crest_aspect = 1;
 namespace mkwvk {
 void logf(const char*, ...) {}
 }
+namespace mkwvk::i18n {   // ((Triforce, 12-05) vk_ui.h looks every text up in the menu's language (vk_menu_i18n.cpp): here, English as written
+const char* tr(const char* s) { return s; }
+}
 namespace mkwvk::ui {
 ImTextureData* logo(float* aspect) {
     *aspect = crest_aspect;
     return crest;
+}
+void logo_box(float box[4], const char** season) {   // ((Triforce, 12-05) as vk_imgui.cpp: the crest's box and season of the header)
+#if defined(HOOKSHOT_LOGO) && defined(HOOKSHOT_LOGO_BOX)
+    for (int i = 0; i < 4; i++) box[i] = crest ? hookshot_logo_box[i] : (i < 2 ? 0.0f : 1.0f);
+    if (season) *season = crest ? hookshot_logo_season : "";
+#else
+    box[0] = box[1] = 0, box[2] = box[3] = 1;
+    if (season) *season = "";
+#endif
 }
 }
 
@@ -296,6 +308,8 @@ int main(int argc, char** argv) {
     std::string only;
     int W = 1920, H = 1080;
     bool before = false, large = false, linear = false, no_crest = false, frames = false;
+    double clock = 100.0;   // ((Triforce, 12-05) --clock: the screen's clock at the story's start (the game's is the steady clock's
+                            // seconds since the PC started: --clock 350000 draws the snow as a PC up four days shows it)
     for (int i = 4; i < argc; i++) {
         if (!strcmp(argv[i], "--only") && i + 1 < argc) only = argv[++i];
         else if (!strcmp(argv[i], "--size") && i + 1 < argc) sscanf(argv[++i], "%dx%d", &W, &H);
@@ -303,6 +317,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--large")) large = true;
         else if (!strcmp(argv[i], "--linear")) linear = true;
         else if (!strcmp(argv[i], "--no-crest")) no_crest = true;
+        else if (!strcmp(argv[i], "--clock") && i + 1 < argc) clock = atof(argv[++i]);
         else if (!strcmp(argv[i], "--frames")) frames = true;   // (every frame's size checked, a line each tenth of a second)
     }
 
@@ -381,7 +396,7 @@ int main(int argc, char** argv) {
             } else {
                 StartupView v = startup_view(m.st);
                 v.version = "v2.0.11 dev", v.device = "NVIDIA GeForce RTX 4070 SUPER", v.linear = linear;
-                start_screen::draw(c, v, m.fade, 100.0 + (last ? shot.at : t));
+                start_screen::draw(c, v, m.fade, clock + (last ? shot.at : t));
             }
             ImGui::Render();
             textures();
@@ -433,6 +448,37 @@ int main(int argc, char** argv) {
             else gone++;
         }
         if (gone != (crest ? 6 : 1)) failed++, fprintf(stderr, "%d textures released, %d expected\n", gone, crest ? 6 : 1);
+    }
+    // ((Triforce, 12-05) the snow (start_screen::snow_flake) falls: at the preview's clock and at the game's (the steady clock's
+    // seconds since the PC started: a day, a month, a year), a flake's step from one frame to the next, at 60 a second, is down
+    // and small, its sideways part smaller still; a flake that wrapped round the window (out the bottom, or the drift's edge) is
+    // left out. The first snow swept sideways by now * wind'(now) a frame: thousands of pixels at the game's clock)
+    {
+        float margin_unused = 0;
+        const float u = 1.125f * ui::unit((float)H, 2, false, false, &margin_unused);
+        double worst_side = 0, worst_down = 0, least_down = 1e9;
+        int steps = 0;
+        for (const double base : {100.0, 86400.0, 2.6e6, 3.2e7})
+            for (int k = 0; k < 120; k++) {
+                const double t = base + k / 60.0;
+                for (int i = 0; i < 100; i++) {
+                    const start_screen::Flake a = start_screen::snow_flake(i, t, (float)W, (float)H, u),
+                                              b = start_screen::snow_flake(i, t + 1 / 60.0, (float)W, (float)H, u);
+                    const double dx = b.x - a.x, dy = b.y - a.y;
+                    if (dy < 0 || std::fabs(dx) > W * 0.5) continue;   // (wrapped)
+                    worst_side = std::max(worst_side, std::fabs(dx)), worst_down = std::max(worst_down, dy);
+                    least_down = std::min(least_down, dy);
+                    steps++;
+                }
+            }
+        const double fall_most = 60 * u / 60 + 0.05, side_most = (9 * 2 * 1.6 + 2.7 * 1.2) * u / 60 + 0.05;
+        if (steps < 100 * 120 * 4 * 9 / 10 || worst_down > fall_most || least_down <= 0 || worst_side > side_most) {
+            failed++;
+            fprintf(stderr, "the snow does not fall: %d steps, down %.3f to %.3f px a frame (at most %.3f), sideways at most %.3f px "
+                    "(at most %.3f)\n", steps, least_down, worst_down, fall_most, worst_side, side_most);
+        } else
+            printf("snow: %d frame steps at the preview's and the game's clocks: down %.2f to %.2f px a frame, sideways at most %.2f\n",
+                   steps, least_down, worst_down, worst_side);
     }
     if (failed) {
         fprintf(stderr, "FAIL: %d\n", failed);

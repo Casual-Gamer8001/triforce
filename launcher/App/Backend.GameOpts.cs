@@ -33,10 +33,11 @@ public sealed partial class Backend
             }
             if (key == GameOptionsSchema.FrameGenKey)
             {
-                // ((Triforce, options_version 8) NVIDIA DLSS 2x to 4x, merged into the row, where DLSS frame generation can run:
-                // an NVIDIA card and DLSS in the build, as the game's menu offers them (vk_menu.cpp dlssg_offered))
+                // (NVIDIA DLSS as the method where DLSS frame generation can run, AMD's frame generation with an AMD card, as the
+                // game's menu offers them: GameOptionsSchema.FgMethodOffered)
                 var dlssg = Gpus.HasNvidia() && new Game(ctx).HasDlss(GameDir!);
-                choices = choices.Where(c => c.Value == now || c.Value < 10 || dlssg);
+                var amd = Gpus.List().Any(x => x.Vendor == GpuVendor.Amd);
+                choices = choices.Where(c => GameOptionsSchema.FgMethodOffered(c.Value, now, dlssg, amd));
             }
             Choice(row.Name, text, "gopt.set", choices.Select(c => (c.Value.ToString(), c.Label, (string?)null, c.Value == now)), "Choose", key);
         });

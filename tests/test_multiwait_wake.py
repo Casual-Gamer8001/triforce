@@ -74,6 +74,7 @@ static int hos_cv_sleep(void *cv, void *lk, unsigned ms) {
     return 0;
 }
 static void hos_vcore_checkpoint(void) { if (lock_depth) sched_locked++; }
+static void hos_wait_note(const char *what, uint64_t key) { (void)what, (void)key; }   /* ((Triforce, 12-05) the stall reports */
 static void hos_vcore_yield(void) { if (lock_depth) sched_locked++; }
 static int wake_lat_on(void) { return 1; }
 static void wake_lat_note(int how, int64_t lat_ns) { (void)how; (void)lat_ns; }
@@ -175,7 +176,8 @@ int main(int argc, char **argv) {
             on_sleep = nullptr;
             objs[110].signaled = 1;
             if (wait_any(42, 0) != 100) { puts("FAIL: TryWaitAny missed the set event's holder"); bad = 1; }
-            if (objs[110].signaled != !ac) { puts("FAIL: an auto-clear event not cleared by TryWaitAny"); bad = 1; }
+            /* ((Triforce, 12-05) as Horizon's: the signal left set, an auto-clear one too (event_peek; HOS_MW_TAKE=1 takes it) */
+            if (objs[110].signaled != 1) { puts("FAIL: TryWaitAny took an event's signal (Horizon's leaves it set)"); bad = 1; }
         }
         objs[110].signaled = 0, objs[110].autoclear = 0;
         if (sched_locked) { printf("FAIL: WaitAny's scan reached %d spins, timed waits or vcore calls under mw_lock\n", sched_locked); bad = 1; }
@@ -205,6 +207,9 @@ def fixture(source):
     table = source[source.index("typedef struct { uint64_t key; int n; } MwWatched;"):source.index("/* o: the object that changed")]
     # ((Triforce) HOS_EVENT_ATOMIC: its switch is read in the table's part (event_atomic), its log line a no-op here)
     parts = ["#define hos_log(...) ((void)0)", table, block(source, "static void poke_multiwait("),
+             # ((Triforce, 12-05) the waits' sleep, which notes what the thread waits on (hos_wait_note, a no-op here)
+             source[source.index("static const char *const kind_names[]"):source.index("/* Wait on o->cv until")]
+             if "static int obj_sleep(" in source else "",
              block(source, "static uint64_t holder_watch(")]
     defines = []
     for alias, name in (("LINK", "LinkMultiWaitHolder"), ("UNLINK", "UnlinkMultiWaitHolder"),
@@ -216,6 +221,8 @@ def fixture(source):
         if other in source:   # ((Triforce) HOS_EVENT_ATOMIC's way, which event_wait and event_peek take with the switch on)
             parts.append(block(source, other))
     parts.append(block(source, "static int event_wait(Obj *e, int64_t timeout_ns, int try_only) {"))   # (the real one)
+    if "static void mw_take_read(void) {" in source:   # ((Triforce, 12-05) HOS_MW_TAKE: wait_any reads it, event_peek uses it)
+        parts += [re.search(r"static volatile LONG mw_take_on = -1;", source).group(0), block(source, "static void mw_take_read(void) {")]
     if "static int event_peek(Obj *e) {" in source:
         parts.append(block(source, "static int event_peek(Obj *e) {"))
     parts += [block(source, "static int holder_ready("), block(source, "static uint64_t wait_any(")]
@@ -380,6 +387,7 @@ def main():
         subprocess.run([compiler, "-std=c++17", "-O1", "-w", str(folder / "fixture.cpp"), "-o", str(exe)], check=True,
                        timeout=120)
         env = os.environ.copy()
+        env.pop("HOS_MW_TAKE", None)   # ((Triforce, 12-05) the fixture expects WaitAny to leave signals set: the default
         for mode in ("targeted", "all"):
             env.pop("HOS_MW_WAKE", None)
             argv = [str(exe)]

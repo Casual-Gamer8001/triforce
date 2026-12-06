@@ -15,6 +15,7 @@
 // renders on its presentation thread, and the wait holds the presentation thread, which the main thread waits for.
 #include "vk_antilag.h"
 
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -25,11 +26,19 @@ namespace mkwvk {
 
 namespace {
 
+// ((Triforce) the driver is called with a.mu let go: the input stage's call is where the driver waits until the frame should
+// start, and with the lock held there frame generation's display thread, giving a set's present stage, waited for that whole
+// sleep with its presents (measured on an AMD card in the Market with V-Sync's FIFO: the 1% lows 11 % lower with the lock held).
+// Turning off is told once, by the last caller out of the driver: need_off, in_flight, off_in_flight)
 struct AntiLag {
-    bool have_ext = false, ready = false;
+    bool have_ext = false;
+    std::atomic<bool> ready{false};
     VkPhysicalDeviceAntiLagFeaturesAMD feature{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ANTI_LAG_FEATURES_AMD};
     PFN_vkAntiLagUpdateAMD update = nullptr;
-    bool active = false;         // (the driver was last told On)
+    bool active = false;         // (the row wanted at the last look)
+    bool need_off = false;       // (active turned false: the driver is told Off once in_flight is back to 0)
+    bool off_in_flight = false;  // (a caller is in update(false, nullptr) outside a.mu: later On calls wait for the next frame)
+    uint32_t in_flight = 0;      // (On stage calls in vkAntiLagUpdateAMD outside a.mu)
     bool frame_marked = false;   // (this frame's input stage given: its present stage counts)
     uint64_t frame = 0;          // (the frame's index, the same for both its stages)
     uint64_t since = 0;          // ((Triforce) the last index before the row last changed: frames up to it get no present stage)
@@ -56,17 +65,31 @@ void update(bool on, const VkAntiLagPresentationInfoAMD* stage) {
 }
 
 /// With a.mu held: the row on, and the extension and its feature (frame generation too, (Triforce) 11-24: the display thread's
-/// presents give their set's game frame). Turning off tells the driver once
+/// presents give their set's game frame). Turning off marks need_off: the last caller out of the driver tells it Off once,
+/// outside a.mu (take_off, send_off). While that Off call is out, On calls wait for the next frame, so none overtakes it
 bool on() {
     AntiLag& a = al();
-    if (!a.ready) return false;
+    if (!a.ready.load(std::memory_order_relaxed) || a.off_in_flight) return false;
     const bool want = wanted();
     if (want != a.active) {
-        if (!want) update(false, nullptr);
-        a.active = want, a.frame_marked = false, a.since = a.frame;
+        a.active = want, a.need_off = !want, a.frame_marked = false, a.since = a.frame;
         logf("vk: AMD Anti-Lag 2: %s", want ? "on" : "off");
     }
     return want;
+}
+/// With a.mu held: the one Off call claimed, once no On stage call and no Off call before it is out
+bool take_off() {
+    AntiLag& a = al();
+    if (a.active || !a.need_off || a.in_flight || a.off_in_flight) return false;
+    a.need_off = false, a.off_in_flight = true;
+    return true;
+}
+/// The driver told Off, outside a.mu; then a later On may start, strictly after it
+void send_off() {
+    update(false, nullptr);
+    AntiLag& a = al();
+    std::lock_guard lk(a.mu);
+    a.off_in_flight = false;
 }
 
 void stage(VkAntiLagStageAMD s, uint64_t frame) {
@@ -103,40 +126,79 @@ void antilag_device_created() {
         return;
     }
     a.update = (PFN_vkAntiLagUpdateAMD)vkGetDeviceProcAddr(dev.device, "vkAntiLagUpdateAMD");
-    a.ready = a.update != nullptr;
-    logf("vk: AMD Anti-Lag 2: %s", a.ready ? "available (VK_AMD_anti_lag)" : "its function is missing: off");
+    const bool ok = a.update != nullptr;
+    a.ready.store(ok, std::memory_order_release);
+    logf("vk: AMD Anti-Lag 2: %s", ok ? "available (VK_AMD_anti_lag)" : "its function is missing: off");
 }
 
-bool antilag_available() { return al().ready; }
+bool antilag_available() { return al().ready.load(std::memory_order_acquire); }
 
 thread_local uint64_t antilag_present_frame = kAntiLagThisFrame;
 
 uint64_t antilag_frame() {
     AntiLag& a = al();
-    std::lock_guard lk(a.mu);
-    return on() && a.frame_marked ? a.frame : 0;
+    if (!a.ready.load(std::memory_order_acquire)) return 0;
+    bool turn_off = false;
+    uint64_t f = 0;
+    {
+        std::lock_guard lk(a.mu);
+        if (on() && a.frame_marked) f = a.frame;
+        else turn_off = take_off();
+    }
+    if (turn_off) send_off();
+    return f;
 }
 
 void antilag_present() {
     AntiLag& a = al();
-    std::lock_guard lk(a.mu);
-    if (!on() || !a.frame_marked) return;
-    const uint64_t f = antilag_present_frame;
-    if (f == kAntiLagThisFrame) return stage(VK_ANTI_LAG_STAGE_PRESENT_AMD, a.frame);   // (the game's own present, as before)
-    // (frame generation's display thread: its set's game frame, once; a made frame's present, or a frame from before the row
-    // last changed, none)
-    if (!f || f <= a.since || f <= a.presented) return;
-    a.presented = f;
+    if (!a.ready.load(std::memory_order_acquire)) return;
+    bool turn_off = false;
+    uint64_t f = 0;
+    {
+        std::lock_guard lk(a.mu);
+        if (on()) {
+            const uint64_t asked = antilag_present_frame;
+            if (asked == kAntiLagThisFrame) f = a.frame_marked ? a.frame : 0;   // (the game's own present, as before)
+            // (frame generation's display thread: its set's game frame, once; a made frame's present, or a frame from before
+            // the row last changed, none)
+            else if (asked && asked > a.since && asked > a.presented) f = asked, a.presented = asked;
+            if (f) a.in_flight++;
+        } else {
+            turn_off = take_off();
+        }
+    }
+    if (turn_off) return send_off();
+    if (!f) return;
     stage(VK_ANTI_LAG_STAGE_PRESENT_AMD, f);
+    {
+        std::lock_guard lk(a.mu);
+        --a.in_flight;
+        on();
+        turn_off = take_off();
+    }
+    if (turn_off) send_off();
 }
 
 void antilag_input() {
     AntiLag& a = al();
-    std::lock_guard lk(a.mu);
-    if (!on()) return;
-    a.frame++;
-    stage(VK_ANTI_LAG_STAGE_INPUT_AMD, a.frame);   // (the driver's wait, when it wants one)
-    a.frame_marked = true;
+    if (!a.ready.load(std::memory_order_acquire)) return;
+    bool turn_off = false;
+    uint64_t f = 0;
+    {
+        std::lock_guard lk(a.mu);
+        if (on()) a.frame_marked = false, f = ++a.frame, a.in_flight++;
+        else turn_off = take_off();
+    }
+    if (turn_off) return send_off();
+    if (!f) return;
+    stage(VK_ANTI_LAG_STAGE_INPUT_AMD, f);   // (the driver's wait, when it wants one: a.mu let go, so no present waits on it)
+    {
+        std::lock_guard lk(a.mu);
+        --a.in_flight;
+        if (on() && a.frame == f && f > a.since) a.frame_marked = true;
+        else turn_off = take_off();
+    }
+    if (turn_off) send_off();
 }
 
 bool antilag_running() {

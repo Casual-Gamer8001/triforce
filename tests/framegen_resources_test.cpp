@@ -39,6 +39,7 @@ struct PresentSourceRect { uint32_t x, y, w, h; };   // ((Triforce, FG-2) vk_pre
 VkFormat frames_format() { return VK_FORMAT_R8G8B8A8_UNORM; }
 /* ACTUAL_STRUCTS */
 int multiplier() { return opts.framegen; }
+int framegen_row_now() { return opts.framegen; }   // ((Triforce) 12-02: the effective row; the options row here)
 int display_refresh_mhz() { return 60000; }
 void logf(const char*, ...) {}
 struct Object { char kind; uint64_t parent; };

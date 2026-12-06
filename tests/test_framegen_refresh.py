@@ -92,16 +92,16 @@ def main():
         "fg.cv.wait(lk, [] { return !fg.sets[fg.next_set].busy && (!pace::display_yields() || fg.jobs.empty()); });",
         "int m = framegen_rows::set_multiplier(multiplier(), fg.mult);",
         'static const bool refresh_cap = framegen_refresh::on(getenv("RX_VK_FRAMEGEN_REFRESH"));',
-        "if (refresh_cap && opts.framegen >= 2 && opts.framegen <= kMaxMult) {",
+        "if (refresh_cap && frow >= 2 && frow <= kMaxMult) {",
         "m = framegen_refresh::frames(m, fg.game_ns, framegen_refresh::period_ns(display_refresh_mhz()));",
         "const bool blend = fg.have_prev && !gap;",
-        "if (opts.framegen == 1) {",
+        "if (frow == 1) {",
         "if (set->made == 0 && !none && blend && m > 1) {",
         "for (int k = 1; k < m; k++) make_frame(cmd, prev, cur, set->frame[k - 1], (float)k / (float)m, uw, uh);")]
     check(at == sorted(at), "framegen_record does not take the row's multiplier through set_multiplier and then, with the switch, the rule")
     check(rec.count("framegen_refresh::frames(") == 1 and "framegen_refresh::" not in fg.replace(rec, "").replace('#include "framegen_refresh.h"', ""),
           "the rule is asked somewhere else than framegen_record's fixed multipliers")
-    auto = rec[rec.index("if (opts.framegen == 1) {"):rec.index("bool none = false;")]
+    auto = rec[rec.index("if (frow == 1) {"):rec.index("bool none = false;")]
     check("framegen_refresh" not in auto, "the row's Auto goes through the rule: it has its own, by the display's refreshes")
     dev = (ROOT / "docs" / "development.md").read_text(encoding="utf-8")
     check("`RX_VK_FRAMEGEN_REFRESH=1`" in dev, "docs/development.md: RX_VK_FRAMEGEN_REFRESH=1 is not in the switches table")

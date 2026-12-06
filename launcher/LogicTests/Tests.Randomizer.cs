@@ -41,16 +41,23 @@ static class FakeOotrr
     public static int Run(string[] a)
     {
         var dir = AppContext.BaseDirectory;
-        File.AppendAllText(Path.Combine(dir, "ootrr-calls.txt"), string.Join("\u001f", a) + "\n");
+        // ((Triforce, 12-05) the Character page's apply runs two builds at once: the second waits for the first's line)
+        for (var tries = 0; ; tries++)
+        {
+            try { File.AppendAllText(Path.Combine(dir, "ootrr-calls.txt"), string.Join("\u001f", a) + "\n"); break; }
+            catch (IOException) when (tries < 50) { Thread.Sleep(20); }
+        }
         string Arg(int i) => i < a.Length ? a[i] : "";
         switch (Arg(0))
         {
             case "settings-dump" when Arg(1) == "--decode":
-                if (!Arg(2).StartsWith("OOTRR1-", StringComparison.Ordinal)) { Console.Error.WriteLine("error: not a settings string"); return 1; }
+                if (!Arg(2).StartsWith("OOTRR1-", StringComparison.Ordinal)) { Console.Error.WriteLine("error: format: settings string has a bad length or stray bits"); return 1; }
                 Console.WriteLine("{\"settings\":{\"open_forest\":\"open\",\"bridge\":\"tokens\",\"made_up\":1,\"trials\":99},\"warnings\":[\"one setting was dropped\"]}");
                 return 0;
             case "settings-dump":
-                Console.WriteLine(Schema.Replace("\n", " "));
+                // ((Triforce, 12-05) a test's own dump beside the program: another OOTRR's schema)
+                var own = Path.Combine(dir, "fake-schema.json");
+                Console.WriteLine(File.Exists(own) ? File.ReadAllText(own) : Schema.Replace("\n", " "));
                 return 0;
             case "generate":
             {
@@ -85,6 +92,33 @@ static class FakeOotrr
                 Console.WriteLine("Writing flows");
                 File.WriteAllText(Path.Combine(root, "romfs", "Event", "EventFlow", "Dm_Kokiri_0000.bfevfl.zs"), "flow of " + seed);
                 File.WriteAllText(Path.Combine(root, "romfs", "Event", "x.txt"), "x");
+                // ((Triforce, 12-05) --colors custom with --color-part: Tex always; "eyes" as 0.9.0 writes it (its copy of the iris map
+                // in the colour, Player_Child, Player_Child_Op and Player_Adult pointed at it, "built for <age>" here to tell the
+                // builds apart); any other part a file of its own for the age built)
+                if (a.Contains("--colors"))
+                {
+                    Directory.CreateDirectory(Path.Combine(root, "romfs", "Tex"));
+                    for (var i = 0; i + 1 < a.Length; i++)
+                    {
+                        if (a[i] != "--color-part") continue;
+                        var (part, hex) = (a[i + 1].Split('=')[0], a[i + 1].Split('=')[1]);
+                        if (part != "eyes") { File.WriteAllText(Path.Combine(root, "romfs", "Tex", "Fake_" + part + "_" + (Arg(4) == "child" ? "Child" : "Adult") + "_Alb.bntx.zs"), part); continue; }
+                        var c = Convert.FromHexString(hex.TrimStart('#'));
+                        File.WriteAllBytes(Path.Combine(root, "romfs", "Tex", LinkColors.EyeCopy + ".bntx.zs"),
+                            CharFiles.Zst(CharFiles.Bntx(LinkColors.EyeCopy, 16, 16, 0x0b06, 1, (_, _, _) => (c[0], c[1], c[2]))));
+                        Directory.CreateDirectory(Path.Combine(root, "romfs", "Model"));
+                        foreach (var m in new[] { "Player_Child.Player_Child", "Player_Child_Op.Player_Child_Op", "Player_Adult.Player_Adult" })
+                            File.WriteAllBytes(Path.Combine(root, "romfs", "Model", m + ".bfres.zs"), CharFiles.Zst(Encoding.ASCII.GetBytes("FRES fake " + m + ", built for " + Arg(4) + ": " + LinkColors.EyeCopy)));
+                    }
+                }
+                // ((Triforce, 12-05) as OOTRR 0.9's build: the other mods that are on (not - _ or . in front, with a romfs) are
+                // merged into the seed unless their mod.json says they are a seed (merged.txt lists them here); its own mod.json;
+                // a zip of the mod beside it)
+                var merged = Directory.GetDirectories(Arg(3)).Where(d => Path.GetFileName(d) != Arg(4) && !"-_.".Contains(Path.GetFileName(d)[0]) && Directory.Exists(Path.Combine(d, "romfs")))
+                    .Where(d => !(File.Exists(Path.Combine(d, "mod.json")) && File.ReadAllText(Path.Combine(d, "mod.json")).Contains("OOTRR randomizer seed"))).Select(Path.GetFileName);
+                File.WriteAllLines(Path.Combine(root, "merged.txt"), merged!);
+                File.WriteAllText(Path.Combine(root, "mod.json"), "{\"id\":\"local/x\",\"name\":\"x\",\"version\":\"fake\",\"details\":\"OOTRR randomizer seed " + seed + ", built with OOTRR fake.\"}");
+                File.WriteAllText(root + ".zip", "zip of the mod");
                 Console.WriteLine("changed 3 of 4 placed chests");
                 return 0;
             }
@@ -331,9 +365,18 @@ static partial class Tests
         Equal("Randomizer · Saturday race!", ModManager.ReadInfo(folder)!.Name, "its name on the Mods page");
         Check(!Directory.Exists(Path.Combine(ctx.Home, "randomizer", "work")) || !Directory.EnumerateFileSystemEntries(Path.Combine(ctx.Home, "randomizer", "work")).Any(), "the work folder is cleaned");
 
+        // ((Triforce, 12-05) OOTRR 0.9's zip of the mod, written beside it in the mods folder: taken away)
+        Check(!Directory.EnumerateFiles(Path.Combine(game, "mods")).Any(), "no zip (or anything else) left beside the seed: " + string.Join(", ", Directory.EnumerateFiles(Path.Combine(game, "mods"))));
+        Equal("OOTRR " + Ootrr.Builtin, ModManager.ReadInfo(folder)!.Author, "the OOTRR in use, as its author");
+        Equal(Ootrr.Builtin, made.Seed.Version, "and as the version the seed keeps");
+        // (a seed made with an older OOTRR has no mod.json: OOTRR 0.9 would merge it, on, into the next seed. It gets one first)
+        File.Delete(Path.Combine(folder, "mod.json"));
+
         // (a second seed: on, the first off; the same seed again gets a folder of its own)
         var second = await r.MakeAsync(game, s, s.Defaults(), "Saturday race!", new RandoCosmetics(), null, CancellationToken.None);
         Equal("~Randomizer Saturday race! 2", second.Seed.Mod.Name, "the same seed's second folder");
+        Equal("", File.ReadAllText(Path.Combine(second.Seed.Mod.Path, "merged.txt")).Trim(), "the seed that was on is not merged into the new one");
+        Check(File.ReadAllText(Path.Combine(game, "mods", "-~Randomizer Saturday race!", "mod.json")).Contains(Randomizer.SeedDetails), "the older seed marked as a seed, in OOTRR's words");
         var seeds = r.Seeds(game);
         Equal(2, seeds.Count, "two seeds");
         Equal(1, seeds.Count(x => x.Mod.On), "one on");
@@ -469,7 +512,10 @@ static partial class Tests
         Equal(2, warnings.Count, "its warning, and the value it would refuse: " + string.Join(" | ", warnings));
         Check(warnings[1].StartsWith("Trials: 99 cannot be used", StringComparison.Ordinal), "which one");
         await ThrowsAsync<OotrrException>(() => r.DecodeAsync(s, "hello there", CancellationToken.None), "not a settings string");
-        await ThrowsAsync<OotrrException>(() => r.DecodeAsync(s, "NOPE", CancellationToken.None), "OOTRR refuses it");
+        var nope = await ThrowsAsync<OotrrException>(() => r.DecodeAsync(s, "NOPE", CancellationToken.None), "OOTRR refuses it");
+        // ((Triforce, 12-05) a string OOTRR will not read (often one from another OOTRR version): said so, with its words)
+        Check(nope.Message.StartsWith("OOTRR " + Ootrr.Builtin + " could not read that settings string (format: settings string has a bad length or stray bits)", StringComparison.Ordinal) &&
+              nope.Message.Contains("another OOTRR version", StringComparison.Ordinal), "said: " + nope.Message);
 
         var mm = new ModManager(Ctx(Path.GetDirectoryName(game)!)) { GameRuns = _ => true };
         var running = new Randomizer(Ctx(Path.GetDirectoryName(game)!, env: new() { ["TRIFORCE_OOTRR_EXE"] = r.Tool.Exe }), null, mm);
@@ -520,7 +566,7 @@ static partial class Tests
                 {
                     await ThrowsAsync<OotrrException>(() => r.MakeAsync(game, s, v, "triforce-e2e-" + p.Id, new RandoCosmetics(), null, CancellationToken.None), "Make refuses what the check refused");
                     Check(!r.Seeds(game).Any(x => x.Seed == "triforce-e2e-" + p.Id), "nothing left of it");
-                    Console.WriteLine("      preset " + p.Id + ": refused by OOTRR " + Ootrr.Version + ": " + says);
+                    Console.WriteLine("      preset " + p.Id + ": refused by OOTRR " + r.Tool.Version + ": " + says);
                     continue;
                 }
                 values = v;
@@ -542,5 +588,225 @@ static partial class Tests
             try { if (Directory.Exists(link) && new DirectoryInfo(link).Attributes.HasFlag(FileAttributes.ReparsePoint)) Directory.Delete(link); }
             catch (Exception e) { Console.WriteLine("      the link to the real romfs could not be removed: " + link + " (" + e.Message + ")"); }
         }
+    }
+
+    // ---------------- ((Triforce, 12-05) OOTRR's own updates ----------------
+
+    /// <summary>OOTRR 0.9.0's SHA256SUMS.txt, as its release carries it.</summary>
+    const string Sums090 = """
+    e113689ee7619a2aaf1c7b0f60e26e02f4fb2edeced2ac060de5ee5340e329b0  OOTRR-0.9.0-linux-amd64.deb
+    cf19121c0fd55cf538c5e24b3170ec1d91a413dcf33925c67a46dcbf1d41e8e7  OOTRR-0.9.0-linux-x86_64.tar.gz
+    98df28a659f2d626b7043c2ca84f7bdcf410d041adf045ba934c7abda2988cc7  OOTRR-0.9.0-macos-universal.pkg
+    3bbf4adaf8c746592e28acfd32f15448830ead923f1e1a9c2a087e2face46f1d  OOTRR-0.9.0-windows-x64-portable.zip
+    9009ea655487510e96e296cc8389087719b02cbb6a93329f311d1fec4d50a58a  OOTRR-0.9.0-windows-x64-setup.exe
+
+    """;
+
+    static OotrrAsset A(string name, long size = 100, string? sha = null) => new(name, size, sha);
+
+    static Task RandoUpdateRules()
+    {
+        // (versions: number by number, a v in front taken; anything else is no version)
+        Check(Ootrr.CompareVersions("0.10.0", "0.9.0") > 0, "0.10.0 is newer than 0.9.0 (numbers, not text)");
+        Check(Ootrr.CompareVersions("0.9.0", "0.10.0") < 0, "and 0.9.0 older");
+        Equal(0, Ootrr.CompareVersions("v0.9.0", "0.9.0"), "a v in front");
+        Equal(0, Ootrr.CompareVersions("1.0", "1.0.0"), "1.0 is 1.0.0");
+        Check(Ootrr.CompareVersions("0.9.1", "0.9.0") > 0 && Ootrr.CompareVersions("1.0.0", "0.99.99") > 0, "the first number that differs decides");
+        foreach (var bad in new[] { "0.9.0-rc1", "nightly-123", "", "v", "0..9", "0.9.0.1.2", "../0.9" })
+            Check(Ootrr.ParseVersion(bad) == null, "no version: " + bad);
+        Check(Ootrr.CompareVersions("0.9.0", "nightly") > 0, "a version is newer than no version");
+        Equal("0,10,0", string.Join(",", Ootrr.ParseVersion("v0.10.0")!), "the numbers");
+
+        // (SHA256SUMS.txt as sha256sum writes it, OOTRR's own)
+        var sums = OotrrUpdates.ParseSums(Sums090);
+        Equal(5, sums.Count, "five files");
+        Equal(Ootrr.Windows.Sha256, sums["OOTRR-0.9.0-windows-x64-portable.zip"], "the built-in Windows pin is its release's sum");
+        Equal(Ootrr.Linux.Sha256, sums["OOTRR-0.9.0-linux-x86_64.tar.gz"], "and the Linux one");
+        var odd = OotrrUpdates.ParseSums("# a comment\r\n" + new string('A', 64) + " *bin.zip\r\n" + new string('b', 64) + "  ./dot.zip\nnot a line\n" +
+                                         new string('c', 64) + "  twice.zip\n" + new string('d', 64) + "  twice.zip\n" + new string('e', 63) + "  short.zip\n");
+        Equal(new string('a', 64), odd["bin.zip"], "the binary mark, and upper case read as lower");
+        Equal(new string('b', 64), odd["dot.zip"], "./ in front");
+        Check(!odd.ContainsKey("twice.zip") && !odd.ContainsKey("short.zip") && odd.Count == 2, "a file with two sums, and a sum too short: left out");
+
+        // (the file for each system, by its name)
+        var assets = new[] { A("OOTRR-0.9.0-linux-amd64.deb"), A("OOTRR-0.9.0-linux-x86_64.tar.gz"), A("OOTRR-0.9.0-macos-universal.pkg"),
+                             A("OOTRR-0.9.0-windows-x64-portable.zip"), A("OOTRR-0.9.0-windows-x64-setup.exe"), A("SHA256SUMS.txt") };
+        Equal("OOTRR-0.9.0-windows-x64-portable.zip", OotrrUpdates.Pick(assets, true)?.Name, "Windows: the portable zip");
+        Equal("OOTRR-0.9.0-linux-x86_64.tar.gz", OotrrUpdates.Pick(assets, false)?.Name, "Linux: the tar.gz");
+        Equal("OOTRR-1.0.0-windows-x64.zip", OotrrUpdates.Pick(new[] { A("OOTRR-1.0.0-windows-x64-setup.exe"), A("OOTRR-1.0.0-windows-x64.zip") }, true)?.Name, "no portable zip: the plain one");
+        Equal(null, OotrrUpdates.Pick(new[] { A("OOTRR-1.0.0-windows-x64-setup.exe"), A("OOTRR-1.0.0-linux-amd64.deb") }, true), "only an installer: none");
+        Equal(null, OotrrUpdates.Pick(new[] { A("a-windows-x64-portable.zip"), A("b-windows-x64-portable.zip") }, true), "two that fit: none");
+        Equal(null, OotrrUpdates.Pick(Array.Empty<OotrrAsset>(), false), "nothing");
+
+        // (GitHub's answer: the tag, pre-release and draft, each file with its size and digest)
+        var json = "{\"tag_name\":\"v0.10.0\",\"prerelease\":false,\"draft\":false,\"assets\":[{\"name\":\"OOTRR-0.10.0-windows-x64-portable.zip\",\"size\":6407550," +
+                   "\"digest\":\"sha256:" + new string('F', 64) + "\",\"uploader\":{\"login\":\"x\"}},{\"name\":\"../evil.zip\",\"size\":1},{\"name\":\"OOTRR-0.10.0-linux-x86_64.tar.gz\",\"size\":5}]}";
+        var rel = OotrrUpdates.ParseRelease(json)!;
+        Equal("0.10.0", rel.Version, "the version, from the tag");
+        Equal("v0.10.0", rel.Tag, "the tag");
+        Check(!rel.Prerelease, "a release");
+        Equal(2, rel.Assets.Count, "its files (a name with a path left out)");
+        Equal(new string('f', 64), rel.Assets[0].Sha256, "GitHub's digest");
+        Equal(6407550L, rel.Assets[0].Size, "its size");
+        Equal(null, rel.Assets[1].Sha256, "no digest");
+        Check(OotrrUpdates.ParseRelease(json.Replace("\"prerelease\":false", "\"prerelease\":true"))!.Prerelease, "a pre-release");
+        Check(OotrrUpdates.ParseRelease(json.Replace("\"draft\":false", "\"draft\":true"))!.Prerelease, "a draft counts as one");
+        Equal(null, OotrrUpdates.ParseRelease(json.Replace("v0.10.0", "nightly-2026-12-04")), "a tag that is no version");
+        Equal(null, OotrrUpdates.ParseRelease("{\"message\":\"Not Found\"}"), "no release");
+        Equal(null, OotrrUpdates.ParseRelease("<html>"), "not JSON");
+        Equal("0.10.0", OotrrUpdates.Newer(rel, "0.9.0")?.Version, "newer than the one in use: offered");
+        Equal(null, OotrrUpdates.Newer(rel, "0.10.0"), "the same: not offered");
+        Equal(null, OotrrUpdates.Newer(rel, "0.11.0"), "older: not offered");
+        Equal(null, OotrrUpdates.Newer(rel with { Prerelease = true }, "0.9.0"), "a pre-release: never offered");
+
+        // (the kept line: read back, or nothing)
+        var pin = new OotrrPin("0.10.0", "v0.10.0", new OotrrFile("OOTRR-0.10.0-windows-x64-portable.zip", 6407550, new string('a', 64)));
+        Equal(pin, OotrrPin.Parse(pin.ToSetting()), "kept and read back");
+        foreach (var bad in new[] { "", "0.10.0", pin.ToSetting().Replace("6407550", "-1"), pin.ToSetting().Replace("0.10.0|v0.10.0", "x|vx"),
+                                    pin.ToSetting().Replace("|v0.10.0|", "|v0.11.0|"), pin.ToSetting().Replace("OOTRR-0.10.0", "../OOTRR"), pin.ToSetting() + "|more" })
+            Check(OotrrPin.Parse(bad) == null, "not a kept release: " + bad);
+        return Task.CompletedTask;
+    }
+
+    /// <summary>A fake OOTRR release on the test server: its zip (the program and its papers, one folder down) for Windows, its
+    /// tar.gz for Linux, its SHA256SUMS.txt (sums: what it says; null: the right ones) and GitHub's answer for it as the latest.</summary>
+    static (byte[] Zip, byte[] Tgz) FakeRelease(FakeServer server, string version, bool prerelease = false, Func<string, string, string>? sums = null)
+    {
+        var exe = OperatingSystem.IsWindows() ? "ootrr.exe" : "ootrr";
+        var top = "OOTRR-" + version + "-windows-x64-portable/";
+        var zip = Zip((top + "ootrr.exe", "PROGRAM " + version), (top + "LICENSE", "GPL"), (top + "portable.txt", "portable"), (top + "data/cache.bin", "no"));
+        var tgz = TarGz(("ootrr-" + version + "-linux-x86_64/ootrr", "PROGRAM " + version), ("ootrr-" + version + "-linux-x86_64/install.sh", "no"));
+        string Sha(byte[] b) => Convert.ToHexStringLower(SHA256.HashData(b));
+        string zn = "OOTRR-" + version + "-windows-x64-portable.zip", tn = "OOTRR-" + version + "-linux-x86_64.tar.gz";
+        server.Add("/rel/" + zn, zip);
+        server.Add("/rel/" + tn, tgz);
+        var text = (sums?.Invoke(zn, Sha(zip)) ?? Sha(zip) + "  " + zn) + "\n" + Sha(tgz) + "  " + tn + "\n" + new string('0', 64) + "  OOTRR-" + version + "-windows-x64-setup.exe\n";
+        server.Add("/rel/SHA256SUMS.txt", text, "text/plain");
+        server.Add("/api/latest", "{\"tag_name\":\"v" + version + "\",\"prerelease\":" + (prerelease ? "true" : "false") + ",\"assets\":[" +
+            "{\"name\":\"" + zn + "\",\"size\":" + zip.Length + "},{\"name\":\"" + tn + "\",\"size\":" + tgz.Length + "},{\"name\":\"OOTRR-" + version + "-windows-x64-setup.exe\",\"size\":9}," +
+            "{\"name\":\"SHA256SUMS.txt\",\"size\":" + text.Length + "}]}");
+        _ = exe;
+        return (zip, tgz);
+    }
+
+    static async Task RandoUpdate()
+    {
+        using var server = new FakeServer();
+        var root = NewRoot("rando-update");
+        // (the stand-in program answers for the new release: the program unpacked from the fake zip is only its text. Beside it,
+        // fake-schema.json is the settings-dump of another OOTRR)
+        var fake = Path.Combine(root, "fake-ootrr");
+        CopySelf(fake, "ootrr.exe");
+        var env = new Dictionary<string, string?>
+        {
+            ["TRIFORCE_OOTRR_URL"] = server.Url + "/rel", ["TRIFORCE_OOTRR_RELEASE_API"] = server.Url + "/api/latest", ["TRIFORCE_OOTRR_EXE"] = Path.Combine(fake, "ootrr.exe"),
+        };
+        var ctx = Ctx(root, env: env);
+        using var http = Downloader.CreateHttp();
+        var up = new OotrrUpdates(ctx);
+        Equal(Ootrr.Builtin, Ootrr.InUse(ctx).Version, "a fresh install: the built-in OOTRR");
+        Equal(Ootrr.Builtin, new Ootrr(ctx).Version, "and the program is that one");
+        Check(up.Due(DateTime.UtcNow), "never asked: the page asks");
+
+        // (a pre-release is the latest: never offered; asked once a day)
+        FakeRelease(server, "0.9.5", prerelease: true);
+        var pre = await up.CheckAsync(http, CancellationToken.None);
+        Check(pre.Prerelease && OotrrUpdates.Newer(pre, Ootrr.Builtin) == null, "a pre-release is not offered");
+        Check(!up.Due(DateTime.UtcNow) && up.Due(DateTime.UtcNow.AddDays(1.01)), "asked: not again for a day");
+        Equal("0.9.5", up.Cached().Latest?.Version, "the answer kept");
+        await ThrowsAsync<OotrrException>(() => up.UpdateAsync(http, pre, null, null, CancellationToken.None), "a pre-release is not taken either");
+
+        // (GitHub's limit, an answer that is not one, no connection: said plainly, nothing changed)
+        server.Add("/api/latest", "{\"message\":\"API rate limit exceeded\"}", status: 403);
+        server.Header("/api/latest", "X-RateLimit-Remaining", "0");
+        server.Header("/api/latest", "X-RateLimit-Reset", DateTimeOffset.UtcNow.AddMinutes(30).ToUnixTimeSeconds().ToString());
+        var limit = await ThrowsAsync<OotrrException>(() => up.CheckAsync(http, CancellationToken.None), "GitHub's rate limit");
+        Check(limit.Message.Contains("rate limit") && limit.Message.Contains("Try again after"), "said: " + limit.Message);
+        Check(!up.Due(DateTime.UtcNow) && up.Due(DateTime.UtcNow.AddDays(1.01)), "a check that failed after one that worked: the day still counts");
+        server.Add("/api/latest", "{\"message\":\"slow down\"}", status: 429);
+        Check((await ThrowsAsync<OotrrException>(() => up.CheckAsync(http, CancellationToken.None), "429")).Message.Contains("rate limit"), "429 is the limit too");
+        server.Add("/api/latest", "<html>", "text/html");
+        Check((await ThrowsAsync<OotrrException>(() => up.CheckAsync(http, CancellationToken.None), "not JSON")).Message.Contains("could not be read"), "an answer that is no release");
+        var offline = new OotrrUpdates(Ctx(NewRoot("rando-update-offline"), env: new(env) { ["TRIFORCE_OOTRR_RELEASE_API"] = "http://127.0.0.1:1/latest" }));
+        var off = await ThrowsAsync<OotrrException>(() => offline.CheckAsync(http, CancellationToken.None), "no connection");
+        Check(off.Message.Contains("are you online"), "said: " + off.Message);
+        Check(!offline.Due(DateTime.UtcNow) && offline.Due(DateTime.UtcNow.AddHours(1.01)), "never checked, and that failed: again in an hour, not at once");
+        Equal(Ootrr.Builtin, Ootrr.InUse(ctx).Version, "still the built-in one");
+
+        // (a release whose file is not what its SHA256SUMS.txt says: refused, deleted, nothing installed)
+        var downloads = Path.Combine(ctx.DownloadsFolder, "ootrr");
+        FakeRelease(server, "0.10.0", sums: (name, _) => new string('a', 64) + "  " + name);
+        var r10 = await up.CheckAsync(http, CancellationToken.None);
+        Equal("0.10.0", OotrrUpdates.Newer(r10, Ootrr.InUse(ctx).Version)?.Version, "0.10.0 is offered over 0.9.0");
+        var bad = await ThrowsAsync<OotrrException>(() => up.UpdateAsync(http, r10, null, null, CancellationToken.None), "a bad hash");
+        Check(bad.Message.Contains("SHA-256"), "said: " + bad.Message);
+        Check(!Directory.Exists(Ootrr.FolderOf(ctx, "0.10.0")) && !Directory.Exists(Ootrr.FolderOf(ctx, "0.10.0") + ".new") &&
+              (!Directory.Exists(downloads) || !Directory.EnumerateFileSystemEntries(downloads).Any()), "nothing kept of it");
+        Equal(null, Ootrr.Remembered(ctx), "nothing remembered");
+        Equal(Ootrr.Builtin, new Ootrr(ctx).Version, "the old one stays");
+
+        // (GitHub's digest and the sums disagree; the sums do not list the file; the release has no file for this system)
+        FakeRelease(server, "0.10.0");
+        var digest = r10 with { Assets = r10.Assets.Select(a => a with { Sha256 = new string('b', 64) }).ToList() };
+        Check((await ThrowsAsync<OotrrException>(() => up.UpdateAsync(http, digest, null, null, CancellationToken.None), "digests")).Message.Contains("two different checksums"), "GitHub's digest counts");
+        FakeRelease(server, "0.10.0", sums: (_, _) => "");
+        Check((await ThrowsAsync<OotrrException>(() => up.UpdateAsync(http, r10, null, null, CancellationToken.None), "not in the sums")).Message.Contains("lists no checksum"), "a file the sums do not list");
+        Check((await ThrowsAsync<OotrrException>(() => up.UpdateAsync(http, r10 with { Assets = new[] { A("OOTRR-0.10.0-macos-universal.pkg") } }, null, null, CancellationToken.None), "no file")).Message.Contains("has no download for"), "no file for this system");
+
+        // (a release whose settings this launcher cannot read: unpacked, tried, taken away again; the old one stays)
+        FakeRelease(server, "0.10.0");
+        File.WriteAllText(Path.Combine(fake, "fake-schema.json"), FakeOotrr.Schema.Replace("\"schema_version\":1", "\"schema_version\":2").Replace("\n", " "));
+        var steps = new List<string>();
+        var schema = await ThrowsAsync<OotrrException>(() => up.UpdateAsync(http, r10, null, steps.Add, CancellationToken.None), "a schema it cannot read");
+        Check(schema.Message.Contains("settings schema is 2") && schema.Message.Contains("taken away again"), "said: " + schema.Message);
+        Check(steps.Contains("Downloading") && steps.Contains("Trying it"), "it was downloaded and tried: " + string.Join(", ", steps));
+        Check(!Directory.Exists(Ootrr.FolderOf(ctx, "0.10.0")), "its folder gone");
+        Equal(null, Ootrr.Remembered(ctx), "not remembered");
+        Equal(Ootrr.Builtin, new Ootrr(ctx).Version, "the old one stays in use");
+        File.WriteAllText(Path.Combine(fake, "fake-schema.json"), "{\"schema_version\":1}");
+        Check((await ThrowsAsync<OotrrException>(() => up.UpdateAsync(http, r10, null, null, CancellationToken.None), "no settings")).Message.Contains("could not be read by this launcher"), "a dump without settings");
+        File.Delete(Path.Combine(fake, "fake-schema.json"));
+
+        // (the update: downloaded, checked, unpacked as the built-in one is, tried, remembered)
+        var fracs = new List<double>();
+        var pin = await up.UpdateAsync(http, r10, p => fracs.Add(p.Fraction), null, CancellationToken.None);
+        Equal("0.10.0", pin.Version, "updated");
+        Equal(pin, Ootrr.Remembered(ctx), "remembered in the launcher's settings");
+        var now = new Ootrr(ctx);
+        Equal("0.10.0", now.Version, "the program in use is the new one");
+        Check(now.Installed && File.ReadAllText(Path.Combine(now.Folder, now.ExeName)).StartsWith("PROGRAM 0.10.0", StringComparison.Ordinal), "unpacked into its own folder");
+        Check(!File.Exists(Path.Combine(now.Folder, "cache.bin")), "only the program's own files");
+        Check(fracs.Count > 0 && fracs[^1] == 1, "its download's progress");
+        Check(!Directory.EnumerateFileSystemEntries(downloads).Any(), "the download is gone once unpacked");
+        Equal(null, OotrrUpdates.Newer(r10, now.Version), "nothing newer to offer now");
+        Check(File.ReadAllLines(Path.Combine(fake, "ootrr-calls.txt")).Any(l => l.StartsWith("generate\u001f", StringComparison.Ordinal)), "a seed tried with its defaults");
+
+        // (the launcher started again: the remembered one is used; a seed made now keeps its version)
+        var again = Ctx(root, env: env);
+        Equal("0.10.0", Ootrr.InUse(again).Version, "after a restart: still 0.10.0");
+        Check(new Ootrr(again).Installed, "and its program is there");
+        var game = Path.Combine(root, "game");
+        foreach (var d in new[] { "Pack", "Banc", "Event", "System" }) Directory.CreateDirectory(Path.Combine(game, "romfs", d));
+        var rr = new Randomizer(again, null, new ModManager(again) { GameRuns = _ => false });
+        var sch = await rr.SchemaAsync(CancellationToken.None);
+        var made = await rr.MakeAsync(game, sch, sch.Defaults(), "after", new RandoCosmetics(), null, CancellationToken.None);
+        Equal("0.10.0", made.Seed.Version, "a seed made now says 0.10.0");
+        File.WriteAllText(Path.Combine(made.Seed.Mod.Path, Randomizer.Marker), File.ReadAllText(Path.Combine(made.Seed.Mod.Path, Randomizer.Marker)).Replace("0.10.0", "0.8.2"));
+        Equal("0.8.2", rr.Seeds(game).Single().Version, "a seed made before keeps the version it was made with");
+
+        // (a newer Triforce brings a built-in OOTRR newer than the one remembered: the built-in one; a kept line that is no
+        // release: the built-in one)
+        var older = pin with { Version = "0.8.9", Tag = "v0.8.9" };
+        Ootrr.Remember(again, older);
+        Equal(Ootrr.Builtin, Ootrr.InUse(again).Version, "an older remembered one gives way to the built-in one");
+        again.Settings.Set(SettingNames.Ootrr, "0.99.0|v0.99.0|../../evil.exe|5|" + new string('a', 64));
+        Equal(Ootrr.Builtin, Ootrr.InUse(again).Version, "a kept line that is not one: the built-in one");
+        Ootrr.Remember(again, pin);
+
+        // (back to the built-in one: forgotten, its folder gone)
+        new OotrrUpdates(again).UseBuiltin();
+        Equal(null, Ootrr.Remembered(again), "forgotten");
+        Equal(Ootrr.Builtin, new Ootrr(again).Version, "the built-in one in use");
+        Check(!Directory.Exists(Ootrr.FolderOf(again, "0.10.0")), "the updated one's folder taken away");
     }
 }

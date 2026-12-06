@@ -22,8 +22,9 @@
   precision highp float;
   in vec3 vPos; in vec3 vNrm; in vec4 vTan; in vec2 vUv; in vec4 vLight; in vec4 vCol;
   uniform int uDebug, uStrands;
-  uniform sampler2D uAlb, uNrm, uAo, uLut, uGrey, uMask, uShadow, uNrm2, uEmc;
-  uniform int uHasEmc;
+  uniform sampler2D uAlb, uNrm, uAo, uLut, uGrey, uMask, uShadow, uNrm2, uEmc, uSclera, uIrisMask;
+  uniform int uHasEmc, uHasEye;
+  uniform float uIris;                   /* ((12-05) an eye's iris size (its material's): the iris read at (uv - 0.5) * size + 0.5 */
   uniform int uHasAlb, uHasNrm, uHasAo, uHasLut, uHasNrm2, uKind, uAlphaMode, uTint;
   uniform vec4 uTintA, uTintB;           /* rgb: the part's colour at its median texel (linear), a: that texel's luminance (0: not tinted) */
   uniform vec2 uTintG;                   /* (11-30) each part's contrast: its texels scale as (y / a)^g, at most 3.6x the median (OOTRR flattens its top: 99% ~3.8x) */
@@ -42,7 +43,11 @@
     return s / 25.0;
   }
   void main() {
-    vec4 alb = uHasAlb == 1 ? texture(uAlb, vUv) : vec4(0.6, 0.6, 0.6, 1.0);
+    /* ((Triforce, 12-05) an eye as the game draws it: the iris map and the iris mask read at the material's iris size, about the
+       eye's middle, over the sclera read as it lies. One fixed scale for every eye made young Link's all iris (his eye's UVs
+       hold about 1.5 times as much of the eyeball as adult Link's; his material's size, 1.92 against 1.3, gives that back) */
+    vec2 auv = uHasEye == 1 ? (vUv - 0.5) * uIris + 0.5 : vUv;
+    vec4 alb = uHasAlb == 1 ? texture(uAlb, auv) : vec4(0.6, 0.6, 0.6, 1.0);
     if (uHasLut == 1) {
       /* young Link's hair has no colour map: the game's own hair ramp (its warm half), varied a strand at a time by the
          vertex colour, darker where the strand mask says the strand turns under */
@@ -73,11 +78,12 @@
     if (uAlphaMode == 4) { frag = vec4(pow(clamp(alb.rgb * 1.4, 0.0, 1.0), vec3(1.0 / 2.2)), 0.0); return; }   /* the eye's highlights: added */
     vec3 base = alb.rgb;
     if (uTint == 1) {
-      vec2 m = texture(uMask, vUv).rg;
+      vec2 m = texture(uMask, auv).rg;
       float y = lum(base);
       if (uTintA.a > 0.0 && m.r > 0.0) base = mix(base, uTintA.rgb * min(pow(clamp(y / uTintA.a, 0.0, 4.0), uTintG.x), 3.6), m.r);
       if (uTintB.a > 0.0 && m.g > 0.0) base = mix(base, uTintB.rgb * min(pow(clamp(y / uTintB.a, 0.0, 4.0), uTintG.y), 3.6), m.g);
     }
+    if (uHasEye == 1) base = mix(texture(uSclera, vUv).rgb, base, texture(uIrisMask, auv).r);   /* (the iris in its circle, the white around it) */
     if (uKind == 1) base *= vec3(1.0, 0.9, 0.82);                     /* skin: the game's skin shading warms it */
     if (uKind == 3) base = mix(base, base * 1.35, 0.6);                /* eyes: the game lights them from inside */
     vec3 n = normalize(vNrm);
@@ -209,7 +215,7 @@
     const white = tex1([255, 255, 255, 255]), flat = tex1([128, 128, 255, 255]);
     function tex1(c) { const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(c)); return t; }
 
-    const S = { parts: [], vao: null, buf: [], tex: new Map(), color: new Map(), tints: new Map(), masks: new Map(), info: null,
+    const S = { parts: [], vao: null, buf: [], tex: new Map(), color: new Map(), tints: new Map(), masks: new Map(), info: null, eyeTex: new Set(),
       yaw: 0.35, yawTo: 0.35, pitch: 0.04, pitchTo: 0.04, dist: 0, distTo: 0, tgt: [0, 1, 0], tgtTo: [0, 1, 0], face: false,
       spin: false, idleAt: 0, dirty: true, raf: 0, gen: 0, ready: false, naviCol: [0.75, 0.88, 1.0] };   // ((11-30, the owner) no idle turn: Link turns only when dragged or with the arrows
 
@@ -237,12 +243,14 @@
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, mesh, gl.STATIC_DRAW);
       gl.bindVertexArray(null);
       const want = new Set();
-      for (const p of info.parts) for (const k of ['alb', 'nrm', 'nrm2', 'ao', 'lut', 'grey', 'emc']) if (p[k] && !S.tex.has(p[k])) want.add(p[k]);
+      for (const p of info.parts) for (const k of ['alb', 'nrm', 'nrm2', 'ao', 'lut', 'grey', 'emc', 'sclera', 'irismask']) if (p[k] && !S.tex.has(p[k])) want.add(p[k]);
+      /* ((12-05) an eye's maps are read past their edges (at its iris size): held at the edge there, never repeated) */
+      for (const p of info.parts) if (p.kind === 'eye') for (const k of ['alb', 'sclera', 'irismask']) if (p[k]) S.eyeTex.add(p[k]);
       await Promise.all([...want].map(async n => {
         const t = await fetchTex(n).catch(() => null);
         if (gen !== S.gen) return;
-        const srgb = info.parts.some(p => p.alb === n || p.lut === n || p.emc === n);
-        S.tex.set(n, t ? upload(t, srgb, n.startsWith('eye:') || info.parts.some(p => p.lut === n)) : null);
+        const srgb = info.parts.some(p => p.alb === n || p.lut === n || p.emc === n || p.sclera === n);
+        S.tex.set(n, t ? upload(t, srgb, S.eyeTex.has(n) || info.parts.some(p => p.lut === n)) : null);
       }));
       if (gen !== S.gen) { gl.deleteVertexArray(vao); gl.deleteBuffer(vb); gl.deleteBuffer(ib); return; }
       if (S.vao) { gl.deleteVertexArray(S.vao); S.buf.forEach(b => gl.deleteBuffer(b)); }
@@ -304,6 +312,7 @@
       gl.uniform3fv(main.u.uEye, eye); gl.uniform1f(main.u.uExposure, 0.86);
       gl.uniform1i(main.u.uAlb, 0); gl.uniform1i(main.u.uNrm, 1); gl.uniform1i(main.u.uAo, 2); gl.uniform1i(main.u.uLut, 3); gl.uniform1i(main.u.uGrey, 4);
       gl.uniform1i(main.u.uMask, 5); gl.uniform1i(main.u.uNrm2, 6); gl.uniform1i(main.u.uShadow, 7); gl.uniform1i(main.u.uEmc, 8);
+      gl.uniform1i(main.u.uSclera, 9); gl.uniform1i(main.u.uIrisMask, 10);
       gl.bindVertexArray(S.vao);
       const opaque = S.parts.filter(p => !SOFT[p.kind]), soft = S.parts.filter(p => SOFT[p.kind]);
       for (const p of opaque) drawPart(p);
@@ -356,6 +365,9 @@
       bindTex(3, lut ? t(p.lut) : white); bindTex(4, lut ? t(p.grey) : white); gl.uniform1i(main.u.uHasLut, lut ? 1 : 0);
       bindTex(8, t(p.emc) || white); gl.uniform1i(main.u.uHasEmc, t(p.emc) ? 1 : 0);
       bindTex(6, t(p.nrm2) || flat); gl.uniform1i(main.u.uHasNrm2, t(p.nrm2) ? 1 : 0); gl.uniform1f(main.u.uTile, 1.0);
+      const eye = p.kind === 'eye' && t(p.sclera) && t(p.irismask);
+      bindTex(9, eye ? t(p.sclera) : white); bindTex(10, eye ? t(p.irismask) : white);
+      gl.uniform1i(main.u.uHasEye, eye ? 1 : 0); gl.uniform1f(main.u.uIris, eye ? p.iris : 1.0);
       const tint = albName && S.tints.get(albName);
       if (tint && S.masks.get(albName)) {
         bindTex(5, S.masks.get(albName));
@@ -427,10 +439,11 @@
       /* Navi's glow colour (#rrggbb), null for her own */
       setNaviColor(hex) { const c = hex ? [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255) : [0.75, 0.88, 1.0]; S.naviCol = c.map(x => Math.max(0.12, x)); S.dirty = true; },
       setTint(name, slots) { if (slots) S.tints.set(name, slots); else S.tints.delete(name); S.dirty = true; },
-      setMask(name, t) { const old = S.masks.get(name); if (old) gl.deleteTexture(old); if (t) S.masks.set(name, upload(t, false, false)); else S.masks.delete(name); S.dirty = true; },
-      setColorMap(name, t) { const old = S.color.get(name); if (old) gl.deleteTexture(old); if (t) S.color.set(name, upload(t, true, false)); else S.color.delete(name); S.dirty = true; },
+      setMask(name, t) { const old = S.masks.get(name); if (old) gl.deleteTexture(old); if (t) S.masks.set(name, upload(t, false, S.eyeTex.has(name))); else S.masks.delete(name); S.dirty = true; },
+      setColorMap(name, t) { const old = S.color.get(name); if (old) gl.deleteTexture(old); if (t) S.color.set(name, upload(t, true, S.eyeTex.has(name))); else S.color.delete(name); S.dirty = true; },
       /* every texture let go (another hero's files carry the same names) */
-      clearTextures() { for (const g of S.tex.values()) if (g) gl.deleteTexture(g); S.tex.clear(); for (const g of S.color.values()) gl.deleteTexture(g); S.color.clear(); for (const g of S.masks.values()) gl.deleteTexture(g); S.masks.clear(); S.tints.clear(); S.ready = false; S.dirty = true; },
+      /* ((12-05) and a load under way stops: its textures are the other hero's, under the same names) */
+      clearTextures() { S.gen++; for (const g of S.tex.values()) if (g) gl.deleteTexture(g); S.tex.clear(); S.eyeTex.clear(); for (const g of S.color.values()) gl.deleteTexture(g); S.color.clear(); for (const g of S.masks.values()) gl.deleteTexture(g); S.masks.clear(); S.tints.clear(); S.ready = false; S.dirty = true; },
       clearColorMaps() { for (const t of S.color.values()) gl.deleteTexture(t); S.color.clear(); S.tints.clear(); S.dirty = true; },
       get ready() { return S.ready; },
       stop() { cancelAnimationFrame(S.raf); S.raf = 0; },

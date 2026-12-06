@@ -28,7 +28,7 @@ static struct {
         *PollEvent, *GetWindowSize, *LoadPNG, *SetWindowIcon, *DestroySurface, *GetWindowDisplay, *GetCurrentDisplayMode;
     void *GetDisplays, *GetDisplayName;   /* ((Triforce) optional: every display, hos_sdl_displays) */
     void *ShowSimpleMessageBox;           /* ((Triforce, 11-24) optional: hos_sdl_message_box) */
-    void *StartTextInput, *StopTextInput; /* ((Triforce) optional: text typed into the menu, hos_sdl_text_input) */
+    void *ShowCursor, *HideCursor;   /* ((Triforce) the cursor shown or hidden: host/posix/display_sdl.c; optional) */
     /* sound */
     void *OpenAudioDevice, *PauseAudioDevice, *OpenAudioDeviceStream, *ResumeAudioStreamDevice, *PutAudioStreamData;
     /* controllers */
@@ -38,6 +38,7 @@ static struct {
     void *PadHasSensor, *PadSensorEnable, *PadSensorData;   /* (motion: optional, NULL in an SDL without them) */
     /* ((Triforce) 11-24: Steam's stand-in pads and the Steam Deck's own controls: optional, host/steam_pads.h) */
     void *PadVendor, *PadProduct, *PadSteamHandle, *SetHintPriority;
+    void *StartTextInput, *StopTextInput, *GetClipboardText, *MemFree;   /* (optional: typed text, the Mods screen's search) */
     void *GetGamepads, *GetGamepadID, *Free;   /* (SDL3) */
     void *NumJoysticks, *IsGameController, *DeviceInstanceID, *GetJoystick, *JoystickInstanceID;   /* (SDL2; GetJoystick SDL3's too, for the log) */
     void *JoystickGUID, *PadMapping;   /* ((Triforce) optional, for the log of a controller's connection: no serial number, no device path) */
@@ -97,8 +98,6 @@ static int get_all(HMODULE m, int three) {
     *(FARPROC *)&f.PadProduct = GetProcAddress(m, three ? "SDL_GetGamepadProduct" : "SDL_GameControllerGetProduct");
     *(FARPROC *)&f.PadSteamHandle = GetProcAddress(m, three ? "SDL_GetGamepadSteamHandle" : "SDL_GameControllerGetSteamHandle");
     *(FARPROC *)&f.SetHintPriority = GetProcAddress(m, "SDL_SetHintWithPriority");
-    *(FARPROC *)&f.StartTextInput = GetProcAddress(m, "SDL_StartTextInput");
-    *(FARPROC *)&f.StopTextInput = GetProcAddress(m, "SDL_StopTextInput");
     /* ((Triforce) 11-20) a controller's type and name by its place in the list, for the instruments left out (pad_kind.h) */
     *(FARPROC *)&f.JoyTypeOf = GetProcAddress(m, three ? "SDL_GetJoystickTypeForID" : "SDL_JoystickGetDeviceType");
     *(FARPROC *)&f.PadNameOf = GetProcAddress(m, three ? "SDL_GetGamepadNameForID" : "SDL_GameControllerNameForIndex");
@@ -106,9 +105,16 @@ static int get_all(HMODULE m, int three) {
     *(FARPROC *)&f.GetDisplays = GetProcAddress(m, three ? "SDL_GetDisplays" : "SDL_GetNumVideoDisplays");
     *(FARPROC *)&f.GetDisplayName = GetProcAddress(m, "SDL_GetDisplayName");
     *(FARPROC *)&f.ShowSimpleMessageBox = GetProcAddress(m, "SDL_ShowSimpleMessageBox");
+    /* ((Triforce) the cursor hidden while the pads or keys are used, host/posix/display_sdl.c; optional) */
+    *(FARPROC *)&f.ShowCursor = GetProcAddress(m, "SDL_ShowCursor");   /* (SDL2: SDL_ShowCursor(0) hides it) */
+    if (three) *(FARPROC *)&f.HideCursor = GetProcAddress(m, "SDL_HideCursor");
     /* ((Triforce) a controller's hardware GUID and its active mapping, for the log: hos_sdl_pad_log_connection) */
     *(FARPROC *)&f.JoystickGUID = GetProcAddress(m, three ? "SDL_GetJoystickGUID" : "SDL_JoystickGetGUID");
     *(FARPROC *)&f.PadMapping = GetProcAddress(m, three ? "SDL_GetGamepadMapping" : "SDL_GameControllerMapping");
+    *(FARPROC *)&f.StartTextInput = GetProcAddress(m, "SDL_StartTextInput");
+    *(FARPROC *)&f.StopTextInput = GetProcAddress(m, "SDL_StopTextInput");
+    *(FARPROC *)&f.GetClipboardText = GetProcAddress(m, "SDL_GetClipboardText");
+    *(FARPROC *)&f.MemFree = GetProcAddress(m, "SDL_free");
     if (three) {
         *(FARPROC *)&f.GetJoystick = GetProcAddress(m, "SDL_GetGamepadJoystick");   /* (optional: the log's alone) */
         GET(SetWindowPosition, "SDL_SetWindowPosition");
@@ -301,6 +307,21 @@ void hos_sdl_icon(void *window, const char *png) {
     CALL(_Bool (*)(void *, void *), SetWindowIcon)(window, icon);
     CALL(void (*)(void *), DestroySurface)(icon);
 }
+void hos_sdl_cursor(int shown) {
+    if (version == 3) {
+        void *fn = shown ? f.ShowCursor : f.HideCursor;
+        if (fn) ((_Bool (*)(void))fn)();
+    } else if (version == 2 && f.ShowCursor) CALL(int (*)(int), ShowCursor)(shown ? 1 : 0);
+}
+void hos_sdl_mouse_position(float *x, float *y) {   /* ((Triforce) in the window, hos_sdl_window_size's units) */
+    if (version == 3) {
+        CALL(uint32_t (*)(float *, float *), GetMouseState)(x, y);
+        return;
+    }
+    int ix = 0, iy = 0;
+    CALL(uint32_t (*)(int *, int *), GetMouseState)(&ix, &iy);
+    *x = (float)ix, *y = (float)iy;
+}
 uint32_t hos_sdl_mouse_buttons(void) {
     return version == 3 ? CALL(uint32_t (*)(float *, float *), GetMouseState)(NULL, NULL)
                         : CALL(uint32_t (*)(int *, int *), GetMouseState)(NULL, NULL);
@@ -309,8 +330,38 @@ void hos_sdl_window_size(void *window, int *width, int *height) {
     if (version == 3) CALL(_Bool (*)(void *, int *, int *), GetWindowSize)(window, width, height);
     else CALL(void (*)(void *, int *, int *), GetWindowSize)(window, width, height);
 }
+/* ((Triforce) typed text: SDL sends text events only while text input is on; SDL3 asks for it per window) */
+void hos_sdl_text_input(void *window, int on) {
+    if (!f.StartTextInput || !f.StopTextInput) return;
+    if (version == 3) {
+        if (on) CALL(_Bool (*)(void *), StartTextInput)(window);
+        else CALL(_Bool (*)(void *), StopTextInput)(window);
+    } else {
+        if (on) CALL(void (*)(void), StartTextInput)();
+        else CALL(void (*)(void), StopTextInput)();
+    }
+}
+int hos_sdl_clipboard_text(char *out, int size) {
+    if (size > 0) out[0] = 0;
+    if (!f.GetClipboardText || size < 1) return 0;
+    char *t = CALL(char *(*)(void), GetClipboardText)();
+    if (!t) return 0;
+    snprintf(out, (size_t)size, "%s", t);
+    if (f.MemFree) CALL(void (*)(void *), MemFree)(t);
+    return out[0] != 0;
+}
 
 /* ---- events ---- */
+/* (a text event's UTF-8, cut at a character's end when it is longer than the field) */
+static void copy_text(HosSdlEvent *e, const char *t) {
+    size_t n = t ? strlen(t) : 0;
+    if (n >= sizeof e->text) {
+        n = sizeof e->text - 1;
+        while (n && ((unsigned char)t[n] & 0xC0) == 0x80) n--;
+    }
+    if (n) memcpy(e->text, t, n);
+    e->text[n] = 0;
+}
 static void read_event(const uint8_t *raw, HosSdlEvent *e) {
     uint32_t type;
     memcpy(&type, raw, 4);
@@ -329,14 +380,13 @@ static void read_event(const uint8_t *raw, HosSdlEvent *e) {
             memcpy(i, raw + 24, 4), e->scancode = i[0];
             memcpy(&e->mod, raw + 32, 2), e->repeat = raw[37];
             break;
-        case 0x20c: e->type = HOS_SDL_EV_MOUSE_ENTER; break;
-        case 0x303: {   /* ((Triforce) SDL_TextInputEvent: the text's pointer at 24) */
+        case 0x303: {   /* (SDL_TextInputEvent: text, a pointer, at 24) */
             const char *t;
-            memcpy(&t, raw + 24, sizeof t);
             e->type = HOS_SDL_EV_TEXT;
-            if (t) snprintf(e->text, sizeof e->text, "%s", t);
+            memcpy(&t, raw + 24, sizeof t), copy_text(e, t);
             break;
         }
+        case 0x20c: e->type = HOS_SDL_EV_MOUSE_ENTER; break;
         case 0x400:   /* (SDL_MouseMotionEvent: x and y at 28 and 32, xrel and yrel at 36 and 40, floats) */
             e->type = HOS_SDL_EV_MOUSE_MOTION;
             memcpy(&e->x, raw + 28, 4), memcpy(&e->y, raw + 32, 4);
@@ -370,9 +420,9 @@ static void read_event(const uint8_t *raw, HosSdlEvent *e) {
         memcpy(i, raw + 16, 4), e->scancode = i[0];
         memcpy(&e->mod, raw + 24, 2), e->repeat = raw[13];
         break;
-    case 0x303:   /* ((Triforce) SDL_TextInputEvent: the text at 12, 32 bytes) */
+    case 0x303:   /* (SDL_TextInputEvent: text, 32 bytes, at 12) */
         e->type = HOS_SDL_EV_TEXT;
-        memcpy(e->text, raw + 12, sizeof e->text - 1);
+        copy_text(e, (const char *)raw + 12);
         break;
     case 0x400:   /* (SDL_MouseMotionEvent: x and y at 20 and 24, xrel and yrel at 28 and 32, whole pixels) */
         e->type = HOS_SDL_EV_MOUSE_MOTION;
@@ -400,12 +450,6 @@ int hos_sdl_wait_event(HosSdlEvent *e, int timeout_ms) {
                                  : CALL(int (*)(void *, int), WaitEventTimeout)(raw, timeout_ms) != 0;
     if (got) read_event(raw, e);
     return got;
-}
-void hos_sdl_text_input(void *window, int on) {
-    void *fn = on ? f.StartTextInput : f.StopTextInput;
-    if (!fn) return;
-    if (version == 3) ((_Bool (*)(void *))fn)(window);
-    else ((void (*)(void))fn)();
 }
 int hos_sdl_poll_event(HosSdlEvent *e) {
     _Alignas(8) uint8_t raw[128];

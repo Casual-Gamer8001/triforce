@@ -57,10 +57,11 @@ function chLoad() {
   cmd('char.look', { look: chLook(), have: [...CH.have] });
 }
 async function chFetchTex(name) {
+  const hgen = CH.hgen;
   const r = await fetch('/char/tex/' + encodeURIComponent(name) + '.bin');
   if (!r.ok) return null;
   const b = await r.arrayBuffer(), d = new DataView(b);
-  CH.have.add(name);
+  if (hgen === CH.hgen) CH.have.add(name);   // ((12-05) a texture of the hero before a switch is not one the page has)
   return { w: d.getUint32(0, true), h: d.getUint32(4, true), data: new Uint8Array(b, 8) };
 }
 async function chFetchBin(url) {
@@ -77,6 +78,7 @@ async function chOnLook(m) {
     const mesh = await (await fetch('/char/scene/' + m.n + '.bin')).arrayBuffer();
     if (want !== CH.want) return;
     await CH.viewer.load(info, mesh, chFetchTex);
+    if (want !== CH.want) return;   // ((12-05) switched to the other hero while it loaded: that look goes on, not this one)
     cmd('char.loaded', { n: m.n });
     CH.look = want; CH.want = null; CH.loading = false;
     CH.sceneTex = new Set(info.parts.map(p => p.alb).filter(Boolean));
@@ -131,11 +133,13 @@ function chMask(tex, file) {
 }
 
 /* ---------------- picks ---------------- */
-function chNaviBoth() { const h = chCur().navi, o = CH.colors[chKey(CH.age === 'child' ? 'adult' : 'child')] || (CH.colors[chKey(CH.age === 'child' ? 'adult' : 'child')] = {}); if (h) o.navi = h; else delete o.navi; }
+/* parts the game has once for both ages (LinkColors.Shared): the fairy, and ((12-05)) the eyes */
+const CH_SHARED = ['navi', 'eyes'];
+function chBoth(part) { const h = chCur()[part], k = chKey(CH.age === 'child' ? 'adult' : 'child'), o = CH.colors[k] || (CH.colors[k] = {}); if (h) o[part] = h; else delete o[part]; }
 function chSet(part, hex, final) {
   const c = chCur();
   if (hex) c[part] = hex; else delete c[part];
-  if (part === 'navi') chNaviBoth();
+  if (CH_SHARED.includes(part)) chBoth(part);
   CH.touchedAt = performance.now();
   chTint();
   if (final) drawChar(); else chPatchRow(part);
@@ -147,7 +151,7 @@ function chSet(part, hex, final) {
 function chMany(colors) {
   const c = chCur();
   for (const k in colors) { if (colors[k]) c[k] = colors[k]; else delete c[k]; }
-  if ('navi' in colors) chNaviBoth();
+  for (const p of CH_SHARED) if (p in colors) chBoth(p);
   CH.touchedAt = performance.now();
   chTint(); drawChar();
   cmd('char.many', { age: CH.age, colors });
@@ -224,8 +228,8 @@ function chDrawRows() {
       `<b>${esc(p.label)}</b><span>${hex ? hex.toUpperCase() : 'Game’s color'}${pend ? '<u title="Not in your game yet"></u>' : ''}</span><em>${open ? 'Done' : 'Change'}</em></div>`;
     if (open) html += chPicker(p, shown, !!hex);
   }
-  html += CH.hero === 'linkle' ? `<p class="gnote chnote">Liri is one fairy for both ages. Linkle is <span class="lnk" data-act="chpage">${esc(chLinkle().name || 'a mod')}</span> by ${esc(chLinkle().author || '')}.</p>`
-    : '<p class="gnote chnote">Navi is one fairy for both ages: her color goes with young and adult Link.</p>';
+  html += CH.hero === 'linkle' ? `<p class="gnote chnote">Her eyes and Liri are the same for both ages. Linkle is <span class="lnk" data-act="chpage">${esc(chLinkle().name || 'a mod')}</span> by ${esc(chLinkle().author || '')}.</p>`
+    : '<p class="gnote chnote">His eyes and Navi are the same for both ages: their colors go with young and adult Link.</p>';
   // (the list is drawn again only when what it shows changed: a pick while dragging moves the marks, not the whole list)
   if (list.dataset.html !== html) {
     const top = list.scrollTop; list.innerHTML = html; list.dataset.html = html; list.scrollTop = top;
@@ -281,7 +285,7 @@ function chDrawFoot() {
 /* ---------------- actions ---------------- */
 function chHeroSwitch(hero) {
   if (hero === CH.hero) return;
-  CH.hero = hero; CH.open = null; CH.look = null; CH.want = null; CH.have.clear(); CH.cmKey.clear(); CH.masks.clear();
+  CH.hero = hero; CH.open = null; CH.look = null; CH.want = null; CH.have.clear(); CH.cmKey.clear(); CH.masks.clear(); CH.hgen = (CH.hgen || 0) + 1;
   if (CH.viewer) CH.viewer.clearTextures();
   if (hero === 'linkle' && CH.tunic !== 'kokiri' && false) CH.tunic = 'kokiri';
 }

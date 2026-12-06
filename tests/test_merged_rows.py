@@ -3,7 +3,7 @@
 
 Checked without a game or a GPU:
 - merged_rows.h's views and their writes back, over every saved value they stand for: HDR (hdr, renodx_hdr), Frame
-  generation (frame_generation, dlss_frame_generation), Frame pacing (frame_pacing, steady_frame_rate), Low latency
+  generation (frame_generation_method, frame_generation_multiplier), Frame pacing (frame_pacing, steady_frame_rate), Low latency
   (nvidia_reflex or amd_anti-lag_2 by the card's maker), and its migration (handheld_profile, stick_dead_zone);
 - the menu's own row table, ini_key, ini_row and menu_init's reading of the file, compiled with stand-ins and fed a copy of
   an owner's options file of version 6 (an RX 7900 XT: HDR Native with RenoDX, AMD FSR 4 at Performance, Upscale before
@@ -123,11 +123,12 @@ options_version=6
 # (the keys read before the menu, by the code that needs them: host/*.c hos_ini_option and line reads, vk_dlssg.cpp,
 # vk_main.cpp, vk_draw.cpp menu_env_on, vk_memory.cpp, vk_replay.cpp, vk_texture.cpp)
 READ_BEFORE = ["output_res", "frame_rate_cap", "hdr", "renodx_hdr", "steady_frame_rate", "ultrawide", "ultrawide_hud", "sprint_button",
-               "sprint_mode", "master_volume", "camera_speed", "audio_output", "button_prompts", "dlss_frame_generation",
+               "sprint_mode", "master_volume", "camera_speed", "audio_output", "button_prompts",
                "robust_buffers", "descriptor_reuse", "sampler_cache", "fast_pipeline_link", "lazy_write-back", "tail_early"]
 
 MERGED = r"""
 #include <cstdio>
+#include <cstring>
 #include <initializer_list>
 #include "@VK@/merged_rows.h"
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); return 1; } } while (0)
@@ -147,20 +148,45 @@ int main() {
         mr::hdr_set(row, h, r);
         CHECK(mr::hdr_row(h, r) == row);
     }
-    /* Frame generation: the renderer's own and AMD FSR 4's, then NVIDIA DLSS 2x to 4x; one sets the other off */
+    /* Frame generation, the method and the multiplier: an older file's three values become the two; the new keys win */
     for (int fg = 0; fg <= 9; fg++)
-        for (int dlssg = 0; dlssg <= 3; dlssg++)
-            CHECK(mr::framegen_row(fg, dlssg) == (dlssg ? mr::FG_DLSS + dlssg - 1 : fg));
-    for (int row = 0; row <= mr::FG_DLSS_LAST; row++) {
-        int fg = 5, dlssg = 2;
-        mr::framegen_set(row, fg, dlssg);
-        CHECK(mr::framegen_row(fg, dlssg) == row && (row < mr::FG_DLSS ? dlssg == 0 && fg == row : fg == 0 && dlssg == row - 9));
+        for (int by = -1; by <= 1; by++)
+            for (int dlssg = 0; dlssg <= 3; dlssg++) {
+                const mr::FgPick p = mr::fg_convert(fg, by, dlssg);
+                if (dlssg) CHECK(p.method == mr::FGM_DLSS && p.mult == dlssg + 1);
+                else if (fg == 0) CHECK(p.method == mr::FGM_OFF && p.mult == mr::FGX_AUTO);
+                else if (fg == 9) CHECK(p.method == mr::FGM_FSR4);
+                else CHECK(p.method == (by == 1 ? mr::FGM_FSR3 : mr::FGM_TRIFORCE) && p.mult == fg);
+            }
+    {
+        mr::FgFile f;
+        CHECK(!f.has_method && !f.has_mult);
+        mr::fg_file_line(f, "frame_generation", 5), mr::fg_file_line(f, "frame_generation_by", 1);
+        CHECK(!f.has_method && !f.has_mult && f.framegen == 5 && f.by == 1);
+        mr::FgPick p = mr::fg_file_pick(f);   /* (neither new key: the old ones convert) */
+        CHECK(p.method == mr::FGM_FSR3 && p.mult == 5);
+        mr::fg_file_line(f, "dlss_frame_generation", 3);
+        p = mr::fg_file_pick(f);
+        CHECK(p.method == mr::FGM_DLSS && p.mult == 4);
+        mr::fg_file_line(f, "frame_generation_multiplier", 7);   /* (the new keys win: a missing method is Off) */
+        p = mr::fg_file_pick(f);
+        CHECK(f.has_mult && !f.has_method && p.method == mr::FGM_OFF && p.mult == 7);
+        mr::fg_file_line(f, "frame_generation_method", 2);
+        p = mr::fg_file_pick(f);
+        CHECK(p.method == mr::FGM_FSR3 && p.mult == 7);
+        mr::fg_file_line(f, "frame_generation_multiplier", 99), mr::fg_file_line(f, "frame_generation_method", 99);
+        p = mr::fg_file_pick(f);   /* (kept to the rows' ends) */
+        CHECK(p.method == mr::FGM_DLSS && p.mult == mr::FGX_MAX);
+        mr::FgFile g;
+        mr::fg_file_line(g, "frame_generation_method", 3);
+        p = mr::fg_file_pick(g);   /* (a missing multiplier is Auto) */
+        CHECK(p.method == mr::FGM_FSR4 && p.mult == mr::FGX_AUTO);
     }
-    int list[16];
-    CHECK(mr::framegen_choices(list, false, false) == 9 && list[8] == 8);
-    CHECK(mr::framegen_choices(list, true, false) == 10 && list[9] == 9);
-    CHECK(mr::framegen_choices(list, true, true) == 13 && list[10] == mr::FG_DLSS && list[12] == mr::FG_DLSS_LAST);
-    CHECK(mr::framegen_choices(list, false, true) == 12 && list[9] == mr::FG_DLSS);
+    for (const char* key : {"frame_generation", "frame_generation_by", "dlss_frame_generation"}) {
+        bool dropped = false;
+        for (const char* d : mr::kDropped) dropped |= !std::strcmp(key, d);
+        CHECK(dropped);
+    }
     /* Frame pacing: Off, Even, Steady (any rate), Steady (refresh steps) */
     for (int pace = 0; pace <= 1; pace++)
         for (int steady = 0; steady <= 2; steady++)
@@ -279,7 +305,7 @@ int main(int argc, char** argv) {
     CHECK(opts.upscale_pre == 1 && opts.ultrawide == 2 && opts.wide_hud == 0 && opts.wide_menus == 1 && opts.fullscreen == 1);
     CHECK(opts.fps_cap == 5 && opts.vsync == 0 && opts.show_fps == 2 && opts.output_res == 1);
     CHECK(opts.pace == 1 && opts.steady_fps == 0 && merged.pacing == mr7::PACE_EVEN);
-    CHECK(opts.framegen == 0 && opts.dlssg == 0 && merged.framegen == 0);
+    CHECK(opts.framegen == 0 && opts.dlssg == 0 && opts.fg_method == 0 && merged.fg_method == 0 && opts.fg_mult == 1);
     CHECK(opts.antilag == 0 && opts.reflex == 2 && merged.latency == 0);
     CHECK(opts.hdr_white == 200 && opts.hdr_peak == 1000 && opts.rdx_tonemap == 1 && opts.rdx_midgray == 1 && opts.rdx_space == 2 &&
           opts.rdx_ui_white == 200 && opts.rdx_hue == 100 && opts.rdx_grade == 100 && opts.rdx_match_slope == 1);
@@ -327,7 +353,7 @@ int main(int argc, char** argv) {
     load();
     merged_sync();
     CHECK(!std::memcmp(&before, &opts, sizeof opts));
-    CHECK(shown.hdr == merged.hdr && shown.framegen == merged.framegen && shown.pacing == merged.pacing && shown.latency == merged.latency);
+    CHECK(shown.hdr == merged.hdr && shown.fg_method == merged.fg_method && shown.fg_mult == merged.fg_mult && shown.pacing == merged.pacing && shown.latency == merged.latency);
     /* an older file with the rows that went: the handheld profile as the Output resolution's, the shared dead zone each
        stick's own, the other lines without effect */
     {
@@ -340,6 +366,30 @@ int main(int argc, char** argv) {
     load();
     CHECK(opts.output_res == mr7::kHandheldOutput && opts.lstick_dead_zone == 10 && opts.rstick_dead_zone == 30);
     CHECK(opts.upscale == 0 && opts.reflex_limit == 0 && opts.vram_mb == 0);
+    /* an older file's frame generation keys (version 11) become the two rows; a file with the new keys wins over them */
+    const auto read = [&](const char* text) {
+        FILE* w = std::fopen(argv[2], "w");
+        std::fputs(text, w);
+        std::fclose(w);
+        opts = Options{};
+        load();
+        merged_sync();
+    };
+    read("frame_generation=5\nframe_generation_by=1\noptions_version=11\n");
+    CHECK(opts.fg_method == mr7::FGM_FSR3 && opts.fg_mult == 5 && opts.framegen == 5 && opts.fg_by == 1 && opts.dlssg == 0);
+    CHECK(merged.fg_method == mr7::FGM_FSR3 && merged.fg_mult == 5);
+    read("frame_generation=3\noptions_version=11\n");
+    CHECK(opts.fg_method == mr7::FGM_TRIFORCE && opts.fg_mult == 3 && opts.fg_by == 0);
+    read("frame_generation=9\ndlss_frame_generation=0\noptions_version=11\n");
+    CHECK(opts.fg_method == mr7::FGM_FSR4 && opts.framegen == 9);
+    read("frame_generation=4\ndlss_frame_generation=2\noptions_version=11\n");
+    CHECK(opts.fg_method == mr7::FGM_DLSS && opts.fg_mult == 3 && opts.dlssg == 2 && opts.framegen == 0);
+    read("frame_generation=4\nframe_generation_method=2\nframe_generation_multiplier=6\noptions_version=12\n");
+    CHECK(opts.fg_method == mr7::FGM_FSR3 && opts.fg_mult == 6 && opts.framegen == 6 && opts.fg_by == 1);
+    read("frame_generation_multiplier=6\noptions_version=12\n");
+    CHECK(opts.fg_method == mr7::FGM_OFF && opts.fg_mult == 6 && opts.framegen == 0);
+    read("options_version=12\n");
+    CHECK(opts.fg_method == mr7::FGM_OFF && opts.fg_mult == mr7::FGX_AUTO);
     /* the HDR row takes a restart for Native + RenoDX alone (the scene's RGBA16F target and RenoDX's shaders are chosen at
        the start); Off, Expanded and Native change at once, as the HDR row did */
     const Row* hdr = nullptr;
@@ -418,7 +468,7 @@ def main():
     parser.add_argument("--cxx", default="g++")
     args = parser.parse_args()
     menu = (VK / "vk_menu.cpp").read_text(encoding="utf-8")
-    check('out += "options_version=11\\n";' in definition(menu, "void save"), "save does not write options_version=11")
+    check('out += "options_version=12\\n";' in definition(menu, "void save"), "save does not write options_version=12")
     check("for (const char* dropped : merged_rows::kDropped) mine |= key == dropped;" in definition(menu, "void save"),
           "save writes back the lines of the rows that went")
     with tempfile.TemporaryDirectory(prefix="merged-rows-") as tmp:

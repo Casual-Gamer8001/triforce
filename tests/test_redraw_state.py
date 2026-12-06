@@ -131,8 +131,11 @@ def main():
     loop = motion[motion.index("for (const Redraw& d : draws) {"):motion.index("vkCmdEndRendering(cmd);")]
     check(loop.count("vkCmdSetPrimitiveTopology(") == 1 and loop.count("vkCmdSetPrimitiveRestartEnable(") == 1 and
           loop.count("vkCmdBindIndexBuffer(") == 1, "a state command is recorded without the rule being asked")
-    check(motion.count("redraw_state::Pass set;") == 1 and "redraw_state::Pass" not in src.replace(motion, ""),
-          "the pass's state is not capture_motion's own, made anew for each pass")
+    # (the tagged UI pieces' redraw is a pass of its own: its state is made anew too, and nothing else shares one)
+    ui = block(src, "int ui_motion(VkCommandBuffer cmd, const fsr3_inputs::Frame& f) {")
+    check(motion.count("redraw_state::Pass set;") == 1 and ui.count("redraw_state::Pass set;") == 1 and
+          "redraw_state::Pass" not in src.replace(motion, "").replace(ui, ""),
+          "the pass's state is not capture_motion's own (or ui_motion's own), made anew for each pass")
     dev = (ROOT / "docs" / "development.md").read_text(encoding="utf-8")
     check("`RX_VK_REDRAW_STATE=0`" in dev, "docs/development.md: RX_VK_REDRAW_STATE=0 is not in the switches table")
 

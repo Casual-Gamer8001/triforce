@@ -124,6 +124,10 @@ struct RuntimeInfo {
     /// device address, one vec4 a vertex: the temporal upscaler's motion of what the game moves in its shaders
     /// (vk_temporal.cpp). A zero address stores nothing (Info::captures_position says it was emitted)
     bool capture_position{};
+    /// ((Triforce) with capture_position: the pushed address word also holds a per-copy span, and the slot
+    /// is offset by the instance (relative to the draw's first, as the game's own InstanceId) times it: an instanced draw's copies
+    /// in one area (vk_fg_blended.h fgbm_capture_slot). Without it the stage is as it was
+    bool capture_instances{};
 
     TessPrimitive tess_primitive{};
     TessSpacing tess_spacing{};

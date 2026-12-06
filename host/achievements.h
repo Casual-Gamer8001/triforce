@@ -94,7 +94,7 @@ typedef int (*AchProbe)(void *ctx, int kind, const char *what);
     "item Armor_Adult_HeavyBoot\nitem Armor_Adult_HoverBoot\n" \
     "[Jack]\nabout: Carry 10 Magic Beans at once.\nicon: star green\nitem Item_MagicBean 10\n" \
     "[Going Nuts]\nabout: Carry 40 Deku Nuts.\nicon: star orange\nitem Item_DekuNut 40\n" \
-    "[Demolition Permit]\nabout: Carry 40 Bombs and 50 Bombchus.\nicon: shield orange\nitem Item_Bomb 40\nitem Item_Bombchu 50\n" \
+    "[Demolition Permit]\nabout: Carry 40 Bombs and 40 Bombchus.\nicon: shield orange\nitem Item_Bomb 40\nitem Item_Bombchu 40\n" \
     "[Three Goddesses]\nabout: Receive Din's Fire, Farore's Wind and Nayru's Love.\nicon: gem yellow\nitem Item_DinFire\n" \
     "item Item_FaroreWind\nitem Item_NayruLove\n" \
     "[Rain Dance]\nabout: Learn the Song of Storms.\nicon: note blue\nitem Item_Melody_StormSong\n" \

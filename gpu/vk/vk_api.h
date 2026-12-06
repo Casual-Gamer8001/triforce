@@ -27,8 +27,9 @@ extern "C" {
    phys_shapes) in MkwVkXr. 28: room_shot in MkwVkXr (the VR room, on the vr-debug branch). 29: (Triforce VR) MkwVkXr as
    27 again, the room out. 30: (Triforce VR) fingers in MkwVkXr. 31: (Triforce VR) held_by
    to sling_held in MkwVkXr. 32: (Triforce) the radial menus' table (radial_menu) at MkwVkRenderer's end. 33: (Triforce)
-   netplay at MkwVkHost's end (the NetPlay tab) */
-#define MKWVK_API_VERSION 33
+   netplay at MkwVkHost's end (the NetPlay tab). 34: MkwVkHost's ui_world at its end (frames are being made: the host tags a
+   speech bubble's draws, host/hos_ui_tag.h) */
+#define MKWVK_API_VERSION 34
 enum { HOS_OPT_CHEAT_HEARTS = 32, HOS_OPT_CHEAT_FLIGHT, HOS_OPT_CHEAT_ACTION, HOS_OPT_CHEAT_CAMERA };
 /* (hookshot) the Motion page's rows (host/pad_sdl.c reads them, vk_replay.cpp's option answers them): Motion controls on
    or off, the horizontal's and the vertical's sensitivity in percent, each turned around, and the deadzone (0 to 2) */
@@ -391,6 +392,10 @@ enum { HOS_OPT_FOV = 200, HOS_OPT_TEXT_SIZE, HOS_OPT_CAMERA_CENTERING, HOS_OPT_D
    UTF-8, 0 at its end (and a renderer without the text: the capture says the changes are not known). No new function, so
    MKWVK_API_VERSION stays */
 enum { HOS_OPT_BUG_SETTINGS = 286 };
+/* ((Triforce, 12-04) HOS_OPT_CAMERA_FOLLOW: the Controls tab's Camera follows again row, 0 the game's own (the camera stays where
+   the right stick put it until R3 or ZL), 1 to 4: it follows Link again 1, 2, 3 or 5 s after the stick was let go
+   (host/mouse_native.c camera_follow_again). No new function, so MKWVK_API_VERSION stays */
+enum { HOS_OPT_CAMERA_FOLLOW = 212 };
 
 /* (hookshot) the mouse over the window while it is free (not captured): the Insert menu's (host/display.c,
    host/posix/display_sdl.c). x and y: the cursor in the window's pixels, of a window width x height pixels (the
@@ -559,6 +564,9 @@ typedef struct MkwVkHost {
        and on), _CONNECT, _DISCONNECT, _STATUS (the connection's line into text); every op answers the state, HOS_NETPLAY_OFF
        and on */
     int (*netplay)(int op, int field, char *text, int capacity);
+    /* ((Triforce) 34) the renderer says, each present, whether frames are being made and a world-space UI (a speech bubble) is to be
+       drawn into the HUD-free picture too (RX_VK_FG_WORLD_HUD): the host then tags the draws of such a pane (host/hos_ui_tag.c) */
+    void (*ui_world)(int on);
 } MkwVkHost;
 enum { HOS_NETPLAY_GET, HOS_NETPLAY_SET, HOS_NETPLAY_CONNECT, HOS_NETPLAY_DISCONNECT, HOS_NETPLAY_STATUS };
 enum { HOS_NETPLAY_ADDRESS, HOS_NETPLAY_PORT, HOS_NETPLAY_LOBBY, HOS_NETPLAY_PASSWORD, HOS_NETPLAY_NAME, HOS_NETPLAY_FIELDS };

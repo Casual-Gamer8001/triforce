@@ -167,6 +167,23 @@ static inline uint64_t oot_ocb_key(OotOcbLoad ld, void *ctx, uint64_t mgr, int c
 /* One update of the manager mgr: the unit it goes on with. chosen: the update's own unit (0-15), any negative value none.
    A manager this file does not know (oot_ocb_layout), or a choice that is not an in-use unit: the game's own, counted in
    s->refused. The game's own value comes back as it came */
+/* ((Triforce) 12-05) HOS_OCB_PRELOAD=0 (or off): no neighbouring map preloaded during play, an area loads when it is
+   entered, behind its fade; unset, 1 or anything else: the game's preload with the hold above, as before. On PC the preload
+   can cost more during play than it saves at an entry: every map the game reads, unpacks and writes during play is copied
+   for the renderer and its textures converted, and its threads take the game's cores (in the Market at 4K, frames over
+   20 ms halved without it, and the first frame after an entry's fade was about 40 % lighter; the castle's black screen up
+   to 0.4 s longer). Off by default until it is measured here */
+static inline int oot_ocb_preload_off(const char *value) {
+    return value && ((value[0] == '0' && !value[1]) || (value[0] == 'o' && value[1] == 'f' && value[2] == 'f' && !value[3]));
+}
+
+/* The update's unit with no neighbour preloaded: none (-1), so the update asks for no map and lets go of the ones asked for
+   before. A manager this file does not know (oot_ocb_layout) or a direct request in (+0x28): the game's own choice */
+static inline int oot_ocb_none(OotOcbLoad ld, void *ctx, uint64_t mgr, int chosen) {
+    if (!oot_ocb_layout(ld, ctx, mgr) || (ld(ctx, mgr + OCB_DIRECT, 1) & 1)) return chosen;
+    return -1;
+}
+
 static inline int oot_ocb_step(OotOcbHold *s, OotOcbLoad ld, void *ctx, uint64_t mgr, int chosen, int64_t hold_ns,
                                int64_t now_ns) {
     if (hold_ns <= 0) {

@@ -30,6 +30,11 @@ inline const char* name(char c) {
     case 'p': return "present blit begun, image";
     case 'M': return "menu drawn over the present, image";
     case 'P': return "present blit ended, image";
+    // (Triforce) a temporal upscaler's own passes (vk_temporal.cpp chain), keyed by the game's upscale network's program (0:
+    // drawn before the bloom): in a device lost's report they read as that network's draw otherwise, its marker the last one
+    case 'U': return "upscaler's input passes, for network";
+    case 'E': return "upscaler's evaluate, for network";
+    case 'O': return "upscaler's output pass, for network";
     default: return "?";
     }
 }
@@ -60,6 +65,13 @@ inline const char* gap(char c) {
     case 'p': return "the present's blit: the game's picture scaled into the window's image, the HDR pass and the bars, before the menu (M)";
     case 'M': return "the menu's drawing (Dear ImGui) over the present, then its last barrier (P)";
     case 'P': return "the present of that image, then the next submission's waits and first commands";
+    case 'U':
+        return "the temporal upscaler's input passes (colour, depth and the camera's motion), the draws drawn again over that "
+               "motion, then its evaluate (E)";
+    case 'E': return "the upscaler engine's evaluate (NVIDIA DLSS / DLAA, AMD FSR 3.1, Intel XeSS), then its output pass (O)";
+    case 'O':
+        return "the upscaler's sharpening (RCAS) and its output pass (its picture into the upscale's output or the scene), then "
+               "the draws after the game's upscale network";
     default: return "not known (a marker of no named kind)";
     }
 }

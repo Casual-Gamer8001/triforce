@@ -63,6 +63,10 @@ public interface IPlatform
     void CreateShortcut(ShortcutPlace place, Shortcut shortcut);
     /// <summary>Removes the launcher's shortcuts (both places); quietly when one cannot be.</summary>
     void RemoveShortcuts();
+    /// <summary>((Triforce, 12-05) Windows: the shell told these files' icons changed (SHCNE_UPDATEITEM each) and, with all, to
+    /// show every icon afresh (SHCNE_ASSOCCHANGED): a shortcut to an exe whose icon changed in place kept the old one on the
+    /// desktop. Nothing elsewhere, nor in a test run (ShellIcons).</summary>
+    void IconsChanged(IReadOnlyList<string> paths, bool all);
     /// <summary>Explorer / xdg-open on a folder. Not in a test run (nothing opens a window there).</summary>
     void OpenFolder(string folder);
     /// <summary>The App listens and shows it (a toast, a desktop notification).</summary>

@@ -57,6 +57,9 @@ public enum RandoState { Hidden, Held, Open }
 
 public sealed class RandoSchema
 {
+    /// <summary>((Triforce, 12-05) The settings-dump schema_version this launcher reads (OOTRR 0.8.2 and 0.9.0 write 1): an update to
+    /// an OOTRR that writes another is refused (OotrrUpdates).</summary>
+    public const int Readable = 1;
     public int Version { get; init; }
     public string StringPrefix { get; init; } = "";
     public IReadOnlyList<RandoGroup> Groups { get; init; } = Array.Empty<RandoGroup>();

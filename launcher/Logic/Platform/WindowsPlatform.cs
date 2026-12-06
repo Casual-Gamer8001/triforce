@@ -85,6 +85,15 @@ public sealed class WindowsPlatform : PlatformBase
         try { if (Directory.Exists(StartFolder)) Directory.Delete(StartFolder, true); } catch (Exception) { }
     }
 
+    // ((Triforce, 12-05) ShellIcons: SHCNE_UPDATEITEM with SHCNF_PATHW for each file, then SHCNE_ASSOCCHANGED with SHCNF_IDLIST)
+    [DllImport("shell32", CharSet = CharSet.Unicode)] static extern void SHChangeNotify(int e, uint f, string? a, IntPtr b);
+    public override void IconsChanged(IReadOnlyList<string> paths, bool all)
+    {
+        if (TestRoot != null) return;
+        foreach (var p in paths) if (File.Exists(p)) SHChangeNotify(0x00002000, 0x0005, p, IntPtr.Zero);
+        if (all) SHChangeNotify(0x08000000, 0x0000, null, IntPtr.Zero);
+    }
+
     protected override void OpenFolderNow(string folder) =>
         Process.Start(new ProcessStartInfo("explorer.exe", "\"" + folder + "\"") { UseShellExecute = true })?.Dispose();
 

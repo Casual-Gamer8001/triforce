@@ -499,6 +499,41 @@ volatile int hos_dynres_runs = 0;   /* (the dynamic path's frames: it fills fiel
 volatile float hos_text_scale = 1.0f;   /* (the letters' clock of a text pane, f_80b1e140: nx2/oot_patches.py) */
 /* The Insert menu's Text speed (0 Normal, 1 2x, 2 4x, 3 Instant), HOS_TEXT_SPEED=<0..3> over it: what the time of a letter
    animation's step is multiplied by. Instant: the page at once, as the game's own skip on A */
+/* ((Triforce, 12-04) #bug-tracker "Audio for sages last words cut off" (RTX 4060, "consistent throughout updates") After a
+   temple the sage's last words show alone on a white screen with a voice; that screen closes by itself a while after its last
+   letter, so a Text speed above Normal brought the close forward and cut the voice (Instant: ~3 s instead of ~9.5 s). Those
+   messages (EventFlowMsg/Dm_Awake_<sage>_Get) keep the game's own pace: f_80a8c460, a dialog screen's text lookup, tells
+   hos_oot_text_opened which message file it opened (nx2/oot_patches.py patch_text_opened); while the last one opened is one
+   of these, the letters' scale is 1. Other dialogue, the medallion's box before them too, stays as fast as chosen */
+volatile int hos_text_read_aloud;
+static int text_read_aloud_file(const char *name) {
+    static const char head[] = "EventFlowMsg/Dm_Awake_";
+    const size_t n = strlen(name);
+    return !strncmp(name, head, sizeof head - 1) && n >= sizeof head - 1 + 4 && !strcmp(name + n - 4, "_Get");
+}
+void hos_oot_text_opened(uint32_t result, uint64_t file_slot) {
+    if (result) return;   /* (the lookup did not find its text: nothing opened) */
+    char name[96] = "";
+    const uint64_t *slot = (const uint64_t *)hos_guest_range(file_slot, 8);
+    const uint64_t at = slot ? *slot : 0;
+    if (at) {
+        size_t n = 0;
+        for (; n + 1 < sizeof name; n++) {
+            const char *p = (const char *)hos_guest_range(at + n, 1);
+            if (!p || !*p) break;
+            name[n] = *p;
+        }
+        name[n] = 0;
+    }
+    const int aloud = text_read_aloud_file(name);
+    if (aloud != hos_text_read_aloud) {
+        hos_text_read_aloud = aloud;
+        if (aloud) {
+            hos_text_scale = 1.0f;   /* (at once: the frame's text_scale below keeps it while the flag is up) */
+            hos_log("text: %s is read aloud on its own screen: the game's text pace for it (Text speed is kept for the rest)", name);
+        }
+    }
+}
 static float text_scale(const char *env, int menu) {
     const int v = env && *env ? atoi(env) : menu;
     return v == 1 ? 2.0f : v == 2 ? 4.0f : v >= 3 ? 1e6f : 1.0f;
@@ -711,7 +746,7 @@ static void realtime_step(int64_t now) {
         static const char *env;
         static int looked;
         if (!looked) looked = 1, env = getenv("HOS_TEXT_SPEED");
-        hos_text_scale = text_scale(env, rx_option(5, 0));
+        hos_text_scale = hos_text_read_aloud ? 1.0f : text_scale(env, rx_option(5, 0));   /* ((Triforce, 12-04) the sages' words: above */
     }
     {   /* ((Triforce, 11-25) Evil HD: its render distance, host/evil_hd.c */
         void hos_evil_hd_tick(int row);

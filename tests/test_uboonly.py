@@ -723,7 +723,8 @@ def check_source():
                  "c.sampled != draw_sampled()", "count_add(st_uo_bad, 1);", '"vk: uniform-buffer-only build check:']:
         need(part in cmp_fn, "the check does not compare or count: " + part)
     draw = block(draw_cpp, "void draw(VkCommandBuffer")
-    need(len(re.findall(r"(?<![A-Za-z0-9_])dw\(\)", draw)) == 4, "draw no longer has its four dw() (tests/test_tls_once.py)")
+    # ((Triforce, 12-05) and a fifth for the depth layouts, taken once: tests/test_tls_once.py)
+    need(len(re.findall(r"(?<![A-Za-z0-9_])dw\(\)", draw)) == 5, "draw no longer has its five dw() (tests/test_tls_once.py)")
     ordered(draw, ["const bool same_desc = same_gens || (sig_hit && sig_mode == 1);", "bool uo_fast = false;", "if (!same_desc) {",
                    "count_add(st_dk_builds, 1);", "const int uo = no_reuse ? 0 : ubo_only_now(strict);",
                    "uo_fast = uo && ubo_only_build(s, p, last_desc_valid && last_desc_prog == &p, reg_gen, uo == 2);", "if (!uo_fast) {",

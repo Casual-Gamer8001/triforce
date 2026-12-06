@@ -326,11 +326,22 @@ inline int set_count(uint32_t formats, int set) {
 /// jitter in clip space, the render size (words 0 to 35); then this frame's view (3 x 4, row major) and projection (4 x 4),
 /// apart, as the game's vertex shaders apply them (36 to 63); then its near and far planes (0: not a plain perspective
 /// projection), for the fragment stage's test in distance (64, 65); the tolerance of that test in thousandths of the
-/// distance, kMarkBit for RX_VK_DLSS_DEBUG=actors and kOwnBit with it for =characters (66); the frame before's jitter in clip space (68, 69), which
+/// distance, kMarkBit for RX_VK_DLSS_DEBUG=actors and kOwnBit with it for =characters (66); the redraw's depth mode (67, vk_temporal.cpp
+/// ui_motion: 0 the actor rule, the pixel on the scene's frontmost surface; kModeUi, a speech bubble: no depth test, its own motion
+/// over its whole quad; kModeFront, a draw blended over the scene: the pixel where the draw is nearer than the scene's or
+/// within the tolerance of it, not behind it); the frame before's jitter in clip space (68, 69), which
 /// dlss_capture.vert takes off the positions stored then; this frame's clip space to the frame before's (72 to 87, as
-/// shaders/dlss_prep.comp's reproject: the camera's motion), which the fragment stage's mark compares the draw's own with
-constexpr uint32_t kHeadWords = 88;
-constexpr uint32_t kToleranceWord = 66, kJitterBeforeWord = 68, kReprojectWord = 72, kMarkBit = 0x80000000u;
+/// shaders/dlss_prep.comp's reproject: the camera's motion), which the fragment stage's mark compares the draw's own with; then
+/// (88) ((Triforce) how many percent nearer than its own the depth the draw also writes
+/// (a float; 0: none): shaders/dlss_actor.frag's second output; then (89) the cover's threshold in thousandths of the colour's range
+/// (0: no cover): the fragments of a blended batch where the scene's colour did not change over the batch's draws are dropped
+constexpr uint32_t kHeadWords = 90;
+constexpr uint32_t kDepthPercentWord = 88, kCoverWord = 89;
+/// ((Triforce) the cover's threshold, thousandths: 4 drops what the draws changed by 0.4 percent of a channel or less, which the
+/// draws' own soft edges and the scene's noise leave; the laser's own pixels differ by far more)
+constexpr uint32_t kCoverThreshold = 4;
+constexpr uint32_t kModeActor = 0, kModeUi = 1, kModeFront = 2;
+constexpr uint32_t kToleranceWord = 66, kUiWord = 67, kJitterBeforeWord = 68, kReprojectWord = 72, kMarkBit = 0x80000000u;
 /// (with kMarkBit: the mark is not a motion but kOwnMark in x, which no motion is, and in y how far the draw's own motion
 /// is from the camera's, in render pixels: shaders/dlss_prep.comp's flag 8 shows those pixels blue on grey)
 constexpr uint32_t kOwnBit = 0x40000000u;

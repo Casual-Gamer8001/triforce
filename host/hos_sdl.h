@@ -31,9 +31,18 @@ int hos_sdl_vulkan_surface(void *window, void *instance, void *surface_out);   /
 void hos_sdl_pixel_size(void *window, int *width, int *height);
 const uint8_t *hos_sdl_keys(int *count);   /* the keyboard by scancode (USB HID usage), 1 a key down */
 uint32_t hos_sdl_mouse_buttons(void);   /* 1 left, 2 middle, 4 right */
+/* ((Triforce) the cursor over the game's window shown or hidden (SDL3's SDL_ShowCursor and SDL_HideCursor, SDL2's
+   SDL_ShowCursor(1 or 0); nothing in an SDL without them), and where it is in the window (hos_sdl_window_size's units).
+   Main thread */
+void hos_sdl_cursor(int shown);
+void hos_sdl_mouse_position(float *x, float *y);
 void hos_sdl_window_size(void *window, int *width, int *height);   /* (in the units of the mouse's position, not pixels) */
 int hos_sdl_message_box(void *window, const char *title, const char *text);   /* ((Triforce) an error's; 1 when it was shown) */
 void hos_sdl_icon(void *window, const char *png);   /* (SDL 3.4's PNG loader: nothing on SDL2 or an older SDL3) */
+
+/* ((Triforce) typed text, the Mods screen's search) text events on or off; the clipboard's text (UTF-8) into out: 1 when there is any */
+void hos_sdl_text_input(void *window, int on);
+int hos_sdl_clipboard_text(char *out, int size);
 
 /* ---- events, as the window's loop wants them ---- */
 enum {
@@ -49,11 +58,10 @@ typedef struct {
     float x, y;             /* (mouse motion, down and up: the cursor in the window, hos_sdl_window_size's units) */
     int button;             /* (mouse down and up: 1 left, 2 middle, 3 right, as SDL numbers them) */
     float wheel;            /* (mouse wheel: notches, up or away from the player positive) */
-    char text[32];          /* ((Triforce) text typed: UTF-8, NUL-ended; only while hos_sdl_text_input is on) */
+    char text[64];          /* (text: the UTF-8 typed, while hos_sdl_text_input is on) */
 } HosSdlEvent;
 int hos_sdl_wait_event(HosSdlEvent *e, int timeout_ms);   /* 1 when there was one */
 int hos_sdl_poll_event(HosSdlEvent *e);
-void hos_sdl_text_input(void *window, int on);   /* ((Triforce) the window's text typed as HOS_SDL_EV_TEXT, or not */
 
 /* ---- sound: pull() asked for len more bytes as it runs low (s16: 16-bit samples, else float); the stream is opened with
    hos_sdl_audio_open_device below (UINT32_MAX: the default output) ---- */

@@ -18,11 +18,13 @@ static partial class Tests
         yield return Sync("settings: color scheme, the page's 'color' read", ColorParse);
         yield return Sync("settings: color scheme kept and read back (registry.txt, builder.ini, old files)", ColorKept);
         yield return Sync("settings: color scheme, the launcher's color (--snapshot, commands out of order)", ColorChoice);
+        yield return Sync("season: Christmas from December 1 to January 6, TRIFORCE_SEASON over the date", SeasonDates);
         yield return Sync("startup: argument parsing", StartArgsParsing);
         yield return Sync("startup: lock name algorithm", LockName);
         yield return Sync("startup: installed run, old exe removed, second start defers", StartupInstalled);
         yield return Sync("startup: not installed shows Install; uninstall refused while open", StartupNotInstalled);
         yield return Sync("install + uninstall in a test root", InstallUninstall);
+        yield return Sync("the shell told the icons changed once a launcher (12-05)", ShellIconsOnce);
         yield return ("release: check, parse, notes against a fake server", ReleaseCheck);
         yield return ("release: download with size check and resume", DownloadResume);
         yield return ("release: self-swap, new launcher up", SelfSwapUp);
@@ -39,6 +41,14 @@ static partial class Tests
         yield return ("randomizer: seeds made into the mods folder, one on, use, off, remove, shared files, kept choices", RandoSeeds);
         yield return ("randomizer: a failed or stopped seed leaves nothing; settings strings; the game running; no romfs", RandoFailures);
         yield return ("randomizer: the real OOTRR end to end (OOTRR_E2E)", RandoRealOotrr);
+        yield return ("randomizer: OOTRR's updates: versions, SHA256SUMS, the file per system, GitHub's answers", RandoUpdateRules);
+        yield return ("randomizer: OOTRR's update: checked, refused (hash, schema), kept after a restart, built-in again", RandoUpdate);
+        yield return Sync("character: the eyes, one pick for both ages, kept, read back and reset", CharEyesChoices);
+        yield return Sync("character: BC7 mode 6 blocks (Linkle's adult iris is dyed in BC7)", CharBc7Encode);
+        yield return Sync("character: Linkle's eyes dyed in their own formats (BC1, BC7), every mip, shading kept", CharLinkleEyes);
+        yield return ("character: Link's eyes applied (the colour tool's copy, his models from each age's build), reset", CharLinkEyesApply);
+        yield return ("character: Linkle's colours in ~Linkle colors (after her mod, off and on with her, gone for Link's)", CharLinkleFolder);
+        yield return Sync("mods: a reorder numbers the player's mods, the launcher's own ~ folders keep their names (colours, seeds)", ModsReorderKeepsLauncherFolders);
         yield return Sync("hardening: folder names, step times, verdict HTML, release notes, the launcher's own names", HardeningNames);
         yield return ("hardening: https only, the most a download may be, JSON answers capped", HardeningDownloads);
         yield return Sync("hardening: the benchmark's settings writes, the texture pack's Remove keeps the player's files", HardeningFiles);
@@ -224,6 +234,28 @@ static partial class Tests
         Equal(null, Cmd("""{"t":"cmd","c":"color","hex":"blue"}"""), "a name");
         Equal(null, Cmd("""["#e0b23e"]"""), "a message that is not an object");
         Equal(null, LauncherColor.FromCommand(null), "no message");
+    }
+
+    // ((Triforce, 12-05) the launcher's seasonal look (Logic/Season.cs)
+    static void SeasonDates()
+    {
+        string On(int y, int m, int d, string? env = null) => Season.Current(new DateTime(y, m, d, 12, 0, 0), env);
+        foreach (var (m, d) in new[] { (12, 1), (12, 24), (12, 31), (1, 1), (1, 6) })
+            Equal(Season.Christmas, On(2026, m, d), "Christmas on " + m + "/" + d);
+        foreach (var (m, d) in new[] { (11, 30), (1, 7), (2, 1), (6, 15), (10, 31) })
+            Equal("", On(2026, m, d), "no season on " + m + "/" + d);
+        Equal(Season.Christmas, Season.Current(new DateTime(2026, 12, 1, 0, 0, 0), null), "from the first minute of December 1");
+        Equal("", Season.Current(new DateTime(2027, 1, 7, 0, 0, 0), null), "over at the start of January 7");
+        Equal(Season.Christmas, Season.Current(new DateTime(2027, 1, 6, 23, 59, 59), null), "to the last second of January 6");
+        foreach (var env in new[] { "christmas", "Christmas", " xmas ", "XMAS" })
+            Equal(Season.Christmas, On(2026, 7, 4, env), "TRIFORCE_SEASON=[" + env + "] in July");
+        foreach (var env in new[] { "off", "OFF", "none", "0" })
+            Equal("", On(2026, 12, 24, env), "TRIFORCE_SEASON=[" + env + "] on December 24");
+        foreach (var env in new[] { "", "  ", "auto", "easter", "1" })
+        {
+            Equal(Season.Christmas, On(2026, 12, 24, env), "TRIFORCE_SEASON=[" + env + "]: by the date (December 24)");
+            Equal("", On(2026, 7, 4, env), "TRIFORCE_SEASON=[" + env + "]: by the date (July 4)");
+        }
     }
 
     static void ColorKept()
@@ -412,6 +444,29 @@ static partial class Tests
             Equal(StartScreen.Check, r2.Screen, "and, the installed copy not starting, this one carries on");
         }
         finally { r2.Lock?.Dispose(); }
+    }
+
+    static void ShellIconsOnce()
+    {
+        if (!OperatingSystem.IsWindows()) return;   // (Windows alone: Linux has no shell to tell)
+        var root = NewRoot("icons");
+        var self = Path.Combine(root, "Downloads", BuildInfo.SetupAsset);
+        Directory.CreateDirectory(Path.GetDirectoryName(self)!);
+        File.WriteAllText(self, "launcher bytes");
+        var exe = new Installer(Ctx(root, self)).Run(Path.Combine(root, "Programs", "Triforce"), desktop: true, startMenu: true);
+        var ctx = Ctx(root, exe);
+        Check(ctx.RunningInstalled, "the installed copy runs installed");
+        Check(ShellIcons.AfterStart(ctx), "its first start tells the shell");
+        Equal(ShellIcons.Stamp(ctx), ctx.Settings.Get(ShellIcons.Setting), "and keeps what it told it for");
+        Check(!ShellIcons.AfterStart(Ctx(root, exe)), "the next start of the same launcher does not");
+        File.SetLastWriteTimeUtc(exe, File.GetLastWriteTimeUtc(exe).AddMinutes(5));
+        Check(ShellIcons.AfterStart(Ctx(root, exe)), "a launcher replaced in place (a newer exe) tells it again");
+        Check(!ShellIcons.AfterStart(Ctx(root, self)), "a copy not installed never does");
+        var paths = ShellIcons.Paths(ctx);
+        Check(paths.Contains(exe) && paths.Contains(Path.Combine(root, "Desktop", "Triforce.lnk")) &&
+              paths.Contains(Path.Combine(root, "Start Menu", "Triforce", "Triforce.lnk")), "the launcher and its two shortcuts");
+        ctx.Settings.GameFolder = Path.Combine(root, "Games", "Triforce");
+        Check(ShellIcons.Paths(ctx).Contains(Path.Combine(root, "Games", "Triforce", "Triforce.exe")), "and the game's exe once built");
     }
 
     static void InstallUninstall()

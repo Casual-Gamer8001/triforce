@@ -540,6 +540,15 @@ bool create_device() {
     constexpr bool fadd_windows = false;
 #endif
     const bool fadd_wanted = native_fadd::wanted(fadd_env, fadd_driver.driverID, dev.props.deviceID, dev.props.driverVersion, fadd_windows);
+    // ((Triforce) f16 pair dot products into f32 (v_dot2_f32_f16 on RADV): the software multiplies' Dot2 form, vk_coopmat.cpp
+    // choose_software_form. Asked for only where that form can be tried, by its own rules (software_dot2_extension_wanted:
+    // RADV and AMD RDNA 4 on AMD's Windows driver, RX_VK_MMA_UNROLL and RX_VK_MMA_DOT2 over them), as whether the
+    // multiplies run in software (no cooperative matrices, or their tests failing) is known only once the device is made.
+    // Only with Vulkan headers that have it (1.4.345 does))
+#ifdef VK_VALVE_shader_mixed_float_dot_product
+    if (software_dot2_extension_wanted(fadd_driver.driverID))
+        optional(VK_VALVE_SHADER_MIXED_FLOAT_DOT_PRODUCT_EXTENSION_NAME, dev.mixed_dot_f16);
+#endif
     bool atomic_float = false;
     if (fadd_wanted) optional(VK_EXT_SHADER_ATOMIC_FLOAT_EXTENSION_NAME, atomic_float);
     optional(VK_KHR_SWAPCHAIN_MUTABLE_FORMAT_EXTENSION_NAME, dev.swap_mutable);   // (hookshot: the overlays, vk_imgui.cpp)
@@ -654,6 +663,10 @@ bool create_device() {
     if (dev.memory_priority) *tail = &mem_prio, tail = &mem_prio.pNext;   // ((Triforce, 11-22, TEX-47) only with the switch)
     VkPhysicalDeviceCooperativeMatrixFeaturesKHR coop{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
     if (dev.coop_matrix) *tail = &coop, tail = &coop.pNext;
+#ifdef VK_VALVE_shader_mixed_float_dot_product
+    VkPhysicalDeviceShaderMixedFloatDotProductFeaturesVALVE mixed_dot{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_MIXED_FLOAT_DOT_PRODUCT_FEATURES_VALVE};
+    if (dev.mixed_dot_f16) *tail = &mixed_dot, tail = &mixed_dot.pNext;
+#endif
     VkPhysicalDeviceShaderAtomicFloatFeaturesEXT afloat{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT};
     if (atomic_float) *tail = &afloat, tail = &afloat.pNext;
     VkPhysicalDeviceDescriptorBufferFeaturesEXT descriptor_buffer{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_BUFFER_FEATURES_EXT};
@@ -671,6 +684,15 @@ bool create_device() {
     if (prio_asked && !dev.memory_priority)
         logf("vk: RX_VK_MEMORY_PRIORITY: this driver has no VK_EXT_memory_priority: nothing changes");
     coop.cooperativeMatrixRobustBufferAccess = VK_FALSE;
+#ifdef VK_VALVE_shader_mixed_float_dot_product
+    {   // ((Triforce) only the f16 one into f32 on: the one the Dot2 form emits)
+        dev.mixed_dot_f16 = dev.mixed_dot_f16 && mixed_dot.shaderMixedFloatDotProductFloat16AccFloat32;
+        mixed_dot.shaderMixedFloatDotProductFloat16AccFloat32 = dev.mixed_dot_f16 ? VK_TRUE : VK_FALSE;
+        mixed_dot.shaderMixedFloatDotProductFloat16AccFloat16 = VK_FALSE;
+        mixed_dot.shaderMixedFloatDotProductBFloat16Acc = VK_FALSE;
+        mixed_dot.shaderMixedFloatDotProductFloat8AccFloat32 = VK_FALSE;
+    }
+#endif
     dev.coop_matrix = dev.coop_matrix && coop.cooperativeMatrix &&
                       f12.vulkanMemoryModel && f12.vulkanMemoryModelDeviceScope;
     {   // ((Triforce) only the float add on buffers on: the one the translator emits)
@@ -686,11 +708,11 @@ bool create_device() {
         if (fadd_env) logf("vk: float atomic add on storage buffers: %s, RX_VK_NATIVE_FADD=%s", how, fadd_env);
         else logf("vk: float atomic add on storage buffers: %s, %s", how,
                   !fadd_wanted ? "by default only with NVIDIA's driver, Intel's Windows driver on Meteor Lake, Arrow Lake, Panther Lake, "
-                                 "Lunar Lake and Battlemage, and AMD's Windows driver on Radeon 860M/840M (RX_VK_NATIVE_FADD=1: native "
+                                 "Lunar Lake, Battlemage and Alchemist (Arc A-series), and AMD's Windows driver on Radeon 860M/840M (RX_VK_NATIVE_FADD=1: native "
                                  "where the GPU has it)"
                   : fadd_driver.driverID == VK_DRIVER_ID_NVIDIA_PROPRIETARY ? "NVIDIA's driver"
                   : fadd_driver.driverID == VK_DRIVER_ID_AMD_PROPRIETARY    ? "AMD's Windows driver, Radeon 860M/840M (0x1114) from 0x8001a0"
-                                                                            : "Intel's Windows driver, Meteor Lake, Arrow Lake, Panther Lake, Lunar Lake or Battlemage");
+                                                                            : "Intel's Windows driver, Meteor Lake, Arrow Lake, Panther Lake, Lunar Lake, Battlemage or Alchemist");
     }
     // (bounds-checked buffer access: an out-of-range access dropped instead of faulting the device. On by default: the GPU
     // culling pass 53caac5f faulted the device while a save loaded, about one start in three, and the scene's lighting read garbage
@@ -1053,6 +1075,24 @@ bool surface_recover(VkResult result) {
 /// What hangs on the lost surface let go, in Vulkan's order: the device idle first (frames in flight name the swapchain's
 /// images), then the swapchain as create_swapchain lets an old one go (Reflex off it, the overlays' views, the images'
 /// semaphores, the swapchain), then the surface. The first 8 losses are said. dev.present_mu held
+/// (Triforce) The swapchain let go with no new one made (dev.present_mu held; no present in hand on the present thread): the
+/// next create_swapchain then passes no oldSwapchain. The held image's remake (vk_replay.cpp present_image) lets go first:
+/// AMD's Windows driver (26.11.2), given the swapchain whose image was still held as oldSwapchain, did not return from
+/// vkCreateSwapchainKHR for about 20 s, or ever, the queue's lock held all that time, the recorder and the game stopped with
+/// it. What hangs on the chain goes as create_swapchain lets its old one go; the generation moves on, so the held image is let
+/// go even if no new chain is made (a window with no size: the next present makes one, as after a resize)
+void retire_swapchain() {
+    if (!dev.swapchain) return;
+    device_wait_idle_locked();   // (the present queue's presents of it done too)
+    reflex_swapchain_destroyed();   // (no latency sleep or markers may use the destroyed chain)
+    swap_views_drop();   // (the overlays' views of its images, before it)
+    for (auto semaphore : dev.swap_rendered) vkDestroySemaphore(dev.device, semaphore, nullptr);
+    vkDestroySwapchainKHR(dev.device, dev.swapchain, nullptr);
+    dev.swapchain = VK_NULL_HANDLE;
+    dev.swap_rendered.clear();
+    dev.swap_images.clear();
+    dev.swap_generation++;
+}
 void invalidate_lost_surface() {
     static int said;
     if (said++ < 8)
@@ -1124,13 +1164,21 @@ bool create_swapchain(uint32_t width, uint32_t height) {
     // again when the reason or the display asked about changes, and when the menu's HDR was turned off in between
     dev.hdr = false;
     dev.hdr_sdr_why = hdr_sdr_none;
+    // ((Triforce, 12-05) asked whatever the HDR row says: the row offers Native + RenoDX only where this is so)
+    dev.hdr10_listed = false;
+    for (const auto& f : formats)
+        if (f.colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT) dev.hdr10_listed = true;
     static int told = -1;   // (the HdrSdrWhy last said, hdr_sdr_none an HDR10 surface; -1 nothing yet, or HDR off since)
     static std::string told_display;
     if (!opts.hdr) told = -1;
     if (opts.hdr) {
+        // (A2B10G10R10 when it is listed, in any order: gamescope's WSI layer lists A2R10G10B10 too, but makes a swapchain
+        // only in a format the driver has, and NVIDIA's has A2B10G10R10 alone, so A2R10G10B10 was refused. The HDR
+        // picture is blitted in (vk_replay.cpp's present: blit_crop_to_rect), so either one shows the same colours)
         for (const auto& f : formats)
-            if ((f.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 || f.format == VK_FORMAT_A2R10G10B10_UNORM_PACK32) &&
-                f.colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT)
+            if (f.colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT &&
+                (f.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 ||
+                 (f.format == VK_FORMAT_A2R10G10B10_UNORM_PACK32 && !(dev.hdr && fmt.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32))))
                 fmt = f, dev.hdr = true;
         std::string display;   // (the display Windows was asked about, named in the line: a PC can have several)
         if (!dev.hdr) {

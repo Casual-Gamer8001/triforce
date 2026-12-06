@@ -117,6 +117,9 @@ std::chrono::steady_clock::time_point blocked_since;
 int64_t st_resumed = 0, st_wake_looks = 0, st_wake_resumes = 0;
 std::atomic<int64_t> st_wake_sets{0};
 std::atomic<HANDLE> order_wake_event{nullptr};
+// ((Triforce) RX_VK_SYNC_WATCH_EVENT's watch (sync_watch_by_event): off here, the signal's part kicks nothing
+std::atomic<bool> order_watch_on{false};
+static void sync_watch_kick() { CHECK(false); }
 static bool met = false, stopped_long = false;
 static int hold_ms() { return stopped_long ? -1 : 1000000; }   // (past the hold or far from it, whatever the clock says)
 static void burst_begin(uint64_t v) { CHECK(v == 0); trace += 'b'; }

@@ -20,6 +20,7 @@ static partial class Tests
         yield return Sync("game options: round trip, merge, atomic write (a copy)", GameOptionsWrite);
         yield return Sync("game options: Set's rules, merged rows, Upscaler, Apply", GameOptionsSetRules);
         yield return Sync("game options: an older options_version, a new file", GameOptionsOldVersion);
+        yield return Sync("game options: frame generation's two rows, conversion, benchmark key", GameOptionsFrameGen);
     }
 
     // ---- the schema against the game's source ----
@@ -133,7 +134,7 @@ static partial class Tests
         var symbols = new Dictionary<string, int>
         {
             ["kLastOutput"] = 9, ["OUTPUT_MIN_W"] = 640, ["OUTPUT_MAX_W"] = 7680, ["OUTPUT_MIN_H"] = 360, ["OUTPUT_MAX_H"] = 2880, ["ur::kValues - 1"] = 6, ["ur::kUpscalers - 1"] = 9, ["ur::kModels - 1"] = 3, ["aa_rows::kValues - 1"] = 3,
-            ["2 + kMaxMics"] = 18, ["HOS_PROMPT_N"] = 6, ["mr7::FG_DLSS_LAST"] = 12, ["framegen_rows::kRowMax"] = 9,
+            ["2 + kMaxMics"] = 18, ["HOS_PROMPT_N"] = 6, ["mr7::FGM_LAST"] = 4, ["mr7::FGX_AUTO"] = 1, ["mr7::FGX_MAX"] = 8, ["framegen_rows::kRowMax"] = 9,
             // ((Triforce) 11-22..25: N64 Classic, the FPS counter's levels, Frame generation by, FSR 4 model, ReShade, Menu language)
             ["n64_rules::FAITHFUL"] = 1, ["n64_rules::REMEMBERED"] = 2, ["n64_rules::kPresets - 1"] = 2, ["fps_levels::kMax"] = 6,
             ["framegen_rows::kByMax"] = 1, ["ur::kFsr4Models - 1"] = 1, ["reshade::last_builtin_preset"] = 26, ["i18n::lang_count()"] = 14,
@@ -268,7 +269,8 @@ static partial class Tests
         Equal("0=Auto (dynamic)|1=100% (2048x1152)|2=75% (1536x864)|3=67% (1366x768)|4=50% (1024x576)", Cs("resolution"), "render resolution, the game's own");
         Equal("0=Off|1=Default", Cs("microphone"), "microphone without devices");
         Equal("0=Game SMAA|1=Off|2=FXAA|3=SMAA Ultra", Cs("anti-aliasing"), "anti-aliasing");
-        Equal("0=Off|1=Auto|2=2x|3=3x|4=4x|5=5x|6=6x|7=7x|8=8x|9=AMD FSR|10=NVIDIA DLSS 2x|11=NVIDIA DLSS 3x|12=NVIDIA DLSS 4x", Cs(GameOptionsSchema.FrameGenKey), "frame generation, DLSS's merged in");
+        Equal("0=Off|1=Triforce|2=AMD FSR 3.1|3=AMD FSR|4=NVIDIA DLSS", Cs(GameOptionsSchema.FrameGenKey), "frame generation's methods, DLSS among them");
+        Equal("1=Auto|2=2x|3=3x|4=4x|5=5x|6=6x|7=7x|8=8x", Cs(GameOptionsSchema.FrameGenMultKey), "frame generation's multipliers");
         Equal("0=Off|1=Expanded|2=Native|3=Native + RenoDX", Cs(GameOptionsSchema.HdrKey), "HDR, RenoDX merged in");
         Equal("0=Off|1=Even|2=Steady, any rate|3=Steady, refresh steps", Cs(GameOptionsSchema.PacingKey), "frame pacing, steady merged in");
         Equal("0=Auto|1=Switch|2=Xbox|3=PlayStation 4|4=PlayStation 5|5=Steam Deck|6=Keyboard & mouse", Cs("button_prompts"), "prompts");
@@ -487,6 +489,17 @@ static partial class Tests
             opt = GameOptionsFile.Load(old);
             opt.Set(GameOptionsSchema.GpuKey, 0);
             Equal(0, opt.Changes.Count, "Auto again: nothing to write");
+            // ((Triforce, 12-05) the Fullscreen screen row set here empties the screen name an earlier choice in the game left:
+            // the game took the name first, so Automatic chosen in Setup still opened on that screen)
+            var fs = NewRoot("fsname");
+            File.WriteAllText(Path.Combine(fs, GameOptionsSchema.FileName),
+                              "fullscreen_screen=2\r\nfullscreen_screen_name=LG TV SSCR2 3840x2160\r\noptions_version=8\r\n");
+            opt = GameOptionsFile.Load(fs);
+            opt.Set("fullscreen_screen", 0);
+            opt.Save();
+            text = File.ReadAllText(Path.Combine(fs, GameOptionsSchema.FileName));
+            Check(text.Contains("fullscreen_screen=0\r\n") && text.Contains("fullscreen_screen_name=\r\n") && !text.Contains("LG TV"),
+                  "Automatic set here: the old screen's name emptied: " + text.Replace("\r\n", " | "));
         }
         finally { GameOptionsSchema.GpuNames = before; }
     }
@@ -704,13 +717,28 @@ static partial class Tests
         Equal(-1, f.Set("left_stick_dead_zone", -7), "a range below 0");
         Equal(-3, f.Set("frame_rate_cap", -3), "the cap's 30");
 
+        // ((Triforce) 12-02) the methods offered: DLSS with an NVIDIA card and DLSS built, AMD's (FSR 4) with an AMD card; the saved one always
+        string Offered(int now, bool dlssg, bool amd) => string.Join(",", Enumerable.Range(GameOptionsSchema.FgOff, GameOptionsSchema.FgDlss + 1)
+            .Where(m => GameOptionsSchema.FgMethodOffered(m, now, dlssg, amd)));
+        Equal("0,1,2,4", Offered(GameOptionsSchema.FgTriforce, true, false), "an NVIDIA card with DLSS: no AMD FSR");
+        Equal("0,1,2", Offered(GameOptionsSchema.FgTriforce, false, false), "an NVIDIA card without DLSS built");
+        Equal("0,1,2,3", Offered(GameOptionsSchema.FgOff, false, true), "an AMD card: AMD FSR, no DLSS");
+        Equal("0,1,2,3", Offered(GameOptionsSchema.FgFsr4, false, false), "a saved AMD FSR stays on the list");
+        Equal("0,1,2,4", Offered(GameOptionsSchema.FgDlss, false, false), "a saved DLSS stays on the list");
+
         // ((Triforce, options_version 8) a merged row sets its parts (merged_rows.h *_set): one of a pair chosen, the other Off)
         string Parts(string key) => string.Join(",", GameOptionsSchema.Get(key).Parts!.Select(p => p.Key + "=" + f.Get(p.Key)));
-        f.Set(GameOptionsSchema.FrameGenKey, 11);
-        Equal("frame_generation=0,dlss_frame_generation=2", Parts(GameOptionsSchema.FrameGenKey), "NVIDIA DLSS 3x");
+        // (the frame generation rows, one part each: the method set, the multiplier as it was; DLSS holds 2x to 4x)
+        f.Set(GameOptionsSchema.FrameGenMultKey, 3);
         f.Set(GameOptionsSchema.FrameGenKey, 4);
-        Equal("frame_generation=4,dlss_frame_generation=0", Parts(GameOptionsSchema.FrameGenKey), "4x, DLSS's off");
-        Equal(12, f.Set(GameOptionsSchema.FrameGenKey, 40), "past the end: DLSS 4x");
+        Equal("frame_generation_method=4", Parts(GameOptionsSchema.FrameGenKey), "NVIDIA DLSS");
+        Equal("frame_generation_multiplier=3", Parts(GameOptionsSchema.FrameGenMultKey), "3x kept");
+        f.Set(GameOptionsSchema.FrameGenKey, 1);
+        Equal("frame_generation_method=1", Parts(GameOptionsSchema.FrameGenKey), "Triforce");
+        Equal(4, f.Set(GameOptionsSchema.FrameGenKey, 40), "past the end: DLSS");
+        Equal(4, f.Set(GameOptionsSchema.FrameGenMultKey, 40), "past the end under DLSS: shows 4x");
+        f.Set(GameOptionsSchema.FrameGenKey, 1);
+        Equal(8, f.Get(GameOptionsSchema.FrameGenMultKey), "past the end: 8x (the file kept it through the DLSS stay)");
         f.Set(GameOptionsSchema.HdrKey, 3);
         Equal("hdr=2,renodx_hdr=1", Parts(GameOptionsSchema.HdrKey), "Native + RenoDX");
         f.Set(GameOptionsSchema.HdrKey, 1);
@@ -738,7 +766,8 @@ static partial class Tests
         Equal(3, f.Get(GameOptionsSchema.PacingKey), "and the row shows it");
         // (a pair the old launcher could save both of: the row as the game shows it)
         var both = GameOptionsFile.Load(NewGameFolder("game-options-both", "frame_generation=3\ndlss_frame_generation=1\nhdr=1\nrenodx_hdr=1\nframe_pacing=0\nsteady_frame_rate=1\noptions_version=8\n"));
-        Equal("NVIDIA DLSS 2x", both.Label(GameOptionsSchema.FrameGenKey), "DLSS's frame generation over the renderer's");
+        Equal("NVIDIA DLSS", both.Label(GameOptionsSchema.FrameGenKey), "DLSS's frame generation over the renderer's");
+        Equal("2x", both.Label(GameOptionsSchema.FrameGenMultKey), "DLSS 2x, converted");
         Equal("Expanded", both.Label(GameOptionsSchema.HdrKey), "RenoDX only with Native");
         Equal("Steady, any rate", both.Label(GameOptionsSchema.PacingKey), "steady over pacing off");
 
@@ -774,7 +803,7 @@ static partial class Tests
         b.Save();
         var back = GameOptionsFile.Load(Path.GetDirectoryName(b.Path)!);
         Equal(30, back.Get("sharpness"), "saved");
-        Equal(2, back.Get("frame_generation"), "saved");
+        Equal(2, back.Get("frame_generation_method"), "saved");
         Equal("Steady, refresh steps", back.Label(GameOptionsSchema.PacingKey), "saved");
         Equal(0, back.Changes.Count, "a fresh read has no changes");
     }
@@ -888,5 +917,133 @@ static partial class Tests
         Equal("vsync=0" + nl + "steady_frame_rate=2" + nl + "master_volume=85" + nl + "options_version=9" + nl, File.ReadAllText(nf.Path),
             "a new file: the values in the menu's order (a merged row's parts at its place; frame_pacing at its default not written), then the version");
         Check(nf.Exists, "now there");
+    }
+
+    /// <summary>((Triforce, PR 3) Frame generation is two rows, Method and Multiplier, saved as frame_generation_method and
+    /// frame_generation_multiplier (merged_rows.h fg_convert / fg_resolve / fg_mult_under); the old three keys are read and left.)</summary>
+    static void GameOptionsFrameGen()
+    {
+        const string M = GameOptionsSchema.FrameGenKey, X = GameOptionsSchema.FrameGenMultKey;
+        string Cs(GameOptionsFile f, string key) => string.Join("|", f.ChoicesOf(key).Select(c => c.Value + "=" + c.Label));
+        GameOptionsFile Open(string name, string text) => GameOptionsFile.Load(NewGameFolder("game-options-fg-" + name, text));
+        (int, int) Now(GameOptionsFile f) => (f.Get(M), f.Get(X));
+
+        // the rows: the game's names, order, values, fixed help
+        Equal("0=Off|1=Triforce|2=AMD FSR 3.1|3=AMD FSR|4=NVIDIA DLSS", string.Join("|", GameOptionsSchema.Get(M).Choices.Select(c => c.Value + "=" + c.Label)), "method's choices");
+        Equal("Frame generation", GameOptionsSchema.Get(M).Name, "method's name");
+        Equal("Frame generation multiplier", GameOptionsSchema.Get(X).Name, "multiplier's name");
+        Check(GameOptionsSchema.All.All(r => r.Name != "Frame generation by"), "no 'Frame generation by' row");
+        Check(!GameOptionsSchema.Get(M).Help.Contains("HDR") && !GameOptionsSchema.Get(M).Help.Contains("restart", StringComparison.OrdinalIgnoreCase), "method's help is fixed");
+
+        // the conversion table (tests/test_framegen_method.py): by missing is not 1
+        void Conv(string name, string lines, int method, int mult)
+        {
+            var f = Open("conv-" + name, lines + "options_version=11\n");
+            Equal((method, mult), Now(f), name);
+        }
+        Conv("nothing", "", 0, 1);
+        Conv("fg 0", "frame_generation=0\n", 0, 1);
+        Conv("fg 1", "frame_generation=1\n", 1, 1);
+        Conv("fg 1 by 1", "frame_generation=1\nframe_generation_by=1\n", 2, 1);
+        Conv("fg 5", "frame_generation=5\n", 1, 5);
+        Conv("fg 8 by 1", "frame_generation=8\nframe_generation_by=1\n", 2, 8);
+        Conv("fg 9", "frame_generation=9\n", 3, 1);
+        Conv("fg 9 by 1", "frame_generation=9\nframe_generation_by=1\n", 3, 1);
+        Conv("fg 12 clamped", "frame_generation=12\n", 3, 1);
+        Conv("fg -3 clamped", "frame_generation=-3\n", 0, 1);
+        Conv("dlss 1", "dlss_frame_generation=1\n", 4, 2);
+        Conv("dlss 3 over fg 0", "frame_generation=0\ndlss_frame_generation=3\n", 4, 4);
+        Conv("dlss 2 over fg 5", "frame_generation=5\ndlss_frame_generation=2\n", 4, 3);
+        Conv("dlss 4 is none", "frame_generation=4\nframe_generation_by=1\ndlss_frame_generation=4\n", 2, 4);
+        Conv("dlss -1 is none", "frame_generation=4\ndlss_frame_generation=-1\n", 1, 4);
+
+        // the new keys win; either one: no conversion, a missing method is Off, a missing multiplier Auto
+        Equal((4, 3), Now(Open("win", "frame_generation=5\nframe_generation_by=1\nframe_generation_method=4\nframe_generation_multiplier=3\noptions_version=11\n")), "both new keys win");
+        Equal((1, 1), Now(Open("only-m", "frame_generation=7\nframe_generation_by=1\ndlss_frame_generation=2\nframe_generation_method=1\noptions_version=11\n")), "the method only: multiplier Auto");
+        Equal((0, 6), Now(Open("only-x", "frame_generation=7\nframe_generation_by=1\nframe_generation_multiplier=6\noptions_version=11\n")), "the multiplier only: method Off");
+        Equal((4, 4), Now(Open("clamp", "frame_generation_method=9\nframe_generation_multiplier=99\n")), "out of range: clamped (the method to DLSS, the multiplier shown under DLSS's maximum)");
+        Equal((3, 8), Now(Open("clamp-fsr", "frame_generation_method=3\nframe_generation_multiplier=99\n")), "out of range: the multiplier clamped to the row's range");
+        Equal((0, 1), Now(Open("clamp-lo", "frame_generation_method=-2\nframe_generation_multiplier=0\n")), "below the range: clamped");
+
+        // the multiplier follows the method
+        var f1 = Open("choices", "frame_generation_method=1\nframe_generation_multiplier=3\n");
+        Equal("1=Auto|2=2x|3=3x|4=4x|5=5x|6=6x|7=7x|8=8x", Cs(f1, X), "Triforce: Auto and 2x-8x");
+        f1.Set(M, 2);
+        Equal("1=Auto|2=2x|3=3x|4=4x|5=5x|6=6x|7=7x|8=8x", Cs(f1, X), "FSR 3.1: the same");
+        Equal(3, f1.Get(X), "the multiplier kept across Triforce and FSR 3.1");
+        f1.Set(X, 7);
+        f1.Set(M, 4);
+        Equal("2=2x|3=3x|4=4x", Cs(f1, X), "DLSS: 2x-4x");
+        Equal(4, f1.Get(X), "DLSS clamps the multiplier to 4x");
+        f1.Set(M, 2);
+        f1.Set(X, 1);
+        f1.Set(M, 4);
+        Equal(2, f1.Get(X), "DLSS has no Auto: from Auto, 2x shown");
+        Equal(1, f1.Get(GameOptionsSchema.FgMultKey), "...and the file's multiplier is still Auto");
+        Equal("2=2x|3=3x|4=4x", Cs(f1, X), "DLSS from a saved Auto: no stray Auto choice");
+        f1.Set(M, 0);
+        Equal(1, Cs(f1, X).Split('|').Length, "Off: the multiplier does not apply");
+        Equal(1, f1.Get(X), "Off leaves it as it was");
+        f1.Set(M, 3);
+        Equal(1, Cs(f1, X).Split('|').Length, "FSR 4: the multiplier does not apply");
+
+        // a method change never writes the saved multiplier: both entry points (the row's key and the part's own key)
+        foreach (var mk in new[] { GameOptionsSchema.FrameGenKey, GameOptionsSchema.FgMethodKey })
+        {
+            var mx = mk == GameOptionsSchema.FrameGenKey ? GameOptionsSchema.FrameGenMultKey : GameOptionsSchema.FgMultKey;
+            var g = Open("keeps-" + mk, "frame_generation_method=1\nframe_generation_multiplier=1\n");
+            g.Set(mk, 4);
+            Equal((2, 1), (g.Get(X), g.Get(GameOptionsSchema.FgMultKey)), mk + ": saved Auto, Triforce -> DLSS: 2x shown, Auto saved");
+            g.Set(mk, 2);
+            Equal(1, g.Get(X), mk + ": back to FSR 3.1: Auto");
+            Check(!g.Changes.ContainsKey(GameOptionsSchema.FgMultKey), mk + ": the multiplier is no change");
+            g.Set(mx, 6);
+            g.Set(mk, 4);
+            Equal((4, 6), (g.Get(X), g.Get(GameOptionsSchema.FgMultKey)), mk + ": saved 6x, DLSS: 4x shown, 6 saved");
+            g.Set(mk, 1);
+            Equal(6, g.Get(X), mk + ": back to Triforce: 6x");
+            g.Set(mk, 4);
+            g.Set(mx, 3);
+            Equal(3, g.Get(GameOptionsSchema.FgMultKey), mk + ": the multiplier picked on DLSS is saved");
+            g.Set(mk, 1);
+            Equal(3, g.Get(X), mk + ": to Triforce: 3x");
+            g.Set(mx, 6);
+            g.Set(mk, 3);
+            g.Set(mk, 1);
+            Equal(6, g.Get(X), mk + ": saved 6x, FSR 4, Triforce: 6x");
+        }
+
+        // saving: the new keys, both; the old keys stay; options_version stays
+        var old = Open("save", "frame_generation=5\nframe_generation_by=1\ndlss_frame_generation=0\noptions_version=11\n");
+        Equal((2, 5), Now(old), "an old file: FSR 3.1 5x");
+        old.Set(X, 3);
+        old.Save();
+        var text = File.ReadAllText(old.Path);
+        Check(text.Contains("frame_generation_method=2") && text.Contains("frame_generation_multiplier=3"), "both new keys written when one changed: " + text);
+        Check(text.Contains("frame_generation=5") && text.Contains("frame_generation_by=1") && text.Contains("dlss_frame_generation=0"), "the old keys left");
+        Check(text.Contains("options_version=11") && !text.Contains("options_version=12"), "options_version not raised");
+        var back = GameOptionsFile.Load(Path.GetDirectoryName(old.Path)!);
+        Equal((2, 3), Now(back), "read back: the new keys win");
+        Equal(0, back.Changes.Count, "no changes after a fresh read");
+        var meth = Open("save-m", "frame_generation=5\noptions_version=11\n");
+        meth.Set(M, 4);
+        meth.Save();
+        var t2 = File.ReadAllText(meth.Path);
+        Check(t2.Contains("frame_generation_method=4") && t2.Contains("frame_generation_multiplier=5"), "the method changed: the converted multiplier (5) written too, as it was: " + t2);
+        var dl = Open("save-d", "frame_generation_method=4\nframe_generation_multiplier=1\noptions_version=11\n");
+        Equal(2, dl.Get(X), "a saved Auto on DLSS shows 2x");
+        dl.Set(GameOptionsSchema.FrameGenKey, 4);
+        dl.Save();
+        Check(File.ReadAllText(dl.Path).Contains("frame_generation_multiplier=1"), "saving without touching the multiplier row leaves it as it was");
+        dl.Set(X, 2);
+        dl.Save();
+        Check(File.ReadAllText(dl.Path).Contains("frame_generation_multiplier=2"), "picking a multiplier on DLSS saves it");
+
+        // the benchmark turns frame generation off through the method key, and lists it
+        Equal("frame_generation_method", Benchmark.KFrameGen, "the benchmark's key");
+        Check(GameOptionsSchema.Part(Benchmark.KFrameGen) != null, "it is a saved value of the method row");
+        var recs = Benchmark.Recommend(new Dictionary<string, int>(), new[] { new PlaceResult("Hyrule Field", 60, 50) }, null, null, 60);
+        Check(recs.Any(r => r.Key == "frame_generation_method"), "the setting is listed under the method key");
+        Check(!recs.Any(r => r.Key == "frame_generation" || r.Key == "frame_generation_multiplier"), "no other frame generation key");
     }
 }

@@ -405,8 +405,16 @@ def main():
           "bake_list_kept() and bake_list_note are not declared before texture_written")
     forget = block(tex, "void forget_gpu(Texture* tex) {")
     check("bake_forget(tex);" in forget, "forget_gpu does not take a destroyed texture off the bake list: a pointer to a freed one")
-    check(len(re.findall(r"\bforget_gpu\(", tex)) == 2 and tex.count("textures.erase(") == 1,
-          "a texture leaves the cache somewhere else than texture_sweep's forget_gpu: the bake list must be told there too")
+    # ((Triforce, 12-05) and the eviction's retiring write-backs, RX_VK_EVICT_WRITEBACK_WAIT=0, whose textures leave the cache
+    # once their copies are done: each place a texture leaves the cache calls forget_gpu first, in the same function)
+    erases = [m.start() for m in re.finditer(r"textures\.erase\(", tex)]
+    calls = [m.start() for m in re.finditer(r"\bforget_gpu\(", tex)][1:]   # (the first is the definition)
+
+    def told_before(at):
+        head = tex.rfind("\n}\n", 0, at)
+        return any(head < c < at for c in calls)
+    check(len(erases) == len(calls) and all(told_before(at) for at in erases),
+          "a texture leaves the cache somewhere forget_gpu is not called first: the bake list must be told there too")
     # (the fields the rule's armed() reads: written in texture_written alone, but gpu_written = false (not armed any more:
     # the step drops it); wb_written set to last_written or, back to 0, with the list told in the next statement. The
     # headers too)

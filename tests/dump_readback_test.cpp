@@ -30,6 +30,17 @@ struct Texture {
     uint32_t levels=1,width=2,height=1,layers=1,depth=1;
     VkImageType type=VK_IMAGE_TYPE_2D;
 };
+// ((Triforce, 12-05) vk_texture.h's depth layouts: a depth texture's copy in TRANSFER_SRC_OPTIMAL, its change counted as work
+// (vk_work.h counts a barrier))
+inline bool is_depth_texture(const Texture* t) {return t && (t->aspect&(VK_IMAGE_ASPECT_DEPTH_BIT|VK_IMAGE_ASPECT_STENCIL_BIT))!=0;}
+VkImageLayout depth_layout_for(const Texture* t,VkImageLayout want) {return is_depth_texture(t)?want:VK_IMAGE_LAYOUT_GENERAL;}
+int depth_scopes=0;
+struct DepthLayoutScope {
+    DepthLayoutScope(VkCommandBuffer,const Texture* t,VkImageLayout to,bool=false) {
+        if(is_depth_texture(t) && to!=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) {std::fprintf(stderr,"a depth dump not in TRANSFER_SRC\n");std::exit(10);}
+        depth_scopes+=is_depth_texture(t);
+    }
+};
 struct Device {VkPhysicalDevice physical{};} dev;
 std::vector<std::unique_ptr<Allocation>> allocations;
 std::vector<uint8_t> payload, png;

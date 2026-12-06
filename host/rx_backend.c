@@ -67,6 +67,7 @@ int hos_netplay(int op, int field, char *text, int capacity);   /* ((Triforce) 3
 int hos_reset_binding(int button);   /* ((Triforce) 23: nn_hid.c, the Controls page's per-control reset) */
 int hos_rebind_control(int set, int button, int slot, int code, uint64_t approved, uint64_t *conflicts);
 int hos_binding_is_default(int button);
+void hos_ui_world_set(int on);   /* ((Triforce) 26: hos_ui_tag.c, the world-space UI tag on or off) */
 void hos_bind(int set, int button, int slot, int code);
 int hos_prompts_face(void);         /* prompts.c */
 int hos_prompts_pad_face(void);
@@ -449,6 +450,7 @@ static const MkwVkHost vk_host = {
     hos_reset_binding, hos_rebind_control, hos_binding_is_default,   /* ((Triforce) 23: the Controls page, host/nn_hid.c) */
     hos_nvn_call_lr,   /* ((Triforce, 12-03) host/nvn_native.c: the readbacks read late by call site */
     hos_netplay,   /* ((Triforce) 33: the NetPlay tab, host/netplay.c */
+    hos_ui_world_set,   /* ((Triforce) 34: host/hos_ui_tag.c) */
 };
 
 static const MkwVkRenderer *vk;   /* the Vulkan back end, when it was chosen and started */
@@ -625,7 +627,13 @@ int rx_start(void *hwnd) {
             replay_idle_wait_fn = (int (*)(uint64_t))(void *)GetProcAddress(vk_module, "mkwvk_replay_idle_wait");
             /* ((Triforce, THREAD-25) an invalidate with nothing to wait for; a back end without it is asked nothing) */
             invalidate_quick_fn = (int (*)(uint64_t, uint64_t))(void *)GetProcAddress(vk_module, "mkwvk_invalidate_quick");
+            /* ((Triforce, 12-04) #bug-tracker "Linux: the log names triforce_vk.dll ...": the library's name as it was opened,
+               the .so on Linux (load_vulkan's own name change), so a log's reader does not take a Linux log for a Windows one */
+#ifdef _WIN32
             hos_log("rx: renderer: %s (%s)", eden ? "Eden's" : "Vulkan", dll);
+#else
+            hos_log("rx: renderer: %s (%s)", eden ? "Eden's" : "Vulkan", eden ? "mkw_eden.so" : "triforce_vk.so");
+#endif
             flush_early();
             return 1;
         }

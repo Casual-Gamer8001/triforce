@@ -48,6 +48,8 @@ static void recomp_store64(Ctx *c, uint64_t a, uint64_t v) { (void)c; memcpy(mem
 typedef void (*A64Fn)(Ctx *);
 A64Fn a64_lookup(uint64_t addr) { (void)addr; return NULL; }
 static void hos_log(const char *f, ...) { (void)f; }
+#define HOS_LOG_TRACE 0
+static void hos_log_at(int level, const char *f, ...) { (void)level; (void)f; }
 static int64_t hos_now_ns(void) { return 0; }
 static int row_position, row_menus, row_placement;   /* (the renderer's answers: HUD position, Menu sides, HUD placement) */
 static int row_health = HOS_HUD_DEFAULT_PLACEMENT;
@@ -194,8 +196,9 @@ def main():
         subprocess.run([str(exe), "off"], env=dict(plain, HOS_WIDE_UI="0"), check=True)
 
     sites = {off for off, _, _ in oot_wide.SITES}
-    check(all(off in sites for off, _, _ in oot_wide.UI_SITES) and len(oot_wide.UI_SITES) == 9,
-          "nx2/oot_wide.py's SITES lack the planner's nine pane sites")
+    # ((Triforce, 12-05) eleven: the speech bubbles' text pack site, host/hos_ui_tag.c, beside the list engine's)
+    check(all(off in sites for off, _, _ in oot_wide.UI_SITES) and len(oot_wide.UI_SITES) == 11,
+          "nx2/oot_wide.py's SITES lack the planner's eleven pane sites")
     replay = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
     check("if (id == HOS_OPT_HUD_POSITION) return opts.wide_hud;" in replay and
           "if (id == HOS_OPT_MENU_SIDES) return opts.wide_menus;" in replay, "the renderer does not answer the two rows")

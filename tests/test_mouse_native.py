@@ -52,7 +52,8 @@ void hos_log(const char *fmt, ...) { va_list a; va_start(a, fmt); vfprintf(stder
 int64_t hos_now_ns(void) { return clock_ns; }
 static int32_t move_x, move_y;
 static int captured = 1, menu_invert, menu_native = 1;
-int rx_option(int id, int otherwise) { return id == 8 ? menu_invert : id == 6 ? menu_native : otherwise; }
+static int follow_row;   /* ((Triforce, 12-04) the Camera follows again row, HOS_OPT_CAMERA_FOLLOW 212 */
+int rx_option(int id, int otherwise) { return id == 8 ? menu_invert : id == 6 ? menu_native : id == 212 ? follow_row : otherwise; }
 int hos_mouse_take(int32_t *dx, int32_t *dy) { *dx = move_x, *dy = move_y; move_x = move_y = 0; return captured; }
 void hos_mouse_give_back(int32_t dx, int32_t dy) { move_x += dx, move_y += dy; }
 /* ((Triforce) an input recording's hooks, host/input_movie.c: nothing recorded or played here; no script's mouse motion) */
@@ -62,6 +63,14 @@ int hos_input_movie_active(void) { return 0; }
 int hos_input_movie_cam_begin(MovieCam *c, uint32_t *block, uint32_t *inputs) { (void)c, (void)block, (void)inputs; return -1; }
 void hos_input_movie_cam_end(const MovieCam *c) { (void)c; }
 double hos_mouse_sensitivity(void) { return hos_mouse_sens; }
+/* ((Triforce) nn_hid.c's device used last (1 keys or mouse, 2 a controller) and hos_main.c's Link's update time) */
+static int input_last = 1;
+static int64_t link_seen = 1;
+static int link_away;   /* (Link's update not running: a map loads) */
+int hos_input_last(void) { return input_last; }
+void hos_input_mouse_used(void) { input_last = 1; }
+int64_t hos_oot_player_seen_ns(void) { return link_seen; }
+void hos_hid_rstick_said(char *who, size_t cap) { snprintf(who, cap, "nothing"); }   /* (nn_hid.c: who pushed the right stick) */
 int hos_mouse_native(void);
 void hos_mouse_native_free(int free);
 void hos_mouse_native_stick(int held);
@@ -75,9 +84,10 @@ static int fails;
 #define PITCH (CAM + 0x18c)
 #define YAW (CAM + 0x1a4)
 static void state(uint32_t v) { memcpy(GP(CAM + 0x204), &v, 4); }
+static int32_t geti_(uint64_t a) { int32_t v; memcpy(&v, GP(a), 4); return v; }
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s (pitch %g yaw %g)\n", __LINE__, #c, getf(PITCH), getf(YAW)); fails++; } } while (0)
 static int near(float a, float b) { return fabsf(a - b) < 1e-3f; }
-static void frame(int32_t dx, int32_t dy) { move_x += dx, move_y += dy; clock_ns += 16666667; hos_mouse_camera(CAM); }
+static void frame(int32_t dx, int32_t dy) { move_x += dx, move_y += dy; clock_ns += 16666667; if (!link_away) link_seen = clock_ns; hos_mouse_camera(CAM); }
 /* (the camera's angles become the mouse's start: a stick turn of the game's own, or a camera put somewhere by hand) */
 static void seed(void) { hos_mouse_native_stick(1); frame(0, 0); hos_mouse_native_stick(0); }
 static void seed_at(float pitch, float yaw) { putf(PITCH, pitch), putf(YAW, yaw); seed(); }
@@ -181,6 +191,53 @@ int main(void) {
         CHECK(near(getf(PITCH), 20.5f));
         CHECK(hos_mouse_native() == 1);
     }
+    /* ((Triforce, 12-04) a map's load: Link's update away, the new map's camera put elsewhere by the game; the mouse's angles of
+       the map left are not put back over it, during the load nor while it settles after it */
+    seed_at(5, 20);
+    frame(0, 0);
+    CHECK(near(getf(YAW), 20.0f));
+    link_away = 1;
+    for (int i = 0; i < 10; i++) frame(0, 0);   /* (160 ms without Link's update) */
+    putf(YAW, -150), putf(PITCH, 2);           /* (the new map puts the camera behind Link) */
+    link_away = 0;
+    frame(0, 0);
+    CHECK(near(getf(YAW), -150.0f) && near(getf(PITCH), 2.0f));
+    putf(YAW, -140);                           /* (the game still places it over its first frames) */
+    frame(0, 0);
+    CHECK(near(getf(YAW), -140.0f));
+    frame(10, 0);                              /* (the mouse still turns it while it settles) */
+    CHECK(near(getf(YAW), -141.0f));
+    for (int i = 0; i < 40; i++) frame(0, 0);  /* (settled: held again) */
+    putf(YAW, 0);
+    frame(0, 0);
+    CHECK(near(getf(YAW), -141.0f));
+    /* ((Triforce, 11-28) a controller used last, the mouse idle: the game's own follow is not undone */
+    input_last = 2;
+    putf(YAW, 33);
+    frame(0, 0);
+    CHECK(near(getf(YAW), 33.0f));
+    putf(YAW, 34);
+    frame(0, 0);
+    CHECK(near(getf(YAW), 34.0f));
+    frame(10, 0);                              /* (the mouse moved again: it takes the camera from where it is) */
+    CHECK(input_last == 1 && near(getf(YAW), 33.0f));
+    /* ((Triforce, 12-04) Camera follows again: the player's state (4) goes back to following Link (3) once the right stick has
+       been let go for the row's time, and not before; row 0 leaves it to the game */
+    input_last = 1;
+    state(4);
+    seed();   /* (the stick turned it this frame) */
+    for (int i = 0; i < 90; i++) frame(0, 0);   /* (1.5 s let go, the row at Off) */
+    CHECK(geti_(CAM + 0x204) == 4);
+    follow_row = 1;   /* (after 1 s) */
+    seed();
+    for (int i = 0; i < 30; i++) frame(0, 0);   /* (0.5 s) */
+    CHECK(geti_(CAM + 0x204) == 4);
+    for (int i = 0; i < 35; i++) frame(0, 0);   /* (past 1 s) */
+    CHECK(geti_(CAM + 0x204) == 3);
+    state(4);   /* (turned again without a let-go seen: nothing until the stick is let go once more) */
+    for (int i = 0; i < 90; i++) frame(0, 0);
+    CHECK(geti_(CAM + 0x204) == 4);
+    follow_row = 0;
     if (!fails) printf("PASS\n");
     return fails != 0;
 }
@@ -196,14 +253,23 @@ class MouseNativeTests(unittest.TestCase):
             self.skipTest("no C compiler")
         with tempfile.TemporaryDirectory(prefix="hookshot-mouse-native-") as tmp:
             tmp = Path(tmp)
-            (tmp / "hos.h").write_text(HOS_H, encoding="utf-8")
+            # ((Triforce, 12-04) the tree's own layout below tmp: mouse_native.c includes "../gpu/vk/vk_api.h" (the camera centering
+            # row), which includes "../render/rx_nvn.h" and its own; the copy beside a stand-in hos.h alone stopped at that include)
+            host = tmp / "host"
+            (tmp / "gpu" / "vk").mkdir(parents=True)
+            (tmp / "gpu" / "render").mkdir(parents=True)
+            host.mkdir()
+            shutil.copy(ROOT / "gpu" / "vk" / "vk_api.h", tmp / "gpu" / "vk" / "vk_api.h")
+            for h in (ROOT / "gpu" / "render").glob("*.h"):
+                shutil.copy(h, tmp / "gpu" / "render" / h.name)
+            (host / "hos.h").write_text(HOS_H, encoding="utf-8")
             # (beside the stand-in hos.h, so its #include "hos.h" finds that one)
-            shutil.copy(ROOT / "host" / "mouse_native.c", tmp / "mouse_native.c")
-            shutil.copy(ROOT / "host" / "input_movie.h", tmp / "input_movie.h")   # ((Triforce) MovieCam, the recording's camera lines)
-            (tmp / "t.c").write_text(FIXTURE, encoding="utf-8")
+            shutil.copy(ROOT / "host" / "mouse_native.c", host / "mouse_native.c")
+            shutil.copy(ROOT / "host" / "input_movie.h", host / "input_movie.h")   # ((Triforce) MovieCam, the recording's camera lines)
+            (host / "t.c").write_text(FIXTURE, encoding="utf-8")
             binary = tmp / "t"
-            build = subprocess.run([compiler, "-std=gnu11", "-Wall", "-O1", "-g", "-I", str(tmp), "-I", str(ROOT / "host" / "posix"),
-                                    str(tmp / "t.c"), str(tmp / "mouse_native.c"), "-o", str(binary), "-lm"],
+            build = subprocess.run([compiler, "-std=gnu11", "-Wall", "-O1", "-g", "-I", str(host), "-I", str(ROOT / "host" / "posix"),
+                                    str(host / "t.c"), str(host / "mouse_native.c"), "-o", str(binary), "-lm"],
                                    text=True, capture_output=True)
             self.assertEqual(build.returncode, 0, build.stderr)
             run = subprocess.run([str(binary)], text=True, capture_output=True, timeout=30)

@@ -81,7 +81,7 @@ def check_source(src):
     init = block(replay, "bool occ_init() {")
     in_order("vk_replay.cpp occ_init (off unless asked for)", init,
              ['getenv("RX_VK_OCC_QUERY")', 'occ::knob_names(lab_ab::knobs[k].name, "occq")',
-              "if (!occ_env_real && !knob) return false;", "qi.queryType = VK_QUERY_TYPE_OCCLUSION;",
+              "if (!occ_env_real && !knob) {", "return false;", "qi.queryType = VK_QUERY_TYPE_OCCLUSION;",
               "dev.features.occlusionQueryPrecise ? VK_QUERY_CONTROL_PRECISE_BIT : 0",
               "occ_host_reset = dev.vk12.hostQueryReset != VK_FALSE;",
               "if (occ_host_reset) vkResetQueryPool(dev.device, occ_pool, 0, qi.queryCount);", 'getenv("RX_VK_OCC_QUERY_SKIP")'])
@@ -278,7 +278,8 @@ def check_source(src):
     d = block(draw, "void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {")
     # ((Triforce, 11-22, the performance audit's GPUWORK-01) a draw that writes colour is told to the count right before a query
     # may begin: counted, and with RX_VK_OCC_DEPTH_ONLY=1 the count given up (tests/test_occ_depth_only.py runs it)
-    in_order("vk_draw.cpp draw", d, ["if (occ_live) occ_draw_enter();", "begin_pass(cmd, at);",
+    # ((Triforce, 12-05) the pass begun with the depth textures the draw samples: depth_layouts.h)
+    in_order("vk_draw.cpp draw", d, ["if (occ_live) occ_draw_enter();", "begin_pass(cmd, at, depth_want.data(), depth_want.size());",
                                      "if (occ_live && ps.open && (writes & 0xFF)) occ_draw_colour(cmd);",
                                      "if (occ_live && ps.open) occ_draw_begin(cmd);"])
     issued = d.count("st_draws++, ps.draws++;")

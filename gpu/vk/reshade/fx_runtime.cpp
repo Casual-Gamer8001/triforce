@@ -737,7 +737,9 @@ void render(VkCommandBuffer cmd, Program& p, VkImage image, VkImageView depth) {
         for (size_t i = 0; i < pass->bindings.size(); ++i) {
             const auto& b = pass->bindings[i];
             const auto& texture = b.image ? *b.image : input;
-            images[i] = {b.sampler, b.depth ? depth : b.srgb ? texture.srgb : texture.code, VK_IMAGE_LAYOUT_GENERAL};
+            // ((Triforce, 12-05) the gameplay depth read-only, as record() holds it (depth_layouts.h); GENERAL with RX_VK_DEPTH_LAYOUTS=0)
+            images[i] = {b.sampler, b.depth ? depth : b.srgb ? texture.srgb : texture.code,
+                         b.depth ? depth_read_layout() : VK_IMAGE_LAYOUT_GENERAL};
             auto& w = writes[i];
             w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
             w.dstBinding = b.binding;
@@ -884,8 +886,11 @@ bool record(VkCommandBuffer cmd, Texture* picture, uint32_t level, bool native_h
     }
     if (!s.active || s.active->scene != scene || preview_bypassed.load(std::memory_order_relaxed) ||
         (s.show_requested_only && s.active_revision != s.request.revision)) return false;
-    const auto depth = s.active->depth ? temporal_reshade_depth(scene.width, scene.height) : VK_NULL_HANDLE;
+    Texture* depth_texture = nullptr;
+    const auto depth = s.active->depth ? temporal_reshade_depth(scene.width, scene.height, &depth_texture) : VK_NULL_HANDLE;
     if (s.active->depth && !depth) return false;
+    // ((Triforce, 12-05) the gameplay depth read-only while the preset's passes sample it, home again after (depth_layouts.h))
+    const DepthLayoutScope depth_read(cmd, depth ? depth_texture : nullptr, depth_read_layout());
     render(cmd, *s.active, picture->image, depth);
     return true;
 }

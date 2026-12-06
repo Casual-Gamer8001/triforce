@@ -4,6 +4,7 @@
 // switches are read once).
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
+#include "depth_layouts.h"   // ((Triforce, 12-05) the pushed words fold in a view's layout: view_word)
 #include <array>
 #include <atomic>
 #include <cstdarg>

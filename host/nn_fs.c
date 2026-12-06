@@ -340,6 +340,7 @@ static HANDLE tx_thread;                 /* (the thread finishing the last Commi
 static SaveTxPaths tx_finish_paths;
 static int tx_plain;                     /* (a save was mounted without its working copy: the game writes it in place) */
 static int tx_import_looked;             /* (the run's first mount looked for an import that waits) */
+static int tx_closed;                    /* (the game's end has begun, hos_fs_save_finish: no Commit starts after) */
 static char tx_import_note[HOS_FS_PATH + 160];   /* (what that mount did with one: hos_fs_save_import_note) */
 
 static DWORD WINAPI tx_finish_main(LPVOID arg) {
@@ -359,10 +360,13 @@ static void tx_wait_locked(void) {
     CloseHandle(tx_thread);
     tx_thread = NULL;
 }
-/* The game ends (host/hos_relaunch.c, and at exit): a Commit still on its thread is finished first */
+/* The game ends (host/hos_relaunch.c, and at exit): a Commit still on its thread is finished first, and none starts after.
+   The game's threads run on until the process ends, a restart or the renderer's own end work (a pipeline cache's save) can
+   take seconds, and a Commit begun there was cut wherever ExitProcess found it: its save lost */
 void hos_fs_save_finish(void) {
     AcquireSRWLockExclusive(&tx_lock);
     tx_wait_locked();
+    tx_closed = 1;
     ReleaseSRWLockExclusive(&tx_lock);
 }
 /* (triforce) The run's first mount of a save, once save_tx_mount put the disk right (ok: its answer): an import from the
@@ -573,6 +577,10 @@ HLE(_ZN2nn2fs6CommitEPKc) {
     /* ((Triforce, 11-19) benchmark mode writes no save: the commit is left out (the working copy alone has the game's writes) */
     int hos_bench_blocks_save(void);
     if (i < ntx && hos_bench_blocks_save()) i = ntx;
+    if (i < ntx && tx_closed) {   /* (the game's end has begun: hos_fs_save_finish) */
+        hos_log("fs: Commit(%s) after the game's close began: not started (it would be cut; the save before it stays)", name);
+        i = ntx;
+    }
     if (i < ntx) {
         const int away = hos_vcore_away();
         const ULONGLONG t0 = GetTickCount64();

@@ -11,6 +11,7 @@
 #include <iterator>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>   // ((Triforce, 12-05) the pipelines just ahead's thread: ahead_main)
 #include <memory>
 #include <cstdio>
 #include <cstring>
@@ -121,6 +122,8 @@
 #include "tpltable.h"         // ((Triforce, 11-26, C31) the templates' per-thread table: set_template, push_template)
 #include "uboonly.h"          // ((Triforce, 11-26) a draw that only bound uniform buffers anew resolves those alone: draw)
 #include "view_keep.h"        // (Triforce: texture looks kept through other textures' ends, texture_view_of)
+#include "vk_fg_blended.h"   // ((Triforce) RX_VK_FG_BLENDED_MOTION: the laser's selection and fingerprint)
+#include "vk_world_gate.h"   // ((Triforce) RX_VK_FG_WORLD_HUD: world_second_wanted, the second draw's gate)
 #include "mesh_ahead.h"       // (Triforce: a run of indirect mesh draws' records copied at its first, RX_VK_MESH_AHEAD: mesh_indirect_convert)
 #include "checkpoint_kinds.h" // (Triforce: the markers' kinds and what lies after each, checkpoints_report)
 #include "rect_clamp.h"       // (Triforce: a scissor's x + width without int overflow: dynamic_state, clear_rect, draw)
@@ -1339,6 +1342,12 @@ bool nv_compact_on() {
     }();
     return v;
 }
+/// RX_VK_PCACHE_COMPACT_MAX_MB: the most the compact cache may hold, in MB (1024; 0: no limit). pcache_init makes a file past it
+/// again from the last sessions' order, and pcache_compact_now does the same in RAM where a preparation grew it past it
+int64_t pcache_compact_max_mb() {
+    static const int64_t v = getenv("RX_VK_PCACHE_COMPACT_MAX_MB") ? atoll(getenv("RX_VK_PCACHE_COMPACT_MAX_MB")) : 1024;
+    return v;
+}
 bool nv_pcache_skip() {
     static const bool v = getenv("RX_VK_PCACHE_NV") && atoi(getenv("RX_VK_PCACHE_NV")) != 0 && !getenv("RX_VK_PCACHE_LOAD") &&
                           nv_own_cache_serves();
@@ -1652,7 +1661,7 @@ void pcache_init() {
         pcache_path = dir + "mkw_vk_pipelines_nv.bin";
         logf("vk: pipeline cache: the compact one of what this PC's sessions made, %s (RX_VK_PCACHE_COMPACT=0: the big file)", pcache_path.c_str());
         // (grown past RX_VK_PCACHE_COMPACT_MAX_MB (1024) over the sessions: made again from the last sessions' order at this start)
-        static const int64_t max_mb = getenv("RX_VK_PCACHE_COMPACT_MAX_MB") ? atoll(getenv("RX_VK_PCACHE_COMPACT_MAX_MB")) : 1024;
+        const int64_t max_mb = pcache_compact_max_mb();
         if (FILE* f = fopen(pcache_path.c_str(), "rb")) {
             _fseeki64(f, 0, SEEK_END);
             const int64_t sz = _ftelli64(f);
@@ -1928,6 +1937,8 @@ struct Targets {
     Texture* depth = nullptr;
     VkImageView depth_view = VK_NULL_HANDLE;
     VkFormat depth_format = VK_FORMAT_UNDEFINED;
+    // ((Triforce, 12-05) the depth target's layout in its pass (draw(): depth_layouts.h attachment); UNDEFINED: home)
+    VkImageLayout depth_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     int n = 0;
     uint32_t width = 0, height = 0;
     VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
@@ -2957,7 +2968,7 @@ uint64_t notes_stamp() {
         NOTE_MEMBER(stencil_mask), NOTE_MEMBER(stencil_ref), NOTE_MEMBER(poly_offset), NOTE_MEMBER(blend_color);
         NOTE_MEMBER(restart), NOTE_MEMBER(restart_index), NOTE_MEMBER(depth_clamp), NOTE_MEMBER(raster_discard);
         NOTE_MEMBER(render_enabled), NOTE_MEMBER(copy_stride), NOTE_MEMBER(cs_push), NOTE_MEMBER(cs_push_n), NOTE_MEMBER(grid);
-        NOTE_MEMBER(samples_passed);
+        NOTE_MEMBER(samples_passed), NOTE_MEMBER(ui_tag);
 #undef NOTE_MEMBER
         return h ? h : 1;
     }();
@@ -4304,6 +4315,31 @@ int64_t pipe_ahead_window() {
     return w;
 }
 std::atomic<int64_t> st_ahead[4] = {}, st_ahead_warm{0};   // (pipe_ahead::Where: none, near, far, behind)
+// ((Triforce, 12-05) The pipelines just ahead of the draws, built on a thread of their own (pipe_ahead.h has why: Walk).
+// ahead_slots: each place of the order with its note (program, variant, record), set before play with the index and not
+// changed after. ahead_walk: the places done, sized only with the builder on (its locks: after warm_index_mu and
+// pipe_order_mu, never before them). RX_VK_PIPE_BUILD_AHEAD=0: none, as before)
+struct AheadSlot {
+    uint64_t prog = 0, variant = 0;
+    uint32_t rec = 0;
+    bool noted = false;
+};
+std::vector<AheadSlot> ahead_slots;
+std::mutex ahead_mu;
+std::condition_variable ahead_cv;
+pipe_ahead::Walk ahead_walk;   // (ahead_mu)
+std::atomic<bool> ahead_running{false};
+std::atomic<int64_t> st_ab_places{0}, st_ab_links{0}, st_ab_unloaded{0}, st_ab_met{0}, st_ab_waits{0}, st_ab_us{0};
+int64_t ahead_build_window() {
+    static const int64_t w = pipe_ahead::build_window(getenv("RX_VK_PIPE_BUILD_AHEAD"));
+    return w;
+}
+/// (the read-ahead's warm, warm_index_mu held) place to be made by the caller: false when it is done already (the builder
+/// made it, or a draw met it). Always true without the builder
+bool ahead_claim(int64_t place) {
+    std::lock_guard lk(ahead_mu);
+    return !ahead_walk.size() || ahead_walk.claim(place);
+}
 void order_met(uint64_t key, bool warm_linked = false) {
     if (!pipe_order_on()) return;
     int64_t from = 0;
@@ -4315,9 +4351,15 @@ void order_met(uint64_t key, bool warm_linked = false) {
             st_ahead[(int)w].fetch_add(1, std::memory_order_relaxed);
             if (w == pipe_ahead::Where::Near && warm_linked) st_ahead_warm.fetch_add(1, std::memory_order_relaxed);
         }
+        // ((Triforce, 12-05) the place met: not the builder's to make any more (ahead_main)
+        if (ahead_running.load(std::memory_order_relaxed) && pipe_order_used.load(std::memory_order_relaxed)) {
+            std::lock_guard ak(ahead_mu);
+            if (ahead_walk.claim(pipe_order_index.at(key))) st_ab_met++;
+        }
         if (!pipe_order_used.load(std::memory_order_relaxed) || !pipe_order_front.met(pipe_order_index.at(key))) return;
         from = pipe_order_front.from();
     }
+    if (ahead_running.load(std::memory_order_relaxed)) ahead_cv.notify_one();   // ((Triforce, 12-05) the draws moved on: ahead_main)
     std::vector<pipe_order::Held<VkPipeline>::One> gone;
     std::lock_guard lk(gpl_mu);
     pipe_order_links.behind(from, gone);
@@ -4327,6 +4369,8 @@ void order_met(uint64_t key, bool warm_linked = false) {
 /// (a read-ahead worker's, with p its own: no draw can have it yet) The pipelines of p's notes, at their records recs in the
 /// notes file (in: the worker's own handle on it): their libraries, and with links their links too. ((Triforce, wp18)
 /// places: the order's, one a record (pipe_order.h): one the draws went past, or beyond the links held, is not made)
+// ((Triforce, 12-05) the links warm_variant held on this thread: the builder's line, ahead_main)
+thread_local int64_t warm_links_here = 0;
 void warm_variant(Program& p, FILE* in, const std::vector<uint32_t>& recs, bool links, const int64_t* places = nullptr) {
     // (a fallback program's pipelines are never linked from libraries: graphics_pipeline. A variant a start died with in
     // the driver's hands: left to its draws, gpl_rules.h)
@@ -4360,7 +4404,9 @@ void warm_variant(Program& p, FILE* in, const std::vector<uint32_t>& recs, bool 
         // the key made from the note is another, a link no draw would take)
         if (place >= 0 && key != n->key) st_order_other_key++;
         const VkPipeline link = key ? gpl_link_libs(p, libs, m) : VK_NULL_HANDLE;
-        if (link) warm_hold(key, link, lib_keys, m, libs, place);
+        if (!link) continue;
+        warm_hold(key, link, lib_keys, m, libs, place);
+        warm_links_here++;
     }
 }
 // ---- (Triforce, wp18) The order of pipelines' file and its log line (pipe_order.h): triforce_pipeline_order.bin beside the
@@ -4409,6 +4455,18 @@ void order_index_set_locked(const std::vector<std::unique_ptr<PipeNote>>& notes,
         return true;
     });
     pipe_order_used.store(pipe_order_index.named > 0, std::memory_order_relaxed);
+    // ((Triforce, 12-05) each place's note for the builder just ahead of the draws (ahead_main), a key's first place alone)
+    if (ahead_build_window() && pipe_order_index.named) {
+        ahead_slots.assign(keys.size(), AheadSlot{});
+        for (size_t i = 0; i < keys.size(); i++) {
+            if (!keys[i] || pipe_order_index.at(keys[i]) != (int64_t)i) continue;
+            const auto it = by_key.find(keys[i]);
+            if (it == by_key.end()) continue;
+            ahead_slots[i] = {notes[it->second]->prog, notes[it->second]->variant, at[it->second], true};
+        }
+        std::lock_guard ak(ahead_mu);
+        ahead_walk = pipe_ahead::Walk(keys.size());
+    }
     logf("vk: pipelines made ahead in the order the last sessions' draws first needed them: %zu in the order (%s), %zu of them "
          "noted, of %zu program variants; %s (RX_VK_PIPELINE_ORDER=0: none, the notes' pipelines as before)", keys.size(),
          pipe_order_path().c_str(), pipe_order_index.named, pipe_order_index.variants,
@@ -4435,6 +4493,109 @@ void order_line(const char* why) {
          (long long)st_order_taken.load(), (long long)(st_order_passed.load() + st_order_behind.load()),
          (long long)st_order_beyond.load(), pipe_order::kLinksMax, (long long)st_order_libs_gone.load(),
          (long long)st_order_other_key.load(), held, (long long)furthest, places);
+}
+// ---- (Triforce, 12-05) The pipelines just ahead of the draws, on a thread of their own (pipe_ahead.h has why: Walk) ----
+void ahead_line(const char* why) {
+    size_t held = 0, libs = 0;
+    {
+        std::lock_guard lk(gpl_mu);
+        held = pipe_order_links.size(), libs = gpl_warm_only.size();
+    }
+    int64_t furthest = -1;
+    {
+        std::lock_guard lk(pipe_order_mu);
+        furthest = pipe_order_front.furthest;
+    }
+    logf("vk: pipelines built just ahead of the draws%s: %lld places gone through, %lld pipelines linked for their draws (%lld "
+         "of the order's links taken by draws so far), %lld places whose program was not loaded, %lld met by the draws before "
+         "the builder came to them, %lld waits for room; held now %zu links (%zu at most) and %zu libraries no draw has had (%zu "
+         "at most); the draws at place %lld; %.0f ms on its thread (RX_VK_PIPE_BUILD_AHEAD=0: none)", why,
+         (long long)st_ab_places.load(), (long long)st_ab_links.load(), (long long)st_order_taken.load(),
+         (long long)st_ab_unloaded.load(), (long long)st_ab_met.load(), (long long)st_ab_waits.load(), held, pipe_order::kLinksMax,
+         libs, warm_libs_most(), (long long)furthest, st_ab_us.load() / 1000.0);
+}
+/// The builder: the order's places from where the draws are, at most ahead_build_window() ahead, nearest first, each place's
+/// pipeline made by the warm (warm_variant: its libraries asked of the caches only, its link held by its place for the draw
+/// that takes it, pipe_order.h's bounds). Nothing while the RAM is low or short, or with the links held or the libraries no
+/// draw has had at their bounds: it waits, and goes on when the draws take some or move on (order_met wakes it)
+void ahead_main() {
+    SetThreadDescription(GetCurrentThread(), L"mkw_vk pipelines ahead");
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    ub_thread_off();   // (a background thread: see ub_thread_off)
+    FILE* in = fopen(pipe_notes_path().c_str(), "rb");
+    if (!in) {
+        logf("vk: pipelines built just ahead of the draws: the notes could not be opened (%s): none", pipe_notes_path().c_str());
+        ahead_running.store(false, std::memory_order_relaxed);
+        return;
+    }
+    const int64_t window = ahead_build_window();
+    int64_t told = 0;
+    bool waiting = false;
+    while (!prepare_stopped()) {
+        bool room = !memory_ram_low() && !memory_ram_short();
+        if (room) {
+            std::lock_guard lk(gpl_mu);
+            room = pipe_order_links.size() < pipe_order::kLinksMax && gpl_warm_only.size() + 4 <= warm_libs_most();
+        }
+        if (!room && !waiting) st_ab_waits++;
+        waiting = !room;
+        int64_t front = -1;
+        {
+            std::lock_guard lk(pipe_order_mu);
+            front = pipe_order_front.furthest;
+        }
+        int64_t place = -1;
+        if (room) {
+            std::lock_guard lk(ahead_mu);
+            place = ahead_walk.next(front, window);
+        }
+        if (place < 0) {
+            std::unique_lock lk(ahead_mu);
+            ahead_cv.wait_for(lk, std::chrono::milliseconds(200));
+            continue;
+        }
+        const AheadSlot& s = ahead_slots[(size_t)place];
+        if (!s.noted) continue;
+        const Program* p = program_find(s.prog, s.variant);
+        // (its layout made: the program is whole, and warm_variant's ensure_layout changes nothing a draw reads)
+        if (!p || !std::atomic_ref<VkPipelineLayout>(const_cast<Program*>(p)->layout).load(std::memory_order_acquire)) {
+            st_ab_unloaded++;
+            std::lock_guard lk(ahead_mu);
+            ahead_walk.reopen(place);
+            continue;
+        }
+        const auto t0 = std::chrono::steady_clock::now();
+        const int64_t links0 = warm_links_here;
+        warm_variant(*const_cast<Program*>(p), in, {s.rec}, true, &place);
+        st_ab_links += warm_links_here - links0;
+        st_ab_us += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
+        const int64_t gone = ++st_ab_places;
+        if (gone == 64 || gone >= told + 512) told = gone, ahead_line("");
+    }
+    fclose(in);
+}
+/// (the presents', pipelines_release_tick) The builder begun once, with the order used and the warm's links: light mode, the
+/// fast link asking the caches only
+void ahead_start() {
+    static bool tried = false;
+    if (tried || !pipe_order_used.load(std::memory_order_relaxed)) return;
+    tried = true;
+    {
+        std::lock_guard lk(ahead_mu);
+        if (!ahead_walk.size()) return;
+    }
+    if (!ahead_build_window() || warm_level() < 2 || !gpl_wanted() || !gpl_ask_only()) return;
+    ahead_running.store(true, std::memory_order_relaxed);
+    try {
+        std::thread(ahead_main).detach();
+    } catch (const std::exception&) {
+        ahead_running.store(false, std::memory_order_relaxed);
+        return;
+    }
+    logf("vk: pipelines built just ahead of the draws, on a thread of their own: the order's next %lld places from where the draws "
+         "are, each pipeline's libraries asked of the caches only and its link held for its draw (%zu links, %zu libraries no draw "
+         "has had at most; nothing while the RAM is low) (RX_VK_PIPE_BUILD_AHEAD=<places>; 0: none, as before)",
+         (long long)ahead_build_window(), pipe_order::kLinksMax, warm_libs_most());
 }
 /// ((Triforce, wp18; the presents', pipelines_release_tick) This session's order written beside the notes when it grew, at most
 /// every few seconds (program_order.h kSaveEveryMs), on a thread of its own: this session's first, then those of the sessions
@@ -5702,6 +5863,8 @@ uint32_t handle_of(const NvnState& s, const Stage& st, const D& d, uint32_t k) {
             const uint32_t b = stage_cbuf_word(s, st, d.secondary_cbuf_index, d.secondary_cbuf_offset + k * step)
                                << d.secondary_shift_left;
             h = a | b;
+        } else if (d.shift_single_word) {
+            h <<= d.shift_left;
         }
     }
     return h;
@@ -5737,6 +5900,7 @@ struct HandleHit {
     // for want of its texture, texture_dummy_generation, a count of frames: past 2^32 of them such a look is only made again)
     uint32_t tex_epoch;
     uint32_t id = 0;      // ((Triforce) the texture's creation number: view_keep.h)
+    VkFormat format = VK_FORMAT_UNDEFINED;   // ((Triforce) the view's own format, which can differ from the image's: guard_depth_comparison)
     bool sampling;        // (its use reads the texture's contents)
     bool known = true;    // (Triforce: the slot is registered: with no view, a texture whose image is not there yet)
     // ((Triforce) whether the view is of the texture's own image and stays while its views do: kept through other textures'
@@ -5770,6 +5934,10 @@ thread_local const Texture* trace_tex_hit = nullptr;
 // target, one of its textures another view
 thread_local bool pre_retarget_on = false;
 thread_local TemporalRetarget pre_retarget;
+// ((Triforce) RX_VK_FG_WORLD_HUD, host/hos_ui_tag.h) a tagged world-space UI draw (a speech bubble) being recorded a second time, into
+// the picture without the HUD (vk_framegen.h framegen_world_target): that view as its colour target, no depth
+thread_local bool world_second_on = false;
+thread_local VkImageView world_second_view = VK_NULL_HANDLE;
 thread_local uint32_t trace_tex_mask = 0;
 bool trace_tex_wanted(const Texture* t) {
     static const std::vector<std::pair<uint32_t, uint32_t>> want = [] {
@@ -5900,9 +6068,11 @@ VkImageView texture_view_of(uint32_t handle, VkImageViewType want, ViewUse use, 
         if (tex_out) *tex_out = it->second.tex;
         if (level_out) *level_out = it->second.level;
         view_slot_known = it->second.known;
+        last_view_format = it->second.format;   // ((Triforce) the view's format, as a lookup made now says it)
         return it->second.view;
     }
     st_view_lookups.fetch_add(1, std::memory_order_relaxed);   // ((Triforce) the stall line's: draw_view_lookups)
+    last_view_format = VK_FORMAT_UNDEFINED;   // ((Triforce) texture_view sets it when it makes a view)
     ParLock lk;
     nvn_tex t;
     nvn_view v;
@@ -5959,11 +6129,56 @@ VkImageView texture_view_of(uint32_t handle, VkImageViewType want, ViewUse use, 
     const bool stable = view && tex && !(want == VK_IMAGE_VIEW_TYPE_3D && tex->type != VK_IMAGE_TYPE_3D);
     handle_hits()[key] = {view, tex, dgen, level, version,
                           (uint32_t)(!view && !tex && known ? texture_dummy_generation() : texture_epoch()),   // ((Triforce) see above)
-                          tex ? tex->id : 0u, use == ViewUse::Sample || use == ViewUse::Storage, known, stable};
+                          tex ? tex->id : 0u, view ? last_view_format : VK_FORMAT_UNDEFINED,
+                          use == ViewUse::Sample || use == ViewUse::Storage, known, stable};
     view_slot_known = known;
     if (tex_out) *tex_out = tex;
     if (level_out) *level_out = level;
     return view;
+}
+/// (Triforce) The features a format's views have for sampling (VkFormatProperties3, optimal tiling), asked once a format
+VkFormatFeatureFlags2 depth_compare_features(VkFormat format) {
+    struct Entry {
+        VkFormat format = VK_FORMAT_UNDEFINED;
+        VkFormatFeatureFlags2 features = 0;
+    };
+    thread_local Entry cache[8]{};
+    Entry& entry = cache[static_cast<uint32_t>(format) % 8];
+    if (entry.format != format) {
+        VkFormatProperties3 features{VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3};
+        VkFormatProperties2 properties{VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2, &features};
+        vkGetPhysicalDeviceFormatProperties2(dev.physical, format, &properties);
+        entry = {format, features.optimalTilingFeatures};
+    }
+    return entry.features;
+}
+/// (Triforce) A shader that samples with a depth comparison is given a view whose format the device cannot compare in (an
+/// R32_SFLOAT colour view in the Deku Tree and the Water Temple: VUID-vkCmdDraw-None-06479 under Khronos validation on an RTX
+/// 4070): undefined in Vulkan, and so on GPUs other than NVIDIA's, whose hardware compares such a view as the Switch's does. It
+/// is bound as nothing there (the null descriptor, or the dummy without one), as a texture that is not there is.
+/// RX_VK_DEPTH_COMPARE_GUARD=1 on every GPU, =0 never; unset: every GPU but NVIDIA's (on NVIDIA's what the game draws with it
+/// is kept, until a lab run shows the guard changes nothing there)
+bool depth_compare_guard_on() {
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_DEPTH_COMPARE_GUARD");
+        const bool v = e && *e ? atoi(e) != 0 : dev.props.vendorID != 0x10DE;
+        logf("vk: a depth comparison of a view whose format has none: %s%s", v ? "bound as nothing" : "bound as it is",
+             e && *e ? " (RX_VK_DEPTH_COMPARE_GUARD)" : v ? "" : " (NVIDIA's GPU; RX_VK_DEPTH_COMPARE_GUARD=1: as nothing)");
+        return v;
+    }();
+    return on;
+}
+void guard_depth_comparison(VkImageView& view, Texture*& texture, VkFormat format, uint32_t handle) {
+    // (a depth format's own view: compared as the device must; only a colour view is asked about)
+    if (!view || format == VK_FORMAT_UNDEFINED || is_depth_format(format) || !depth_compare_guard_on() ||
+        (depth_compare_features(format) & VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_DEPTH_COMPARISON_BIT))
+        return;
+    static std::atomic<int> told{0};
+    if (told++ < 8)
+        logf("vk: texture handle %#x (format %d) sampled with a depth comparison its format does not have: bound as nothing",
+             handle, (int)format);
+    view = VK_NULL_HANDLE;
+    texture = nullptr;
 }
 
 /// A uniform buffer's descriptor range: the bank uploaded (driver banks, c1) or the user buffer in its pool
@@ -5996,7 +6211,9 @@ bool ub_snapshot_wanted() {
 }
 // ((Triforce) 11-24) The Grass distance row (opts.grass_distance): how far the short grass reaches. The game draws the short blades
 // (Kokiri Forest's tufts, the moss on its stones) from patches that a compute program picks around Link (383a566958350efe), its
-// scene buffer's word 75 the radius (22 m), and each blade goes through a random cut by its distance in the task stage of both
+// scene buffer's word 75 the radius (22 m); where 383a doesn't run (Zora's Domain) the game's GPU culling, b612216258832b9c,
+// hands them out within the same word 75 (30 m there), so both programs' copy is scaled: with b612's left alone, the fades
+// moved past its radius and whole patches popped in at its edge. Each blade goes through a random cut by its distance in the task stage of both
 // programs that draw it: 43ec86f35fd937b9 (the colour) and 8a8304edb7bdf4bf (a pass over the same blades), words 46 and 47 of
 // their scene buffer (the shaders' c3) giving a fade from 12 to 22 m. At n times the reach the radius is n times as large and
 // both fades n times as far: the copy the GPU reads is changed, never the game's memory. Only a positive value of those words
@@ -6237,14 +6454,23 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
     return bi;
 }
 
+/// ((Triforce, 12-05) A depth or stencil texture a descriptor samples (depth_layouts.h): its image and aspect as they were when the
+/// descriptor was built (a layout change names them, not the texture), and its image info's place in imgs (img)
+struct DepthSample {
+    const Texture* tex = nullptr;
+    VkImage image = VK_NULL_HANDLE;
+    VkImageAspectFlags aspect = 0;
+    size_t img = 0;
+};
 struct DescWriter {
     std::vector<VkWriteDescriptorSet> writes;
     std::vector<VkDescriptorBufferInfo> bufs;
     std::vector<VkDescriptorImageInfo> imgs;
     std::vector<VkBufferView> views;
+    std::vector<DepthSample> depth_samples;   // ((Triforce, 12-05) every depth texture sampled, GPU-written or not)
     const Program* prog = nullptr;   // (the program they were built for: a dispatch builds its own over a draw's)
     void reset() {
-        writes.clear(), bufs.clear(), imgs.clear(), views.clear();
+        writes.clear(), bufs.clear(), imgs.clear(), views.clear(), depth_samples.clear();
     }
 };
 // ((Triforce, 11-22, the performance audit's DESC-20, after Source A's) dw() is a thread-local pointer read and a null test
@@ -6255,6 +6481,11 @@ struct DescWriter {
 TLS_OBJECT(dw, DescWriter)
 TLS_OBJECT(draw_sampled, std::vector<const Texture*>)   // (the textures the descriptors being built sample or store)
 TLS_OBJECT(gfx_sampled, std::vector<const Texture*>)    // (the last draw's: kept while its descriptors are reused)
+// ((Triforce, 12-05) the depth textures the last draw's descriptors sample, kept with them as gfx_sampled is: each draw has them
+// in their layouts in its pass (draw, begin_pass); last_desc_depth_fb: one of them is that draw's own depth target in a feedback
+// loop, its descriptor GENERAL (depth_layouts.h sampled), so the next draw builds its own)
+TLS_OBJECT(gfx_depth_sampled, std::vector<DepthSample>)
+thread_local bool last_desc_depth_fb = false;
 TLS_OBJECT(built_textures, std::vector<const void*>)    // ((Triforce) the textures the build sampled through a view: desc_sig.h)
 // ((Triforce, redrawn.h) set by draw() before its descriptors: every target it writes was written in the frame before too and its
 // program writes no memory, so a texture it samples may be left for the next frame (the budget). Otherwise its textures are made
@@ -6710,6 +6941,8 @@ VkSampler kept_texture(desc_keep::Prog* kp, size_t j, uint32_t handle, VkImageVi
     upload_defer_ok = !compute && draw_may_defer;   // ((Triforce, redrawn.h) a draw into targets it did not draw in the frame before: now)
     *view = handle ? texture_view_of(handle, vt, ViewUse::Sample, VK_FORMAT_UNDEFINED, tex) : VK_NULL_HANDLE;
     upload_defer_ok = false;
+    // ((Triforce) a depth comparison of a view that has none: nothing, kept so (compare is part of the kept key)
+    if (compare) guard_depth_comparison(*view, *tex, last_view_format, handle);
     const bool known = view_slot_known;
     const VkSampler smp = sampler_for((int)(handle >> 20), compare, scene);
     if (e) {
@@ -6767,7 +7000,7 @@ void build_descriptors(const NvnState& s, const Program& p, bool keep = false, b
     FINE_N(FC_DESCS, (int64_t)(nbuf + nimg + nview));
     // ((Triforce) a draw's descriptors through the per-binding reuse (desc_keep.h), each by its place in this order (jn): kp's
     // results are this program's. Not a dispatch's (keep: draw() only), a dump's, or the temporal upscaler's second recording)
-    desc_keep::Prog* const kp = keep && desc_keep_mode() && !dump_on() && !pre_retarget_on
+    desc_keep::Prog* const kp = keep && desc_keep_mode() && !dump_on() && !pre_retarget_on && !world_second_on
                                     ? &desc_keep::prog_of(kept_descs(), &p, nbuf + nimg + nview) : nullptr;
     size_t jn = 0;
     uint32_t binding = 0;
@@ -7187,11 +7420,15 @@ void build_descriptors(const NvnState& s, const Program& p, bool keep = false, b
                                (void*)view, view ? "" : " (dummy)");
                 if (view && tex) built_textures().push_back(tex);   // ((Triforce) a signature skip reads them again, desc_sig.h)
                 if (view && tex && tex->gpu_written) draw_sampled().push_back(tex);
+                // ((Triforce, 12-05) a depth texture is sampled read-only (draw() makes the draw's own depth target GENERAL in a
+                // feedback loop), and noted whether the GPU wrote it or not: depth_layouts.h)
+                const bool depth_img = view && is_depth_texture(tex) && depth_layouts_on();
+                if (depth_img) dwr.depth_samples.push_back({tex, tex->image, tex->aspect, dwr.imgs.size()});
                 if (!view) {
                     view = dummies.view[(int)vt], st_dummy_textures += handle != 0, st_dummy_known += handle != 0 && view_slot_known;
                     desc_dummies += handle != 0, desc_dummies_known += handle != 0 && view_slot_known;   // ((Triforce) desc_sig.h)
                 }
-                dwr.imgs.push_back({smp, view, VK_IMAGE_LAYOUT_GENERAL});
+                dwr.imgs.push_back({smp, view, depth_img ? depth_read_layout() : VK_IMAGE_LAYOUT_GENERAL});
             }
             w.pImageInfo = &dwr.imgs[first];
             dwr.writes.push_back(w);
@@ -7503,6 +7740,9 @@ bool mesh_args_ready();             // (below: the task programs' firsts)
 extern uint64_t mesh_args_address;
 namespace {
 
+// ((Triforce, 12-05) an image info's view word has its layout folded in when it is not GENERAL (depth_layouts.h view_word): a
+// depth texture pushed read-only by one draw and GENERAL by the next is a change, pushed again; with RX_VK_DEPTH_LAYOUTS=0 the
+// words are the views, as before)
 void write_words(const VkWriteDescriptorSet& w, std::vector<uint64_t>& out) {
     out.clear();
     out.push_back((uint64_t)w.descriptorType << 32 | w.dstBinding);
@@ -7512,7 +7752,7 @@ void write_words(const VkWriteDescriptorSet& w, std::vector<uint64_t>& out) {
             out.push_back((uint64_t)b.buffer), out.push_back(b.offset), out.push_back(b.range);
         } else if (w.pImageInfo) {
             const VkDescriptorImageInfo& i = w.pImageInfo[k];
-            out.push_back((uint64_t)i.sampler), out.push_back((uint64_t)i.imageView);
+            out.push_back((uint64_t)i.sampler), out.push_back(depth_layouts::view_word((uint64_t)i.imageView, i.imageLayout));
         } else if (w.pTexelBufferView) {
             out.push_back((uint64_t)w.pTexelBufferView[k]);
         }
@@ -7528,7 +7768,7 @@ void words_append(const VkWriteDescriptorSet& w, std::vector<uint64_t>& out) {
             out.push_back((uint64_t)b.buffer), out.push_back(b.offset), out.push_back(b.range);
         } else if (w.pImageInfo) {
             const VkDescriptorImageInfo& i = w.pImageInfo[k];
-            out.push_back((uint64_t)i.sampler), out.push_back((uint64_t)i.imageView);
+            out.push_back((uint64_t)i.sampler), out.push_back(depth_layouts::view_word((uint64_t)i.imageView, i.imageLayout));
         } else if (w.pTexelBufferView) {
             out.push_back((uint64_t)w.pTexelBufferView[k]);
         }
@@ -7551,7 +7791,7 @@ int words_same_store(const VkWriteDescriptorSet& w, uint64_t* o, const uint64_t*
             put((uint64_t)b.buffer), put(b.offset), put(b.range);
         } else if (w.pImageInfo) {
             const VkDescriptorImageInfo& i = w.pImageInfo[k];
-            put((uint64_t)i.sampler), put((uint64_t)i.imageView);
+            put((uint64_t)i.sampler), put(depth_layouts::view_word((uint64_t)i.imageView, i.imageLayout));
         } else if (w.pTexelBufferView) {
             put((uint64_t)w.pTexelBufferView[k]);
         }
@@ -8424,6 +8664,16 @@ struct Pass {
     uint32_t depth_level = 0, depth_layer = 0;
     uint64_t prog = 0;
     VkImageView depth = VK_NULL_HANDLE;
+    // ((Triforce, 12-05) its depth target's layout, and every depth image it has outside home: the target's when not home, the
+    // depth textures its draws sample (depth_layouts.h; a part's split begins it again with them: pass_carry_resume)
+    VkImageLayout depth_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    struct DepthHeld {
+        const Texture* tex;
+        VkImage image;
+        VkImageAspectFlags aspect;
+        VkImageLayout layout;
+    };
+    std::vector<DepthHeld> depth_noted;
     int n = 0;
     uint32_t width = 0, height = 0;
     int draws = 0;           // (RX_VK_GPU_PROFILE: its draws, and its label's targets)
@@ -8780,11 +9030,44 @@ bool full_screen_draw(const NvnState& s, const Targets& at, const DrawArgs& d) {
     return pipe_wait::full_screen(d.mesh, d.indirect != 0, d.count, d.instances, w * h, (uint64_t)at.width * at.height);
 }
 
-void begin_pass(VkCommandBuffer cmd, const Targets& at) {
+// ---- ((Triforce, 12-05) the depth images a pass has outside home (depth_layouts.h, docs/depth-layouts.md) ----
+/// Into a pass about to begin (its start barrier made): the depth textures its draws sample in theirs (want), and its depth target
+/// in dl, each from the layout it is in on cmd (vk_texture.h depth_hold), and noted in the pass (a part's split begins it again
+/// with them). They stay so after it, until something on cmd wants another layout of them or the recording ends
+void pass_hold(VkCommandBuffer cmd, Pass& ps, const Targets& at, VkImageLayout dl, const Pass::DepthHeld* want, size_t nwant) {
+    if (!depth_layouts_on()) return;
+    const VkImage target = at.depth ? at.depth->image : VK_NULL_HANDLE;
+    for (size_t k = 0; k < nwant; k++) {
+        const Pass::DepthHeld& w = want[k];
+        if (!w.image || w.image == target) continue;   // (the target: below, in the layout its draw has)
+        depth_hold(cmd, w.image, w.aspect, w.layout);
+        bool noted = false;
+        for (const Pass::DepthHeld& h : ps.depth_noted) noted |= h.image == w.image;
+        if (!noted) ps.depth_noted.push_back(w);
+    }
+    if (target) {
+        depth_hold(cmd, target, at.depth->aspect, dl);
+        if (dl != depth_home_layout()) ps.depth_noted.push_back({at.depth, target, at.depth->aspect, dl});
+    }
+}
+/// The pass just ended: what it noted forgotten (its images stay as they are on cmd: depth_held)
+void pass_unhold(Pass& ps) {
+    ps.depth_noted.clear();
+    ps.depth_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+}
+
+/// want: the depth textures the draw samples, each in the layout its descriptor has (draw(); nothing with RX_VK_DEPTH_LAYOUTS=0).
+/// depth_clear: ((Triforce, 12-05) the depth target's aspects cleared by the pass's load to depth_clear_value (clear_depth_stencil):
+/// always a new pass)
+void begin_pass(VkCommandBuffer cmd, const Targets& at, const Pass::DepthHeld* want = nullptr, size_t nwant = 0,
+                VkImageAspectFlags depth_clear = 0, VkClearDepthStencilValue depth_clear_value = VkClearDepthStencilValue()) {
     Pass& ps = pass();   // ((Triforce, 11-22, DESC-20) once a call: the thread's one Pass, reset in place, never swapped (TLS_OBJECT(pass))
+    // ((Triforce, 12-05) the depth target's layout (UNDEFINED: home), the same in the open pass, and every sampled one held as wanted)
+    const VkImageLayout dl = at.depth_layout != VK_IMAGE_LAYOUT_UNDEFINED ? at.depth_layout : depth_home_layout();
     bool same = ps.open && ps.depth == at.depth_view && ps.n == at.n && ps.width == at.width &&
-                ps.height == at.height;
+                ps.height == at.height && (!at.depth || ps.depth_layout == dl) && !depth_clear;
     for (int i = 0; i < at.n && same; i++) same = ps.color[i] == at.color_view[i];
+    for (size_t k = 0; k < nwant && same; k++) same = depth_held(cmd, want[k].image) == want[k].layout;
     if (same) return;
     end_pass(cmd);
     if (at.has_block_images) {
@@ -8797,6 +9080,7 @@ void begin_pass(VkCommandBuffer cmd, const Targets& at) {
         full_barrier(cmd, "barrier (after BC slice loads)");
     } else if (pass_resuming) pass_resume_barrier(cmd);   // ((Triforce) the pass a part's split ended, again: pass_carry_resume)
     else pass_start_barrier(cmd);   // (what the pass before wrote, and the transfers before it: vk_texture.cpp)
+    pass_hold(cmd, ps, at, dl, want, nwant);   // ((Triforce, 12-05) after the start barrier, whose own rule is as before)
     work_since_barrier = true;
     pass_at = at;
     VkRenderingAttachmentInfo ca[8]{};
@@ -8817,15 +9101,21 @@ void begin_pass(VkCommandBuffer cmd, const Targets& at) {
     }
     for (int i = at.n; i < 8; i++) ps.color[i] = VK_NULL_HANDLE;
     VkRenderingAttachmentInfo da{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    VkRenderingAttachmentInfo sa{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};   // ((Triforce, 12-05) the stencil's: its own load op)
     if (at.depth) {
         da.imageView = at.depth_view;
-        da.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-        da.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-        da.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        da.imageLayout = dl;
+        da.loadOp = (depth_clear & VK_IMAGE_ASPECT_DEPTH_BIT) ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+        // ((Triforce, 12-05) a read-only one is not stored: depth_layouts.h store)
+        da.storeOp = depth_layouts_on() ? depth_layouts::store(dl) : VK_ATTACHMENT_STORE_OP_STORE;
+        da.clearValue.depthStencil = depth_clear_value;
+        sa = da;
+        sa.loadOp = (depth_clear & VK_IMAGE_ASPECT_STENCIL_BIT) ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
         texture_written(at.depth, "a pass's depth target");
         texture_rendered(at.depth);
     }
     ps.depth = at.depth_view;
+    ps.depth_layout = at.depth ? dl : VK_IMAGE_LAYOUT_UNDEFINED;
     ps.has_block_images = at.has_block_images;
     ps.depth_tex = at.depth, ps.depth_level = at.depth_level, ps.depth_layer = at.depth_layer;
     ps.n = at.n, ps.width = at.width, ps.height = at.height;
@@ -8835,7 +9125,7 @@ void begin_pass(VkCommandBuffer cmd, const Targets& at) {
     ri.colorAttachmentCount = (uint32_t)at.n;
     ri.pColorAttachments = ca;
     if (at.depth && depth_aspect(at.depth_format)) ri.pDepthAttachment = &da;
-    if (at.depth && has_stencil(at.depth_format)) ri.pStencilAttachment = &da;
+    if (at.depth && has_stencil(at.depth_format)) ri.pStencilAttachment = &sa;
     gprof_begin(cmd);
     ps.draws = 0, ps.format0 = at.n ? at.color_format[0] : at.depth_format;
     ps.wm_or = 0, ps.wm_n = 0;
@@ -9461,6 +9751,25 @@ static void reactive_scene_draw(VkCommandBuffer cmd, const Program& p, const Nvn
     reactive::copy_scene(cmd, at.color[0], at.color_level[0], at.color_layer[0], at.width, at.height);
 }
 
+/// ((Triforce, 12-05) Whether a draw writes its depth target: its depth writes on (as dynamic_state sets them), or its stencil
+/// written (the test on, a write mask not zero); a frame dump's footprint draws write depth whatever the game asks (dynamic_state's
+/// fp). A read-only depth target takes neither (depth_layouts.h attachment)
+bool depth_target_writes(const NvnState& s, const Targets& at) {
+    if (!at.depth) return false;
+    if (dump_on()) return true;
+    const bool depth = !sw().no_depth && depth_aspect(at.depth_format) && s.ds.dw;
+    const bool stencil = has_stencil(at.depth_format) && s.ds.st &&
+                         ((s.stencil_mask[0] & 0xFF) != 0 || (s.stencil_mask[1] & 0xFF) != 0);
+    return depth || stencil;
+}
+/// ((Triforce, 12-05) Whether t is among the depth textures descriptors sample (its image as it was when they were built)
+bool depth_sampled_has(const std::vector<DepthSample>& v, const Texture* t) {
+    if (!t) return false;
+    for (const DepthSample& x : v)
+        if (x.tex == t && x.image == t->image) return true;
+    return false;
+}
+
 bool writes_sampled_target(uint16_t writes, uint16_t sampled_targets) {
     return (writes & sampled_targets) != 0;
 }
@@ -9519,9 +9828,11 @@ void clear_color_target(VkCommandBuffer cmd, NvnState& s, int index, const float
     ParLock lk;
     mask &= 0xF;
     if (!mask) return;
-    const Targets at = targets(s);
+    Targets at = targets(s);
     if (index < 0 || index >= at.n || !at.color_view[index]) return;
     clear_after_draws(cmd);
+    // ((Triforce, 12-05) a colour clear leaves the depth target as the open pass has it (read-only, GENERAL): no new pass for it)
+    if (at.depth && pass().open && pass().depth == at.depth_view) at.depth_layout = pass().depth_layout;
     begin_pass(cmd, at);
     const uint32_t lw = at.width, lh = at.height;
     const VkRect2D rect = clear_rect(s, lw, lh);
@@ -9568,12 +9879,29 @@ void clear_depth_stencil(VkCommandBuffer cmd, NvnState& s, float depth, bool dep
         if (logged++ < 4) logf("vk: stencil clear with write mask %#x: cleared whole", stencil_mask);
     }
     clear_after_draws(cmd);
+    const VkClearDepthStencilValue value{std::clamp(depth, 0.0f, 1.0f), stencil & 0xFF};
+    {   // ((Triforce, 12-05) a clear of the pass's whole area, no pass open on these targets with the depth target home: made by the
+        // new pass's load (LOAD_OP_CLEAR, which the GPUs make as a fast clear), not by vkCmdClearAttachments in it
+        // (depth_layouts.h clear_by_load). RX_VK_DEPTH_LAYOUTS=0: as before)
+        const Pass& ps = pass();
+        bool open_home = ps.open && ps.depth == at.depth_view && ps.n == at.n && ps.width == at.width && ps.height == at.height &&
+                         ps.depth_layout == depth_home_layout();
+        for (int i = 0; i < at.n && open_home; i++) open_home = ps.color[i] == at.color_view[i];
+        const VkRect2D r = clear_rect(s, at.width, at.height);
+        if (depth_layouts::clear_by_load(depth_layouts_on(), open_home, r.offset.x, r.offset.y, r.extent.width, r.extent.height,
+                                         at.width, at.height)) {
+            begin_pass(cmd, at, nullptr, 0, aspect, value);
+            pass().written |= 1u << 8;
+            st_clears++, pass().clears++;
+            return;
+        }
+    }
     begin_pass(cmd, at);
     const VkRect2D rect = clear_rect(s, at.width, at.height);
     if (!rect.extent.width || !rect.extent.height) return;
     VkClearAttachment ca{};
     ca.aspectMask = aspect;
-    ca.clearValue.depthStencil = {std::clamp(depth, 0.0f, 1.0f), stencil & 0xFF};
+    ca.clearValue.depthStencil = value;
     const VkClearRect cr{rect, 0, 1};
     vkCmdClearAttachments(cmd, 1, &ca, 1, &cr);
     pass().written |= 1u << 8;
@@ -9652,9 +9980,24 @@ void draw_slot_reset(int slot) {
     slot_reset_locked(r);
     r.reset_ahead = true;
 }
+void draw_end_recording(VkCommandBuffer cmd) {
+    if (!depth_layouts_on()) return;
+    if (cmd == rec_cmd && pass().open) {   // (none: every recording's end ends its pass first, as vkEndCommandBuffer asks)
+        static std::atomic<int> told{0};
+        if (told++ < 4) logf("vk: depth layouts: a recording ended with its pass open: ended before its depth images go home");
+        end_pass(cmd);
+    }
+    depth_holds_release(cmd);
+}
 void draw_begin_recording(int slot, VkCommandBuffer cmd, uint64_t value) {
     rec_cmd = cmd;
     rec_value = value;
+    // ((Triforce, 12-05) a command buffer begun anew holds no depth image: what a recording's end did not take home is forgotten,
+    // and said (depth_layouts.h: every recording's end takes them home, draw_end_recording)
+    if (const size_t stale = depth_holds_forget(cmd)) {
+        static std::atomic<int> told{0};
+        if (told++ < 8) logf("vk: depth layouts: a command buffer begun again with %zu depth images still held from its last recording", stale);
+    }
     ParLock lk;
     if ((size_t)slot >= res.size()) res.resize((size_t)slot + 1);
     RecordingRes& r = res[slot];
@@ -9979,6 +10322,7 @@ void end_pass(VkCommandBuffer cmd) {
     if (occ_live) occ_pass_end(cmd);   // (Triforce, RX_VK_OCC_QUERY: a query begun in the pass ends in it)
     vkCmdEndRendering(cmd);
     ps.open = false;
+    pass_unhold(ps);   // ((Triforce, 12-05) its depth images stay as they are on cmd (depth_layouts.h): the dumps below take them so)
     note_pass_end(cmd);   // (before the dumps and probes below: they record work, and the next pass's barrier is then a full one)
     if (ps.has_block_images) {   // ((Triforce) what the pass drew into block attachments, back into their 3D BC images' slices)
         full_barrier(cmd, "barrier (before BC slice stores)");
@@ -10131,7 +10475,10 @@ void pass_carry_resume(VkCommandBuffer cmd, bool go) {
     pass_carry_on = false;
     if (!go) return;
     pass_resuming = true;
-    begin_pass(cmd, pass_carry_at);
+    // ((Triforce, 12-05) with the depth textures its draws sampled held as they were: the part's end took them home with the pass
+    // (depth_layouts.h); its depth target's layout is the carried targets')
+    const std::vector<Pass::DepthHeld> held = pass_carry().depth_noted;
+    begin_pass(cmd, pass_carry_at, held.data(), held.size());
     pass_resuming = false;
     // (and what its draws did: draw_hazards and clear_after_draws end it where they would have in one part)
     Pass& p = pass();
@@ -11444,6 +11791,10 @@ bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {
     vkCmdUpdateBuffer(cmd, f->records, 0, sizeof hdr, hdr);
     fallback_draw_records = f->records;
     fb_barrier(VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT);
+    // ((Triforce, 12-05) the draw's descriptors, pushed at the compute bind point for its task and mesh stages, have the depth
+    // textures it samples in their layouts (draw(): read-only, its target GENERAL in a feedback loop): so they are for those
+    // dispatches, and stay so for the draw's pass (depth_layouts.h). Nothing with RX_VK_DEPTH_LAYOUTS=0)
+    for (const DepthSample& x : dw().depth_samples) depth_hold(cmd, x.image, x.aspect, dw().imgs[x.img].imageLayout);
     if (!bind_descriptors(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p)) return false;
     push_constants(cmd, p, nullptr, d.first_task);
     size_t stages[2] = {p.stages.size(), p.stages.size()};
@@ -11642,6 +11993,10 @@ static const char* skin_check(const NvnState& s, const Program& p, const DrawArg
 /// an address left from another draw would be written to. Only a plain, single-instance draw of triangles into the scene
 /// (its colour target 0 and depth) is given a slot, by the temporal upscaler's chain when it wants positions
 /// (vk_temporal.cpp capture_motion). capture: this draw may be one (false: an indirect draw, quads)
+/// ((Triforce) RX_VK_FG_WORLD_HUD) Also a tagged piece of the world's UI (a speech bubble, s.ui_tag), the first draw of it,
+/// with no depth or scene target and blended: a slot of its own (CaptureDraw::ui), so ui_motion gives its pixels the bubble's own
+/// motion in what frame generation reads. It is pushed as any slot is (a nonzero address: never skipped by capturepushkeep), and the
+/// next ordinary draw pushes its own again (pushed() below notes what was left).
 /// ((Triforce, 11-26) Whether a draw into the scene gets a motion of its own: not one that blends over the scene (target 0
 /// blending). The owner's "white lines" traced by particles after some area loads, caught at last (F8 and F9, Kokiri Forest,
 /// AMD FSR 4 before bloom): the frame's steps are clean up to the scene's last particle draw and the lines are there right
@@ -11658,6 +12013,101 @@ static bool own_motion(const NvnState& s) {
         logf("vk: the upscaler's motion: draws blended over the scene keep the camera's (RX_VK_DLSS_BLENDED_MOTION=1: their own)");
     return false;
 }
+/// ((Triforce) RX_VK_FG_BLENDED_MOTION) The fingerprint of the mesh a draw reads, as vk_fg_blended.h defines it (the index count, the
+/// index bytes [first, first + count) and stream 0's bytes from base_vertex + the least index to base_vertex + the greatest, the
+/// range as dlss_actor::index_range reads it, restart honoured), 0 when a range cannot be read, and when an index or vertex run is over 64 KiB (no fingerprint, so not selected; a laser's runs are a few hundred bytes). Only asked for a draw of a listed beam or dot program that passed the cheap conditions and has the beam's index count, so it is a few small
+/// guest reads and a hash of at most a few KiB, a few times a frame while aiming and never otherwise
+struct BlendedMesh { const NvnState* s; const DrawArgs* d; };
+static unsigned long long blended_mesh_fingerprint(void* ctx) {
+    const NvnState& s = *((const BlendedMesh*)ctx)->s;
+    const DrawArgs& d = *((const BlendedMesh*)ctx)->d;
+    uint64_t at = 0, bytes = 0;
+    if (!fgbm_index_run(d.count, d.itype, d.first, d.indexed && d.ibuf, &at, &bytes)) return 0;
+    std::vector<uint8_t> ib((size_t)bytes);
+    if (!host->gpu_read(d.ibuf + at, ib.data(), bytes)) return 0;
+    uint32_t lo = 0, hi = 0;
+    if (!dlss_actor::index_range(ib.data(), d.count, d.itype, s.restart != 0, &lo, &hi)) return 0;
+    uint64_t from = 0, len = 0;
+    if (!fgbm_vertex_run(lo, hi, d.base_vertex, s.vstream[0].stride, s.vbuf[0].address != 0, &from, &len)) return 0;
+    std::vector<uint8_t> vb((size_t)len);
+    if (!host->gpu_read(s.vbuf[0].address + from, vb.data(), len)) return 0;
+    return fgbm_fingerprint((uint32_t)d.count, ib.data(), ib.size(), vb.data(), vb.size());
+}
+/// ((Triforce) RX_VK_FG_BLENDED_MOTION) Whether a draw into the scene is given a slot of its own for a frame generator's motion
+/// (CaptureDraw::blended; vk_temporal.cpp ui_motion), and which kind (vk_fg_blended.h fgbm_select): FGBM_BEAM, the hookshot's aiming
+/// laser (listed programs, the mesh's fingerprint) or FGBM_ARROW (listed programs, the exact shape). A single draw into the scene
+/// (its colour target and depth, a size and format the chain takes), not a world-UI draw (those stay UI: ui_tag), not the second draw
+/// (world_second_on) and not one recorded for the temporal upscaler (pre_retarget_on). The switch is asked early, so with it or frame
+/// generation off nothing is recorded or pushed. The upscaler's own motion (own_motion) is not this
+static int blended_motion_draw(const NvnState& s, const DrawArgs& d, const Targets& at, uint64_t program, VkPrimitiveTopology topo) {
+    const bool targets = at.n && at.color[0] && at.depth;
+    // (the draw's own state and the switch first: nearly every draw ends here, before the scene and motion questions are asked. The
+    // depth test is left to the selection: a beam tests depth, an arrow does not)
+    if (!targets || !(s.color.blend_en & 1) || s.ds.dw || s.ui_tag != 0 || world_second_on || pre_retarget_on || !framegen_blended_motion_on())
+        return FGBM_NONE;
+    BlendedMesh mesh{&s, &d};
+    fgbm_draw f;
+    memset(&f, 0, sizeof f);
+    f.program = program, f.list = topo == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, f.strip = topo == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP,
+    f.indexed = d.indexed != 0, f.mesh = d.mesh != 0, f.indirect = d.indirect != 0, f.instances = d.instances, f.count = d.count,
+    f.targets = targets, f.blend = (s.color.blend_en & 1) != 0, f.depth_test = s.ds.dt != 0, f.depth_write = s.ds.dw != 0,
+    f.ui_tag = s.ui_tag != 0, f.second = world_second_on, f.retarget = pre_retarget_on,
+    f.scene = temporal_scene_size(at.width, at.height) && temporal_scene_format(at.color_format[0]), f.on = framegen_blended_motion_on(),
+    f.wanted = temporal_capture_wanted();
+    return fgbm_select(&f, blended_mesh_fingerprint, &mesh);
+}
+
+/// ((Triforce) RX_VK_FG_BLENDED_MOTION_LOG=1, read once) For each new (program, index count) of a selected draw, one line with the
+/// mesh's fingerprint (as vk_fg_blended.h has it; 0 when it cannot be read: an arrow's draw is not indexed) and the indices' own
+/// hash, so that a key that stops matching after a game update or a mod can be read off the log again. 64 lines at most; one
+/// mutex, taken only with the switch on, by the draw thread
+static void blended_mesh_log(const NvnState& s, const DrawArgs& d, uint64_t program) {
+    static const bool on = getenv("RX_VK_FG_BLENDED_MOTION_LOG") && atoi(getenv("RX_VK_FG_BLENDED_MOTION_LOG")) != 0;
+    if (!on) return;
+    static std::mutex mu;
+    static std::vector<std::pair<uint64_t, int>> seen;
+    std::lock_guard<std::mutex> lock(mu);
+    for (const auto& e : seen)
+        if (e.first == program && e.second == d.count) return;
+    if (seen.size() >= 64) return;
+    seen.push_back({program, d.count});
+    uint64_t ih = 0, at = 0, bytes = 0;
+    if (fgbm_index_run(d.count, d.itype, d.first, d.indexed && d.ibuf, &at, &bytes)) {
+        std::vector<uint8_t> ib((size_t)bytes);
+        if (host->gpu_read(d.ibuf + at, ib.data(), bytes)) ih = fgbm_fnv(0xcbf29ce484222325ull, ib.data(), ib.size());
+    }
+    BlendedMesh mesh{&s, &d};
+    logf("vk: blended mesh %016llx idx %016llx program %016llx count %d", (unsigned long long)blended_mesh_fingerprint(&mesh),
+         (unsigned long long)ih, (unsigned long long)program, d.count);
+}
+
+/// ((Triforce) The cover of the blended redraws) At the frame's first draw the selection takes (blended_motion_draw), the scene's colour
+/// is copied in a break of the pass (end_pass: the pass is resumed by the next draw's own begin, as for reactive_scene_draw's copy): one
+/// pass break, two full barriers and a scene-sized copy a frame, and nothing when no such draw comes. The picture after is copied at the
+/// first draw into the same target that is not selected, after a selected one (the run's end; again at each such draw after a further
+/// selected one, the last stays), and at the frame's captures' take (vk_temporal.cpp cover_take) only when no run's end made one. If a
+/// copy cannot be made, the selected draws are redrawn whole and the log says why once. The claim is once a frame across the recording
+/// threads, so with parallel replay the draw that copies may not be the first one executed. blended_motion_draw runs here and again
+/// in push_capture for a selected draw (twice, and only in a frame that has one)
+static void cover_scene_draw(VkCommandBuffer cmd, const Program& p, const NvnState& s, const DrawArgs& d, const Targets& at,
+                             VkPrimitiveTopology topo) {
+    const int kind = p.captures ? blended_motion_draw(s, d, at, p.key, topo) : (int)FGBM_NONE;
+    if (kind != FGBM_NONE) {
+        if (temporal_cover_due(at.color[0], at.color_level[0], at.color_layer[0], at.width, at.height)) {
+            end_pass(cmd);   // (the copy is not made in a pass)
+            (void)temporal_cover_copy(cmd, at.color[0], at.color_level[0], at.color_layer[0], at.width, at.height);
+        }
+        temporal_cover_selected(at.color[0], at.color_level[0], at.color_layer[0]);   // (the run is open: or goes on)
+        return;
+    }
+    // (a draw into the same target that is not selected, after a selected one: whatever it paints is not the selected draws'. The
+    // picture after is copied here, and again at the next such draw after a further selected one: the last copy stays)
+    if (at.n && at.color[0] && temporal_cover_run_end(at.color[0], at.color_level[0], at.color_layer[0])) {
+        end_pass(cmd);
+        (void)temporal_cover_after_copy(cmd);
+    }
+}
+
 /// ((Triforce, 11-26, the GPU audit's C15; capturepushkeep.h) Not pushed when it is zeros and the command buffer is known to
 /// hold zeros there for this program's push stages: with no upscaler's chain asking, every draw pushed the same 16 zeros.
 /// Every other push and bind forgets that (vk_work.h's macros, this one's own too: it notes what it left after), and so do a
@@ -11670,12 +12120,40 @@ static void push_capture(VkCommandBuffer cmd, const Program& p, const NvnState& 
                          VkPrimitiveTopology topo, bool capture) {
     if (!p.captures) return;
     CaptureSlot slot;
-    if (capture && own_motion(s) && !d.mesh && !d.indirect && d.instances <= 1 && d.count > 0 && at.n && at.color[0] && at.depth &&
-        (topo == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST || topo == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP ||
-         topo == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN) && temporal_capture_wanted() && temporal_scene_size(at.width, at.height) &&
-        temporal_scene_format(at.color_format[0]) && s.ds.dt && !(s.color.blend_en & 1)) {   // ((Triforce, 11-27) as skin_check's
+    const bool triangles = topo == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST || topo == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP ||
+                           topo == VK_PRIMITIVE_TOPOLOGY_TRIANGLE_FAN;
+    // ((Triforce) RX_VK_FG_WORLD_HUD) a tagged piece of the world's UI (a speech bubble) drawn the first time is given a
+    // slot of its own, blended and with no depth or scene target as it is: its own motion (vk_temporal.cpp ui_motion), which a
+    // frame generator reads and an upscaler never does. Not the second draw (world_second_on), not one recorded for the temporal
+    // upscaler (pre_retarget_on), and not with the feature, or the motion, off: then no slot and no push, as without this change
+    const bool ui = capture && triangles && d.count > 0 && at.n && at.color[0] &&
+                    world_ui_capture_wanted(s.ui_tag != 0, world_second_on, pre_retarget_on, framegen_world_hud_on(), temporal_capture_wanted(),
+                                            d.mesh != 0, d.indirect != 0, d.instances);
+    const int kind = !ui && capture ? blended_motion_draw(s, d, at, p.key, topo) : (int)FGBM_NONE;
+    const bool blended = kind != FGBM_NONE;
+    if (blended) blended_mesh_log(s, d, p.key);
+    if (ui || blended || (capture && own_motion(s) && !d.mesh && !d.indirect && d.instances <= 1 && d.count > 0 && at.n && at.color[0] && at.depth &&
+        triangles && temporal_capture_wanted() && temporal_scene_size(at.width, at.height) &&
+        temporal_scene_format(at.color_format[0]) && s.ds.dt && !(s.color.blend_en & 1))) {   // ((Triforce, 11-27) as skin_check's
         CaptureDraw k;
         k.depth = at.depth, k.vbuf = s.vbuf[0].address, k.program = p.key, k.count = d.count;
+        if (ui) {   // (the pieces' own: no depth, no scene target; vk_temporal.cpp take_captures keeps them apart)
+            k.ui = true;
+            k.depth = nullptr;
+        }
+        if (blended) {   // (a frame generator's motion only: kept apart as the pieces are; its blend state for the lab log)
+            k.blended = true;
+            k.no_depth = !s.ds.dt;   // (an arrow: the redraw takes the pieces' rule, no depth test)
+            // (an instanced draw of a program that stores per copy (the arrows' four): one capture area, a record for each copy)
+            if (kind == FGBM_ARROW && d.instances >= 2 && fgbm_per_copy_program(p.key)) k.instances = d.instances;
+            k.blend = (uint64_t)s.blend[0].src_rgb | (uint64_t)s.blend[0].dst_rgb << 8 | (uint64_t)s.blend[0].eq_rgb << 16 |
+                      (uint64_t)s.blend[0].src_a << 24 | (uint64_t)s.blend[0].dst_a << 32 | (uint64_t)s.blend[0].eq_a << 40;
+            static std::atomic<bool> told{false};   // (said once, at the first: a report with a frame generator's motion says which rule ran)
+            if (!told.exchange(true, std::memory_order_relaxed))
+                logf("vk: frame generation motion: the hookshot's aiming laser (6 programs with one 12-index mesh) and its arrows (2 programs, "
+                     "a 4-vertex strip drawn 4 times) get a motion of their own, in its inputs only (RX_VK_FG_BLENDED_MOTION=0: the "
+                     "scene's behind them)");
+        }
         k.camera = s.ubo[0][0].addr, k.camera_size = s.ubo[0][0].size;
         k.object = s.ubo[0][1].addr, k.object_size = s.ubo[0][1].size;   // (Triforce: a copy's place, for temporal_capture_draw)
         if (d.indexed) k.ibuf = d.ibuf, k.itype = d.itype, k.base_vertex = d.base_vertex;
@@ -11687,7 +12165,11 @@ static void push_capture(VkCommandBuffer cmd, const Program& p, const NvnState& 
         temporal_capture_draw(k, &slot);
     }
     uint8_t data[16];
-    std::memcpy(data, &slot.address, 8), std::memcpy(data + 8, &slot.first, 4), std::memcpy(data + 12, &slot.count, 4);
+    // (the address word holds the copies' span above the address when the draw's copies are apart: vk_fg_blended.h fgbm_word_pack. A
+    // pack that fails is a draw that stores nothing, as a draw without a slot does. A draw without a span pushes its address as it is)
+    uint64_t word = slot.address;
+    if (slot.span && !fgbm_word_pack(slot.address, slot.span, &word)) word = 0;
+    std::memcpy(data, &word, 8), std::memcpy(data + 8, &slot.first, 4), std::memcpy(data + 12, &slot.count, 4);
     static_assert(Shader::Backend::SPIRV::CAPTURE_FIRST_PUSH_OFFSET == Shader::Backend::SPIRV::CAPTURE_PUSH_OFFSET + 8 &&
                   Shader::Backend::SPIRV::CAPTURE_COUNT_PUSH_OFFSET == Shader::Backend::SPIRV::CAPTURE_PUSH_OFFSET + 12,
                   "push_capture's layout");
@@ -11866,6 +12348,10 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         at.color_format[0] = pre_retarget.target->format, at.n = 1;
         at.width = pre_retarget.width, at.height = pre_retarget.height;
     }
+    if (world_second_on) {   // ((Triforce) the second draw: the same target's picture without the HUD, at its size, without the depth target)
+        at.color_view[0] = world_second_view, at.depth = nullptr, at.depth_view = VK_NULL_HANDLE, at.depth_format = VK_FORMAT_UNDEFINED;
+        at.block_image[0] = VK_NULL_HANDLE, at.has_block_images = false;
+    }
     // (hookshot) the scene's camera and depth for the temporal upscalers: NVIDIA DLSS and AMD FSR 4 (vk_temporal.cpp) and AMD
     // FSR 3.1 (vk_fsr3_inputs.cpp). The vertex stage's uniform buffer 3 (NVN's binding 0)
     // (Triforce: in a segment of the parallel replay whose draws the dry pass told them, in stream order, not again here:
@@ -11924,11 +12410,33 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     // draw out below: the world is drawn, it is no menu. vk_framegen.cpp wide_sides)
     if (cp->key == 0x1a7482c0ec9991eaULL) world_drawn_at.store(presents_now, std::memory_order_relaxed);
     if (cp->key == 0x02ff9920c2571cc2ULL) wheel_drawn_at.store(presents_now, std::memory_order_relaxed);
+    // (Triforce) Quadro M2000M (Maxwell, 0x13b0) on NVIDIA's Linux driver: the device was lost on the title screen (Xid 31, a
+    // GPU page fault on a read) at the Deku Tree's BC4 web draw, 0xdc5db6b9f2ab0da3; a pass boundary right before it kept the
+    // title and the tree running on two ThinkPad P50s, the draw itself still made. The cause is not known, so only there.
+    // RX_VK_DEKU_WEB_SPLIT=1 does it on any GPU (to try it on another card that loses the device there), =0 never
+    if (cp->key == 0xdc5db6b9f2ab0da3ull) {
+        static const bool split = [] {
+            const char* e = getenv("RX_VK_DEKU_WEB_SPLIT");
+            if (e && *e) return atoi(e) != 0;
+#ifdef _WIN32
+            return false;
+#else
+            return dev.driver_id == VK_DRIVER_ID_NVIDIA_PROPRIETARY && dev.props.deviceID == 0x13b0;
+#endif
+        }();
+        if (split) {
+            static std::atomic<bool> told_split{false};
+            if (!told_split.exchange(true, std::memory_order_relaxed))
+                logf("vk: the pass ended before the Deku Tree's BC4 web draw %016llx (%s)", (unsigned long long)cp->key,
+                     getenv("RX_VK_DEKU_WEB_SPLIT") ? "RX_VK_DEKU_WEB_SPLIT" : "Quadro M2000M on NVIDIA's Linux driver");
+            end_pass(cmd);
+        }
+    }
     if (skip_live(cp->key)) return;   // (EvilOOT, RX_VK_SKIP_FILE)
     // (local) NVIDIA DLAA before the game's bloom and tone mapping (vk_temporal.h): at the first draw after the scene's last,
     // the engine draws into the scene's colour target, outside a pass; its pipeline, viewport and descriptors were its own
     bool pre_late = false;
-    const bool pre_now = !told && at.n && at.color[0] && temporal_pre_point(at.color[0], cp->key, &pre_late);
+    const bool pre_now = !told && !world_second_on && at.n && at.color[0] && temporal_pre_point(at.color[0], cp->key, &pre_late);
     if (pre_late && (getenv("RX_VK_DUMP_DIR") || getenv("RX_VK_SHOTS"))) dump_request(presents_now + 1, 1);
     if (pre_now) {
         end_pass(cmd);
@@ -11964,6 +12472,35 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
             std::memcpy(s.viewport[0], vp, sizeof vp), std::memcpy(s.scissor, sc, sizeof sc);
             last_dyn_valid = false, last_desc_valid = false;
             temporal_pre_composited(st_skipped == skipped);
+        }
+    }
+    // ((Triforce) RX_VK_FG_WORLD_HUD) a draw the host tagged as a world-space UI pane's (s.ui_tag, vk_replay.cpp's NOP_UI_TAG), into the
+    // picture the HUD's mask copied this present: recorded once more into that copy, the picture without the HUD, so the learned HUD layer
+    // reads it as scene and it moves with the made frames. Not in a segment the parallel replay's dry pass told (the copy is another
+    // segment's: the draw is left to the first only), nor with the option or frame generation off (the stream is upstream's)
+    // ((Triforce) The first draw above also had a slot of its own in the own-motion chain (push_capture, world_ui_capture_wanted:
+    // the same tag, the feature on, motion wanted): the motion behind a bubble over near scenery is the scene's, 40-90 px from the
+    // bubble's. This second draw has none: it is the same quad again, into the picture the HUD layer reads, and its positions are the first's.)
+    // (world_second_wanted, vk_world_gate.h, is the gate, tests/test_world_hud.py runs it. The recursion is the same draw again: it
+    // leaves the upscaler's pre-composite point alone (pre_now above), and texture_written/texture_rendered (the pass's end) mark the
+    // picture the game drew into, which the first draw already marked: hud.before is a copy the HUD layer reads after a full barrier)
+    const bool wtag = s.ui_tag != 0;
+    if (wtag && !world_second_on && !told) world_ui_note_tagged();
+    if (world_second_wanted(wtag, world_second_on, told, pre_retarget_on, d.mesh != 0, d.indirect != 0, at.n == 1 && at.color[0])) {
+        VkImageView wv = VK_NULL_HANDLE;
+        const bool ready = framegen_world_target(at.color[0], &wv);
+        if (ready) {   // (the option and frame generation are in framegen_world_target)
+            static std::atomic<int> told_once{0};
+            if (told_once.fetch_add(1, std::memory_order_relaxed) == 0)
+                logf("vk: world-space UI: the speech bubbles' draws go into the picture without the HUD too (RX_VK_FG_WORLD_HUD=0: not)");
+            world_ui_note_second();
+            world_second_on = true, world_second_view = wv;
+            last_dyn_valid = false, last_desc_valid = false;
+            draw(cmd, s, d);
+            world_second_on = false, world_second_view = VK_NULL_HANDLE;
+            end_pass(cmd);
+            last_dyn_valid = false, last_desc_valid = false, last_vb_valid = false, last_pipeline = VK_NULL_HANDLE;
+            vertex_set.on = false, last_ib.on = false;
         }
     }
     {   // (hookshot, RX_VK_SKIP_PROG=<key prefix,...>: draws too, their native code keys logged once; =-: none)
@@ -12257,6 +12794,12 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     // without it: the descriptors the program's last draw built for the other kind of pass do not stand, nor their signature)
     const bool scene = draw_in_scene(at);
     if (last_desc_scene != scene) last_desc_valid = false;
+    // ((Triforce, 12-05) a draw that may sample the depth target it writes (the bound descriptors sample it), and the draw after one
+    // that did, build their own: the layouts in its descriptors are this draw's (below, depth_layouts.h sampled). Nothing with
+    // RX_VK_DEPTH_LAYOUTS=0)
+    const bool depth_writes = depth_layouts_on() && depth_target_writes(s, at);
+    if (depth_layouts_on() && (last_desc_depth_fb || (depth_writes && depth_sampled_has(gfx_depth_sampled(), at.depth))))
+        last_desc_valid = false;
     const bool same_gens = !no_reuse && !strict && last_desc_valid && last_desc_prog == &p && last_desc_bind == s.bind_gen &&
                            last_desc_ub == ub_gen && last_desc_dgen == dgen &&
                            (slotgen ? last_desc_fp_on && desc_slots_kept(reg_gen) : last_desc_reg == reg_gen) &&
@@ -12273,7 +12816,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     const int sig_mode = !same_gens && !no_reuse && !strict ? desc_sig_mode() : 0;
     desc_sig::Sig& sig = sig_now();
     sig.prog = nullptr;
-    const bool sig_walked = sig_mode && p.push && !dump_on() && !pre_retarget_on && desc_sig_walk(s, p, sig);
+    const bool sig_walked = sig_mode && p.push && !dump_on() && !pre_retarget_on && !world_second_on && desc_sig_walk(s, p, sig);
     const bool sig_hit = sig_walked && last_desc_valid && last_desc_prog == &p && pushed()[0].cmd == cmd &&
                          pushed()[0].layout == p.layout && desc_sig::hit(sig_bound(), sig, &p);
     const bool same_desc = same_gens || (sig_hit && sig_mode == 1);
@@ -12324,10 +12867,31 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     static const bool barrier_every = getenv("RX_VK_BARRIER_EVERY_DRAW") != nullptr;   // (an experiment: a pass each)
     if (barrier_every) end_pass(cmd);
     reactive_scene_draw(cmd, p, s, at);   // ((Triforce) RX_VK_REACTIVE: the scene copied before its transparent draws)
+    cover_scene_draw(cmd, p, s, d, at, topo);   // ((Triforce) the scene copied around the selected draws, for the blended redraws' cover)
     uint16_t writes, samples = 0;
     {
         FINE_SCOPE(FT_HAZARD);
         writes = draw_hazards(cmd, p, s, at, samples);
+    }
+    // ((Triforce, 12-05) the depth target's layout in the pass, and the depth textures the draw samples, each in its descriptor's
+    // layout while the pass is open (depth_layouts.h attachment and sampled; begin_pass holds them). Those of the descriptors bound
+    // when they are kept, else of the ones just built (or kept from its last build by uboonly), whose layouts are set here)
+    static thread_local std::vector<Pass::DepthHeld> depth_want;
+    depth_want.clear();
+    bool depth_fb = false;
+    DescWriter& dwd = dw();   // (once: its depth samples and image infos here, its depth samples again after the bind)
+    if (depth_layouts_on()) {
+        const std::vector<DepthSample>& ds = same_desc ? gfx_depth_sampled() : dwd.depth_samples;
+        const bool samples_target = depth_sampled_has(ds, at.depth);
+        depth_fb = samples_target && depth_writes;
+        if (at.depth) {   // (read-only already, in the open pass or since one: kept so by a draw that writes nothing)
+            const bool held_ro = depth_held(cmd, at.depth->image) == VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+            at.depth_layout = depth_layouts::attachment(true, samples_target, depth_writes, held_ro);
+        }
+        for (const DepthSample& x : ds)
+            depth_want.push_back({x.tex, x.image, x.aspect, depth_layouts::sampled(true, depth_fb && x.tex == at.depth)});
+        if (!same_desc)
+            for (const DepthSample& x : ds) dwd.imgs[x.img].imageLayout = depth_layouts::sampled(true, depth_fb && x.tex == at.depth);
     }
     BufferRef mesh_args{};
     uint32_t mesh_args_at = 0;
@@ -12403,7 +12967,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     if (fallback_role == FallbackRole::Colour) fallback_list_hold(d.indirect, false);
     {
         FINE_SCOPE(FT_HAZARD);
-        begin_pass(cmd, at);
+        begin_pass(cmd, at, depth_want.data(), depth_want.size());
     }
     probe_draw(s, p, ps.draws);   // (hookshot: RX_VK_PROBE)
     gprof_run(cmd, p.key);   // (RX_VK_PASS_TIMING=2)
@@ -12465,6 +13029,11 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         // before it and nothing was dropped)
         if (sig_walked) desc_sig::commit(sig_bound(), sig, sig_armed);
         else desc_sig::forget(sig_bound());
+        // ((Triforce, 12-05) and the depth textures they sample, and whether one is in a feedback loop: the next draw's (above))
+        if (depth_layouts_on()) {
+            gfx_depth_sampled() = dwd.depth_samples;
+            last_desc_depth_fb = depth_fb;
+        }
     } else {
         st_desc_reused++;
         if (!same_gens) {   // ((Triforce) kept by the signature: counted, and the dummies its build sampled counted again)
@@ -13144,7 +13713,16 @@ bool upscale_stub(VkCommandBuffer cmd, const NvnState& s, uint64_t key) {
     // fsr3_upscale makes that interpolation's inputs from the network's input and returns false, the pass below drawing the
     // picture as before (without this, a card that rejects every network, an RX 580, gave it no inputs: the renderer's own made
     // every frame). The picture it draws is copied for the HUD mark after it (stub_hud_picture)
-    const bool fi_inputs = !fsr3_wanted() && fsr3fi::frames_wanted() && gameplay;
+    const bool fi_inputs = !fsr3_wanted() && (fsr3fi::frames_wanted() || framegen_ngx_makes()) && gameplay;   // ((Triforce) 12-02: NGX needs the same inputs)
+    // ((Triforce, 12-05) and a pass as large as its input (Render resolution 100%: 9dc98871eb7fc101 where it does not translate)
+    // given to fsr3_upscale as the gameplay upscale it is (known), as fsr3_stand_in gives it where it translates. Not known,
+    // fsr3_upscale takes only a pass that scales up: frame generation's inputs were never made there, and the renderer's own
+    // made every frame ("of the last 600 presents 0 made by FSR 3.1, 600 without its inputs"). Now they are, what moves by
+    // itself in their motion (temporal_fg_motion). Frame generation's inputs alone: fsr3_upscale draws nothing then and the
+    // picture below is drawn as before; FSR 3.1 upscaling is given its passes not known, as before (stub_same_size.h fg_known).
+    // RX_VK_STUB_FG_INPUTS=0: not known, as before (read once)
+    static const bool fg_inputs_on = stub_same_size::on(getenv("RX_VK_STUB_FG_INPUTS"));
+    const bool fi_known = stub_same_size::fg_known(fi_inputs, out_area, in_area, fg_inputs_on);
     if (fsr3_wanted() || fi_inputs) {
         VkImageView in_view = VK_NULL_HANDLE, out_view = VK_NULL_HANDLE;
         {
@@ -13152,10 +13730,21 @@ bool upscale_stub(VkCommandBuffer cmd, const NvnState& s, uint64_t key) {
             in_view = texture_view(src, &in, nullptr, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample);
             out_view = texture_view(dst, &out, nullptr, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Storage, nullptr, dst->format);
         }
-        if (in_view && out_view && fsr3_upscale(cmd, key, false, src, in_view, dst, out_view, 0)) return true;
+        // ((Triforce, 12-05) the inputs' pass and the redraws recorded outside the scene's pass, as dispatch() ends it before
+        // fsr3_stand_in; every picture below ends it too)
+        if (fi_inputs) end_pass(cmd);
+        if (in_view && out_view && fsr3_upscale(cmd, key, fi_known, src, in_view, dst, out_view, 0)) return true;
         if (fi_inputs) {   // (its redraws of what moves by itself, vk_fsr3.cpp: the next draw sets all of its again)
             last_dyn_valid = false, last_desc_valid = false, last_vb_valid = false, last_pipeline = VK_NULL_HANDLE;
             vertex_set.on = false, last_ib.on = false;
+        }
+        if (fi_known) {   // ((Triforce, 12-05) once, the first time they were made at such a pass)
+            static std::atomic<bool> told_fi{false};
+            if (!told_fi.load(std::memory_order_relaxed) && fsr3_inputs::made_this_frame() &&
+                !told_fi.exchange(true, std::memory_order_relaxed))
+                logf("vk: frame generation's inputs made at network %016llx's pass as large as its input (%ux%u), stood in for "
+                     "here, as where it runs (RX_VK_STUB_FG_INPUTS=0: not made there, as before)",
+                     (unsigned long long)key, in.d.width, in.d.height);
         }
     }
     // ((Triforce) 11-24) the gameplay picture this pass draws, before the game's HUD goes into it: AMD FSR 3.1's frame
@@ -15111,6 +15700,63 @@ bool pcache_carry_rebuild() {
          "shaders' driver part is built again into it (from the driver's own cache, where this run compiled it)", held >> 20);
     return true;
 }
+/// ((Triforce, 12-05) precompile_run's first step: the compact cache (nv_compact_on) that this start's preparation grew past
+/// what it may hold (pcache_compact_max_mb) is let go for a fresh one, and the precompile seeds that from the last sessions'
+/// order as at a start that found the file too big (pcache_init removes it there, and the precompile's "the compact cache is
+/// new"). True: let go.
+/// Why. The first start after an update prepares every shader: the state list (64,960 pipelines, 27,808 of them shipped) and
+/// the stage libraries of every program go into the compact cache, which the driver holds in RAM for the rest of the session.
+/// The owner's log of that start (RTX 4070 SUPER, 32 GB, other programs holding 17.9 GB): the cache 2755 MB where the next
+/// start's compact one is 825, the working set 18.7 GB and private 28.4 GB against 15.2 and 24.6 GB the session before, and in
+/// play the PC short of memory: the game's freed pages discarded, imports paused, frames of 50-78 ms in a row with 95,000 page
+/// faults, a 1% low of 19 fps. The next start made the cache again from the order anyway (the file 2.9 GB, over 1024 MB), so
+/// what the big one holds past the order was only ever this one session's: the pipelines and libraries it holds are in the
+/// driver's own disk cache too, where this start's preparation compiled them, and the fresh cache takes them from there.
+/// Not on a PC whose driver cache did not keep the libraries (nv_own_folder_mark_path: kept as big there, as pcache_init does),
+/// nor after a stop. Nothing else builds with the cache here: the preparation's workers are joined, the game has not begun,
+/// and the predicted pipelines' builder comes after the precompile. RX_VK_PCACHE_COMPACT_NOW=0: kept as it grew, as before
+bool pcache_compact_now() {
+    static const bool on = !(getenv("RX_VK_PCACHE_COMPACT_NOW") && atoi(getenv("RX_VK_PCACHE_COMPACT_NOW")) == 0);
+    const int64_t max_mb = pcache_compact_max_mb();
+    if (!on || !nv_compact_on() || max_mb <= 0 || !pcache || pcache_door.closed() || prepare_stopped()) return false;
+    if (FILE* own = fopen(nv_own_folder_mark_path().c_str(), "rb")) {
+        fclose(own);
+        return false;
+    }
+    size_t held = 0;
+    if (vkGetPipelineCacheData(dev.device, pcache, &held, nullptr) != VK_SUCCESS || held <= ((size_t)max_mb << 20)) return false;
+    uint64_t ws0 = 0, priv0 = 0;
+    memory_process(&ws0, &priv0);
+    VkPipelineCacheCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+    VkPipelineCache fresh = VK_NULL_HANDLE;
+    if (vkCreatePipelineCache(dev.device, &ci, nullptr, &fresh) != VK_SUCCESS || !fresh) {
+        logf("vk: pipeline cache: the compact one holds %zu MB (over %lld) and no fresh cache could be made: kept as it is",
+             held >> 20, (long long)max_mb);
+        return false;
+    }
+    while (pcache_door.inside()) Sleep(1);   // (none expected: a creation that had the gate lets it go)
+    const VkPipelineCache big = pcache;
+    pcache = fresh;
+    vkDestroyPipelineCache(dev.device, big, nullptr);
+    pcache_saved_size = 0;
+    {
+        std::lock_guard lk(pcache_side_mu);
+        pcache_carried = false;
+        pcache_side = pcache_carry::session(pcache_carry::Start::Fresh, pcache_side);
+    }
+    pcache_from_file = false;   // (the precompile seeds it from the order: "the compact cache is new")
+    pcache_from_own = false;
+    pcache_carry_over = false;
+    pcache_no_save = false;     // (the preparation's rule, "it would hold every pipeline", is past: the fresh one is saved)
+    uint64_t ws1 = 0, priv1 = 0;
+    memory_process(&ws1, &priv1);
+    logf("vk: pipeline cache: the compact one holds %zu MB after this start's preparation (over %lld): let go for a fresh one, "
+         "which the precompile fills from the last sessions' order as the next start would (the working set %llu -> %llu MB, "
+         "private %llu -> %llu MB; RX_VK_PCACHE_COMPACT_NOW=0: kept)", held >> 20, (long long)max_mb,
+         (unsigned long long)(ws0 >> 20), (unsigned long long)(ws1 >> 20), (unsigned long long)(priv0 >> 20),
+         (unsigned long long)(priv1 >> 20));
+    return true;
+}
 /// ((Triforce) vk_main.cpp's preparation, gone through to its end and saved: pcache_carry_close (the carry's part)
 void pcache_carry_done() { pcache_carry_close(); }
 void prepare_background() {
@@ -15624,6 +16270,7 @@ void precompile_at_create() {
 
 void precompile_run(void (*progress)(size_t done, size_t total)) {
     const auto t0 = std::chrono::steady_clock::now();
+    pcache_compact_now();   // ((Triforce, 12-05) a compact cache this start's preparation grew past its limit: a fresh one, seeded below)
     // (a start that dies in here would die in here every time, the notes being what it builds from: a player saw the console reach
     // 542 of 543 and the game close. The file says this step began and did not end: the next start lets the notes go and plays)
     // (two starts in a row, not one: closing the window while it ran counted as a crash, and the next start then skipped the
@@ -16884,6 +17531,9 @@ void dispatch(VkCommandBuffer cmd, NvnState& s, uint32_t x, uint32_t y, uint32_t
     dump_ssbos(cmd, p, "before");
     if (!p.dispatched.load(std::memory_order_relaxed)) compute_variant_note(p.key, p.variant);   // ((Triforce) which variant: this install's own)
     if (!p.dispatched.exchange(true, std::memory_order_relaxed)) compute_note(p.key), state_record_compute(p.key);
+    // ((Triforce, 12-05) the depth textures it samples read-only, as its descriptors have them, and so after it (depth_layouts.h);
+    // nothing with RX_VK_DEPTH_LAYOUTS=0)
+    for (const DepthSample& x : dw().depth_samples) depth_hold(cmd, x.image, x.aspect, depth_read_layout());
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
     if (!bind_descriptors(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p)) SKIP_HERE();
     push_constants(cmd, p, nullptr);
@@ -18101,6 +18751,7 @@ void pipeline_parts(int64_t* cache_bytes, int64_t* pipelines_kept, int64_t* libr
 void pipelines_release_tick(uint64_t presents) {
     warm_let_go();   // ((Triforce) what the warm holds that no draw has had, while the RAM is short: pipe_warm.h)
     order_write_maybe();   // ((Triforce, wp18) this session's order of pipelines, now and then: pipe_order.h)
+    ahead_start();   // ((Triforce, 12-05) the builder of the pipelines just ahead of the draws, once: pipe_ahead.h Walk)
     static const bool on = !(getenv("RX_VK_PIPE_RELEASE") && atoi(getenv("RX_VK_PIPE_RELEASE")) == 0);
     static const uint64_t every = getenv("RX_VK_PIPE_RELEASE_EVERY") ? std::max(1ll, atoll(getenv("RX_VK_PIPE_RELEASE_EVERY"))) : 300;
     static uint64_t last = 0;
@@ -18216,7 +18867,8 @@ void pipelines_warm(std::vector<std::unique_ptr<Program>>& variants, int64_t at)
             std::lock_guard lk(warm_index_mu);
             if (pipe_order_used.load(std::memory_order_relaxed)) {   // ((Triforce, wp18) the order's alone, once a variant)
                 for (const pipe_order::Entry& e : pipe_order_index.take(mix(p->key, p->variant)))
-                    recs.push_back(e.rec), places.push_back(e.place);
+                    if (ahead_claim(e.place))   // ((Triforce, 12-05) not one the builder made, or a draw met: ahead_main)
+                        recs.push_back(e.rec), places.push_back(e.place);
                 if (recs.empty()) continue;
             } else {
                 if (warm_index.empty()) return;   // (none kept: the precompile kept its pipelines, or there are no notes)

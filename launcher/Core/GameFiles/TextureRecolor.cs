@@ -4,7 +4,8 @@
 // (luminance relative to the band's median, brightness compressed toward the new colour as the tool's dye comes out), and
 // take the new colour. Every mip level is dyed from its own texels with the same rule; a block none of whose texels changed
 // keeps its bytes; the others are encoded again in the texture's own format (RGBA8, BC1, BC3's colour half, ASTC), so the file
-// keeps its size and layout and only its pixels change. BC7 is refused (the caller leaves such a texture as it is).
+// keeps its size and layout and only its pixels change. ((Triforce, 12-05) BC7 too, in its mode 6 (Bc7Encode): Linkle's adult iris
+// is BC7; before, BC7 was refused and the caller left such a texture as it was.)
 // A texture may also be given a new name of the same length (a copy only one model points at).
 using System.Buffers.Binary;
 using System.Text;
@@ -40,7 +41,7 @@ public static class TextureRecolor
         var t = b.Find(texName) ?? b.Textures[0];
         if (t.TileMode != 0) throw new NotSupportedException(texName + ": a linear texture");
         var kind = t.Format >> 8;
-        if (!(kind is 0x0b or 0x1a or 0x1c || (kind is >= 0x2d and <= 0x3a && Astc != null)))
+        if (!(kind is 0x0b or 0x1a or 0x1c or 0x20 || (kind is >= 0x2d and <= 0x3a && Astc != null)))
             throw new NotSupportedException(texName + ": " + Bntx.FormatName(t.Format) + " cannot be dyed here");
         var (bw, bh, bpb) = Bntx.BlockInfo(t.Format);
         var output = (byte[])bntx.Clone();
@@ -114,6 +115,7 @@ public static class TextureRecolor
                         case 0x0b: px16[..4].CopyTo(dst); break;
                         case 0x1a: Bc1(px16, dst, true); break;
                         case 0x1c: Bc1(px16, dst[8..], false); break;   // (BC3: the alpha half stays: the dye leaves alpha alone)
+                        case 0x20: Bc7Encode.EncodeBlock(px16).CopyTo(dst); break;
                         default: Astc!(px16, bw, bh).CopyTo(dst); break;
                     }
                 }
@@ -159,6 +161,7 @@ public static class TextureRecolor
             >= 0x2d and <= 0x3a => GameFiles.Astc.Decompress(linearBlocks, w, h, bw, bh),
             0x1a => BlockCompression.Decode(linearBlocks, w, h, BlockCompression.Kind.BC1),
             0x1c => BlockCompression.Decode(linearBlocks, w, h, BlockCompression.Kind.BC3),
+            0x20 => Bc7.Decode(linearBlocks, w, h),
             0x0b => linearBlocks,
             _ => throw new NotSupportedException(t.Name + ": " + Bntx.FormatName(t.Format)),
         };

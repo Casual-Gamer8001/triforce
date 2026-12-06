@@ -134,7 +134,7 @@ def renderer():
     check("if (id == HOS_OPT_STEADY_ROW) return menu_steady_row();" in replay, "the host is not told the Steady row")
     api = (VK / "vk_api.h").read_text(encoding="utf-8")
     check("enum { HOS_OPT_STEADY_ROW = 430 };" in api and "enum { HOS_OPT_RES_HELD = 431 };" in api, "the two options' numbers")
-    check("#define MKWVK_API_VERSION 30" in api, "the options need no new function: MKWVK_API_VERSION stays")
+    check("#define MKWVK_API_VERSION 34" in api, "the options need no new function: MKWVK_API_VERSION stays")
 
 
 def host():

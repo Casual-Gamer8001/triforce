@@ -58,6 +58,11 @@ inline ImU32 ink(unsigned rgb, float a) { return hex(rgb, (int)(clamp01(a) * 255
 struct Art {
     bool tried = false, released = false;
     int w = 0, h = 0;
+    // ((Triforce, 12-05) where the crest's own 512 x 468 box lies in the picture (x0 y0 x1 y1, shares of it: ui::logo_box): all of
+    // it but for a seasonal crest, whose Santa hat rises over the crest. The layout, the stones and their light go by the box,
+    // the picture is drawn round it. snow: the Christmas crest's season, the motes fall as snow)
+    float box[4] = {0, 0, 1, 1};
+    bool snow = false;
     ImTextureData* dim = nullptr;       // (the crest, its stones unlit: dark glass)
     ImTextureData* stone[3] = {};       // (each stone's own pixels: over dim at alpha 1 it is lit)
     ImTextureData* shape = nullptr;     // (white in the crest's alpha: the gleam)
@@ -92,17 +97,21 @@ inline void spread(std::vector<unsigned char>& m, int w, int h, int r, bool grow
     }
 }
 /// The three stones' masks (0 to 1) in a crest of w x h straight RGBA: the stone's hue inside its box, small gaps closed, its
-/// holes filled (whatever the outside cannot reach), grown a pixel, feathered. The numbers are for the 512 x 468 crest
-inline void stone_masks(const unsigned char* px, int w, int h, std::vector<float> mask[3]) {
+/// holes filled (whatever the outside cannot reach), grown a pixel, feathered. The numbers are for the 512 x 468 crest, which
+/// lies at crest (x0 y0 x1 y1, shares of the picture; (Triforce, 12-05) all of it but for a seasonal crest)
+inline void stone_masks(const unsigned char* px, int w, int h, std::vector<float> mask[3], const float* crest = nullptr) {
     struct Spec { float h0, h1, sat, val; int box[4]; };
     static const Spec specs[3] = {{75, 175, 0.30f, 0.10f, {190, 80, 340, 225}},      // emerald
                                   {190, 265, 0.30f, 0.10f, {265, 225, 460, 410}},    // sapphire
                                   {332, 378, 0.40f, 0.12f, {80, 225, 225, 370}}};    // ruby (hue above 332 or under 18)
-    const float sx = w / 512.0f, sy = h / 468.0f;
+    static const float whole[4] = {0, 0, 1, 1};
+    if (!crest) crest = whole;
+    const float ox = crest[0] * w, oy = crest[1] * h, sx = (crest[2] - crest[0]) * w / 512.0f, sy = (crest[3] - crest[1]) * h / 468.0f;
     for (int k = 0; k < 3; k++) {
         const Spec& sp = specs[k];
         std::vector<unsigned char> m((size_t)w * h, 0);
-        const int x0 = (int)(sp.box[0] * sx), y0 = (int)(sp.box[1] * sy), x1 = std::min(w, (int)(sp.box[2] * sx)), y1 = std::min(h, (int)(sp.box[3] * sy));
+        const int x0 = std::max(0, (int)(ox + sp.box[0] * sx)), y0 = std::max(0, (int)(oy + sp.box[1] * sy)),
+                  x1 = std::min(w, (int)(ox + sp.box[2] * sx)), y1 = std::min(h, (int)(oy + sp.box[3] * sy));
         for (int y = y0; y < y1; y++)
             for (int x = x0; x < x1; x++) {
                 const unsigned char* p = px + ((size_t)y * w + x) * 4;
@@ -150,9 +159,9 @@ inline void stone_masks(const unsigned char* px, int w, int h, std::vector<float
 }
 /// The layers from the crest's pixels: dim (the stones drained to a cold dark glass), each stone's own pixels, the shape
 inline void crest_layers(const unsigned char* px, int w, int h, std::vector<unsigned char>& dim, std::vector<unsigned char> stone[3],
-                         std::vector<unsigned char>& shape) {
+                         std::vector<unsigned char>& shape, const float* crest = nullptr) {
     std::vector<float> mask[3];
-    stone_masks(px, w, h, mask);
+    stone_masks(px, w, h, mask, crest);
     const size_t n = (size_t)w * h;
     dim.assign(px, px + n * 4);
     shape.assign(n * 4, 255);
@@ -181,7 +190,11 @@ inline void art_make() {
     if (crest && crest->Format == ImTextureFormat_RGBA32 && crest->GetPixels() && crest->Width > 8 && crest->Height > 8) {
         std::vector<unsigned char> dim, stone[3], shape;
         art.w = crest->Width, art.h = crest->Height;
-        crest_layers((const unsigned char*)crest->GetPixels(), art.w, art.h, dim, stone, shape);
+        const char* season = "";
+        ui::logo_box(art.box, &season);
+        if (!(art.box[2] - art.box[0] > 0.05f && art.box[3] - art.box[1] > 0.05f)) art.box[0] = art.box[1] = 0, art.box[2] = art.box[3] = 1;
+        art.snow = season && !strcmp(season, "christmas");
+        crest_layers((const unsigned char*)crest->GetPixels(), art.w, art.h, dim, stone, shape, art.box);
         art.dim = texture_of(art.w, art.h, dim.data());
         for (int k = 0; k < 3; k++) art.stone[k] = texture_of(art.w, art.h, stone[k].data());
         art.shape = texture_of(art.w, art.h, shape.data());
@@ -370,6 +383,43 @@ inline float arrive(double now, double at, float u, float* rise) {
     return now < at ? 0 : t;
 }
 
+// ((Triforce, 12-05) One snowflake of the Christmas crest's snow (art.snow) at time now, in a window w by h at unit u. Placed
+// from the clock alone, as the motes are: nothing kept, the same for any moment a test draws.
+// Why its own function, and every angle and distance in double: now is the steady clock's seconds since the PC started, some
+// 10^5 to 10^7 in the game, about 100 in the preview. The first snow moved each flake sideways by now * wind(now), the wind
+// rising and falling with the clock: its speed was then wind + now * wind', a few hundred thousand pixels a second in the game,
+// and the flakes swept across the window from side to side like a camera's pan where they should fall (the preview's small
+// clock hid it). The drift now is the wind's integral (a steady part and two slow swells in closed form), so its speed is the
+// wind itself, a few pixels a second; the fall is straight down at the flake's own speed and the sway a slow small swing.
+// tests/startup_screen_preview.cpp checks a frame's step at the preview's clock and at the game's.
+struct Flake {
+    float x = 0, y = 0, r = 0, a = 0;   // (the centre, the core's radius, its opacity before the screen's own fades)
+    int depth = 0;                      // (0 far, 1 nearer, 2 close by: out of focus, a soft disc)
+};
+inline Flake snow_flake(int i, double now, float w, float h, float u) {
+    uint32_t s = (uint32_t)i * 2246822519u + 0x85EBCA6Bu;
+    const auto rnd = [&s] { s ^= s << 13, s ^= s >> 17, s ^= s << 5; return (s & 0xFFFFFF) / 16777216.0f; };
+    const float dv = rnd();
+    Flake f;
+    f.depth = dv > 0.92f ? 2 : dv > 0.60f ? 1 : 0;
+    const float near_ = (float)f.depth;
+    const float size = f.depth == 2 ? lerp(7.0f, 11.0f, rnd()) : lerp(0.9f, 1.5f, rnd()) * (1 + near_ * 0.8f);
+    // (the fall, in units a second: far ones slow, near ones faster, as parallax has it; the sway: a swing of a few units
+    // every four to seven seconds)
+    const double fall = (f.depth == 2 ? lerp(46, 60, rnd()) : f.depth == 1 ? lerp(28, 40, rnd()) : lerp(16, 24, rnd())) * u;
+    const double sway = lerp(4, 9, rnd()) * (1 + near_ * 0.5f) * u, pace = lerp(0.9f, 1.6f, rnd());
+    const float alpha = f.depth == 2 ? lerp(0.10f, 0.16f, rnd()) : lerp(0.30f, 0.52f, rnd()) * (1 + near_ * 0.3f);
+    const double margin = 16.0 * u, span = h + 2 * margin, phase = rnd(), x0 = rnd() * (w + 2 * margin);
+    // (the wind: 1.2 + 1.0 sin(t/9) + 0.5 sin(t/3.1) units a second, to the right, the near flakes carried a little more;
+    // its integral, so the drift's speed is that and no more)
+    const double drift = (1.2 * now - 9.0 * std::cos(now / 9.0) - 1.55 * std::cos(now / 3.1)) * u * (0.6 + near_ * 0.3);
+    f.y = (float)(std::fmod(now * fall + phase * span, span) - margin);
+    f.x = (float)(std::fmod(x0 + drift, w + 2 * margin) - margin + std::sin(now * pace + phase * 6.283185307) * sway);
+    const float fade = clamp01((f.y + (float)margin) / (40 * u)) * clamp01((h * (f.depth == 2 ? 0.82f : 0.97f) - f.y) / (h * 0.2f));
+    f.a = alpha * fade;
+    f.r = std::max(0.7f, size * u * 0.5f);
+    return f;
+}
 /// The whole screen for view v at time now (seconds, any steady clock); fade, 0 to 1, takes it to black as it ends
 inline void draw(ui::Ctx& c, const StartupView& v, float fade, double now) {
     ImDrawList* d = c.d;
@@ -392,10 +442,14 @@ inline void draw(ui::Ctx& c, const StartupView& v, float fade, double now) {
     u = std::min(u, std::min((w - 2 * c.safe) / 430.0f, (h - 2 * c.safe) / 484.0f));
     const float cx = std::floor(w * 0.5f), hair = std::max(1.0f, std::floor(u + 0.5f));
     const float crest_h = 180, stack = (crest_h + 210) * u, top = std::floor(std::max(c.safe, (h - stack) * 0.5f - 18 * u));
-    // (the crest: 28% of the window's height at the usual size, never above its own pixels)
-    float ch = crest_h * u, cw = art.h ? ch * art.w / art.h : ch * 1.094f;
-    if (art.w && cw > art.w) cw = (float)art.w, ch = (float)art.h;
+    // (the crest: 28% of the window's height at the usual size, never above its own pixels. (Triforce, 12-05) ca..cb is the
+    // crest's own box (art.box); the picture, pa..pb, is drawn round it: the same for the plain crest, and for the Christmas
+    // crest its hat rises over the box while the crest keeps its size and its place)
+    const float bw = art.box[2] - art.box[0], bh = art.box[3] - art.box[1];
+    float ch = crest_h * u, cw = art.h ? ch * (art.w * bw) / (art.h * bh) : ch * 1.094f;
+    if (art.w && cw / bw > art.w) { const float k = art.w * bw / cw; cw *= k, ch *= k; }
     const ImVec2 ca(std::floor(cx - cw * 0.5f), std::floor(top + (crest_h * u - ch) * 0.5f)), cb(ca.x + cw, ca.y + ch), cm((ca.x + cb.x) * 0.5f, (ca.y + cb.y) * 0.5f);
+    const ImVec2 pa(ca.x - art.box[0] * cw / bw, ca.y - art.box[1] * ch / bh), pb(pa.x + cw / bw, pa.y + ch / bh);
     const float in0 = arrive(now, m.first, u, nullptr);   // (the hall and the crest as the window opens)
 
     // ---- the hall ----
@@ -406,7 +460,9 @@ inline void draw(ui::Ctx& c, const StartupView& v, float fade, double now) {
         static const float rr[7] = {0, 0.15f, 0.30f, 0.45f, 0.62f, 0.80f, 1};
         static const float aa[7] = {0.22f, 0.17f, 0.12f, 0.07f, 0.046f, 0.022f, 0};
         const float k = in0 * breath(now, 6.0f, 0.80f) * (v.closing ? 0.6f : 1.0f);
-        radial(d, cm, cw * 1.15f, cw * 1.15f, kGold500, rr, aa, 7, k);
+        radial(d, cm, cw * 1.15f, cw * 1.15f, kGold500, rr, aa, 7, k * (art.snow ? 1.3f : 1.0f));
+        // ((Triforce, 12-05) the Christmas crest: a warm candle light close behind it too)
+        if (art.snow) glow(d, ImVec2(cm.x, cm.y + ch * 0.05f), cw * 0.78f, ch * 0.72f, 0xFFB466, 0.16f * k);
     }
     {   // (the vignette: nothing until 55% of the way to a corner, then to 0.55 black)
         const float half = std::sqrt(w * w + h * h) * 0.5f;
@@ -426,7 +482,32 @@ inline void draw(ui::Ctx& c, const StartupView& v, float fade, double now) {
             }
         d->PopTexture();
     }
-    for (int i = 0; i < 26; i++) {   // (motes: specks of light rising through the stage, born and fading inside it)
+    // ((Triforce, 12-05) the Christmas crest (art.snow): the motes fall as snow instead, over the whole window, behind the crest
+    // and the type. Soft flakes (a faint halo round a small core) at three depths: many small dim slow ones far off, brighter
+    // ones nearer, and a few large out-of-focus ones close by (soft discs), falling straight down with a slow swing and a light
+    // wind (snow_flake); the far and near ones thin out over the lower part with the line and its text, and snow lies as a
+    // soft light along the bottom edge)
+    if (art.snow) {
+        grid(d, ImVec2(0, h * 0.86f), ImVec2(w, h), 32, 6, 0xEEF3FF, false, [&](float fx, float fy) {
+            const float mound = 0.72f + 0.16f * std::sin(fx * 23.0f) + 0.12f * std::sin(fx * 9.0f + 1.3f);
+            return 0.16f * fy * fy * mound * in0 * (v.closing ? 0.5f : 1.0f);
+        });
+        for (int i = 0; i < 100; i++) {
+            const Flake f = snow_flake(i, now, w, h, u);
+            const float x = f.x, y = f.y, r = f.r, a = f.a * in0 * (v.closing ? 0.4f : 1.0f);
+            if (a <= 0.004f) continue;
+            if (f.depth == 2) {   // (out of focus: a flat disc of light with a soft rim)
+                static const float rr[5] = {0, 0.5f, 0.75f, 0.9f, 1};
+                const float aa[5] = {a, a * 0.95f, a * 0.7f, a * 0.25f, 0};
+                radial(d, ImVec2(x, y), r * 1.3f, r * 1.3f, 0xF2F6FF, rr, aa, 5);
+                continue;
+            }
+            d->AddCircleFilled(ImVec2(x, y), r * 2.6f, light(0xEEF3FF, a * 0.16f), 12);
+            d->AddCircleFilled(ImVec2(x, y), r * 1.5f, light(0xF4F7FF, a * 0.35f), 10);
+            d->AddCircleFilled(ImVec2(x, y), r, light(0xFFFFFF, a), 8);
+        }
+    }
+    for (int i = 0; !art.snow && i < 26; i++) {   // (motes: specks of light rising through the stage, born and fading inside it)
         uint32_t s = (uint32_t)i * 2654435761u + 0x9E3779B9u;
         const auto rnd = [&s] { s ^= s << 13, s ^= s >> 17, s ^= s << 5; return (s & 0xFFFFFF) / 16777216.0f; };
         const float life = lerp(9, 17, rnd()), phase = rnd(), x0 = lerp(-1.25f, 1.25f, rnd()), y0 = lerp(-0.25f, 0.75f, rnd()), speed = lerp(6, 14, rnd()),
@@ -438,10 +519,10 @@ inline void draw(ui::Ctx& c, const StartupView& v, float fade, double now) {
     }
 
     // ---- the crest and its stones ----
-    glow(d, ImVec2(cm.x, cb.y + 5 * u), cw * 0.46f, ch * 0.075f, kGold500, 0.18f * in0);   // (the light on the floor under it)
+    glow(d, ImVec2(cm.x, std::min(cb.y, pb.y) + 5 * u), cw * 0.46f, ch * 0.075f, kGold500, 0.18f * in0);   // (the light on the floor under it)
     const float gone = v.closing ? 0.55f : 1.0f;   // (closing: the light goes down)
     if (art.dim) {
-        d->AddImage(art.dim->GetTexRef(), ca, cb, ImVec2(0, 0), ImVec2(1, 1), ink(0xFFFFFF, in0));
+        d->AddImage(art.dim->GetTexRef(), pa, pb, ImVec2(0, 0), ImVec2(1, 1), ink(0xFFFFFF, in0));
         float done_a[3] = {};
         for (int k = 0; k < 3; k++) {
             // (the last one a little before the end, 99% of the last part: lit, it is seen before the screen fades)
@@ -460,7 +541,7 @@ inline void draw(ui::Ctx& c, const StartupView& v, float fade, double now) {
             const float on = m.lit[k] && since >= 0 ? ease_out(since / 0.6f) : 0;
             const float a = std::max(m.kindle[k] * breath(now, 3.2f, 0.72f, k / 3.0f), on);
             done_a[k] = on;
-            if (a > 0.004f && art.stone[k]) d->AddImage(art.stone[k]->GetTexRef(), ca, cb, ImVec2(0, 0), ImVec2(1, 1), ink(0xFFFFFF, a * in0 * gone));
+            if (a > 0.004f && art.stone[k]) d->AddImage(art.stone[k]->GetTexRef(), pa, pb, ImVec2(0, 0), ImVec2(1, 1), ink(0xFFFFFF, a * in0 * gone));
         }
         for (int k = 0; k < 3; k++) {   // (the light the stones throw: over the crest)
             const ImVec2 at(lerp(ca.x, cb.x, kStoneAt[k][0]), lerp(ca.y, cb.y, kStoneAt[k][1]));
@@ -483,9 +564,9 @@ inline void draw(ui::Ctx& c, const StartupView& v, float fade, double now) {
             m.gleamed_lit = true, m.gleam_at = std::max(std::max(now, m.ignite[2] + 0.35), m.first + 0.45);
         const float gt = (float)((now - m.gleam_at) / 1.1);
         if (gt > 0 && gt < 1 && art.shape && !v.closing) {
-            const float slant = 0.577f * ch / cw, half = 0.11f, mid = lerp(-half - slant * 0.5f, 1 + half + slant * 0.5f, ease_io(gt));
+            const float slant = 0.577f * (pb.y - pa.y) / (pb.x - pa.x), half = 0.11f, mid = lerp(-half - slant * 0.5f, 1 + half + slant * 0.5f, ease_io(gt));
             d->PushTexture(art.shape->GetTexRef());
-            grid(d, ca, cb, 40, 12, kGold100, true, [&](float fx, float fy) {
+            grid(d, pa, pb, 40, 12, kGold100, true, [&](float fx, float fy) {
                 const float q = (fx + (0.5f - fy) * slant - mid) / half;
                 return q <= -1 || q >= 1 ? 0.0f : 0.35f * (1 - q * q) * (1 - q * q) * in0 * (blend_power != 1 ? 0.45f : 1.0f);
             });

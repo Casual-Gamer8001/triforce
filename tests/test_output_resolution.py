@@ -91,9 +91,9 @@ def main():
           and "output_choice(opts.output_res) == OUTPUT_CUSTOM) &&" in shown, "the Custom size's rows show without Custom chosen")
     check("if ((value == &opts.output_width || value == &opts.output_height) && custom_env()) return true;" in menu,
           "the Custom size's rows can be changed while HOS_OUTPUT_SIZE sets the size")
-    # (10: the keys' Plus alone changed, host/nn_hid.c binds_load; 11: Threaded rendering's default alone, vk_menu.cpp menu_init;
+    # (10: the keys' Plus alone changed, host/nn_hid.c binds_load; 11: Threaded rendering's default alone, vk_menu.cpp menu_init; 12: the frame generation keys;
     # the output numbers' schema is OUTPUT_OPTIONS_VERSION, 9, on)
-    check('out += "options_version=11\\n";' in menu, "the options file is not written as version 11 (output_sizes.h OUTPUT_OPTIONS_VERSION and later)")
+    check('out += "options_version=12\\n";' in menu, "the options file is not written as version 12 (output_sizes.h OUTPUT_OPTIONS_VERSION and later)")
     check("#define OUTPUT_OPTIONS_VERSION 9" in (ROOT / "gpu/vk/output_sizes.h").read_text(encoding="utf-8"),
           "output_sizes.h: the 5120-wide sizes are not pictures from options_version 8")
     check("rows[i].name != kUseWindowSize || (opts.output_res == OUTPUT_CUSTOM && !custom_env())" in shown

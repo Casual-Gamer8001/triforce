@@ -762,7 +762,7 @@ def translation_stamp(vk, translator):
     translation_text takes it, but for gpu/vk/vk_api.h, the host's interface, which no translation reads a constant or a type
     of (tests/test_program_carry.py). translator: the files of eden, sirit and compat"""
     stamp = hashlib.sha1(usedforsecurity=False)
-    for f in sorted(translator) + [os.path.join(vk, n) for n in ("vk_shader.cpp", "vk_bank.cpp", "vk_state.h")]:
+    for f in sorted(translator) + [os.path.join(vk, n) for n in ("vk_shader.cpp", "vk_bank.cpp", "vk_state.h", "vk_fg_blended.h")]:
         rel = os.path.relpath(f, vk).replace("\\", "/")
         with open(f, "rb") as src:
             text = translation_text(rel, src.read())
@@ -780,7 +780,7 @@ def translation_files(vk, translator):
     import contextlib
     import io
     files = {}
-    for f in sorted(translator) + [os.path.join(vk, n) for n in ("vk_shader.cpp", "vk_bank.cpp", "vk_state.h")]:
+    for f in sorted(translator) + [os.path.join(vk, n) for n in ("vk_shader.cpp", "vk_bank.cpp", "vk_state.h", "vk_fg_blended.h")]:
         rel = os.path.relpath(f, vk).replace("\\", "/")
         with open(f, "rb") as src, contextlib.redirect_stdout(io.StringIO()):
             text = translation_text(rel, src.read())
@@ -2170,7 +2170,7 @@ def main():
         # keeps them)
         stamp = hashlib.sha1(usedforsecurity=False)
         translator = [os.path.join(d, f) for top in ("eden", "sirit", "compat") for d, _, fs in os.walk(os.path.join(vk, top)) for f in fs]
-        for f in sorted(translator) + [os.path.join(vk, n) for n in ("vk_shader.cpp", "vk_bank.cpp", "vk_state.h", "vk_api.h")]:
+        for f in sorted(translator) + [os.path.join(vk, n) for n in ("vk_shader.cpp", "vk_bank.cpp", "vk_state.h", "vk_fg_blended.h", "vk_api.h")]:
             with open(f, "rb") as src:
                 stamp.update(os.path.relpath(f, vk).replace("\\", "/").encode() + src.read().replace(bytes((13, 10)), bytes((10,))))
         shader_stamp = "-DHOOKSHOT_SHADER_STAMP=0x%sull" % stamp.hexdigest()[:16]

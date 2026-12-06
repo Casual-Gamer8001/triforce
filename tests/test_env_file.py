@@ -43,7 +43,10 @@ def main():
             "SDL_AUDIODRIVER=pulseaudio\nHOS_T_UP=..\nHOS_SAMPLE_FILE=hookshot_vk.dll\nRX_VK_FRAME_LOG=x.txt\n"
             "RX_VK_DUMP_DIR=dumps\nHOS_PRESENT_TRACE=t.txt\nRX_VK_DLSS_DIR=\\\\server\\share\n"
             "HOS_AUDIO_DUMP=image.bin\nRX_VK_HANG_DUMP=hookshot_options.ini\nRX_VK_SHOTS=user\n"
-            "HOS_INPUT_SCRIPT=1:A,2:A\nRX_VK_MENU_SCRIPT=1:INS\n", encoding="utf-8")
+            "HOS_INPUT_SCRIPT=1:A,2:A\nRX_VK_MENU_SCRIPT=1:INS\n"
+            # ((Triforce, 12-05) the loader's implicit-layer off switches: DISABLE_ names at 1 alone)
+            "DISABLE_LAYER_AMD_SWITCHABLE_GRAPHICS_1=1\nDISABLE_VK_LAYER_VALVE_steam_fossilize_1=1\nDISABLE_T_TWO=2\n"
+            "DISABLE_T_PATH=C:\\x\nDISABLE_T-DASH=1\n", encoding="utf-8")
         (tmp / "test_env.txt").write_text("# a test run's own switches\nHOS_T_OTHER=1\nHOS_T_SHARED=other\n"
                                           "VK_T_LAYER=/y\n", encoding="utf-8")
         exe = str(game / "hookshot").replace("\\", "\\\\")
@@ -85,6 +88,8 @@ int main(int argc, char **argv) {
     CHECK(is("SDL_VULKAN_LIBRARY", NULL) && is("SDL_VIDEO_EGL_DRIVER", NULL) && is("HOS_T_UP", NULL));
     CHECK(is("SDL_AUDIODRIVER", "pulseaudio") && is("HOS_SAMPLE_FILE", NULL) && is("RX_VK_FRAME_LOG", NULL));
     CHECK(is("RX_VK_DUMP_DIR", NULL) && is("HOS_PRESENT_TRACE", NULL));
+    CHECK(is("DISABLE_LAYER_AMD_SWITCHABLE_GRAPHICS_1", "1") && is("DISABLE_VK_LAYER_VALVE_steam_fossilize_1", "1"));
+    CHECK(is("DISABLE_T_TWO", NULL) && is("DISABLE_T_PATH", NULL) && is("DISABLE_T-DASH", NULL));
     CHECK(getenv("LD_PRELOAD") == NULL || strcmp(getenv("LD_PRELOAD"), "/x.so"));
     CHECK(getenv("PATH") == NULL || strcmp(getenv("PATH"), "C:\\x"));
 
