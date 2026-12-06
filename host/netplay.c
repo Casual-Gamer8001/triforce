@@ -4,7 +4,8 @@
    makes the connection's keys (netplay_crypto.h: every frame after is sealed), says HELLO and JOIN with the proof of the
    lobby's password (never the password itself; CREATE gives a new lobby its verifier), then at the network tick (NP_TICK_HZ) sends Link's pose, and reads what the server relays: who is in
    the lobby, their poses, the lobby's save chunks. Nothing of theirs is shown in the game yet (the puppets come next).
-   netplay.txt beside the game keeps the fields but the password */
+   netplay.txt beside the game keeps the fields, the password too (the player's alone: 0600), and connected=1 from Connect
+   until Disconnect: a start (a restart too) connects again by itself while it is set (hos_netplay_autoconnect) */
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -29,6 +30,7 @@ typedef SOCKET NpSock;
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <sys/stat.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -112,7 +114,9 @@ static void settings_path(char *out, size_t cap) {
     snprintf(out, cap, "%snetplay.txt", slash ? root : "");
 }
 
-static const char *const keys[HOS_NETPLAY_FIELDS] = {"address", "port", "lobby", NULL, "name"};
+static const char *const keys[HOS_NETPLAY_FIELDS] = {"address", "port", "lobby", "password", "name"};
+
+static int auto_connect;   /* (netplay.txt's connected: Connect sets it, Disconnect clears it; under lock) */
 
 static void load(void) {   /* (under lock) */
     snprintf(fields[HOS_NETPLAY_ADDRESS], 128, "127.0.0.1");
@@ -129,6 +133,7 @@ static void load(void) {   /* (under lock) */
         *eq = 0;
         for (int i = 0; i < HOS_NETPLAY_FIELDS; i++)
             if (keys[i] && !strcmp(line, keys[i])) snprintf(fields[i], (size_t)caps[i], "%s", eq + 1);
+        if (!strcmp(line, "connected")) auto_connect = atoi(eq + 1) == 1;
     }
     fclose(f);
 }
@@ -136,10 +141,18 @@ static void load(void) {   /* (under lock) */
 static void save(void) {   /* (under lock) */
     char path[MAX_PATH + 16];
     settings_path(path, sizeof path);
+#ifdef _WIN32
     FILE *f = fopen(path, "w");
+#else
+    const int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    FILE *f = fd >= 0 ? fdopen(fd, "w") : NULL;
+    if (!f && fd >= 0) close(fd);
+    if (f) fchmod(fd, 0600);   /* (a netplay.txt from before: its own mode kept by O_CREAT) */
+#endif
     if (!f) return;
     for (int i = 0; i < HOS_NETPLAY_FIELDS; i++)
         if (keys[i]) fprintf(f, "%s=%s\n", keys[i], fields[i]);
+    fprintf(f, "connected=%d\n", auto_connect);
     fclose(f);
 }
 
@@ -409,7 +422,7 @@ static DWORD WINAPI net_main(void *arg) {
     char where[160];
     snprintf(where, sizeof where, "%s:%s", host, port);
     set_status(HOS_NETPLAY_CONNECTING, "Connecting to %s...", where);
-    /* (the lobby's verifier from its password, and nothing of the password kept after) */
+    /* (the lobby's verifier from its password, and this thread's copy of the password wiped after) */
     const int verified = np_verifier(conn.verifier, lobby, pass);
     crypto_wipe(pass, sizeof pass);
     conn.fd = verified ? dial(host, port) : NP_BAD;
@@ -682,13 +695,37 @@ int hos_netplay_peer_pose(int id, float pos[3], float rot[9], int *age, int64_t 
     return has;
 }
 
-/* MkwVkHost netplay: the NetPlay tab's fields, its Connect, and the line under it; the state (HOS_NETPLAY_*) */
-int hos_netplay(int op, int field, char *text, int capacity) {
+static void ensure_loaded(void) {
     if (!InterlockedCompareExchange(&loaded, 1, 1)) {
         AcquireSRWLockExclusive(&lock);
         if (!loaded) load(), InterlockedExchange(&loaded, 1);
         ReleaseSRWLockExclusive(&lock);
     }
+}
+
+static void auto_connect_set(int on) {
+    AcquireSRWLockExclusive(&lock);
+    if (auto_connect != on) auto_connect = on, save();
+    ReleaseSRWLockExclusive(&lock);
+}
+
+/* host/netplay_puppet.c, the game's thread, each frame: once, at the start, connected again when the player left it connected */
+void hos_netplay_autoconnect(void) {
+    static int done;
+    if (done) return;
+    done = 1;
+    ensure_loaded();
+    AcquireSRWLockShared(&lock);
+    const int on = auto_connect;
+    ReleaseSRWLockShared(&lock);
+    if (!on) return;
+    hos_log("netplay: connecting by itself, as it was left connected (Disconnect stops that)");
+    start();
+}
+
+/* MkwVkHost netplay: the NetPlay tab's fields, its Connect, and the line under it; the state (HOS_NETPLAY_*) */
+int hos_netplay(int op, int field, char *text, int capacity) {
+    ensure_loaded();
     const int valid = field >= 0 && field < HOS_NETPLAY_FIELDS;
     switch (op) {
     case HOS_NETPLAY_GET:
@@ -706,8 +743,9 @@ int hos_netplay(int op, int field, char *text, int capacity) {
             ReleaseSRWLockExclusive(&lock);
         }
         break;
-    case HOS_NETPLAY_CONNECT: start(); break;
+    case HOS_NETPLAY_CONNECT: auto_connect_set(1), start(); break;
     case HOS_NETPLAY_DISCONNECT:
+        auto_connect_set(0);
         if (InterlockedCompareExchange(&running, 1, 1)) InterlockedExchange(&want, 0);
         else set_status(HOS_NETPLAY_OFF, "Not connected.");
         break;

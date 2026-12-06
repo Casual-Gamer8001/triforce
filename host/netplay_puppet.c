@@ -44,6 +44,7 @@ int hos_netplay_peer_anim(int id, NetAnim *out);
 int hos_netplay_peer_gear(int id, char out[][64], int kinds);
 void hos_netplay_gear_local(const char g[][64], int kinds);
 void hos_netplay_save_frame(Ctx *c, int event, int64_t map, uint32_t scene);   /* host/netplay_save.c */
+void hos_netplay_autoconnect(void);   /* host/netplay.c: connected again at the start when left connected */
 int oot_paused(void);   /* host/radial_menu_game.c: the pause menu open (or the game's own pause before or after it) */
 
 #define CREATE_FN 0x80392a70ULL
@@ -433,6 +434,7 @@ void hos_netplay_frame(Ctx *c) {
     static const char *test_name;
     static int loop;
     if (!checked) checked = 1, test_name = getenv("HOS_NETPLAY_TEST_ACTOR"), loop = getenv("HOS_NETPLAY_LOOPBACK") && atoi(getenv("HOS_NETPLAY_LOOPBACK")) == 1;
+    hos_netplay_autoconnect();
     char map[96] = "";
     int event = 0, loading = 0, child = 1;
     const int in_map = hos_oot_discord_map(map, sizeof map) && hos_oot_discord_state(&event, &loading, &child) && !loading && map[0];
