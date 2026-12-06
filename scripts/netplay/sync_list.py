@@ -8,9 +8,14 @@ the items' sync takes them with the pouch) and the flags named in PERSONAL (Navi
 The flags the game lowers again itself (lowered_flags.txt) keep their place with a class: 1 once (a one-off, sent to the
 same map), 2 own (never shared), 3 down (progress that goes down: the lowering shared); 0 is shared progress. Its start
 flags (on in every save past the intro) gate the down flags.
+Quest steps: the saved Enums whose first value is NotReady (a quest's chain, its RawValues in the order it goes), but the
+minigames' (Step_MiniGame_*, Step_Minigame_*: their names' hashes) and any with a state of being played (PLAYING): one
+player's "playing" is not another's. Each is shared as its step's place in that order, the furthest of the lobby's taken:
+as bits after the flags', n - 1 for an Enum of n values, the first k set for step k (the server's OR of such is the most).
 Output <out>/netplay/sync.bin, little-endian: "TFSY", u32 version, u32 bools, u32 keys, the bools' name hashes (u32,
 ascending), the keys (u64, ascending), a u8 class for each (the bools', then the keys'), u32 starts and their places in the
-list (u32 each). host/netplay_save.c reads it; every
+list (u32 each), u32 Enums and each Enum's u32 name hash, u32 n and its n values' hashes (u32, in order).
+host/netplay_save.c reads it; every
 game of a lobby must have the same one (its digest goes first)."""
 import argparse
 import os
@@ -25,7 +30,7 @@ import byml  # noqa: E402
 import ctrlguide  # noqa: E402
 
 LIST = "GameData/GameDataList.Product.110.byml.zs"
-VERSION = 3
+VERSION = 4
 CLASSES = {"once": 1, "own": 2, "down": 3, "start": 4}
 OWN_STRUCTS = ("PlayerStatus", "IsGet")
 PERSONAL = (
@@ -37,6 +42,11 @@ PERSONAL = (
     "NaviHint_Field_ShieldGuide_Now", "NaviHint_Shield_Hylian_PlayedEventFlow", "NaviRepeat_Minigame_DampeRace_End",
 )
 # (the first-time hints of each enemy and boss: NaviHint_<kind>_<name>_FirstTime_HasRead)
+MINIGAMES = ("Step_MiniGame_", "Step_Minigame_")
+PLAYING = {"Playing", "PlayingSecond", "Retry", "Dropout", "Wait", "WaitingReset", "Captured", "GetReady"}
+# (the minigames' Enums by name; their hashes are matched by trying the names the game's text and flags use)
+MINIGAME_NAMES = ("BombchuBowling", "DampeRace", "DiggingHole", "Diving", "Fishing", "FrogTenors", "GambleRace", "HitTarget",
+                  "HorseRace", "CatchCucco", "FindOutCucco", "HorsebackArchery", "SkullKidSession")
 HINTS = {
     "DungeonBoss": "Dodongo Ganon",
     "Enemy": "Amos Anubis BabyDodongo Bari Barinade Beamos BigOcto Biri BongoBongo Bubble_Blue Bubble_Green_Big Bubble_Green "
@@ -80,6 +90,19 @@ def personal():
     return {h(n) for n in names}
 
 
+def quests(data):
+    """the quest steps' Enums: [(name hash, [value hashes in order])], by name hash"""
+    games = {h(p + n) for p in MINIGAMES for n in MINIGAME_NAMES}
+    out = []
+    for e in data["Enum"]:
+        raw = list(e.get("RawValues", ()))
+        if (e.get("SaveFileIndex") != 0 or e.get("ResetTypeValue", 0) & 3 or not raw or raw[0] != "NotReady" or len(raw) < 2
+                or int(e["Hash"]) in games or PLAYING & set(raw)):
+            continue
+        out.append((int(e["Hash"]), [int(v) for v in e["Values"]]))
+    return sorted(out)
+
+
 def members(structs, top):
     """the hashes a struct holds, its structs' too"""
     seen, todo = set(), [h(top)]
@@ -117,12 +140,17 @@ def main():
     out = struct.pack("<4s3I", b"TFSY", VERSION, len(bools), len(keys))
     out += struct.pack("<%dI" % len(bools), *bools) + struct.pack("<%dQ" % len(keys), *keys) + classes
     out += struct.pack("<I%dI" % len(start), len(start), *start)
+    steps = quests(data)
+    out += struct.pack("<I", len(steps))
+    for name, values in steps:
+        out += struct.pack("<II%dI" % len(values), name, len(values), *values)
     folder = os.path.join(a.out, "netplay")
     os.makedirs(folder, exist_ok=True)
     with open(os.path.join(folder, "sync.bin"), "wb") as f:
         f.write(out)
-    print("sync_list: %d flags, %d opened-for-good keys; %d one-off, %d the player's own, %d going down (%d start flags)" % (
-        len(bools), len(keys), classes.count(1), classes.count(2), classes.count(3), len(start)), flush=True)
+    print("sync_list: %d flags, %d opened-for-good keys; %d one-off, %d the player's own, %d going down (%d start flags); %d quests"
+          " (%d steps' bits)" % (len(bools), len(keys), classes.count(1), classes.count(2), classes.count(3), len(start), len(steps),
+                                 sum(len(v) - 1 for _, v in steps)), flush=True)
 
 
 if __name__ == "__main__":

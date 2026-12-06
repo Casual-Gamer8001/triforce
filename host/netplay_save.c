@@ -14,12 +14,17 @@
    before which a new save has none of them up yet). A flag outside the classes
    that our game lowers while Link stays in a map is taken as own from then on and written to netplay/lowered.txt (read again
    at the next start; scripts/netplay/lowered_review.py compares it with the list's, for the list's next build).
+   Quest steps (the list's Enums, their values in the order a quest goes): after the flags' bits, n - 1 bits for an Enum of
+   n values, the first k up for its step k; the server's OR of those is the furthest step a player has, set in ours through
+   the game's setter when it is further than ours (never back).
 
    The game data's manager gdm (gpu/vk/oot_game_data.h): the Bools' section at +0 (entries 0x18 bytes, the live bit +0x16;
    the queue's capacity +0x30, its count in the low 20 bits of +0x40); the Bool64bitKeys' at +0xc58 (+0 the count, +8 the
    entries, 16 bytes {u64 key, u32 reset type, live bit +0xc}, ascending by key; the queue's capacity +0x10, its count +0x20).
-   Setters: f_806a2b20 (gdm, value, name hash), f_83781720 (gdm, value, key). A full queue ends the game: a frame queues at
-   most a quarter of either */
+   The Enums' section at +0x240 as the Bools' is (its count +0x250, entries +0x258, the hash table +0x260 of +0x26c, the
+   queue's capacity +0x270, its count +0x280): entries 0x38 bytes, values as their names' hashes: +0x18 the default, +0x1c the live one, +0x20 the saved one.
+   Setters: f_806a2b20 (gdm, value, name hash), f_83781720 (gdm, value, key), f_80400980 (gdm, the value's hash, name hash). A
+   full queue ends the game: a frame queues at most a quarter of any */
 #include "hos.h"
 #include "hos_paths.h"
 #include "netplay_proto.h"
@@ -35,6 +40,8 @@ int hos_netplay_flag_in(NpFlagEvent *e);
 #define GDM_SLOT (0x80020000ULL + 0x4c7e180)
 #define BOOL_SET 0x806a2b20ULL
 #define KEY_SET 0x83781720ULL
+#define ENUM_SET 0x80400980ULL
+#define ENUMS 0x240ULL
 #define PAGE 32   /* (bytes: 256 flags) */
 #define MAX_PAGES 511
 
@@ -47,9 +54,13 @@ static struct {
     uint8_t *cls;  /* (each flag's class: 0 shared, 1 once, 2 own, 3 down) */
     uint32_t *once, n_once;   /* (the once flags' places) */
     uint32_t *down, n_down, *start, n_start;   /* (the down flags' places; the start flags') */
+    uint32_t ne, nbits;   /* (the quests; every bit, the flags' and the steps') */
+    uint32_t *ename, *en, *ebase, *efirst, *evals;   /* (each quest's name hash, values, first bit, first in evals) */
+    int32_t *eat;   /* (each quest's entry, -1 none) */
 } list;
 static uint8_t once_was[4096], once_net[4096];   /* (by once flag: up at the last frame; set from the network) */
-static uint64_t gdm_was, bents_was, kents_was;
+static uint64_t gdm_was, bents_was, kents_was, eents_was;
+static int32_t *elevel;   /* (each quest's step in our game at the last read, -1 not known) */
 static uint8_t local[MAX_PAGES][PAGE], lobby[MAX_PAGES][PAGE], want[MAX_PAGES][PAGE];
 static uint8_t prev[MAX_PAGES][PAGE], own[MAX_PAGES][PAGE];   /* (the last frame's; the flags not shared: not class 0) */
 static int wanting, applied, prev_ok;
@@ -137,8 +148,17 @@ static void load(void) {
     const uint64_t at_start = 16 + 5ULL * head[2] + 9ULL * head[3];
     uint32_t n_start = 0;
     if (read && (uint64_t)size >= at_start + 4) memcpy(&n_start, d + at_start, 4);
-    if (!read || memcmp(head, "TFSY", 4) || head[1] != 3 || at_start + 4 + 4ULL * n_start != (uint64_t)size ||
-        (head[2] + head[3] + 255) / 256 > MAX_PAGES) {
+    uint64_t at_enums = at_start + 4 + 4ULL * n_start, e_end = at_enums + 4;
+    uint32_t ne = 0, nvals = 0, ebits = 0;
+    if (read && (uint64_t)size >= e_end) memcpy(&ne, d + at_enums, 4);
+    for (uint32_t k = 0; read && k < ne && e_end + 8 <= (uint64_t)size && ne < 4096; k++) {
+        uint32_t n;
+        memcpy(&n, d + e_end + 4, 4);
+        if (n < 2 || n > 4096) break;
+        e_end += 8 + 4ULL * n, nvals += n, ebits += n - 1;
+    }
+    if (!read || memcmp(head, "TFSY", 4) || head[1] != 4 || e_end != (uint64_t)size || ne >= 4096 ||
+        (head[2] + head[3] + ebits + 255) / 256 > MAX_PAGES) {
         hos_log("netplay: netplay/sync.bin did not read: the save is not shared");
         free(d);
         return;
@@ -151,13 +171,25 @@ static void load(void) {
     list.at = (int32_t *)malloc(4ULL * total + 1), list.cls = (uint8_t *)malloc(total + 1);
     list.once = (uint32_t *)malloc(4ULL * total + 1), list.down = (uint32_t *)malloc(4ULL * total + 1);
     list.start = (uint32_t *)malloc(4ULL * n_start + 1);
-    if (!list.bools || !list.keys || !list.at || !list.cls || !list.once || !list.down || !list.start) {
+    list.ename = (uint32_t *)malloc(4ULL * ne + 1), list.en = (uint32_t *)malloc(4ULL * ne + 1);
+    list.ebase = (uint32_t *)malloc(4ULL * ne + 1), list.efirst = (uint32_t *)malloc(4ULL * ne + 1);
+    list.evals = (uint32_t *)malloc(4ULL * nvals + 1), list.eat = (int32_t *)malloc(4ULL * ne + 1);
+    elevel = (int32_t *)malloc(4ULL * ne + 1);
+    if (!list.bools || !list.keys || !list.at || !list.cls || !list.once || !list.down || !list.start || !list.ename || !list.en ||
+        !list.ebase || !list.efirst || !list.evals || !list.eat || !elevel) {
         free(d);
         return;
     }
     memcpy(list.bools, d + 16, 4ULL * list.nb), memcpy(list.keys, d + 16 + 4ULL * list.nb, 8ULL * list.nk);
     memcpy(list.cls, d + 16 + 4ULL * list.nb + 8ULL * list.nk, total);
     memcpy(list.start, d + at_start + 4, 4ULL * n_start), list.n_start = n_start;
+    list.ne = ne, list.nbits = head[2] + head[3] + ebits;
+    for (uint32_t k = 0, o = (uint32_t)at_enums + 4, v = 0, b = head[2] + head[3]; k < ne; k++) {
+        memcpy(&list.ename[k], d + o, 4), memcpy(&list.en[k], d + o + 4, 4);
+        memcpy(list.evals + v, d + o + 8, 4ULL * list.en[k]);
+        list.efirst[k] = v, list.ebase[k] = b, list.eat[k] = -1, elevel[k] = -1;
+        o += 8 + 4 * list.en[k], v += list.en[k], b += list.en[k] - 1;
+    }
     free(d);
     for (uint32_t k = 0; k < list.n_start; k++)
         if (list.start[k] >= total) list.n_start = 0;
@@ -167,40 +199,70 @@ static void load(void) {
         if (list.cls[g] == 3) list.down[list.n_down++] = g;
         if (list.cls[g]) own[g >> 8][(g >> 3) & 31] |= (uint8_t)(1u << (g & 7)), n_own += list.cls[g] == 2;
     }
-    list.pages = (int)((total + 255) / 256), list.ok = 1;
-    hos_log("netplay: the save's shared flags: %u flags, %u keys (%d pages); %u one-off, %u the player's own, %u going down",
-            list.nb, list.nk, list.pages, list.n_once, n_own, list.n_down);
+    list.pages = (int)((list.nbits + 255) / 256), list.ok = 1;
+    hos_log("netplay: the save's shared flags: %u flags, %u keys, %u quests (%d pages); %u one-off, %u the player's own, %u going "
+            "down", list.nb, list.nk, list.ne, list.pages, list.n_once, n_own, list.n_down);
     lowered_load();
+}
+
+/* a name's entry in a section of the game data (its hash table +0x20 of +0x2c, its count +0x10), -1 none */
+static int32_t entry(uint64_t sec, uint32_t hash) {
+    const uint64_t table = ld64(sec + 0x20);
+    const uint32_t count = ld32(sec + 0x10), size = ld32(sec + 0x2c);
+    if (!table || !size || size > 200000) return -1;
+    for (uint32_t i = hash % size, n = 0; n < size; i = i + 1 < size ? i + 1 : 0, n++) {
+        const uint32_t got = ld32(table + 8ULL * i);
+        if (!got) break;
+        if (got == hash) {
+            const uint32_t idx = ld32(table + 8ULL * i + 4);
+            return idx < count ? (int32_t)idx : -1;
+        }
+    }
+    return -1;
+}
+
+/* a quest's step in our game (its value's place in the list's order), -1 not known */
+static int32_t step_of(uint64_t eents, uint32_t k) {
+    if (list.eat[k] < 0) return -1;
+    const uint32_t v = ld32(eents + 0x38ULL * (uint32_t)list.eat[k] + 0x1c);
+    for (uint32_t i = 0; i < list.en[k]; i++)
+        if (list.evals[list.efirst[k] + i] == v) return (int32_t)i;
+    return -1;
+}
+
+/* the quest a bit is of (the steps' bits, after the flags'), by its first bit */
+static uint32_t quest_of(uint32_t g) {
+    uint32_t lo = 0, hi = list.ne;
+    while (hi - lo > 1) {
+        const uint32_t mid = lo + (hi - lo) / 2;
+        if (list.ebase[mid] <= g) lo = mid;
+        else hi = mid;
+    }
+    return lo;
 }
 
 /* each flag's entry, again whenever the game data's tables moved */
 static int resolve(uint64_t gdm) {
-    const uint64_t table = ld64(gdm + 0x20), bents = ld64(gdm + 0x18), kents = ld64(gdm + 0xc60);
-    const uint32_t count = ld32(gdm + 0x10), size = ld32(gdm + 0x2c), kn = ld32(gdm + 0xc58);
-    if (!table || !bents || !size || size > 200000 || !kents || !kn) return 0;
-    if (gdm == gdm_was && bents == bents_was && kents == kents_was) return 1;
+    const uint64_t table = ld64(gdm + 0x20), bents = ld64(gdm + 0x18), kents = ld64(gdm + 0xc60), eents = ld64(gdm + ENUMS + 0x18);
+    const uint32_t size = ld32(gdm + 0x2c), kn = ld32(gdm + 0xc58);
+    if (!table || !bents || !size || size > 200000 || !kents || !kn || (list.ne && !eents)) return 0;
+    if (gdm == gdm_was && bents == bents_was && kents == kents_was && eents == eents_was) return 1;
     int missing = 0;
-    for (uint32_t k = 0; k < list.nb; k++) {
-        const uint32_t hash = list.bools[k];
-        int32_t at = -1;
-        for (uint32_t i = hash % size, n = 0; n < size; i = i + 1 < size ? i + 1 : 0, n++) {
-            const uint32_t got = ld32(table + 8ULL * i);
-            if (!got) break;
-            if (got == hash) {
-                const uint32_t idx = ld32(table + 8ULL * i + 4);
-                if (idx < count) at = (int32_t)idx;
-                break;
-            }
-        }
-        list.at[k] = at, missing += at < 0;
-    }
+    for (uint32_t k = 0; k < list.nb; k++) list.at[k] = entry(gdm, list.bools[k]), missing += list.at[k] < 0;
     uint32_t j = 0;   /* (both ascending: one walk) */
     for (uint32_t k = 0; k < list.nk; k++) {
         while (j < kn && ld64(kents + 16ULL * j) < list.keys[k]) j++;
         list.at[list.nb + k] = j < kn && ld64(kents + 16ULL * j) == list.keys[k] ? (int32_t)j : -1;
         missing += list.at[list.nb + k] < 0;
     }
-    gdm_was = gdm, bents_was = bents, kents_was = kents;
+    for (uint32_t k = 0; k < list.ne; k++) {
+        const int32_t at = entry(gdm + ENUMS, list.ename[k]);   /* (its values as the list's, or not used) */
+        const uint64_t e = eents + 0x38ULL * (uint32_t)(at < 0 ? 0 : at), vals = ld64(e + 0x30);
+        int same = at >= 0 && ld32(e + 0x28) == list.en[k] && vals;
+        for (uint32_t v = 0; same && v < list.en[k]; v++) same = ld32(vals + 4ULL * v) == list.evals[list.efirst[k] + v];
+        list.eat[k] = same ? at : -1, missing += !same;
+    }
+    gdm_was = gdm, bents_was = bents, kents_was = kents, eents_was = eents;
     hos_log("netplay: the save's flags found in the game data (%d not)", missing);
     return 1;
 }
@@ -238,12 +300,25 @@ void hos_netplay_save_frame(Ctx *c, int event, int64_t map, uint32_t scene) {
     const uint64_t bents = ld64(gdm + 0x18), kents = ld64(gdm + 0xc60);
     for (uint32_t g = 0; g < list.nb + list.nk; g++)
         if (live(bents, kents, g)) local[g >> 8][(g >> 3) & 31] |= (uint8_t)(1u << (g & 7));
+    const uint64_t eents = ld64(gdm + ENUMS + 0x18);
     const int same = prev_ok && map == prev_map;
+    for (uint32_t k = 0; k < list.ne; k++) {   /* (a quest's step: its first bits) */
+        const int32_t st = step_of(eents, k);
+        if (same && st >= 0 && elevel[k] > st)
+            hos_log("netplay: quest 0x%08x went back from step %d to %d in the same map", list.ename[k], elevel[k], st);
+        elevel[k] = st;
+        for (int32_t b = 0; b < st; b++) {
+            const uint32_t g = list.ebase[k] + (uint32_t)b;
+            local[g >> 8][(g >> 3) & 31] |= (uint8_t)(1u << (g & 7));
+        }
+    }
     if (!same) memset(once_net, 0, sizeof once_net);
-    if (same)   /* (lowered since the last frame, in the same map: by the game) */
+    if (same)   /* (lowered since the last frame, in the same map: by the game; a flag's, not a step's) */
         for (int p = 0; p < list.pages; p++)
             for (int i = 0; i < PAGE; i++) {
-                const uint8_t down = prev[p][i] & (uint8_t)~local[p][i] & (uint8_t)~own[p][i];
+                uint8_t down = prev[p][i] & (uint8_t)~local[p][i] & (uint8_t)~own[p][i];
+                for (int b = 0; b < 8; b++)
+                    if ((uint32_t)(p * 256 + i * 8 + b) >= list.nb + list.nk) down &= (uint8_t)~(1u << b);
                 if (!down) continue;
                 for (int b = 0; b < 8; b++)
                     if (down & (1u << b)) lowered_add((uint32_t)(p * 256 + i * 8 + b));
@@ -301,15 +376,32 @@ void hos_netplay_save_frame(Ctx *c, int event, int64_t map, uint32_t scene) {
         if (applied) hos_log("netplay: %d of the lobby's flags set", applied), applied = 0;
     }
     if (!wanting || event) return;
-    uint32_t rb = room(gdm + 0x40, gdm + 0x30), rk = room(gdm + 0xc78, gdm + 0xc68), g = 0;
+    uint32_t rb = room(gdm + 0x40, gdm + 0x30), rk = room(gdm + 0xc78, gdm + 0xc68), re = room(gdm + ENUMS + 0x40, gdm + ENUMS + 0x30), g = 0;
     int left = 0;
-    for (const uint32_t total = list.nb + list.nk; g < total && (rb || rk); g++) {
+    for (const uint32_t total = list.nbits; g < total && (rb || rk || re); g++) {
         uint8_t *w = &want[g >> 8][(g >> 3) & 31];
         if (!*w) {
             g |= 7;
             continue;
         }
         if (!(*w & (1u << (g & 7)))) continue;
+        if (g >= list.nb + list.nk) {   /* (a quest the lobby has further: its furthest step, never back) */
+            const uint32_t k = quest_of(g), end = list.ebase[k] + list.en[k] - 1;
+            if (!re) {
+                left = 1, g = end - 1;
+                continue;
+            }
+            int32_t to = 0;
+            while ((uint32_t)to < list.en[k] - 1 && (lobby[(list.ebase[k] + to) >> 8][((list.ebase[k] + to) >> 3) & 31] >> ((list.ebase[k] + to) & 7)) & 1) to++;
+            for (uint32_t b = list.ebase[k]; b < end; b++) want[b >> 8][(b >> 3) & 31] &= (uint8_t)~(1u << (b & 7));
+            const int32_t st = step_of(eents, k);
+            if (st >= 0 && to > st) {
+                call3(c, ENUM_SET, gdm, list.evals[list.efirst[k] + (uint32_t)to], list.ename[k]), re--, applied++;
+                hos_log("netplay: quest 0x%08x from step %d to the lobby's %d", list.ename[k], st, to);
+            }
+            g = end - 1;
+            continue;
+        }
         if (g < list.nb ? !rb : !rk) {
             left = 1;
             continue;
@@ -321,5 +413,5 @@ void hos_netplay_save_frame(Ctx *c, int event, int64_t map, uint32_t scene) {
         else call3(c, KEY_SET, gdm, value, list.keys[g - list.nb]), rk--;
         applied++;
     }
-    if (g >= list.nb + list.nk && !left) wanting = 0;
+    if (g >= list.nbits && !left) wanting = 0;
 }
