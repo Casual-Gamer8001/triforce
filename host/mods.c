@@ -28,6 +28,7 @@
 typedef struct { char *key; char *host; uint64_t size; int is_dir, logged; volatile uint64_t need; } Entry;   /* key: romfs path, lower case, '/'; need: hos_mods_table_size's */
 static Entry *table;
 static size_t table_cap, table_n;
+static char mods_root[MAX_PATH];   /* ((Triforce) the mods folder, as mods_scan found it: hos_mods_from_mod) */
 
 static uint64_t hash_str(const char *s) {
     uint64_t h = 0xcbf29ce484222325ull;
@@ -303,6 +304,7 @@ static void mods_scan(void) {
         snprintf(slash + 1, sizeof root - (size_t)(slash + 1 - root), "mods");
     }
     if (GetFileAttributesA(root) == INVALID_FILE_ATTRIBUTES) return;
+    snprintf(mods_root, sizeof mods_root, "%s", root);
     find_mods(root, "", 0);
     if (!nmods) {
         hos_log("mods: none in %s (a mod: <name>\\romfs)", root);
@@ -634,6 +636,20 @@ uint64_t hos_mods_table_size(uint64_t size, uint64_t path) {
                     (unsigned long long)need, (unsigned long long)(uint32_t)size, (unsigned long long)real);
     }
     return need > (uint32_t)size ? need : size;
+}
+
+/* ((Triforce) netplay_chars.c: 1 when the file the game is served for key comes from a mod in the mods folder (not Triforce's own
+   folders: add_anims, netplay, the texts) */
+int hos_mods_from_mod(const char *key) {
+    Entry *e = table_n ? find(key) : NULL;
+    const size_t rn = strlen(mods_root);
+    return e && !e->is_dir && rn && !strncmp(e->host, mods_root, rn) && (e->host[rn] == 92 || e->host[rn] == '/');
+}
+/* ((Triforce) netplay_chars.c, after the start: each mod file whose key (lower case, '/') starts with prefix, with its host path */
+void hos_mods_each(const char *prefix, void (*fn)(void *arg, const char *key, const char *host), void *arg) {
+    const size_t pn = strlen(prefix);
+    for (size_t i = 0; i < table_cap; i++)
+        if (table[i].key && !table[i].is_dir && !strncmp(table[i].key, prefix, pn)) fn(arg, table[i].key, table[i].host);
 }
 
 /* prompts.c: 1 when a mod has a file whose key (lower case, '/') starts with prefix and ends with suffix */

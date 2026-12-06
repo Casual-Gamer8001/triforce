@@ -52,7 +52,9 @@ void hos_netplay_autoconnect(void);   /* host/netplay.c: connected again at the 
 int oot_paused(void);   /* host/radial_menu_game.c: the pause menu open (or the game's own pause before or after it) */
 const char *hos_netplay_char_actor(int slot, int child, const char *hero);   /* host/netplay_chars.c */
 /* (the actor for slot's puppet of that age playing hero: its character's while that is ready, else Link's) */
+int hos_netplay_link_changed(void);
 static const char *puppet_actor(int slot, int child, const char *hero) {
+    if ((!hero || !*hero) && hos_netplay_link_changed()) hero = "link";   /* (our mods change Link: his own, from the game's files) */
     const char *a = hos_netplay_char_actor(slot, child, hero);
     return a ? a : child ? "NetPuppet_Child" : "NetPuppet_Adult";
 }

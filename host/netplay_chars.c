@@ -5,7 +5,9 @@
    <game>/netplay_chars/<id>/: its model for each age, with every texture its mod carries in place of the game's renamed (the
    same length: "~" and the character's tag over the first two letters, so a puppet never takes our own Link's, nor a mod
    that is off its own), and those textures under their new names. A texture of its own name is served from its mod as it is
-   (renamed, Linkle's iris was not drawn: her eyes showed the back of her head).
+   (renamed, Linkle's iris was not drawn: her eyes showed the back of her head). Link himself is such a character while our own
+   mods change his model or animations (Playable Linkle on: a plain Link puppet would be her): made from the game's files, the
+   textures and animations our mods have in place of his under names of his own.
 
    The game keeps a model and its textures by name for the whole run, so each puppet slot has actors of its own
    (scripts/netplay/puppet_pack.py: NetPuppet_<Age>_<slot><gen>, gen a to c, rows in the actor tables), each bound to one
@@ -28,8 +30,10 @@ extern const char *hos_romfs_dir;   /* (host/nn_fs.c) */
 
 typedef struct { const char *id; char tag; const char *signature; } Character;
 static const Character characters[] = {
+    {"link", 'K', NULL},   /* (the game's own Link: made only while our mods change his files, LINK below) */
     {"linkle", 'L', "Model/Npc_Kokiri_WC_002.Player_Linkle_Child.bfres.zs"},   /* (Playable Linkle, ThatGuyOnCops: launcher Linkle.cs) */
 };
+#define LINK 0
 #define NCHARS ((int)(sizeof characters / sizeof *characters))
 
 /* ---- the aliases: a RomFS path (lower case, '/') to a host file (a mod's texture of its own name, under the mods' own when that
@@ -432,6 +436,44 @@ static int pack_model(const uint8_t *pack, size_t n, const char *age, char *fmdb
     return ok;
 }
 
+typedef struct { int c; const char *mod, *out_dir; uint8_t *model; size_t n; int textures, unique; } TexWalk;
+static void take_texture(TexWalk *w, const char *file) {   /* (file: <name>.bntx.zs in the mod's Tex) */
+    char name[200], with[200];
+    const size_t len = strlen(file);
+    if (len <= 8 || len - 8 >= sizeof name) return;
+    memcpy(name, file, len - 8), name[len - 8] = 0;
+    if (strlen(name) < 4) return;
+    char src[MAX_PATH], dst[MAX_PATH], rel[260], game[MAX_PATH];
+    snprintf(src, sizeof src, "%s/romfs/Tex/%s", w->mod, file);
+    snprintf(game, sizeof game, "%s/Tex/%s", hos_romfs_dir, file);
+    if (GetFileAttributesA(game) == INVALID_FILE_ATTRIBUTES) {   /* (its own name, not the game's: served as it is) */
+        if (w->c == LINK) return;   /* (a mod's own texture: not Link's) */
+        snprintf(rel, sizeof rel, "Tex/%s", file);
+        alias(rel, src), w->unique++;
+        return;
+    }
+    renamed(name, characters[w->c].tag, with, sizeof with);
+    if (!rename_in(w->model, w->n, name, with)) return;
+    snprintf(rel, sizeof rel, "Tex/%s.bntx.zs", with);
+    snprintf(dst, sizeof dst, "%s/%s", w->out_dir, rel);
+    size_t tn = 0;
+    uint8_t *tex = read_zs(src, &tn);
+    if (!tex) return;
+    rename_in(tex, tn, name, with);
+    make_dirs(dst);
+    if (write_zs(dst, tex, tn)) alias(rel, dst), w->textures++;
+    free(tex);
+}
+void hos_mods_each(const char *prefix, void (*fn)(void *arg, const char *key, const char *host), void *arg);   /* host/mods.c */
+int hos_mods_from_mod(const char *key);   /* host/mods.c */
+static void link_texture(void *arg, const char *key, const char *host) {   /* (a texture our mods have: the game's, under Link's name) */
+    if (!hos_mods_from_mod(key)) return;   /* (Triforce's own folders' files are Link's) */
+    const char *s = strrchr(host, 92), *f = strrchr(host, '/');
+    if (f > s) s = f;
+    const size_t len = strlen(s ? s + 1 : host);
+    if (len > 8 && !strcmp((s ? s + 1 : host) + len - 8, ".bntx.zs")) take_texture((TexWalk *)arg, s ? s + 1 : host);
+}
+
 static int bake_age(int c, const char *mod, const char *out_dir, int child, Edition *ed) {
     const char *age = child ? "Child" : "Adult";
     char path[MAX_PATH], project[96], fmdb[96];
@@ -445,41 +487,22 @@ static int bake_age(int c, const char *mod, const char *out_dir, int child, Edit
     if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) snprintf(path, sizeof path, "%s/Model/%s.%s.bfres.zs", hos_romfs_dir, project, fmdb);
     uint8_t *model = read_zs(path, &n);
     if (!model) { hos_log("netplay: %s: no %s model (%s)", characters[c].id, age, path); return 0; }
-    /* (each texture the mod carries that the model names: renamed in the model, and written under the new name) */
-    char pat[MAX_PATH];
-    snprintf(pat, sizeof pat, "%s/romfs/Tex/*.bntx.zs", mod);
-    WIN32_FIND_DATAA fd;
-    HANDLE f = FindFirstFileA(pat, &fd);
-    int textures = 0, unique = 0;
-    if (f != INVALID_HANDLE_VALUE) {
-        do {
-            char name[200], with[200];
-            const size_t len = strlen(fd.cFileName);
-            if (len <= 8 || len - 8 >= sizeof name) continue;
-            memcpy(name, fd.cFileName, len - 8), name[len - 8] = 0;
-            if (strlen(name) < 4) continue;
-            char src[MAX_PATH], dst[MAX_PATH], rel[260], game[MAX_PATH];
-            snprintf(src, sizeof src, "%s/romfs/Tex/%s", mod, fd.cFileName);
-            snprintf(game, sizeof game, "%s/Tex/%s", hos_romfs_dir, fd.cFileName);
-            if (GetFileAttributesA(game) == INVALID_FILE_ATTRIBUTES) {   /* (its own name, not the game's: served as it is) */
-                snprintf(rel, sizeof rel, "Tex/%s", fd.cFileName);
-                alias(rel, src), unique++;
-                continue;
-            }
-            renamed(name, characters[c].tag, with, sizeof with);
-            if (!rename_in(model, n, name, with)) continue;
-            snprintf(rel, sizeof rel, "Tex/%s.bntx.zs", with);
-            snprintf(dst, sizeof dst, "%s/%s", out_dir, rel);
-            size_t tn = 0;
-            uint8_t *tex = read_zs(src, &tn);
-            if (!tex) continue;
-            rename_in(tex, tn, name, with);
-            make_dirs(dst);
-            if (write_zs(dst, tex, tn)) alias(rel, dst), textures++;
-            free(tex);
-        } while (FindNextFileA(f, &fd));
-        FindClose(f);
+    /* (each texture the mod carries that the model names, or for Link each our mods have in place of his: renamed in the model,
+       and written under the new name) */
+    TexWalk w = {c, mod, out_dir, model, n, 0, 0};
+    if (c == LINK) hos_mods_each("tex/", link_texture, &w);
+    else {
+        char pat[MAX_PATH];
+        snprintf(pat, sizeof pat, "%s/romfs/Tex/*.bntx.zs", mod);
+        WIN32_FIND_DATAA fd;
+        HANDLE f = FindFirstFileA(pat, &fd);
+        if (f != INVALID_HANDLE_VALUE) {
+            do take_texture(&w, fd.cFileName);
+            while (FindNextFileA(f, &fd));
+            FindClose(f);
+        }
     }
+    const int textures = w.textures, unique = w.unique;
     snprintf(ed->model, sizeof ed->model, "%s/Model_%s.bfres.zs", out_dir, age);
     snprintf(ed->fmdb, sizeof ed->fmdb, "%s", fmdb), snprintf(ed->project, sizeof ed->project, "%s", project);
     make_dirs(ed->model);
@@ -498,8 +521,17 @@ static DWORD WINAPI bake_main(void *p) {
     int ok = game_dir(dir, sizeof dir);
     if (ok) {
         snprintf(mods_dir, sizeof mods_dir, "%smods", dir);
-        ok = find_mod(mods_dir, characters[c].signature, 0, b->mod, sizeof b->mod);
-        if (!ok) hos_log("netplay: %s: its mod is not in %s: such players are shown as Link", characters[c].id, mods_dir);
+        if (c == LINK) {   /* (the game's own files: the folder above its romfs) */
+            snprintf(b->mod, sizeof b->mod, "%s", hos_romfs_dir ? hos_romfs_dir : "");
+            char *s = strrchr(b->mod, 92), *f = strrchr(b->mod, '/');
+            if (f > s) s = f;
+            ok = s && !_stricmp(s + 1, "romfs");
+            if (ok) *s = 0;
+            else hos_log("netplay: the game's RomFS folder (%s) is not named romfs: Link's puppets as our mods make him", b->mod);
+        } else {
+            ok = find_mod(mods_dir, characters[c].signature, 0, b->mod, sizeof b->mod);
+            if (!ok) hos_log("netplay: %s: its mod is not in %s: such players are shown as Link", characters[c].id, mods_dir);
+        }
     }
     if (ok) {
         snprintf(out_dir, sizeof out_dir, "%snetplay_chars/%s", dir, characters[c].id);
@@ -522,8 +554,29 @@ static void ref_path(const char *ref, char *out, size_t cap) {
     const size_t pl = strlen(out);
     if (pl > 5 && !strcmp(out + pl - 5, ".gyml")) snprintf(out + pl - 5, cap - (pl - 5), ".bgyml");
 }
-/* (rel in the mod's romfs, else the game's: the host path, 0 neither) */
+/* (the character's own dir/<name><ext>: in its mod; for Link, one our mods have in place of the game's) */
+static int char_has(int c, const char *mod, const char *dir, const char *name, const char *ext) {
+    char rel[260], key[260];
+    snprintf(rel, sizeof rel, "%s/romfs/%s%s%s", mod, dir, name, ext);
+    if (c != LINK) return GetFileAttributesA(rel) != INVALID_FILE_ATTRIBUTES;
+    int hos_mods_from_mod(const char *key);
+    snprintf(rel, sizeof rel, "%s%s%s", dir, name, ext);
+    key_of(rel, key, sizeof key);
+    return hos_mods_from_mod(key);
+}
+/* (Link's own rel as Triforce serves it without mods: add_anims' (its added clips), else the game's) */
+static int link_source(const char *rel, char *out, size_t cap) {
+    char dir[MAX_PATH];
+    if (game_dir(dir, sizeof dir)) {
+        snprintf(out, cap, "%sadd_anims/romfs/%s", dir, rel);
+        if (GetFileAttributesA(out) != INVALID_FILE_ATTRIBUTES) return 1;
+    }
+    snprintf(out, cap, "%s/%s", hos_romfs_dir, rel);
+    return GetFileAttributesA(out) != INVALID_FILE_ATTRIBUTES;
+}
+/* (rel in the mod's romfs, else the game's: the host path, 0 neither; Link's: link_source) */
 static int mod_or_game(const char *mod, const char *rel, char *out, size_t cap) {
+    if (mod && hos_romfs_dir && !strncmp(hos_romfs_dir, mod, strlen(mod)) && !strcmp(hos_romfs_dir + strlen(mod), "/romfs")) return link_source(rel, out, cap);
     snprintf(out, cap, "%s/romfs/%s", mod, rel);
     if (GetFileAttributesA(out) != INVALID_FILE_ATTRIBUTES) return 1;
     snprintf(out, cap, "%s/%s", hos_romfs_dir, rel);
@@ -577,10 +630,12 @@ static int make_pack(int child, const char *actor, const char *project, const ch
             BNode *pn_ = byml_get(list->vals[i], "ModelProjectName");
             char rel[260], host[MAX_PATH];
             if (!pn_ || !pn_->s) continue;
-            snprintf(rel, sizeof rel, "%s/romfs/Model/%s.anim.bfres.zs", mod, pn_->s);
-            if (GetFileAttributesA(rel) == INVALID_FILE_ATTRIBUTES) continue;   /* (not the mod's: Link's own) */
+            if (!char_has(c, mod, "Model/", pn_->s, ".anim.bfres.zs")) continue;   /* (not the mod's: Link's own) */
             snprintf(names[i], sizeof names[i], "NP%c_%s", characters[c].tag, pn_->s);
-            snprintf(rel, sizeof rel, "Model/%s.anim.bfres.zs", names[i]), snprintf(host, sizeof host, "%s/romfs/Model/%s.anim.bfres.zs", mod, pn_->s);
+            char src0[200];
+            snprintf(src0, sizeof src0, "Model/%s.anim.bfres.zs", pn_->s);
+            if (!mod_or_game(mod, src0, host, sizeof host)) continue;
+            snprintf(rel, sizeof rel, "Model/%s.anim.bfres.zs", names[i]);
             alias(rel, host);
             char src[200];
             snprintf(src, sizeof src, "Model/%s.Skeleton.bfres.zs", pn_->s);
@@ -629,6 +684,7 @@ const char *hos_netplay_char_local(void) {
     if (!looked) {
         int hos_mods_has(const char *prefix, const char *suffix);
         for (int c = 0; c < NCHARS; c++) {
+            if (!characters[c].signature) continue;
             char key[160];
             key_of(characters[c].signature, key, sizeof key);
             if (hos_mods_has(key, "")) mine = characters[c].id;
@@ -636,6 +692,18 @@ const char *hos_netplay_char_local(void) {
         InterlockedExchange(&looked, 1);
     }
     return mine;
+}
+
+/* host/netplay_puppet.c: 1 while our mods change Link's models or animations (a Link puppet is then made from the game's files) */
+int hos_netplay_link_changed(void) {
+    static volatile LONG looked;
+    static int changed;
+    if (!looked) {
+        int hos_mods_has(const char *prefix, const char *suffix);
+        changed = hos_mods_has("model/player_", "");
+        InterlockedExchange(&looked, 1);
+    }
+    return changed;
 }
 
 /* host/netplay_puppet.c, the game's thread: the actor to make for slot's puppet of that age playing hero ("link", "" or an
