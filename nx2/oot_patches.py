@@ -317,10 +317,22 @@ PLACE_CALL = "    if (hos_netplay_place_skip(c)) return;   /* (nx2/oot_patches.p
 # value it keeps, +0xc its name's hash), from the game's own threads: a value NetPlay sets is set in its handle too
 HANDLE_HEAD = "void f_80183b20(Ctx *__restrict A64_NOESC c) {\n"
 HANDLE_CALL = "    hos_netplay_value_handle(c);   /* (nx2/oot_patches.py: NetPlay's save, host/netplay_save.c) */\n"
+# ((Triforce) NetPlay) what a puppet aims (host/netplay_puppet.c; x0 the weapon's component): the Slingshot's update, f_82deee60,
+# and the Hookshot's component's frame (f_82e57c30, f_82e57cb0, f_82e57eb0, f_82e58080, f_82e58600) read the item in use and more
+# from their owner's player component (comps +0x358) with no check, and a puppet has none. A puppet's Slingshot takes the game's own
+# path for an owner with no item in use (hos_netplay_sling_skip: f_82df1720, which checks); a puppet's Hookshot's frame is not run
+# (hos_netplay_hookshot_skip), so it stays held as its player holds it
+SLING_HEAD = "void f_82deee60(Ctx *__restrict A64_NOESC c) {\n"
+SLING_CALL = "    if (hos_netplay_sling_skip(c)) { f_82df1720(c); return; }   /* (nx2/oot_patches.py: NetPlay's puppets) */\n"
+HOOKSHOT_HEADS = tuple("void f_%x(Ctx *__restrict A64_NOESC c) {\n" % a for a in (0x82e57c30, 0x82e57cb0, 0x82e57eb0, 0x82e58080,
+                                                                                    0x82e58600))
+HOOKSHOT_CALL = "    if (hos_netplay_hookshot_skip(c)) { c->x[0] = 0; return; }   /* (nx2/oot_patches.py: NetPlay's puppets) */\n"
 NETPLAY_HOOKS = ((FRAME_HEAD, FRAME_CALL, "extern void hos_netplay_frame(Ctx *c);"),
                  (EQUIP_HEAD, EQUIP_CALL, "extern int hos_netplay_equip_skip(Ctx *c);"),
                  (PLACE_HEAD, PLACE_CALL, "extern int hos_netplay_place_skip(Ctx *c);"),
-                 (HANDLE_HEAD, HANDLE_CALL, "extern void hos_netplay_value_handle(Ctx *c);"))
+                 (HANDLE_HEAD, HANDLE_CALL, "extern void hos_netplay_value_handle(Ctx *c);"),
+                 (SLING_HEAD, SLING_CALL, "extern int hos_netplay_sling_skip(Ctx *c);")) + tuple(
+                 (head, HOOKSHOT_CALL, "extern int hos_netplay_hookshot_skip(Ctx *c);") for head in HOOKSHOT_HEADS)
 
 
 def patch_netplay_frame(source):
@@ -3233,7 +3245,8 @@ def apply(gen, *, protect_hearts=False, required=False):
     if protect_hearts and strafe_sites != len(STRAFE_HOOKS):
         print("oot_patches: WARNING: the strafe's hooks were found in %d places, not %d" % (strafe_sites, len(STRAFE_HOOKS)))
     if protect_hearts and frame_sites != len(NETPLAY_HOOKS):   # ((Triforce) without them NetPlay makes no puppets, dresses them in
-        # this save's gear, their swords stay on their backs, or max hearts go back to the life's handle)
+        # this save's gear, their swords stay on their backs, max hearts go back to the life's handle, or a puppet's Slingshot or
+        # Hookshot faults)
         print("oot_patches: WARNING: NetPlay's hooks were found in %d places, not %d" % (frame_sites, len(NETPLAY_HOOKS)))
     if protect_hearts and ledge_sites != len(LEDGE_HOOKS):   # ((Triforce) without them the Ledge Jump row does nothing)
         print("oot_patches: WARNING: the Ledge Jump's hooks were found in %d places, not %d" % (ledge_sites, len(LEDGE_HOOKS)))

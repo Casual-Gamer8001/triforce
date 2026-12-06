@@ -9,7 +9,10 @@
 - What he takes out (the Deku Stick) sleeps while it is put away (its slot's number -1) and is woken in his hand: the game's
   sleep (0x800b9230: the actor, a reason's index; the EquipmentUser's is 0) and wake (0x800b4f30: the actor, the reasons'
   bits, its place). A stick made on a puppet with the equip call sleeps at once, as Link's does.
-- The Slingshot's actor made on a puppet faults in its first update: such items are not made.
+- What he aims (slot 3: the Slingshot, the Bow, the Hookshot; equip kind 5) is held through another component (comps +0x180).
+  The Slingshot's update (f_82deee60) and the Hookshot's component's frame (f_82e57c30, f_82e57cb0, f_82e57eb0, f_82e58080,
+  f_82e58600) read their owner's player component (its comps +0x358), which a puppet has not, with no check: made on a puppet,
+  they faulted in their first update. The Bow's does not.
 - The game undoes a puppet's hung pieces each frame (HOS_WATCH, lab): a piece's attach component (f_802370a0) places a piece
   as put away (the sword's placement on the back, whatever bone it hangs from) unless its owner's own actions hold it, and the
   EquipmentUser's item component (f_8023b950) puts what its EquipmentUser does not hold back to sleep (the game's sleep, reason 0).
@@ -18,24 +21,29 @@
 So each awake piece of the hand slots goes with the appearance (NP_APPEAR_HANDS: its bone, its placement only when it is not
 unturned at that bone, the name of what was taken out), 4 times a second as the gear, and is put on the puppet as it comes: the
 sword and shield hung from the same bones the same way, the placing frame above left undone for them; what was taken out made
-and held as the game holds Link's (its hold component at comps +0x458: +0x98 bits 0 and 1, +0x9c 1; its slot's record in the
-EquipmentUser +0xa0 without bit 11), so the EquipmentUser hangs it in the hand itself and its item component leaves it awake,
-then hung from its player's bone (the hammer hangs from the other hand); let go and asleep when its player puts it away
-(nx2/oot_patches.py: f_802370a0's head asks host/netplay_puppet.c). The appearance goes at once when the game's thread read a
-change and none went in the last quarter second (still at most 4 a second): a drawn sword is not half a second late.
+and held as the game holds Link's (its hold component, comps +0x458, or +0x180 for what is aimed: +0x98 bits 0 and 1, +0x9c 1;
+its slot's record in the EquipmentUser +0xa0 without bit 11), so the EquipmentUser hangs it in the hand itself and its item
+component leaves it awake, then hung from its player's bone (the hammer hangs from the other hand); let go and asleep when its
+player puts it away (nx2/oot_patches.py: f_802370a0's head asks host/netplay_puppet.c). While an aimed weapon's owner has no
+player component (a puppet), the Slingshot's update takes the game's own path for an owner with no item in use (f_82df1720) and
+the Hookshot's frame is not run (their heads ask host/netplay_puppet.c). The appearance goes at once when the game's thread read
+a change and none went in the last quarter second (still at most 4 a second): a drawn sword is not half a second late.
 
 This reads the source:
 - read_hands reads the hand slots through slot_actor, awake pieces alone (state 4), the bone from +0x138's top half, the
   placement from +0x140 only when not unturned, a name only for what was taken out (not the sword's 0, the shield's 4), never
   past its buffer; it is read with the gear, by the clock, out of the pause menu and not while Link's EquipmentUser dresses;
 - apply_hands puts to sleep (SLEEP_FN, reason 0) only what was taken out, never the sword or the shield; wakes with WAKE_FN;
-  makes only through hand_make (slot 1, kind 1), 3 tries a second apart; writes the sword's and shield's bone and placement;
-  holds and lets go what was taken out through hold (the game's own fields);
+  makes only through hand_make (slot 1 kind 1, slot 3 kind 5), 3 tries a second apart; writes the sword's and shield's bone and
+  placement; holds and lets go what was taken out through hold (the game's own fields, at hold_comp: +0x180 for slot 3);
 - a puppet's hands are put on when a new appearance came or a quarter second on, and only from a player whose build sends
   them (an older build's puppets keep theirs as made);
-- the sword and shield a puppet's player holds are kept (placed) and the hook asks about them by the component's piece; the
-  game's sleep is not hooked; a puppet that goes, a new map or a deleted puppet lets go; nx2/oot_patches.py has the hook in
-  NETPLAY_HOOKS and checks their count;
+- the sword and shield a puppet's player holds are kept (placed) and the hook asks about them by the component's piece, taken
+  only while still that puppet's piece in that hand slot (a piece the game deleted since is not); the game's sleep is not
+  hooked; a puppet that goes, a new map or a deleted puppet lets go (went); nx2/oot_patches.py has the hooks in NETPLAY_HOOKS
+  and checks their count;
+- the aimed weapons' hooks ask for the owner as the game does (OWNER_FN) and act only when it has no player component, and only
+  while a puppet is LIVE;
 - netplay_proto.h has the section's kind 2 and its size; netplay.c reads it into the player (a new appearance clears it),
   sends it after the gear with the sections' count, sets the appearance dirty only when ours changed, and never sends two
   appearances less than a quarter second apart.
@@ -77,7 +85,10 @@ def main():
     hi = block(src, "static int hand_item(int slot) {")
     check("slot != 0 && slot != 4" in hi, "the sword or the shield is taken for what is taken out")
     hm = block(src, "static int hand_make(int slot) {")
-    check("slot == 1 ? 1 : -1" in hm, "a puppet is made more than slot 1's pieces (kind 1: the Deku Stick, the hammer)")
+    check("slot == 1 ? 1 : slot == 3 ? 5 : -1" in hm,
+          "a puppet is made other than slot 1's pieces (kind 1: the Deku Stick, the hammer) and slot 3's (kind 5: what is aimed)")
+    hc = block(src, "static uint64_t hold_comp(uint64_t a, int slot) {")
+    check("slot == 3 ? 0x180 : 0x458" in hc, "what is aimed is not held through its own component (comps +0x180)")
 
     rh = block(src, "static size_t read_hands(uint64_t actor, uint8_t *out, size_t cap) {")
     check("slot_actor(eu, k)" in rh and "ld32(a + 0x2c) != 4" in rh, "read_hands does not read awake pieces through slot_actor")
@@ -103,7 +114,7 @@ def main():
           "the bones and placements are not written (the sword's and shield's, and an item's after the game hung it)")
     check("hold(eu, k, a, 1);" in ah and "hold(eu, k, a, 0);" in ah, "what is taken out is not held, or let go, as the game holds Link's")
     hd = block(src, "static void hold(uint64_t eu, int k, uint64_t a, int on) {")
-    check("ld64(ld64(a + 0x270) + 0x458)" in hd and "eu + 0x4b0 + 0xa8 * (uint64_t)k + 0xa0" in hd, "hold does not read the item's hold component and slot record")
+    check("hold_comp(a, k)" in hd and "eu + 0x4b0 + 0xa8 * (uint64_t)k + 0xa0" in hd, "hold does not read the item's hold component and slot record")
     check("f | 3" in hd and "on ? 1 : 2" in hd and "r & ~0x800u : r | 0x800u" in hd, "hold does not write held (3, 1) and put away (bit 11) as the game does")
 
     ph = block(src, "static void put_hands(Ctx *c, Slot *s, int id, const uint8_t *b, size_t n, uint32_t seq) {")
@@ -115,17 +126,39 @@ def main():
     check("(!item || !strcmp(name, h->name))" in ah, "a piece other than the one its player holds is kept")
     ps = block(src, "int hos_netplay_place_skip(Ctx *c) {")
     check("in_table(placed, ld64(comp + 0x18))" in ps, "the placing hook does not ask about the component's piece")
+    it = block(src, "static int in_table(volatile uint64_t (*t)[8], uint64_t a) {")
+    check("live_actor[i]" in it and "slot_actor(eu, k) == a" in it,
+          "a placed entry is taken without checking it is still that puppet's piece (one the game deleted since)")
+    check("__atomic_store_n(&live_actor[i], s->actor, __ATOMIC_RELAXED);" in block(src, "static void poll_asked(Ctx *c, Slot *s, int i) {"),
+          "a puppet made is not kept for the hooks")
+    wt = block(src, "static void went(int i) {")
+    check("let_go(i);" in wt and "__atomic_store_n(&live_actor[i], 0, __ATOMIC_RELAXED);" in wt, "a puppet that went is still kept for the hooks")
     check("hos_netplay_sleep_skip" not in src, "the game's sleep is hooked: the held state keeps what is taken out awake")
-    check(block(src, "static void drop(Ctx *c, Slot *s, int i, const char *why) {").count("let_go(i)") == 1,
+    check(block(src, "static void drop(Ctx *c, Slot *s, int i, const char *why) {").count("went(i)") == 1,
           "a puppet that goes keeps its pieces held")
     fr = block(src, "void hos_netplay_frame(Ctx *c) {")
-    check("slots[i].actor = 0, let_go(i);" in fr and "s->actor = 0, let_go(i);" in fr, "a new map or a deleted puppet keeps pieces held")
+    check("slots[i].actor = 0, went(i);" in fr and "s->actor = 0, went(i);" in fr, "a new map or a deleted puppet keeps pieces held")
+
+    # (what is aimed: the hooks act only for an owner with no player component, found as the game finds it)
+    check(re.search(r"#define OWNER_FN 0x809575f0ULL", src), "the game's owner lookup is not named")
+    npl = block(src, "static int no_player(Ctx *c, uint64_t link, uint64_t x1) {")
+    check("live_actor[i]" in npl and "return 0;" in npl and "call5(c, OWNER_FN, link, x1, 1, 0, 0)" in npl and "ld64(cp + 0x358)" in npl,
+          "no_player does not ask for the owner as the game does, or acts with no puppet, or not by the player component")
+    check("no_player(c, comp + 0x20, ld64(comp + 0x18))" in block(src, "int hos_netplay_sling_skip(Ctx *c) {"),
+          "the Slingshot's hook does not ask about its owner")
+    hk = block(src, "int hos_netplay_hookshot_skip(Ctx *c) {")
+    check("ld64(cp + 0x1d8)" in hk and "no_player(c, lc + 0x20, 0)" in hk, "the Hookshot's hook does not ask about its owner")
     patches = (ROOT / "nx2" / "oot_patches.py").read_text(encoding="utf-8")
     check('PLACE_HEAD = "void f_802370a0(Ctx *__restrict A64_NOESC c) {\\n"' in patches and "hos_netplay_place_skip(c)" in patches,
           "nx2/oot_patches.py has no hook on f_802370a0")
+    check('SLING_HEAD = "void f_82deee60(Ctx *__restrict A64_NOESC c) {\\n"' in patches and
+          "if (hos_netplay_sling_skip(c)) { f_82df1720(c); return; }" in patches, "nx2/oot_patches.py has no hook on the Slingshot's update")
+    hh = re.search(r"HOOKSHOT_HEADS = tuple\(.*?for a in \(([^)]*)\)\)", patches, re.S)
+    check(hh and [int(x, 16) for x in hh.group(1).replace("\n", " ").split(",")] == [0x82e57c30, 0x82e57cb0, 0x82e57eb0, 0x82e58080, 0x82e58600]
+          and "if (hos_netplay_hookshot_skip(c)) { c->x[0] = 0; return; }" in patches, "nx2/oot_patches.py lacks the Hookshot's frame's hooks")
     m = re.search(r"NETPLAY_HOOKS = \((.*?)\)\n\n", patches, re.S)
-    check(m and all(h in m.group(1) for h in ("FRAME_HEAD", "EQUIP_HEAD", "PLACE_HEAD")) and "f_800b9230" not in patches,
-          "NETPLAY_HOOKS lacks the frame's, the equip's or the placing's, or hooks the game's sleep")
+    check(m and all(h in m.group(1) for h in ("FRAME_HEAD", "EQUIP_HEAD", "PLACE_HEAD", "SLING_HEAD", "HOOKSHOT_HEADS")) and "f_800b9230" not in patches,
+          "NETPLAY_HOOKS lacks the frame's, the equip's, the placing's or the aimed weapons', or hooks the game's sleep")
     check("frame_sites != len(NETPLAY_HOOKS)" in patches, "the NetPlay hooks' count is not checked against NETPLAY_HOOKS")
 
     frame = block(src, "void hos_netplay_frame(Ctx *c) {")

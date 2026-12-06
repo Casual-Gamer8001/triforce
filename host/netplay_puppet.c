@@ -68,6 +68,7 @@ int oot_paused(void);   /* host/radial_menu_game.c: the pause menu open (or the 
    left. Its place: the game's transform argument, PLACE_VT, the position at +0x8, the rows at +0x14, the scale at +0x38, +0x50 3) */
 #define SLEEP_FN 0x800b9230ULL
 #define WAKE_FN 0x800b4f30ULL
+#define OWNER_FN 0x809575f0ULL   /* (an actor link resolved, as an aimed weapon finds its owner: the link, an actor or 0, 1) */
 #define PLACE_VT 0x84998a58ULL
 #define SCALE_ONE_AT 0x83f05008ULL
 #define MANAGER_AT 0x84eb1888ULL
@@ -104,8 +105,13 @@ static char map_now[96];
 static int64_t map_since;
 static volatile uint64_t placed[SLOTS][8];   /* (by player and hand slot, the sword and shield their hands put: in_table) */
 static volatile int held_any;
+static volatile uint64_t live_actor[SLOTS];   /* (by player, its puppet while it is LIVE: in_table, no_player, any thread) */
 static void let_go(int i) {   /* (a puppet's pieces left to the game again: it went, or another is made) */
     for (int k = 0; k < 8; k++) __atomic_store_n(&placed[i][k], 0, __ATOMIC_RELAXED);
+}
+static void went(int i) {   /* (a puppet gone, or about to be) */
+    let_go(i);
+    __atomic_store_n(&live_actor[i], 0, __ATOMIC_RELAXED);
 }
 
 static int ok(uint64_t a, uint64_t n) { return a >= 0x10000 && hos_guest_range(a, n); }   /* (the image's data as well as the heap) */
@@ -163,6 +169,7 @@ static void poll_asked(Ctx *c, Slot *s, int i) {
         call5(c, TAKE_FN, req, 1, 0, 0, 0);
         memset(GP(s->block + B_HANDLE), 0, 8);
         s->phase = LIVE;
+        __atomic_store_n(&live_actor[i], s->actor, __ATOMIC_RELAXED);
         hos_log("netplay: puppet %d: made after %lld ms", i, (long long)((now - s->asked_at) / 1000000));
     } else if (st == 4 || st == 5 || st == 6 || now - s->asked_at > 10000000000LL) {
         if (st == 4) call5(c, DROP_FN, req, 0, 0, 0, 0);
@@ -177,7 +184,7 @@ static int alive(const Slot *s) {
 }
 
 static void drop(Ctx *c, Slot *s, int i, const char *why) {
-    let_go(i);
+    went(i);
     if (s->phase == LIVE && alive(s)) call5(c, DELETE_FN, s->actor, 0, 0, 0, 0);
     if (s->phase != FREE) hos_log("netplay: puppet %d: away (%s)", i, why);
     s->phase = FREE, s->actor = 0;
@@ -434,9 +441,14 @@ static const uint8_t hand_slots[] = {0, 1, 2, 3, 4, 5, 6, 7};   /* (the sword's 
 static const float unturned[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
 static int hand_item(int slot) { return slot != 0 && slot != 4; }   /* (asleep while put away; the sword and the shield never) */
 /* the equip slot kind a hand slot's piece is made with on a puppet; -1 none, such a piece is only woken and hung if the puppet
-   has it. Slot 1's (kind 1: the Deku Stick, the Megaton Hammer) alone: the Slingshot's actor (slot 3, kind 5) faulted in its
-   first update on a puppet */
-static int hand_make(int slot) { return slot == 1 ? 1 : -1; }
+   has it. Slot 1's (kind 1: the Deku Stick, the Megaton Hammer) and slot 3's (kind 5: the Slingshot, the Bow, the Hookshot) */
+static int hand_make(int slot) { return slot == 1 ? 1 : slot == 3 ? 5 : -1; }
+/* the component of a hand item that says whether it is held (+0x98 bit 0, +0x9c 1) or put away (+0x9c 2), as the EquipmentUser's
+   frame reads it (f_8022ec80): slot 3's (what is aimed: the Slingshot, the Bow, the Hookshot) at comps +0x180, the others' +0x458 */
+static uint64_t hold_comp(uint64_t a, int slot) {
+    const uint64_t comps = ld64(a + 0x270);
+    return comps ? ld64(comps + (slot == 3 ? 0x180 : 0x458)) : 0;
+}
 static void row_name(uint64_t a, char out[48]) {   /* (a piece's ActorInfo row, +0x260: Weapon_DekuStick; its actor's +0x20 Item_DekuStick) */
     const uint64_t p = ld64(a + 0x260);
     int i = 0;
@@ -518,12 +530,19 @@ static void wake(Ctx *c, Slot *s, uint64_t a, uint32_t why) {
 
 /* (the sword and shield of the puppets that their players' hands put, by player and hand slot (0 none), read from any thread by
    the hook: a puppet has no actions of its own, so its sword's or shield's attach component would place it as put away each
-   frame whatever bone it hangs from (f_802370a0); those are placed by the network alone. Link's own pieces are never in it) */
+   frame whatever bone it hangs from (f_802370a0); those are placed by the network alone. Link's own pieces are never in it. A
+   piece the game deleted since (a sword swapped while the puppet stays) keeps its address here until the next put, a quarter
+   second at most: one is taken only while it is still in that puppet's hand slot (slot_actor: the slot's id and its holder's
+   agree), so an actor made since at a freed piece's address is never left unplaced) */
 static int in_table(volatile uint64_t (*t)[8], uint64_t a) {
     if (!a || !__atomic_load_n(&held_any, __ATOMIC_RELAXED)) return 0;
     for (int i = 0; i < SLOTS; i++)
         for (int k = 0; k < 8; k++)
-            if (__atomic_load_n(&t[i][k], __ATOMIC_RELAXED) == a) return 1;
+            if (__atomic_load_n(&t[i][k], __ATOMIC_RELAXED) == a) {
+                const uint64_t p = __atomic_load_n(&live_actor[i], __ATOMIC_RELAXED), cp = p ? ld64(p + 0x270) : 0,
+                               eu = cp ? ld64(cp + 0x200) : 0;
+                return eu && slot_actor(eu, k) == a;
+            }
     return 0;
 }
 /* f_802370a0's head (nx2/oot_patches.py), any thread: x0 a piece's attach component, +0x18 its piece. 1: a puppet's sword or
@@ -533,12 +552,39 @@ int hos_netplay_place_skip(Ctx *c) {
     return comp && ok(comp + 0x18, 8) && in_table(placed, ld64(comp + 0x18));
 }
 
-/* an item a puppet's player holds, or has put away, as the game's own state says it for Link's: its hold component (comps
-   +0x458: +0x98 bits 0 and 1 set and +0x9c 1 held; +0x9c 2 put away), which the EquipmentUser's frame reads (f_8022ec80: held,
-   it hangs the item in the hand), and its slot's record in the EquipmentUser (+0x4b0, 0xa8 a slot: +0xa0 bit 11, put away),
-   which its item component reads (f_8023b950: put away, back to sleep, each frame) */
+/* What is aimed asks its owner what item is in use: the owner's player component (comps +0x358, f_8084acc0) at +0x7d8, which a
+   puppet has not. The Slingshot's update (f_82deee60) reads it with no check and faulted on a puppet; the Bow's does not. Its head
+   (nx2/oot_patches.py), any thread, x0 the weapon's component: 1 when its owner, found as it finds it (OWNER_FN, an actor link),
+   has no player component. Then it takes the game's own path for an owner with no item in use (f_82df1720). Asked only while a
+   puppet is LIVE (none: 0 at once) */
+static int no_player(Ctx *c, uint64_t link, uint64_t x1) {
+    int any = 0;
+    for (int i = 0; i < SLOTS && !any; i++) any = __atomic_load_n(&live_actor[i], __ATOMIC_RELAXED) != 0;
+    if (!any || !ok(link + 0x10, 4) || ld32(link + 0x10) == 0xffffffffu) return 0;   /* (no owner: the game's own path) */
+    const uint64_t owner = call5(c, OWNER_FN, link, x1, 1, 0, 0), cp = owner ? ld64(owner + 0x270) : 0;
+    return owner && ok(owner + 0x270, 8) && (!cp || !ld64(cp + 0x358));
+}
+int hos_netplay_sling_skip(Ctx *c) {   /* (f_82deee60: its owner's link at x0 + 0x20, asked with the Slingshot, +0x18) */
+    const uint64_t comp = c->x[0];
+    return comp && ok(comp + 0x18, 0x20) && no_player(c, comp + 0x20, ld64(comp + 0x18));
+}
+/* (a Hookshot's or Longshot's component's frame (f_82e57c30, f_82e57cb0, f_82e57eb0, f_82e58080, f_82e58600) reads its owner's
+   player component in many places with no check. At their heads (nx2/oot_patches.py), any thread, x0 the component: 1 when its
+   owner (the Hookshot's comps +0x1d8, its link at +0x20) has none, a puppet; then that frame is not run. Letting go of the owner
+   instead runs the game's own paths for one with no owner, which put it away each frame (its hold component's +0x9c 0): the
+   EquipmentUser then never hangs it in the hand. Asked only while a puppet is LIVE) */
+int hos_netplay_hookshot_skip(Ctx *c) {
+    const uint64_t comp = c->x[0], w = comp && ok(comp + 0x18, 8) ? ld64(comp + 0x18) : 0, cp = w ? ld64(w + 0x270) : 0,
+                   lc = cp ? ld64(cp + 0x1d8) : 0;
+    return lc && no_player(c, lc + 0x20, 0);
+}
+
+/* an item a puppet's player holds, or has put away, as the game's own state says it for Link's: its hold component (hold_comp:
+   +0x98 bits 0 and 1 set and +0x9c 1 held; +0x9c 2 put away), which the EquipmentUser's frame reads (f_8022ec80: held, it hangs
+   the item in the hand), and its slot's record in the EquipmentUser (+0x4b0, 0xa8 a slot: +0xa0 bit 11, put away), which its
+   item component reads (f_8023b950: put away, back to sleep, each frame) */
 static void hold(uint64_t eu, int k, uint64_t a, int on) {
-    const uint64_t hc = ld64(ld64(a + 0x270) + 0x458), rec = eu + 0x4b0 + 0xa8 * (uint64_t)k + 0xa0;
+    const uint64_t hc = hold_comp(a, k), rec = eu + 0x4b0 + 0xa8 * (uint64_t)k + 0xa0;
     if (hc && ok(hc + 0x98, 8)) {
         const uint8_t f = *(const uint8_t *)GP(hc + 0x98), to = on ? (uint8_t)(f | 3) : (uint8_t)(f & ~2);
         const uint32_t st = on ? 1 : 2;
@@ -653,7 +699,7 @@ void hos_netplay_frame(Ctx *c) {
     const int in_map = hos_oot_discord_map(map, sizeof map) && hos_oot_discord_state(&event, &loading, &child) && !loading && map[0];
     const int64_t now = hos_now_ns();
     if (!in_map || strcmp(map, map_now)) {   /* (a new map, or none: its actors went with the old one) */
-        for (int i = 0; i < SLOTS; i++) slots[i].phase = FREE, slots[i].actor = 0, let_go(i);
+        for (int i = 0; i < SLOTS; i++) slots[i].phase = FREE, slots[i].actor = 0, went(i);
         snprintf(map_now, sizeof map_now, "%s", in_map ? map : "");
         map_since = now;
         return;
@@ -686,7 +732,7 @@ void hos_netplay_frame(Ctx *c) {
     for (int i = 0; i < SLOTS; i++) {
         Slot *s = &slots[i];
         if (s->phase == ASKED) poll_asked(c, s, i);
-        if (s->phase == LIVE && !alive(s)) s->phase = FREE, s->actor = 0, let_go(i);   /* (the game deleted it: made again) */
+        if (s->phase == LIVE && !alive(s)) s->phase = FREE, s->actor = 0, went(i);   /* (the game deleted it: made again) */
         struct { float pos[3], rot[9]; } p;
         int64_t at = 0;
         int want, age = 0;
