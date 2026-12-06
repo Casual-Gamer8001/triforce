@@ -12,8 +12,9 @@
    Down (progress that goes down: Mido stops blocking, a carpenter is freed): its bit in the pages says it was lowered,
    merged as the others are, and the lobby's lowers ours; read only once the save has every start flag (past the intro,
    before which a new save has none of them up yet). A flag outside the classes
-   that our game lowers while Link stays in a map is taken as own from then on and written to netplay/lowered.txt (read again
-   at the next start; scripts/netplay/lowered_review.py compares it with the list's, for the list's next build).
+   that our game lowers while Link stays in a map is taken as own from then on, for this run. The netplay-flag-hunting branch
+   (NETPLAY_FLAG_HUNTING 1) also writes it to netplay/lowered.txt, read again at the next start, for
+   scripts/netplay/lowered_review.py to compare with the list's for the list's next build.
    Quest steps (the list's Enums, their values in the order a quest goes): after the flags' bits, n - 1 bits for an Enum of
    n values, the first k up for its step k; the server's OR of those is the furthest step a player has, set in ours through
    the game's setter when it is further than ours (never back).
@@ -42,6 +43,9 @@ int hos_netplay_flag_in(NpFlagEvent *e);
 #define KEY_SET 0x83781720ULL
 #define ENUM_SET 0x80400980ULL
 #define ENUMS 0x240ULL
+#ifndef NETPLAY_FLAG_HUNTING
+#define NETPLAY_FLAG_HUNTING 0   /* (1 on the netplay-flag-hunting branch: netplay/lowered.txt kept) */
+#endif
 #define PAGE 32   /* (bytes: 256 flags) */
 #define MAX_PAGES 511
 
@@ -102,6 +106,7 @@ static int once_of(uint32_t g) {
 }
 
 static void lowered_load(void) {
+    if (!NETPLAY_FLAG_HUNTING) return;
     char path[MAX_PATH + 32], line[64];
     game_file(path, sizeof path, "netplay/lowered.txt");
     FILE *f = fopen(path, "r");
@@ -116,6 +121,7 @@ static void lowered_load(void) {
 }
 
 static void lowered_add(uint32_t g) {
+    if (!NETPLAY_FLAG_HUNTING) return;
     char path[MAX_PATH + 32];
     game_file(path, sizeof path, "netplay/lowered.txt");
     FILE *f = fopen(path, "a");

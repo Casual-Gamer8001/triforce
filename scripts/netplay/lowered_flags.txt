@@ -5,8 +5,8 @@
 #   once  a cutscene's or a trigger's, lowered again at once: sent as a one-off to the players in the same map
 #   down  progress that goes down (Mido stops blocking, a carpenter is freed): the lowering is shared, the flag lowered
 #   start not a class: a flag every save past the intro has on; down flags are read only once a save has them all
-# Players' games write the flags they see lowered that are in neither class to netplay/lowered.txt beside the game:
-# scripts/netplay/lowered_review.py <that file> lists the new ones in this file's form.
+# On the netplay-flag-hunting branch, players' games write the flags they see lowered that are in neither class to
+# netplay/lowered.txt beside the game: scripts/netplay/lowered_review.py <that file> lists the new ones in this file's form.
 own  b 0x0edf90c2  # KokiriForest_Npc_Kokiri_011_Child_Talk_LinkPosition_Under
 own  b 0x804893a5  # KokiriForest_Npc_Kokiri_011_Child_Talk_LinkPosition_Left
 own  b 0xf0fde374  # (unnamed) lowered with Kokiri_011's talk; unsure
