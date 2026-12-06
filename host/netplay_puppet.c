@@ -44,6 +44,7 @@ int hos_netplay_peer_anim(int id, NetAnim *out);
 int hos_netplay_peer_gear(int id, char out[][64], int kinds);
 void hos_netplay_gear_local(const char g[][64], int kinds);
 void hos_netplay_save_frame(Ctx *c, int event, int64_t map, uint32_t scene);   /* host/netplay_save.c */
+int oot_paused(void);   /* host/radial_menu_game.c: the pause menu open (or the game's own pause before or after it) */
 
 #define CREATE_FN 0x80392a70ULL
 #define TAKE_FN 0x8038fbd0ULL
@@ -61,6 +62,7 @@ void hos_netplay_save_frame(Ctx *c, int event, int64_t map, uint32_t scene);   /
 #define MANAGER_AT 0x84eb1888ULL
 #define DEFAULT_STRING_AT 0x84c9dad0ULL
 #define SLOTS (NP_MAX_PLAYERS + 1)   /* (a slot per player id; slot 0 the test actor) */
+#define GEAR_PERIOD_NS 250000000LL   /* (the gear read, our Link's and put on each puppet: 4 times a second by the clock, at any frame rate) */
 
 /* (a slot's block of guest memory: the argument, the name and its text, the handle slot) */
 enum { B_ARG = 0x0, B_NAME = 0x100, B_HANDLE = 0x110, B_TEXT = 0x120, B_PLAY = 0x200, B_CMDS = 0x300, CMD_CAP = 0x40, CMD_SLOTS = 16,
@@ -77,7 +79,7 @@ typedef struct {
     int64_t gear_at[GEAR_KINDS];    /* (when each kind was last asked for) */
     int gear_tries[GEAR_KINDS];     /* (asks for the piece now wanted: 3 at most, never an actor made each second for ever) */
     int64_t off_since[GEAR_KINDS];  /* (its player has not worn what it wears since; 0 not) */
-    int gear_frames;
+    int64_t gear_read_at;           /* (when its player's gear was last put on it) */
     int64_t asked_at, said_at, failed_at;
     float pos[3], rot[9];   /* (where it is shown now) */
 } Slot;
@@ -321,6 +323,15 @@ static int kind_slot(int kind) {
         if (slot_kind[k] == kind) return k;
     return -1;
 }
+/* whether an actor's EquipmentUser is putting a piece on now: a request of its own pending (+0x10b0, one a slot kind, until the
+   piece is made). The game's dressing takes the other pieces out of their slots meanwhile (the sheath, while a mask or boots
+   go on): read then, they would look taken off */
+static int dressing(uint64_t actor) {
+    const uint64_t comps = ld64(actor + 0x270), eu = comps ? ld64(comps + 0x200) : 0;
+    for (int k = 0; eu && k < GEAR_KINDS; k++)
+        if (ld64(eu + 0x10b0 + 8 * (uint64_t)k)) return 1;
+    return 0;
+}
 /* the actor the equip call is asked for to wear a piece: the piece's name as its actor reads it (+0x20: its ActorInfo row's
    ActorName), but the Stone of Agony's. Its actors, Armor_Child_AgonyStone and Armor_Adult_AgonyStone, both read as the
    pouch's item Item_AgonyStone, which is another actor (its get-item model): asked for that, a puppet's equip waits for ever */
@@ -329,22 +340,23 @@ static const char *equip_name(const char *piece, int child) {
     return piece;
 }
 
-/* a player's gear put on their puppet, every 10 frames: each piece its slots do not hold (read back from the puppet itself, so
-   a piece the game did not take, as when several are asked for at once, is asked for again) worn with the game's equip call,
-   its name kept in the puppet's block, one try a second for each kind; each piece it holds that its player no longer wears
-   taken off, one try a second: the game's own take-off for the slots from 8 on (the armor, the boots, the sheath, the
-   accessories: UNEQUIP_FN, which the game's dressing from its save calls for a piece no longer in it), else (or still on
-   after 3 s) the puppet made again without it */
+/* a player's gear put on their puppet, 4 times a second (GEAR_PERIOD_NS): each piece its slots do not hold (read back from the
+   puppet itself, so a piece the game did not take, as when several are asked for at once, is asked for again) worn with the
+   game's equip call, its name kept in the puppet's block, one try a second for each kind; each piece it holds that its player
+   no longer wears taken off, one try a second: the game's own take-off for the slots from 8 on (the armor, the boots, the
+   sheath, the accessories: UNEQUIP_FN, which the game's dressing from its save calls for a piece no longer in it), else (or
+   still on after 3 s) the puppet made again without it */
 static void apply_gear(Ctx *c, Slot *s, int id, char (*mine)[64]) {
     static const uint8_t kinds[] = {0, 6, 7, 8, 9, 10, 3, 4, 13, 14, 15, 16, 17};
     char want[GEAR_KINDS][64], has[GEAR_KINDS][64];
-    if (++s->gear_frames % 10) return;
+    const int64_t now = hos_now_ns();
+    if (now - s->gear_read_at < GEAR_PERIOD_NS) return;
+    s->gear_read_at = now;
     if (mine) memcpy(want, mine, sizeof want);   /* (the loopback's puppet: our own Link's gear) */
     else if (!hos_netplay_peer_gear(id, want, GEAR_KINDS)) return;
     const uint64_t comps = ld64(s->actor + 0x270), eu = comps ? ld64(comps + 0x200) : 0;
     if (!eu) return;
     read_gear(s->actor, has, 0);
-    const int64_t now = hos_now_ns();
     for (size_t k = 0; k < sizeof kinds; k++) {   /* (a piece its player no longer wears: off) */
         const int kind = kinds[k], slot = kind_slot(kind);
         if (want[kind][0] || !has[kind][0]) {
@@ -439,11 +451,16 @@ void hos_netplay_frame(Ctx *c) {
         const uint64_t me = oot_link_actor();
         if (me && read_anim(me, child ? 1 : 0, &mine)) hos_netplay_anim_local(&mine);
     }
-    static int gear_frames;
+    static int64_t gear_read_at, dressing_since;
     static char g[GEAR_KINDS][64];   /* (our Link's gear as last read: the loopback's puppet wears it too) */
-    if (++gear_frames % 10 == 0) {   /* (what our Link wears, for our appearance) */
+    /* (what our Link wears, for our appearance (host/netplay.c sends it when it changed): read 4 times a second, in play alone,
+       not in the pause menu; and not while his EquipmentUser is putting a piece on, but once it has been at it 2 s) */
+    if (now - gear_read_at >= GEAR_PERIOD_NS && !oot_paused()) {
         const uint64_t me = oot_link_actor();
-        if (me) read_gear(me, g, 1), hos_netplay_gear_local(g, GEAR_KINDS);
+        const int busy = me && dressing(me);
+        if (!busy) dressing_since = 0;
+        else if (!dressing_since) dressing_since = now;
+        if (me && (!busy || now - dressing_since > 2000000000LL)) gear_read_at = now, read_gear(me, g, 1), hos_netplay_gear_local(g, GEAR_KINDS);
     }
     for (int i = 0; i < SLOTS; i++) {
         Slot *s = &slots[i];

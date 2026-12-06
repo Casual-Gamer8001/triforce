@@ -13,13 +13,21 @@ run with HOS_NETPLAY_LOOPBACK=1 (the puppet beside Link wearing what he sends):
   asked for by that name, a puppet's equip waits for ever (its request never ends), so the gem never showed;
 - the pouch's dressing takes the sheath out of its slot for a moment whenever a mask or boots go on.
 
+(Triforce) The owner, after: what is not a puppet's transform is scanned and sent 4 times a second, by the clock (a player at
+100+ fps must not send more than one at 45), and not from the pause menu. Our gear is read 4 times a second
+(GEAR_PERIOD_NS), not in the pause menu (oot_paused) nor while Link's EquipmentUser has a request pending (dressing: its
+other pieces are out of their slots meanwhile); the puppets' gear is put on 4 times a second; host/netplay.c looks at the
+appearance 4 times a second (as at the save), so the changes of a quarter second go as one.
+
 This reads the source:
 - slot_actor checks the slot's number, the holder's number and the actor's state as the game does; read_gear reads every
   slot through it, and our own Link's head piece and boots only while their worn bits are set (hos_oot_worn_bits);
 - the take-off never passes the head's index 0, and nothing calls the hair's function (0x804d8240);
 - each kind sent from the slots 8 to 20 is taken off by its slot (UNEQUIP index in 0..12, the head's 13), boots included,
   not before the piece has been off 0.4 s;
-- the stone is asked for by its age's actor.
+- the stone is asked for by its age's actor;
+- no frame counts in the gear's timing: our read and the puppets' by GEAR_PERIOD_NS (a quarter second), ours not paused and
+  not while dressing; netplay.c's appearance at next_appear, a quarter second apart.
 
     python -I -B tests/test_netplay_gear.py
 """
@@ -94,6 +102,23 @@ def main():
           "the stone is not asked for by its age's actor")
     check("equip_name(want[kind], s->age)" in ag, "the equip call is not given equip_name's actor")
     check("s->age = child;" in frame, "the loopback's puppet has no age for the stone's actor")
+
+    period = re.search(r"#define GEAR_PERIOD_NS (\d+)LL", src)
+    check(period and int(period.group(1)) == 250000000, "the gear's period is not a quarter second")
+    check("gear_frames" not in src and not re.search(r"% *10\b", src), "the gear is still timed by frame counts")
+    check("if (now - s->gear_read_at < GEAR_PERIOD_NS) return;" in ag and "s->gear_read_at = now;" in ag,
+          "a puppet's gear is not put on by the clock")
+    at = frame.index("static int64_t gear_read_at")
+    scan = frame[at:frame.index("for (int i = 0; i < SLOTS; i++)", at)]
+    check("now - gear_read_at >= GEAR_PERIOD_NS && !oot_paused()" in scan, "our gear is not read by the clock, out of the pause menu")
+    check("dressing(me)" in scan and "gear_read_at = now, read_gear(me, g, 1), hos_netplay_gear_local(g, GEAR_KINDS)" in scan,
+          "our gear is read while Link's EquipmentUser is dressing")
+    dr = block(src, "static int dressing(uint64_t actor) {")
+    check("eu + 0x10b0 + 8 * (uint64_t)k" in dr, "dressing does not read the EquipmentUser's pending requests")
+    net = (ROOT / "host" / "netplay.c").read_text(encoding="utf-8")
+    check("next_appear = next_tick" in net, "netplay.c has no appearance clock")
+    m = re.search(r"if \(alive && sc && now >= next_appear\) \{.*?\n\s*next_appear = now \+ (\d+)LL;", net, re.S)
+    check(m and int(m.group(1)) == 250000000, "netplay.c does not look at the appearance a quarter second apart")
     print("netplay gear: ok")
 
 

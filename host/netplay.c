@@ -436,7 +436,7 @@ static DWORD WINAPI net_main(void *arg) {
     static uint8_t save_sent[SAVE_PAGES][SAVE_PAGE], save_now[SAVE_PAGES][SAVE_PAGE], save_has[SAVE_PAGES][SAVE_PAGE];
     memset(save_sent, 0, sizeof save_sent);
     int digest_told = 0;
-    int64_t next_save = next_tick;
+    int64_t next_save = next_tick, next_appear = next_tick;
     while (alive && InterlockedCompareExchange(&want, 1, 1)) {
         struct pollfd pf = {conn.fd, POLLIN, 0};
         const int r = np_poll(&pf, 1, 20);
@@ -483,7 +483,9 @@ static DWORD WINAPI net_main(void *arg) {
                 scene_sent = sc, scene_told = 1;
                 hos_log("netplay: our scene: %s", sc ? map : "none (the title or a load)");
             }
-            if (alive && sc) {   /* (how we look: our age and gear; when it changed, and once on joining) */
+            if (alive && sc && now >= next_appear) {   /* (how we look: our age and gear; when it changed, and once on joining. Looked at
+                                                          4 times a second, as the save is: the changes of a quarter second go as one) */
+                next_appear = now + 250000000LL;
                 uint8_t ap[NP_APPEAR_MAX];
                 const NpAppear a = {1, (uint8_t)(oot_childhood() ? 1 : 0), 0, 1};
                 memcpy(ap, &a, sizeof a);
