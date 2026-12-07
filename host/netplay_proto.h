@@ -15,6 +15,7 @@
 
 #include <math.h>
 #include <stdint.h>
+#include <string.h>
 
 #define NP_PROTO_VERSION 8
 #define NP_DEFAULT_PORT 27620
@@ -42,7 +43,8 @@ enum {
     NP_CREATE_ASK = 12,   /* s->c: lobby[NP_NAME]: no such lobby, make it? */
     NP_CREATE = 13,   /* c->s: lobby[NP_NAME], verifier[32] (the JOIN's proof is checked against it), NpRules (the lobby's, its
                          maker's choice, for its whole life) */
-    NP_SCENE = 14,    /* c->s: u32 scene (np_scene_id of the map's name; 0 none: the title, a load), when it changes */
+    NP_SCENE = 14,    /* c->s: u32 scene (np_scene_id of the map's place, np_place: a place's maps for either age share it;
+                         0 none: the title, a load), when it changes */
     NP_AUDIENCE = 15, /* s->c: u32 bits of the player ids in your scene (bit 1 << id), when it changes. None: send no poses */
     NP_MOTION = 16,   /* c->s: NpMotion, then what changed in the animation (the game's netplay_anim.h), nothing when
                          nothing did; s->c: u8 sender, the same. Every network tick while the audience is not empty; relayed
@@ -69,12 +71,14 @@ enum {
 /* events' kinds */
 enum {
     NP_EV_FLAG = 1,   /* a one-off flag (a cutscene's or a trigger's, which the game lowers again at once): NpFlagEvent; relayed
-                         only to those in the sender's scene, the scene its own; set once there and never sent on again */
+                         only to those in the sender's scene, the scene its own; set once there, in the same map of the place
+                         alone (its variant), and never sent on again */
 };
 typedef struct {
     uint32_t scene;   /* (np_scene_id: the sender's, when it rose) */
     uint8_t key;      /* 0 a Bool (value: its name's hash), 1 a Bool64bitKey */
-    uint8_t pad[3];
+    uint8_t variant;  /* (np_place's: the sender's map's NP_VARIANT_*; 0 from a build before, whose scene was its map's) */
+    uint8_t pad[2];
     uint64_t value;
 } NpFlagEvent;
 _Static_assert(sizeof(NpFlagEvent) == 16, "NpFlagEvent is sent as it is: no padding");
@@ -122,11 +126,32 @@ static inline void np_rows_of(const float q[4], float m[9]) {
     m[6] = 2 * (x * z - y * w), m[7] = 2 * (y * z + x * w), m[8] = 1 - 2 * (x * x + y * y);
 }
 
-/* a scene's id: FNV-1a of the map's name, never 0 (0 is no scene) */
+/* a scene's id: FNV-1a of its name (a map's place, np_place), never 0 (0 is no scene) */
 static inline uint32_t np_scene_id(const char *map) {
     uint32_t h = 2166136261u;
     for (; *map; map++) h = (h ^ (uint8_t)*map) * 16777619u;
     return h ? h : 1;
+}
+
+/* a map's place: its name without the suffixes the game gives a place's maps for the age and the state (_Child, _Adult;
+   _Alternative: Kakariko after the fire, Zora's Domain frozen; host/oot_area_names.c), into place (cut to cap); which it
+   had back, the map's variant of the place (NP_VARIANT_* bits; 0 none: a map either age goes to, its own place). A scene is
+   a place's, so the players in a place see each other whatever their age */
+enum { NP_VARIANT_CHILD = 1, NP_VARIANT_ADULT = 2, NP_VARIANT_ALTERNATIVE = 4 };
+static inline unsigned np_place(const char *map, char *place, size_t cap) {
+    static const struct { const char *suffix; unsigned bit; } cut[] = {
+        {"_Alternative", NP_VARIANT_ALTERNATIVE}, {"_Child", NP_VARIANT_CHILD}, {"_Adult", NP_VARIANT_ADULT}};
+    size_t n = strlen(map);
+    unsigned variant = 0;
+    for (size_t i = 0; i < sizeof cut / sizeof *cut; i++) {
+        const size_t m = strlen(cut[i].suffix);
+        if (n > m && !memcmp(map + n - m, cut[i].suffix, m)) n -= m, variant |= cut[i].bit;
+    }
+    if (cap) {
+        if (n >= cap) n = cap - 1;
+        memcpy(place, map, n), place[n] = 0;
+    }
+    return variant;
 }
 
 /* save items' kinds: u8 kind, then */

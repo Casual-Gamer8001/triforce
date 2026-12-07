@@ -521,15 +521,17 @@ static DWORD WINAPI net_main(void *arg) {
         if (alive && my_id && now >= next_tick) {   /* (the network tick: our scene when it changed; Link's pose while anyone shares it) */
             next_tick += 1000000000LL / NP_TICK_HZ;
             if (next_tick < now) next_tick = now;
-            char map[96] = "";
+            char map[96] = "", place[96] = "";
             int event = 0, loading = 0, child = 1;
             const int known = hos_oot_discord_map(map, sizeof map) && hos_oot_discord_state(&event, &loading, &child) && !loading;
-            const uint32_t sc = known && map[0] ? np_scene_id(map) : 0;
+            if (known && map[0]) np_place(map, place, sizeof place);   /* (a place's maps for either age: one scene) */
+            const uint32_t sc = place[0] ? np_scene_id(place) : 0;
             if (!scene_told || sc != scene_sent) {
                 const uint8_t m[4] = {(uint8_t)sc, (uint8_t)(sc >> 8), (uint8_t)(sc >> 16), (uint8_t)(sc >> 24)};
                 alive = send_frame(conn.fd, NP_SCENE, m, 4);
                 scene_sent = sc, scene_told = 1;
-                hos_log("netplay: our scene: %s", sc ? map : "none (the title or a load)");
+                if (sc) hos_log("netplay: our scene: %s (the map %s)", place, map);
+                else hos_log("netplay: our scene: none (the title or a load)");
             }
             /* (how we look: our age, gear and hands; when it changed, and once on joining. Looked at 4 times a second, as the save
                is, and at once when the game's thread has read a change of ours (hos_netplay_gear_local, hos_netplay_hands_local) if
