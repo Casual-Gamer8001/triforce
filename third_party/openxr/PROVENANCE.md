@@ -1,6 +1,8 @@
 The OpenXR API headers the VR mode (gpu/vk/vk_xr.cpp) is compiled against, under the Apache License 2.0 OR MIT
-(LICENSE). Unmodified. Only the headers: the OpenXR loader is not bundled; the player's runtime's loader is opened when
-the game starts with VR on.
+(LICENSE). Unmodified. Only the headers are here. (Triforce VR) On Windows, Khronos's own build of the loader of the same
+release (`openxr_loader.dll`, Apache License 2.0) is downloaded at build time from Khronos's GitHub release, checked
+against its SHA-256, and put beside the game with its license text (`scripts/openxr_loader.py`); it is never committed.
+On Linux the system's `libopenxr_loader.so.1` is opened when the game starts with VR on.
 
 - include/openxr/: from https://github.com/KhronosGroup/OpenXR-SDK (tag release-1.1.61), include/openxr/, and LICENSE.
 
