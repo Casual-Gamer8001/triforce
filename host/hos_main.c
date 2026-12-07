@@ -766,9 +766,11 @@ void hos_oot_cct_speed(Ctx *c, uint64_t controller, int per_second) {
    The map the game is in (Sequence_CurrentBanc), whether an event plays, a map loads, Link is the child, and his life, its
    most (quarter hearts), his rupees, Gold Skulltula tokens and pieces of heart: read on the game's thread at Link's update
    (oot_discord_refresh, every 2 s), and only while the Discord thread asks for them (hos_oot_discord_watch: connected, its
-   row on, and a template of the player's that shows one of them; the default shows none, so nothing is read). Kept here for
-   the Discord thread behind a small lock; the last ones known stay through loads and menus, where Link is not updated. */
-static int oot_discord_watching;
+   row on, and a template of the player's that shows one of them; the default shows none, so nothing is read) or NetPlay is
+   in a lobby (hos_oot_netplay_watch: its scene, puppets and enemies go by this map, with Discord closed or its status off
+   too). Kept here for the Discord thread behind a small lock; the last ones known stay through loads and menus, where Link
+   is not updated. */
+static int oot_discord_watching, oot_netplay_watching;
 static int oot_discord_busy;   /* (the lock: a few dozen bytes copied under it) */
 static char oot_discord_map[80];
 static int oot_discord_flags = -1;   /* (1 an event playing, 2 a map loading, 4 the child; -1 not read yet) */
@@ -779,6 +781,7 @@ static void oot_discord_lock(void) {
 }
 static void oot_discord_unlock(void) { __atomic_store_n(&oot_discord_busy, 0, __ATOMIC_RELEASE); }
 void hos_oot_discord_watch(int on) { __atomic_store_n(&oot_discord_watching, on ? 1 : 0, __ATOMIC_RELAXED); }
+void hos_oot_netplay_watch(int on) { __atomic_store_n(&oot_netplay_watching, on ? 1 : 0, __ATOMIC_RELAXED); }
 /* Link's life and its most in quarter hearts, his rupees, Gold Skulltula tokens and pieces of heart, each -1 when not known;
    0 before any */
 int hos_oot_stats(int *life, int *max_life, int *rupees, int *tokens, int *pieces) {
@@ -2083,7 +2086,8 @@ static void oot_player_speed(Ctx *c, uint64_t components) {
    counted as the Cheats page counts them. Reads only */
 static void oot_discord_refresh(Ctx *c, int64_t now) {
     static int64_t next;
-    if (!__atomic_load_n(&oot_discord_watching, __ATOMIC_RELAXED) || now < next) return;
+    const int asked = __atomic_load_n(&oot_discord_watching, __ATOMIC_RELAXED) || __atomic_load_n(&oot_netplay_watching, __ATOMIC_RELAXED);
+    if (!asked || now < next) return;
     next = now + 2000000000LL;
     char map[80];
     if (!oot_gamedata_string(c, 0x1d6189dau, map, sizeof map) || !map[0]) return;   /* Sequence_CurrentBanc */
