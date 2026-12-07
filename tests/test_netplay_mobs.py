@@ -786,6 +786,8 @@ def check_source():
     frame = block(mobs, "void hos_netplay_mobs_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsigned variant) {")
     check('getenv("HOS_NETPLAY_MOBS") && atoi(getenv("HOS_NETPLAY_MOBS")) == 1' in frame and "if (!share && !probe) return;" in frame and
           'getenv("HOS_NETPLAY_MOB_PROBE")' in frame, "netplay_mobs.c: on without HOS_NETPLAY_MOBS=1 (or the probe)")
+    # (12-07, the lab: the hold's hook ran for other BSA components, never a copy's: off unless asked, as Squadala has it)
+    check("static int checked, share, probe, hold_mode = 0;" in frame, "netplay_mobs.c: the brain hold is on without HOS_NETPLAY_MOB_HOLD")
     check("c->x[30] == FRAME_RARE_RETURN" in frame, "netplay_mobs.c: twice in a frame when the frame's head fires twice")
     check("#define SCAN_NS 250000000LL" in mobs and "#define STEP_NS 50000000LL" in mobs and "now >= next_scan" in frame,
           "netplay_mobs.c: the walk is not 4 times a second, or the reads 20")

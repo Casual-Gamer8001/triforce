@@ -47,10 +47,15 @@
    hits), the rules' step 20 times a second; the copies placed, played and held each frame (they are transforms). The frame's
    head fires twice in some frames (main+0x6e6dd8 besides main+0x6e70f8): once a frame here.
 
-   HOS_NETPLAY_MOBS=1 shares them (off unless set: not yet seen in the game). HOS_NETPLAY_MOB_HOLD: 1 (as set) holds a copy's
-   brain with the brain skip bit, 2 clears that bit instead (to tell in one run which way it works), 0 none.
+   HOS_NETPLAY_MOBS=1 shares them (off unless set). HOS_NETPLAY_MOB_HOLD: 0 (as set) no hold, as Squadala has it (theirs is off
+   and unproven too); 1 holds a copy's brain with the brain skip bit, 2 clears that bit instead. In the lab (12-07) the hook
+   ran for other BSA components (some 300 a second in the Deku Tree and the villages, none in Death Mountain Trail or Hyrule
+   Field), never once for a copy's, with 1 or 2 alike: the copies are kept by their pose each frame and the owner's animation
+   put back over their own (that they drifted 0 to 7 mm a frame, and a few plays a 10 s were put back, the probe says).
    HOS_NETPLAY_MOB_PROBE=1 logs the map's enemies as they are read (seen, changed, gone), in a lobby or not, and with sharing
-   every change of owner and a count every 10 s (samples, hits, replays, deletes, how many copies' bit reads as asked).
+   every change of owner and a count every 10 s (samples, hits, replays, deletes, the hold's hook and the copies' drift).
+   A killing replay its game refuses (a Deku Baba still in the ground, its Life step not running while no Link is near:
+   Squadala's lane NEXT5b) leaves the copy to the delete 3 s on, with no death of its own.
    Not yet: see host/netplay_mobs_sync.c (made enemies, the rolled Stalchild, groups, bosses, drops, shots, the kill gate,
    difficulty, the brain path, stuns, the Life step's hooks: nx2/oot_enemies.py has the hold and the delete alone). */
 #include "hos.h"
@@ -443,7 +448,7 @@ static void probe_seen(uint64_t a, const char *name, uint64_t key, const NpmRead
 /* host/netplay_puppet.c, the game's thread, once a frame while Link is in a steady map (event: one plays; map: when that map
    began; scene and variant: its place's np_scene_id, the map's np_place) */
 void hos_netplay_mobs_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsigned variant) {
-    static int checked, share, probe, hold_mode = 1;
+    static int checked, share, probe, hold_mode = 0;
     if (!checked) {
         checked = 1;
         share = getenv("HOS_NETPLAY_MOBS") && atoi(getenv("HOS_NETPLAY_MOBS")) == 1;
@@ -470,8 +475,14 @@ void hos_netplay_mobs_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsi
         hos_netplay_mobs_hold_set(NULL, 0, ~0u, 0);
         npm_reset(&sync, scene, variant, (uint8_t)self), sync.verbose = probe;
         if (map != map_was) n_probed = 0, walks = dropped = 0;
-        if (probe) hos_log("netplay: enemies: %s (scene %08x, variant %u%s)", map != map_was ? "a new map" : "another join",
-                           scene, variant, session ? "" : ", in no lobby");
+        if (probe) {
+            static uint32_t hook_was;
+            uint64_t last[8];
+            const uint32_t any = hos_netplay_mobs_hold_any(last, 8);
+            hos_log("netplay: enemies: %s (scene %08x, variant %u%s); the hold's hook ran %u times since the last", map != map_was ? "a new map" : "another join",
+                    scene, variant, session ? "" : ", in no lobby", (unsigned)(any - hook_was));
+            hook_was = any;
+        }
         map_was = map, session_was = session, next_scan = next_step = now;
     }
     const int paused = oot_paused(), act = !paused && !event;
@@ -599,12 +610,12 @@ void hos_netplay_mobs_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsi
         if (session && (off_n || plays_put))   /* (the hold at work: small offsets, few plays put back over the copies' own) */
             hos_log("netplay: enemies: the copies' own frames took them %.3f m on average from where they were put (%.3f m at most, "
                     "%u reads); %u plays put on them", off_n ? off_sum / (float)off_n : 0.0f, off_max, off_n, plays_put);
-        if (session && n_held) {   /* (the hold's hook: does it run, and for which components: ours among them?) */
+        if (n_held || !session) {   /* (the hold's hook: does it run, and for which components: ours among them?) */
             uint64_t last[8];
             const uint32_t any = hos_netplay_mobs_hold_any(last, 8);
             hos_log("netplay: enemies: the hold's hook ran %u times; lately for %llx %llx %llx %llx; ours held %llx %llx %llx",
                     (unsigned)any, (unsigned long long)last[0], (unsigned long long)last[1], (unsigned long long)last[2],
-                    (unsigned long long)last[3], (unsigned long long)held[0], (unsigned long long)(n_held > 1 ? held[1] : 0),
+                    (unsigned long long)last[3], (unsigned long long)(n_held ? held[0] : 0), (unsigned long long)(n_held > 1 ? held[1] : 0),
                     (unsigned long long)(n_held > 2 ? held[2] : 0));
         }
         off_sum = off_max = 0.0f, off_n = 0, plays_put = 0;

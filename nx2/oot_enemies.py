@@ -8,8 +8,9 @@ the same sites, the same words checked, the same C but for the host's names.
 
 - H, the brain hold, after main+0x369dfc (0x80389dfc): main+0x369df8 is `blr x8`, the call whose answer (w0) gives a BSA
   component (x21) its calc bits for the frame; after the next instruction (`ldrh w8, [x21, #0xc4]`, which leaves w0 alone)
-  hos_netplay_mobs_hold may change those bits: a copy of another player's enemy gets the brain skip bit, so its own brain does
-  not move it while its owner's samples do.
+  hos_netplay_mobs_hold may change those bits: with HOS_NETPLAY_MOB_HOLD=1 a copy of another player's enemy gets the brain
+  skip bit, so its own brain would not move it while its owner's samples do. Off unless asked, as Squadala has it: in the
+  lab (12-07) this site ran for other BSA components, never once for a copy's (host/netplay_mobs.c).
 - D, the delete request (main+0xa6490's), after `ldr x0, [x22]` at main+0xa65d0 (0x800c65d0), reached once for an actor when
   its delete is accepted (the function has just set bit 16 of actor+0x30 and found it clear; a refused or repeated request
   never gets there): hos_netplay_mobs_delete(x19 the actor, x20 the reason), so the walk tells an enemy its game deleted
