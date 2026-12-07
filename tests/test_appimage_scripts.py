@@ -19,6 +19,10 @@ ROOT = Path(__file__).resolve().parents[1]
 WANT = {
     "scripts/ngx_sdk.py": "scripts/ngx_sdk.py",
     "scripts/linux/ngx-sdk.sh": "scripts/linux/ngx-sdk.sh",
+    # ((Triforce) NetPlay's Monocypher, which nx2/build.py compiles: left out, and every player's build from the AppImage
+    # stopped at build.py's read of monocypher.h)
+    "third_party/monocypher/monocypher.h": "third_party/monocypher/monocypher.h",
+    "third_party/monocypher/monocypher.c": "third_party/monocypher/monocypher.c",
 }
 
 

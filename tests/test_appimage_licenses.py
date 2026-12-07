@@ -28,6 +28,7 @@ WANT = {
     "licenses/stb_image/PROVENANCE.md": "third_party/stb_image/PROVENANCE.md",
     "licenses/openxr/LICENSE": "third_party/openxr/LICENSE",   # ((Triforce VR) the OpenXR headers vk_xr.cpp is compiled against
     "licenses/openxr/PROVENANCE.md": "third_party/openxr/PROVENANCE.md",
+    "licenses/monocypher/LICENCE.md": "third_party/monocypher/LICENCE.md",   # ((Triforce) NetPlay's encryption, host/netplay.c
 }
 
 
