@@ -4,13 +4,14 @@
    lichii/hook/coop_spawn.cpp, coop_projectiles.cpp, docs/spawns.md; GPL-3.0-or-later): each game sends its own (NP_EV_SHOT:
    where each is, 20 times a second while it moves and twice a second while still; blown; gone), and the others make the
    game's own actor for each (Item_Bomb, Item_Bombchu: a copy), put it where its thrower's is each frame while that moves, and
-   blow it up where the thrower's blew up (its life 0: the game's own explosion, so walls, rocks and boulders break in every
-   game, and a Link beside it is hurt in his).
-   Enemies take nothing from a copy's blast (Amber's rule, 12-07: the thrower's game hits its own enemies, and the enemy sync
-   carries those hits; a copy's would count twice): the life step's first write (nx2/oot_patches.py patch_shot_guard) asks
-   hos_netplay_shot_guard, any thread, which says so for an enemy's Life (its resource's name Enemy_..., or one the walk
-   found on an Enemy_ actor) taking a hit from a copy (the hit record's attacker is one, or the attacker's place is within a
-   metre of one: a copy's place kept 1.5 s past its blast). Link and everything else take it as from any bomb.
+   blow it up where the thrower's blew up (its life 0: the game's own explosion; the copy, left asleep there by the game,
+   taken away 1.5 s on). Its blast is a bomb's: a Link beside it is hurt in his own game (the lab, 12-07: our Link 0.6 m from
+   a copy's blast lost half a heart with Double Defense, as from our own bombchu; at 1.2 m nothing).
+   Enemies take nothing from a copy's blast (Amber's rule, 12-07: the thrower's game hits its own, and the enemy sync carries
+   those hits; a copy's would count twice): the life step's first write (nx2/oot_patches.py patch_shot_guard) asks
+   hos_netplay_shot_guard, any thread, which leaves an enemy's life (its Life's resource named Enemy_..., or one the walk
+   found on an Enemy_ actor) as it was for a hit from a copy (the hit record's attacker is one, or the attacker's place is
+   within a metre of one: a copy's place kept 1.5 s past its blast). Link and everything else take it as from any bomb.
 
    Ours: an Item_Bomb new since the map began that our Link held (his Lifter's held id, +0x1a8, its id +0x458; or right over
    his head) or that flew from beside him, within 1.5 s of being seen; an Item_Bombchu new and within 4 m of him; a
@@ -27,8 +28,9 @@
 
    On the game's thread from the frame's head (host/netplay_puppet.c hos_netplay_frame, after the enemies), never in the
    pause menu (the words are kept), no copy made or placed while an event plays. HOS_NETPLAY_SHOTS=1 shares them (off unless
-   set); HOS_NETPLAY_SHOT_PROBE=1 logs ours and the copies as they go, the guard's counts every 10 s, and whether each map's
-   enemies' Lives name them (the guard's first test). */
+   set); HOS_NETPLAY_SHOT_PROBE=1 logs ours and the copies as they go (how each was made, its blast, how far from our Link),
+   the guard's counts every 10 s, whether each map's enemies' Lives name them (the guard's first test), and the map's rocks
+   and cracked walls as they break. */
 #include "hos.h"
 #include "netplay_proto.h"
 #include <math.h>
@@ -85,6 +87,7 @@ uint64_t hos_netplay_puppet_actor(int id);   /* host/netplay_puppet.c */
 #define ASKS_A_FRAME 4
 #define SETTLE_FRAMES 10         /* (a copy put where its thrower's lies still this many frames, then left to the game) */
 #define BLOCK 0x200
+#define BLAST_GONE_NS 1500000000LL   /* (a blown copy taken away this long after its blast: the game leaves it asleep there) */
 enum { B_ARG = 0x0, B_NAME = 0x100, B_HANDLE = 0x110, B_TEXT = 0x120, TEXT_CAP = 0x40 };
 
 static int ok(uint64_t a, uint64_t n) { return a >= 0x10000 && hos_guest_range(a, n); }
@@ -282,6 +285,14 @@ typedef struct {
 static Seen seen[SEEN_MOST];
 static int n_seen;
 static uint32_t next_id;
+typedef struct {   /* (the probe's: a rock or cracked wall of the map, watched for its break) */
+    uint64_t actor;
+    uint32_t actor_id, state;
+    float pos[3];
+    char name[48];
+} Watched;
+static Watched breaks[16];
+static int n_breaks;
 
 /* ---- the copies ---- */
 enum { C_FREE, C_WANT, C_ASKED, C_LIVE, C_ENDED };
@@ -289,6 +300,7 @@ typedef struct {
     uint8_t phase, sender, what, blow_due, gone_due, blown, settled;
     uint8_t held;    /* (its thrower's newest word says it is in their hands) */
     uint8_t stand;   /* (the actor asked for or out is its stand-in, not the game's own) */
+    uint8_t said;    /* (the probe's: its state told once made) */
     uint32_t id, seq, actor_id;
     uint64_t actor, handle;
     uint32_t handle_id;
@@ -300,7 +312,6 @@ static Copy copies[COPIES_MOST];
 static uint64_t blocks;
 static unsigned copies_made, copies_blown, copies_failed, words_heard, words_lost, ours_sent;
 static uint8_t stand_missing[4];   /* (by kind: its stand-in was not made once, so this build has none) */
-
 /* (what a copy is to be now: its stand-in (1) while held or a boomerang, the game's own (0) to fly, lie and blow; -1 nothing
    (held, with no stand-in: shown once thrown)) */
 static int wants_stand(const Copy *k) {
@@ -369,12 +380,16 @@ static void put_stand(Copy *k, const float pos[3]) {   /* (a stand-in, no physic
 static void blow(Ctx *c, Copy *k, int64_t now, int probe) {
     put(c, k, k->pos);
     const uint64_t l = life_at(k->actor);
-    if (l) *(int32_t *)GP(l) = 0;   /* (the game's own explosion) */
+    if (l) *(int32_t *)GP(l) = 0;   /* (the game's own explosion: its fire and sound) */
     k->blown = 1, copies_blown++;
     end_copy(k, now);
-    if (probe || !l)
-        hos_log("netplay: shots: player %u's %s #%u blown at %.2f %.2f %.2f%s", k->sender, kind_name(k->what), (unsigned)k->id, k->pos[0],
-                k->pos[1], k->pos[2], l ? "" : " (no life to set: not blown)");
+    if (probe || !l) {
+        const uint64_t link = oot_link_actor();
+        float at[3] = {0, 0, 0};
+        if (link) ldv(link + 0x31c, at, 3);
+        hos_log("netplay: shots: player %u's %s #%u blown at %.2f %.2f %.2f, %.2f m from our Link%s", k->sender, kind_name(k->what), (unsigned)k->id,
+                k->pos[0], k->pos[1], k->pos[2], link ? sqrtf(dist2(at, k->pos)) : -1.0f, l ? "" : " (no life to set: not blown)");
+    }
 }
 static void drop_copy(Ctx *c, Copy *k, int64_t now, const char *why, int probe) {
     if (k->phase == C_LIVE && alive(k->actor)) call5(c, DELETE_FN, k->actor, 0, 0, 0, 0);
@@ -416,6 +431,22 @@ static void act(Ctx *c, int64_t now, int probe) {
     int asks = 0;
     for (int i = 0; i < COPIES_MOST; i++) {
         Copy *k = &copies[i];
+        if (k->phase == C_ENDED && k->blown && k->actor) {   /* (a blown copy: taken away once its blast has played, as the game
+                                                                leaves it asleep there) */
+            const int there = alive(k->actor) && ld32(k->actor + ACTOR_ID) == k->actor_id;
+            if (!there) {
+                if (probe) hos_log("netplay: shots: player %u's %s #%u went %lld ms after its blast", k->sender, kind_name(k->what), (unsigned)k->id,
+                                   (long long)((now - k->ended_at) / 1000000));
+                k->actor = 0;
+            } else if (now - k->ended_at >= BLAST_GONE_NS) {
+                if (probe)
+                    hos_log("netplay: shots: player %u's %s #%u taken away %lld ms after its blast (state %u, life %d)", k->sender, kind_name(k->what),
+                            (unsigned)k->id, (long long)((now - k->ended_at) / 1000000), ld32(k->actor + 0x2c),
+                            life_at(k->actor) ? *(const int32_t *)GP(life_at(k->actor)) : -1);
+                call5(c, DELETE_FN, k->actor, 0, 0, 0, 0);
+                k->actor = 0;
+            }
+        }
         const int want = wants_stand(k);
         switch (k->phase) {
         case C_WANT:
@@ -476,6 +507,10 @@ static void act(Ctx *c, int64_t now, int probe) {
             continue;
         }
         handle_of(k->actor, &k->handle, &k->handle_id);
+        if (probe && !k->said && now - k->made_at >= 100000000LL)   /* (the lab's: how the game made it) */
+            k->said = 1, hos_log("netplay: shots: player %u's %s #%u: state %u, sleep reasons %#x, life %d", k->sender, kind_name(k->what),
+                                 (unsigned)k->id, ld32(k->actor + 0x2c), ld32(k->actor + 0x30) & 0x3ff,
+                                 life_at(k->actor) ? *(const int32_t *)GP(life_at(k->actor)) : -1);
         if (k->gone_due) drop_copy(c, k, now, "its thrower's is gone", probe);
         else if (k->blow_due) blow(c, k, now, probe);
         else if (now - k->heard_at > SILENT_NS) drop_copy(c, k, now, "no word of it in 6 s", probe);
@@ -502,14 +537,16 @@ static int held_by(uint64_t link, uint64_t a, const float pos[3], const float li
     const float dx = pos[0] - link_pos[0], dy = pos[1] - link_pos[1], dz = pos[2] - link_pos[2];
     return dx * dx + dz * dz < 0.9f * 0.9f && dy > 0.3f && dy < 2.8f;
 }
-/* within 2 m of another player's puppet (host/netplay_puppet.c): what it holds is shown by our game, not thrown by us */
-static int near_puppet(const float p[3]) {
+/* nearer another player's puppet (within 2 m) than our Link (host/netplay_puppet.c): what it holds is shown by our game, not
+   thrown by us */
+static int near_puppet(const float p[3], const float link_pos[3]) {
+    const float ours = dist2(p, link_pos);
     for (int id = 1; id <= NP_MAX_PLAYERS; id++) {
         const uint64_t a = hos_netplay_puppet_actor(id);
         float q[3];
         if (!a || !ok(a + 0x31c, 12)) continue;
         ldv(a + 0x31c, q, 3);
-        if (dist2(p, q) < 2.0f * 2.0f) return 1;
+        if (dist2(p, q) < 2.0f * 2.0f && dist2(p, q) < ours) return 1;
     }
     return 0;
 }
@@ -545,7 +582,7 @@ void hos_netplay_shots_frame(Ctx *c, int event, int64_t map, uint32_t scene, uns
             copies[i].phase = C_FREE;
         }
         publish_marks(NULL, 0), publish_lives(NULL, 0);
-        if (map != map_was) n_seen = 0, fresh = 1, named = unnamed = bombish = 0;
+        if (map != map_was) n_seen = 0, n_breaks = 0, fresh = 1, named = unnamed = bombish = 0;
         else for (int i = 0; i < n_seen; i++) if (seen[i].state == S_OURS || seen[i].state == S_WATCH) seen[i].state = S_NOT;
         map_was = map, session_was = session, next_scan = next_step = now;
     }
@@ -602,10 +639,16 @@ void hos_netplay_shots_frame(Ctx *c, int event, int64_t map, uint32_t scene, uns
                         }
                         continue;
                     }
-                    if (probe && fresh && strstr(name, "Bomb") && bombish++ < 24) {   /* (the map's bomb flowers and the like, for the lab) */
+                    if (probe && fresh && (strstr(name, "Bomb") || strstr(name, "Break") || strstr(name, "Rock") || strstr(name, "Crack")) &&
+                        bombish++ < 32) {   /* (the map's bomb flowers, rocks and cracked walls, for the lab) */
                         float p[3];
                         ldv(a + 0x31c, p, 3);
                         hos_log("netplay: shots: the map has %s at %.2f %.2f %.2f", name, p[0], p[1], p[2]);
+                        if (n_breaks < 16 && (strstr(name, "Crack") || strstr(name, "BrokenRock"))) {   /* (watched: does it break?) */
+                            Watched *b = &breaks[n_breaks++];
+                            b->actor = a, b->actor_id = ld32(a + ACTOR_ID), b->state = ld32(a + 0x2c);
+                            memcpy(b->pos, p, sizeof p), snprintf(b->name, sizeof b->name, "%s", name);
+                        }
                     }
                     const int what = shot_kind(name);
                     if (!what) continue;
@@ -636,6 +679,18 @@ void hos_netplay_shots_frame(Ctx *c, int event, int64_t map, uint32_t scene, uns
                 }
                 publish_lives(found, n_found);
                 fresh = 0;
+                for (int j = 0; probe && j < n_breaks; j++) {   /* (the lab's: a watched rock or cracked wall that broke or changed) */
+                    Watched *b = &breaks[j];
+                    const int there = alive(b->actor) && ld32(b->actor + ACTOR_ID) == b->actor_id;
+                    const uint32_t st = there ? ld32(b->actor + 0x2c) : 0;
+                    if (!there) {
+                        hos_log("netplay: shots: %s at %.2f %.2f %.2f is gone (broken)", b->name, b->pos[0], b->pos[1], b->pos[2]);
+                        breaks[j--] = breaks[--n_breaks];
+                    } else if (st != b->state) {
+                        hos_log("netplay: shots: %s at %.2f %.2f %.2f: state %u -> %u", b->name, b->pos[0], b->pos[1], b->pos[2], b->state, st);
+                        b->state = st;
+                    }
+                }
             }
         }
         for (int i = 0; i < n_seen; i++) {   /* (ours and the new: read, claimed, said) */
@@ -671,7 +726,7 @@ void hos_netplay_shots_frame(Ctx *c, int event, int64_t map, uint32_t scene, uns
             const float speed = sqrtf(e->vel[0] * e->vel[0] + e->vel[1] * e->vel[1] + e->vel[2] * e->vel[2]);
             if (e->state == S_WATCH) {
                 const int near_link = dist2(e->first, e->link_first) < (e->what == NP_SHOT_BOMB ? 3.0f * 3.0f : 4.0f * 4.0f);
-                const int puppet_s = e->what == NP_SHOT_BOOMERANG && near_puppet(e->first);   /* (a puppet's in its hand: its player's) */
+                const int puppet_s = e->what == NP_SHOT_BOOMERANG && near_puppet(e->first, e->link_first);   /* (a puppet's in its hand: its player's) */
                 if (!puppet_s && (e->what != NP_SHOT_BOMB ? near_link : e->held || (near_link && speed > 1.5f))) {
                     e->state = S_OURS, e->id = ++next_id;
                     if (probe) hos_log("netplay: shots: our %s #%u (%s)", kind_name(e->what), (unsigned)e->id, e->held ? "held" : "from beside Link");
@@ -730,9 +785,9 @@ void hos_netplay_shots_frame(Ctx *c, int event, int64_t map, uint32_t scene, uns
         said_at = now;
         int live = 0;
         for (int i = 0; i < COPIES_MOST; i++) live += copies[i].phase == C_LIVE;
-        hos_log("netplay: shots: %u of ours said; %u words heard (%u lost), %u copies made (%d out now), %u blown, %u not made; the guard asked "
-                "%u times, %u hits taken off (%u by place), %u not an enemy's; enemies' Lives named %d of %d", ours_sent, words_heard, words_lost,
-                copies_made, live, copies_blown, copies_failed, __atomic_load_n(&guard_asked, __ATOMIC_RELAXED),
+        hos_log("netplay: shots: %u of ours said; %u words heard (%u lost), %u copies made (%d out now), %u blown, %u not made; "
+                "the guard asked %u times, %u hits taken off (%u by place), %u not an enemy's; enemies' Lives named %d of %d", ours_sent, words_heard,
+                words_lost, copies_made, live, copies_blown, copies_failed, __atomic_load_n(&guard_asked, __ATOMIC_RELAXED),
                 __atomic_load_n(&guard_cancelled, __ATOMIC_RELAXED), __atomic_load_n(&guard_by_place, __ATOMIC_RELAXED),
                 __atomic_load_n(&guard_not_enemy, __ATOMIC_RELAXED), named, named + unnamed);
         named = unnamed = 0;
