@@ -135,7 +135,7 @@ def check_source():
     sav = (HOST / "netplay_save.c").read_text(encoding="utf-8")
     proto = (HOST / "netplay_proto.h").read_text(encoding="utf-8")
 
-    check("if (known && map[0]) np_place(map, place, sizeof place);" in net and
+    check(re.search(r"if \(known && map\[0\]\) (variant = )?np_place\(map, place, sizeof place\);", net) and
           "const uint32_t sc = place[0] ? np_scene_id(place) : 0;" in net, "netplay.c: NP_SCENE is not the place's np_scene_id")
     check("np_scene_id(map)" not in net, "netplay.c: a scene is still a map's own")
 
