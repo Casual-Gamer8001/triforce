@@ -55,13 +55,33 @@ void hos_netplay_hands_local(const uint8_t *body, size_t n);
 void hos_netplay_save_frame(Ctx *c, int event, int64_t map, uint32_t scene);   /* host/netplay_save.c */
 void hos_netplay_autoconnect(void);   /* host/netplay.c: connected again at the start when left connected */
 int oot_paused(void);   /* host/radial_menu_game.c: the pause menu open (or the game's own pause before or after it) */
-const char *hos_netplay_char_actor(int slot, int child, const char *hero);   /* host/netplay_chars.c */
+const char *hos_netplay_char_actor(int slot, int child, const char *hero, const NpColor *cols, int ncols);   /* host/netplay_chars.c */
 const char *hos_netplay_char_gear(const char *hero, const char *row);
+int hos_netplay_colors_local(int child, NpColor *out, int cap);
+int hos_netplay_peer_colors(int id, NpColor *out, int cap);   /* host/netplay.c */
 /* (the actor for slot's puppet of that age playing hero: its character's while that is ready, else Link's) */
 int hos_netplay_link_changed(void);
-static const char *puppet_actor(int slot, int child, const char *hero) {
+/* (the colours a slot's puppet shows: its player's, or for a loopback's puppet our own; with HOS_NETPLAY_TINT_TEST=RRGGBB[,...] (a
+   test) each loopback puppet's tunic in its own, in turn: slot 0's first, then the last slots') */
+static int slot_colors(int slot, int child, int loop_puppet, NpColor *cols) {
+    int n = loop_puppet ? hos_netplay_colors_local(child, cols, NP_LOOK_COLORS_MAX) : hos_netplay_peer_colors(slot, cols, NP_LOOK_COLORS_MAX);
+    const char *t = loop_puppet ? getenv("HOS_NETPLAY_TINT_TEST") : NULL;
+    const int k = slot == 0 ? 0 : NP_MAX_PLAYERS + 1 - slot;   /* (SLOTS - slot: the loopback puppets' order) */
+    unsigned rgb = 0;
+    for (int j = 0; t && j < k && t; j++) t = strchr(t, ',') ? strchr(t, ',') + 1 : NULL;
+    if (t && sscanf(t, "%6x", &rgb) == 1) {
+        int j = 0;
+        while (j < n && strcmp(cols[j].part, "kokiri")) j++;
+        if (j == n && n < NP_LOOK_COLORS_MAX) n++, snprintf(cols[j].part, sizeof cols[j].part, "kokiri");
+        if (j < n) cols[j].rgb[0] = (uint8_t)(rgb >> 16), cols[j].rgb[1] = (uint8_t)(rgb >> 8), cols[j].rgb[2] = (uint8_t)rgb;
+    }
+    return n;
+}
+static const char *puppet_actor(int slot, int child, const char *hero, int loop_puppet) {
     if ((!hero || !*hero) && hos_netplay_link_changed()) hero = "link";   /* (our mods change Link: his own, from the game's files) */
-    const char *a = hos_netplay_char_actor(slot, child, hero);
+    NpColor cols[NP_LOOK_COLORS_MAX];
+    const int n = slot_colors(slot, child, loop_puppet, cols);
+    const char *a = hos_netplay_char_actor(slot, child, hero, cols, n);
     return a ? a : child ? "NetPuppet_Child" : "NetPuppet_Adult";
 }
 
@@ -790,7 +810,7 @@ void hos_netplay_frame(Ctx *c) {
             int child = 1, ev = 0, ld = 0;
             hos_oot_discord_state(&ev, &ld, &child);
             const char *hero0 = ghost ? ghost : hos_netplay_char_local();
-            const char *name = loop ? puppet_actor(i, child, hero0) : test_name;
+            const char *name = loop ? puppet_actor(i, child, hero0, 1) : test_name;
             snprintf(s->hero, sizeof s->hero, "%s", loop ? hero0 : "");
             if (loop && s->phase == LIVE && strcmp(s->made_as, name)) drop(c, s, i, "its character is ready");
             want = name && *name && now - map_since > 3000000000LL;
@@ -822,7 +842,7 @@ void hos_netplay_frame(Ctx *c) {
         }
         char hero[NP_LOOK_ID_MAX];
         hos_netplay_peer_hero(i, hero, sizeof hero);
-        const char *as = puppet_actor(i, age, hero);
+        const char *as = puppet_actor(i, age, hero, 0);
         snprintf(s->hero, sizeof s->hero, "%s", hero);
         {   /* (a character whose mod we have not: shown as Link, and said once a player and character at the foot of the screen) */
             static char told[NP_MAX_PLAYERS + 1][NP_LOOK_ID_MAX];
