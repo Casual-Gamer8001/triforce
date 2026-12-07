@@ -142,6 +142,7 @@ typedef struct {
     int64_t hands_at;               /* (when they were last put on) */
     int64_t hand_at[24];            /* (by EquipmentUser slot: when its piece was last made, woken or put to sleep) */
     int hand_tries[24];             /* (makes of the piece now wanted there: 3 at most) */
+    int oc_sent;                    /* (its player's hands have named their Ocarina: a build that sends it) */
     int64_t asked_at, said_at, failed_at;
     float pos[3], rot[9];   /* (where it is shown now) */
     char made_as[40];       /* (the actor asked for: NetPuppet_<Age>, or a character's slot actor) */
@@ -157,7 +158,8 @@ static char map_now[96];
 static int64_t map_since;
 static uint32_t scene_now;     /* (map_now's place's np_scene_id: the network's scene; 0 none) */
 static unsigned variant_now;   /* (and its variant of the place, np_place: a one-off is the same map's alone) */
-static volatile uint64_t placed[SLOTS][8];   /* (by player and hand slot, the sword and shield their hands put: in_table) */
+static volatile uint64_t placed[SLOTS][24];   /* (by player and EquipmentUser slot, the pieces their hands put (the sword, the
+                                                 shield, the Ocarina): in_table) */
 static volatile int held_any;
 static volatile uint64_t live_actor[SLOTS];   /* (by player, its puppet while it is LIVE: in_table, no_player, any thread) */
 void hos_netplay_slot_hero(int slot, char *out, size_t cap) {   /* (host/netplay_skel.c: the character its player plays, "" Link) */
@@ -168,7 +170,7 @@ uint64_t hos_netplay_live_actor(int slot) {   /* (host/netplay_skel.c) */
     return slot >= 0 && slot < SLOTS ? __atomic_load_n(&live_actor[slot], __ATOMIC_RELAXED) : 0;
 }
 static void let_go(int i) {   /* (a puppet's pieces left to the game again: it went, or another is made) */
-    for (int k = 0; k < 8; k++) __atomic_store_n(&placed[i][k], 0, __ATOMIC_RELAXED);
+    for (int k = 0; k < 24; k++) __atomic_store_n(&placed[i][k], 0, __ATOMIC_RELAXED);
 }
 static void went(int i) {   /* (a puppet gone, or about to be) */
     let_go(i);
@@ -508,6 +510,10 @@ static void apply_gear(Ctx *c, Slot *s, int id, char (*mine)[64]) {
    undone for them: placed); what was taken out is made (hand_make: the Deku Stick, the Megaton Hammer) and held as the game
    holds Link's (hold), so its EquipmentUser hangs it in the hand itself, and put away again when its player puts it away */
 static const uint8_t hand_slots[] = {0, 1, 2, 3, 4, 5, 6, 7};   /* (the sword's 0, the shield's 4; what is taken out 1 to 3, 5 to 7) */
+/* (the Ocarina, worn in slot 16 (slot_kind): played, Link's EquipmentUser hangs it from his hands' bones as he plays (Amber,
+   12-07: a puppet's player playing it is to be seen with it). Sent with the hands while it is awake, its bone and placement as the
+   sword's; a puppet's is woken and hung the same way, and put to sleep again when its player's is no longer awake) */
+#define OCARINA_SLOT 16
 static const float unturned[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
 static int hand_item(int slot) { return slot != 0 && slot != 4; }   /* (asleep while put away; the sword and the shield never) */
 /* the equip slot kind a hand slot's piece is made with on a puppet; -1 none, such a piece is only woken and hung if the puppet
@@ -560,6 +566,23 @@ static size_t read_hands(uint64_t actor, uint8_t *out, size_t cap) {
         if (nl) out[n++] = (uint8_t)nl, memcpy(out + n, name, nl), n += nl;
         out[0]++;
     }
+    {   /* (the Ocarina while it is awake: its bone and placement, no name) */
+        const uint64_t a = eu ? slot_actor(eu, OCARINA_SLOT) : 0, bind = a ? bind_of(a) : 0;
+        if (bind && ld32(a + 0x2c) == 4 && n + 4 + 24 <= cap) {
+            float m[12];
+            memcpy(m, GP(bind + 8), sizeof m);
+            int moved = 0;
+            for (int j = 0; j < 12; j++) moved |= fabsf(m[j] - unturned[j]) > 1.0f / 8192;
+            const uint16_t bone = (uint16_t)(ld32(bind) >> 16);
+            out[n++] = OCARINA_SLOT, out[n++] = (uint8_t)(moved ? 1 : 0), out[n++] = (uint8_t)bone, out[n++] = (uint8_t)(bone >> 8);
+            for (int j = 0; moved && j < 12; j++) {
+                const float v = m[j] * 4096.0f;
+                const int16_t q = (int16_t)(v > 32767.0f ? 32767 : v < -32767.0f ? -32767 : lrintf(v));
+                out[n++] = (uint8_t)q, out[n++] = (uint8_t)((uint16_t)q >> 8);
+            }
+            out[0]++;
+        }
+    }
     return n;
 }
 
@@ -606,10 +629,10 @@ static void wake(Ctx *c, Slot *s, uint64_t a, uint32_t why) {
    piece the game deleted since (a sword swapped while the puppet stays) keeps its address here until the next put, a quarter
    second at most: one is taken only while it is still in that puppet's hand slot (slot_actor: the slot's id and its holder's
    agree), so an actor made since at a freed piece's address is never left unplaced) */
-static int in_table(volatile uint64_t (*t)[8], uint64_t a) {
+static int in_table(volatile uint64_t (*t)[24], uint64_t a) {
     if (!a || !__atomic_load_n(&held_any, __ATOMIC_RELAXED)) return 0;
     for (int i = 0; i < SLOTS; i++)
-        for (int k = 0; k < 8; k++)
+        for (int k = 0; k < 24; k++)
             if (__atomic_load_n(&t[i][k], __ATOMIC_RELAXED) == a) {
                 const uint64_t p = __atomic_load_n(&live_actor[i], __ATOMIC_RELAXED), cp = p ? ld64(p + 0x270) : 0,
                                eu = cp ? ld64(cp + 0x200) : 0;
@@ -731,6 +754,26 @@ static void apply_hands(Ctx *c, Slot *s, int id, const uint8_t *b, size_t n) {
             if (memcmp(GP(bind + 8), h->m, sizeof h->m)) memcpy(GP(bind + 8), h->m, sizeof h->m);
         }
     }
+    {   /* (the Ocarina: awake and hung as its player's while theirs is awake; asleep again after, once its player's build sent it) */
+        const HandWant *h = &w[OCARINA_SLOT];
+        const uint64_t a = slot_actor(eu, OCARINA_SLOT), bind = a ? bind_of(a) : 0;
+        if (h->on) s->oc_sent = 1;
+        __atomic_store_n(&placed[id][OCARINA_SLOT], h->on && bind ? a : 0, __ATOMIC_RELAXED);
+        if (h->on && bind) {
+            __atomic_store_n(&held_any, 1, __ATOMIC_RELAXED);
+            const uint32_t why = ld32(a + 0x30) & 0x3ff;
+            if ((why || ld32(a + 0x2c) == 6) && now - s->hand_at[OCARINA_SLOT] >= 250000000LL) s->hand_at[OCARINA_SLOT] = now, wake(c, s, a, why);
+            const int bone = hos_netplay_skel_bone(id, h->bone);   /* (their bone in its own rig, by name) */
+            if (bone >= 0) {
+                const uint32_t was = ld32(bind), to = (uint32_t)bone << 16 | (was & 0xffff);
+                if (was != to) memcpy(GP(bind), &to, 4);
+                if (memcmp(GP(bind + 8), h->m, sizeof h->m)) memcpy(GP(bind + 8), h->m, sizeof h->m);
+            }
+        } else if (a && s->oc_sent && ld32(a + 0x2c) == 4 && !(ld32(a + 0x30) & 1) && now - s->hand_at[OCARINA_SLOT] >= 250000000LL) {
+            s->hand_at[OCARINA_SLOT] = now;
+            call5(c, SLEEP_FN, a, 0, 0, 0, 0);
+        }
+    }
 }
 /* (on each new appearance of its player's, and again a quarter second on: a piece made again since is hung again) */
 static void put_hands(Ctx *c, Slot *s, int id, const uint8_t *b, size_t n, uint32_t seq) {
@@ -738,6 +781,28 @@ static void put_hands(Ctx *c, Slot *s, int id, const uint8_t *b, size_t n, uint3
     if (seq == s->hands_seq && now - s->hands_at < GEAR_PERIOD_NS) return;
     s->hands_seq = seq, s->hands_at = now;
     apply_hands(c, s, id, b, n);
+}
+
+/* HOS_NETPLAY_HANDS_PROBE=1 (the lab's): an actor's Ocarina and its holder (slots 16 and 20) as they change: the piece, its state
+   and sleep reasons, the bone it hangs from and its placement's first row (who: 0 our Link, 1 the loopback's puppet) */
+static void probe_ocarina(int who, uint64_t actor) {
+    static char was[2][2][160];
+    const uint64_t comps = actor ? ld64(actor + 0x270) : 0, eu = comps ? ld64(comps + 0x200) : 0;
+    static const int ks[2] = {OCARINA_SLOT, 20};
+    for (int j = 0; j < 2; j++) {
+        const uint64_t a = eu ? slot_actor(eu, ks[j]) : 0, bind = a ? bind_of(a) : 0, name = a ? ld64(a + 0x20) : 0;
+        char line[160];
+        float m[3] = {0, 0, 0};
+        if (bind) memcpy(m, GP(bind + 8), sizeof m);
+        if (!a) snprintf(line, sizeof line, "none");
+        else
+            snprintf(line, sizeof line, "%s, state %u, sleep %#x, bone %u, placement %.3f %.3f %.3f", name && ok(name, 1) ? (const char *)GP(name) : "?",
+                     ld32(a + 0x2c), ld32(a + 0x30) & 0x3ff, bind ? ld32(bind) >> 16 : 0, m[0], m[1], m[2]);
+        if (strcmp(line, was[who][j])) {
+            hos_log("netplay: hands probe: %s's slot %d: %s", who ? "the loopback's puppet" : "our Link", ks[j], line);
+            snprintf(was[who][j], sizeof was[who][j], "%s", line);
+        }
+    }
 }
 
 /* the loopback: the puppet given Link's animation through the network's own form (encoded whole, read back), each frame
@@ -769,11 +834,12 @@ int hos_netplay_equip_skip(Ctx *c) {
 
 /* the frame's head (f_83b6e300), the game's thread, once a frame */
 void hos_netplay_frame(Ctx *c) {
-    static int checked;
+    static int checked, hands_probe;
     static const char *test_name, *ghost;
     static int loop;
     if (!checked) checked = 1, test_name = getenv("HOS_NETPLAY_TEST_ACTOR"), loop = getenv("HOS_NETPLAY_LOOPBACK") && atoi(getenv("HOS_NETPLAY_LOOPBACK")) == 1,
-                  ghost = getenv("HOS_NETPLAY_GHOST");   /* (=<character>: the loopback's puppet plays it, netplay_chars.c) */
+                  ghost = getenv("HOS_NETPLAY_GHOST"),   /* (=<character>: the loopback's puppet plays it, netplay_chars.c) */
+                  hands_probe = getenv("HOS_NETPLAY_HANDS_PROBE") && atoi(getenv("HOS_NETPLAY_HANDS_PROBE")) == 1;
     hos_netplay_mobs_beat();
     hos_netplay_autoconnect();
     char map[96] = "";
@@ -828,6 +894,7 @@ void hos_netplay_frame(Ctx *c) {
         if (me && (!busy || now - dressing_since > 2000000000LL)) {
             gear_read_at = now, read_gear(me, g, 1), hos_netplay_gear_local(g, GEAR_KINDS);
             hands_n = read_hands(me, hands, sizeof hands), hands_seq++, hos_netplay_hands_local(hands, hands_n);
+            if (hands_probe) probe_ocarina(0, me);
         }
     }
     for (int i = 0; i < SLOTS; i++) {
@@ -856,7 +923,7 @@ void hos_netplay_frame(Ctx *c) {
                 memcpy(p.pos, link, sizeof p.pos), p.pos[0] += loop ? ghost_x[gk] : 2.0f, memcpy(p.rot, link_rot, sizeof p.rot);
                 memset(s->cmd, 0, sizeof s->cmd), memset(s->strs, 0, sizeof s->strs), memset(s->worn, 0, sizeof s->worn);
                 memset(s->gear_at, 0, sizeof s->gear_at), memset(s->gear_tries, 0, sizeof s->gear_tries), memset(s->off_since, 0, sizeof s->off_since);
-                s->hands_seq = 0, s->hands_at = 0, memset(s->hand_at, 0, sizeof s->hand_at), memset(s->hand_tries, 0, sizeof s->hand_tries);
+                s->hands_seq = 0, s->hands_at = 0, memset(s->hand_at, 0, sizeof s->hand_at), memset(s->hand_tries, 0, sizeof s->hand_tries), s->oc_sent = 0;
                 ask(c, s, i, name, p.pos, p.rot);
             }
             if (s->phase == LIVE) {
@@ -867,6 +934,7 @@ void hos_netplay_frame(Ctx *c) {
                     apply_gear(c, s, i, g);
                     if (s->phase != LIVE) continue;   /* (made again without a piece) */
                     put_hands(c, s, i, hands, hands_n, hands_seq);
+                    if (hands_probe && i == 0) probe_ocarina(1, s->actor);
                 }
                 put_pose(s->actor, s->pos, s->rot);
             }
@@ -914,7 +982,7 @@ void hos_netplay_frame(Ctx *c) {
             s->age = age;
             memset(s->cmd, 0, sizeof s->cmd), memset(s->strs, 0, sizeof s->strs), memset(s->worn, 0, sizeof s->worn);
             memset(s->gear_at, 0, sizeof s->gear_at), memset(s->gear_tries, 0, sizeof s->gear_tries), memset(s->off_since, 0, sizeof s->off_since);
-            s->hands_seq = 0, s->hands_at = 0, memset(s->hand_at, 0, sizeof s->hand_at), memset(s->hand_tries, 0, sizeof s->hand_tries);
+            s->hands_seq = 0, s->hands_at = 0, memset(s->hand_at, 0, sizeof s->hand_at), memset(s->hand_tries, 0, sizeof s->hand_tries), s->oc_sent = 0;
             ask(c, s, i, as, p.pos, p.rot);
             continue;
         }

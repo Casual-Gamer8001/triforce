@@ -110,15 +110,23 @@ def main():
           "a piece is not woken with the game's wake")
     check("hand_make(k)" in ah and "s->hand_tries[k] >= 3" in ah and "now - s->hand_at[k] < 1000000000LL" in ah and "EQUIP_FN" in ah,
           "what is taken out is not made through hand_make, 3 tries a second apart")
-    check("(uint32_t)bone << 16" in ah and "memcpy(GP(bind + 8), h->m" in ah and ah.count("(uint32_t)bone << 16") == 2 and
-          ah.count("hos_netplay_skel_bone(id, h->bone)") == 2,
-          "the bones and placements are not written (the sword's and shield's, and an item's after the game hung it), each "
+    check("(uint32_t)bone << 16" in ah and "memcpy(GP(bind + 8), h->m" in ah and ah.count("(uint32_t)bone << 16") == 3 and
+          ah.count("hos_netplay_skel_bone(id, h->bone)") == 3,
+          "the bones and placements are not written (the sword's and shield's, an item's after the game hung it, the Ocarina's), each "
           "bone their rig's mapped to the puppet's own (host/netplay_skel.c hos_netplay_skel_bone)")
     check("hold(eu, k, a, 1);" in ah and "hold(eu, k, a, 0);" in ah, "what is taken out is not held, or let go, as the game holds Link's")
     hd = block(src, "static void hold(uint64_t eu, int k, uint64_t a, int on) {")
     check("hold_comp(a, k)" in hd and "eu + 0x4b0 + 0xa8 * (uint64_t)k + 0xa0" in hd, "hold does not read the item's hold component and slot record")
     check("f | 3" in hd and "on ? 1 : 2" in hd and "r & ~0x800u : r | 0x800u" in hd, "hold does not write held (3, 1) and put away (bit 11) as the game does")
 
+    # (the Ocarina, slot 16: sent while awake with its bone and placement, no name; a puppet's woken, hung and kept as hung, put to
+    # sleep again only once its player's build has sent one (an older build's hands never name it))
+    check("#define OCARINA_SLOT 16" in src and "slot_actor(eu, OCARINA_SLOT)" in rh and "out[n++] = OCARINA_SLOT" in rh and
+          "n + 4 + 24 <= cap" in rh, "read_hands does not send the Ocarina, or may write past its buffer")
+    oc = ah[ah.index("const HandWant *h = &w[OCARINA_SLOT];"):]
+    check("wake(c, s, a, why)" in oc and "call5(c, SLEEP_FN, a, 0, 0, 0, 0)" in oc and "s->oc_sent" in oc and
+          "__atomic_store_n(&placed[id][OCARINA_SLOT]" in oc, "a puppet's Ocarina is not woken, hung, kept and put to sleep as its player's")
+    check("static volatile uint64_t placed[SLOTS][24];" in src, "the placed table has no room for the Ocarina's slot")
     ph = block(src, "static void put_hands(Ctx *c, Slot *s, int id, const uint8_t *b, size_t n, uint32_t seq) {")
     check("seq == s->hands_seq && now - s->hands_at < GEAR_PERIOD_NS" in ph, "a puppet's hands are not put on by appearance and clock")
 
@@ -128,7 +136,7 @@ def main():
     check("(!item || !strcmp(name, h->name))" in ah, "a piece other than the one its player holds is kept")
     ps = block(src, "int hos_netplay_place_skip(Ctx *c) {")
     check("in_table(placed, ld64(comp + 0x18))" in ps, "the placing hook does not ask about the component's piece")
-    it = block(src, "static int in_table(volatile uint64_t (*t)[8], uint64_t a) {")
+    it = block(src, "static int in_table(volatile uint64_t (*t)[24], uint64_t a) {")
     check("live_actor[i]" in it and "slot_actor(eu, k) == a" in it,
           "a placed entry is taken without checking it is still that puppet's piece (one the game deleted since)")
     check("__atomic_store_n(&live_actor[i], s->actor, __ATOMIC_RELAXED);" in block(src, "static void poll_asked(Ctx *c, Slot *s, int i) {"),
