@@ -28,6 +28,9 @@ static uint32_t hold_seq, hold_count, hold_and = 0xffffffffu, hold_or, hold_at;
 static uint64_t hold_list[HOLD_MOST];
 static uint32_t beat;
 static uint32_t held_calls;   /* (calls whose bits the hold changed: the probe's count) */
+static uint32_t held_seen;    /* (calls for a held component, changed or not: the hook reaches the copies) */
+static uint32_t hold_any;     /* (every call: the hook runs at all) */
+static uint64_t hold_last[8]; /* (components it was called for lately, one in 64 calls: told from ours by the probe) */
 
 /* the game's thread: the held components and what their bits become ((bits & and_mask) | or_mask); none, the table emptied */
 void hos_netplay_mobs_hold_set(const uint64_t *components, size_t n, uint32_t and_mask, uint32_t or_mask) {
@@ -49,6 +52,8 @@ void hos_netplay_mobs_beat(void) { __atomic_fetch_add(&beat, 1, __ATOMIC_RELAXED
 
 /* hook H, any thread: a BSA component's calc bits for this frame, changed when it is held */
 uint32_t hos_netplay_mobs_hold(uint64_t component, uint32_t bits) {
+    const uint32_t k = __atomic_fetch_add(&hold_any, 1, __ATOMIC_RELAXED);
+    if (!(k & 63)) __atomic_store_n(&hold_last[(k >> 6) & 7], component, __ATOMIC_RELAXED);
     if (!component || !__atomic_load_n(&hold_count, __ATOMIC_RELAXED)) return bits;   /* (nothing held: at once) */
     const uint32_t s = __atomic_load_n(&hold_seq, __ATOMIC_ACQUIRE);
     if (s & 1) return bits;
@@ -60,6 +65,7 @@ uint32_t hos_netplay_mobs_hold(uint64_t component, uint32_t bits) {
     __atomic_thread_fence(__ATOMIC_ACQUIRE);
     if (!held || __atomic_load_n(&hold_seq, __ATOMIC_RELAXED) != s) return bits;
     if (__atomic_load_n(&beat, __ATOMIC_RELAXED) - at > HOLD_BEATS) return bits;   /* (not published lately: let go) */
+    __atomic_fetch_add(&held_seen, 1, __ATOMIC_RELAXED);
     const uint32_t now = (bits & a) | o;
     if (now != bits) __atomic_fetch_add(&held_calls, 1, __ATOMIC_RELAXED);
     return now;
@@ -67,6 +73,13 @@ uint32_t hos_netplay_mobs_hold(uint64_t component, uint32_t bits) {
 
 /* the probe's: calls whose bits the hold changed, since the start */
 uint32_t hos_netplay_mobs_held_calls(void) { return __atomic_load_n(&held_calls, __ATOMIC_RELAXED); }
+/* the probe's: calls for a held component, changed or not, since the start */
+uint32_t hos_netplay_mobs_held_seen(void) { return __atomic_load_n(&held_seen, __ATOMIC_RELAXED); }
+/* the probe's: every call since the start, and the components of a few lately (into last, at most cap) */
+uint32_t hos_netplay_mobs_hold_any(uint64_t *last, size_t cap) {
+    for (size_t i = 0; i < cap && i < 8; i++) last[i] = __atomic_load_n(&hold_last[i], __ATOMIC_RELAXED);
+    return __atomic_load_n(&hold_any, __ATOMIC_RELAXED);
+}
 
 static struct {
     uint64_t actor;

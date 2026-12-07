@@ -529,6 +529,43 @@ static void old_server(void) {
     CHECK(here == 3 && sent == 0);   /* (no OWNER ever: HERE every 2 s and nothing else) */
 }
 
+/* (12-07, the lab: a copy's replay taken by its step with a copy not ours bit for bit was our own hit, sent back to the owner)
+   the owner's hit replayed on a copy and taken with the words the game sets again: no DAMAGE; with another place: our own hit */
+static NpmRead taken(float x, int32_t life, uint64_t print, const uint32_t *copy) {
+    NpmRead r = rd(x, life, print, "Wait");
+    r.has_taken = 1, memcpy(r.taken, copy, sizeof r.taken);
+    return r;
+}
+static void replay_takes(void) {
+    uint32_t ours[NPM_TAKEN], before[NPM_TAKEN];
+    for (int w = 0; w < NPM_TAKEN; w++) ours[w] = 0x500u + (uint32_t)w, before[w] = 0x900u + (uint32_t)w;
+    for (int pass = 0; pass < 3; pass++) {   /* (0 bit for bit, 1 the words the game sets again, 2 another place: another hit) */
+        a_copy(0, 10);
+        read1(&cop, K1, taken(0.0f, 10, 100, before), 0);
+        sample(&cop, 1, K1, 0, 0.0f, 0.0f, 8, 2, "Hit", 0.0f, 50 * MS);
+        npm_tick(&cop, 50 * MS, 0, 1, &out);
+        CHECK(out.n_life == 1 && out.life[0].amount == 2 && !out.life[0].raise);
+        npm_life_done(&cop, K1, 1, 777, 50 * MS);
+        npm_life_copy(&cop, K1, ours);
+        uint32_t now_copy[NPM_TAKEN];
+        memcpy(now_copy, ours, sizeof now_copy);
+        if (pass == 1)   /* (what the game sets again as it takes a hit: its kind +0x250, +0x254 and +0x2b8 to +0x2d0) */
+            for (int w = 0; w < NPM_TAKEN; w++)
+                if (w < 2 || (w >= 26 && w <= 32)) now_copy[w] ^= 0x10u;
+        if (pass == 2) now_copy[0] ^= 0x10u, now_copy[11] ^= 0x10u;   /* (another hit: its own place, +0x27c) */
+        read1(&cop, K1, taken(0.0f, 8, pass == 0 ? 777 : 778 + (uint64_t)pass, now_copy), 100 * MS);
+        int damages = 0, amount = 0;
+        for (long long t = 100 * MS; t <= 400 * MS; t += 50 * MS) {
+            sample(&cop, 1, K1, 0, 0.0f, 0.0f, 8, (uint32_t)(3 + t / MS), "Hit", 0.0f, t);
+            npm_tick(&cop, t, 0, 1, &out);
+            damages += out.n_damages;
+            for (int i = 0; i < out.n_damages; i++) amount += hit_of(out.damages[i]).amount;
+        }
+        if (pass < 2) CHECK(damages == 0 && obj(&cop, K1)->hit_sum == 0 && obj(&cop, K1)->hurt_left == 0);   /* (ours: no echo) */
+        else CHECK(damages == 1 && amount == 2);   /* (another hit's copy: the fall is our game's own hit) */
+    }
+}
+
 int main(void) {
     CHECK(sizeof(NpObjs) == 12 && sizeof(NpObj) == 16 && sizeof(NpObjPose) == 104 && sizeof(NpObjHit) == 168 && sizeof(NpObjWhere) == 16);
     CHECK(NPM_HERE_MOST == NP_OBJS_MOST(NP_EV_OBJ_HERE) && NPM_HERE_MOST == 511 && NP_OBJS_MOST(NP_EV_OBJ_SAMPLE) == 68 &&
@@ -543,6 +580,7 @@ int main(void) {
     handover();
     here_away();
     old_server();
+    replay_takes();
     CHECK(npm_frame_after(10.0f, 2.0f, 500 * MS) == 40.0f && npm_frame_after(1.0f, 1.0f, -100 * MS) == 0.0f);
     printf("RULES %d\n", failures);
     return failures ? 1 : 0;
@@ -700,9 +738,13 @@ def check_source():
     check(re.search(r"#define ACTOR_NODE 0x538\b", mobs) and re.search(r"#define LIST_HEAD 0x670\b", mobs) and
           "#define MANAGER_AT 0x84eb1888ULL" in mobs, "netplay_mobs.c: the list is not where the build has it")
     en = block(mobs, "static int enemy(uint64_t actor, char *out_name, size_t cap) {")
-    check('strncmp(out_name, "Enemy_", 6)' in en and '"_Dictionary"' in en, "netplay_mobs.c: not Enemy_ actors alone")
-    for name in ("Enemy_DungeonBoss_", "Enemy_MiddleBoss_", "Enemy_DeadHand", "Enemy_Stalchild", "Enemy_Poe"):
-        check('"%s"' % name in mobs, "netplay_mobs.c: %s is shared" % name)
+    check('strncmp(out_name, "Enemy_", 6)' in en and '"_Dictionary"' in en and '"_Attention"' in en,
+          "netplay_mobs.c: not Enemy_ actors alone, or a part's _Attention shared")
+    for name in ("Enemy_DungeonBoss_", "Enemy_MiddleBoss_", "Enemy_DeadHand", "Enemy_Stalchild", "Enemy_Poe",
+                 # (12-07: each game's own, as Squadala keeps them: IsOwnPuzzle, IsHatchingEgg, SplitsAtZero, PartRules)
+                 "Enemy_Scrub_Deku_Brothers", "Enemy_Scrub_ForestStage", "Enemy_Scrub_Business", "Enemy_Gohma_", "Enemy_Floormaster",
+                 "Enemy_KotakeKoumeBattleManager", "Enemy_Leever_Big", "Enemy_Peahat_Larva"):
+        check('"%s"' % name in en, "netplay_mobs.c: %s is shared" % name)
     alive = block(mobs, "static int alive(uint64_t a, int asleep) {")
     check("st == 4 || (asleep && st == 6)" in alive and "ACTOR_NODE + NODE_OWNER) == a" in alive and "ACTOR_VTABLE" in alive and
           "#define ACTOR_VTABLE 0x84b45e18ULL" in mobs, "netplay_mobs.c: an actor is written without Squadala's Alive")
@@ -720,17 +762,24 @@ def check_source():
     words = re.search(r"static const uint32_t hit_template\[NPM_RECORD\] = \{([^}]*)\};", mobs)
     check(words and [int(w, 16) for w in re.findall(r"0x[0-9a-f]+", words.group(1))] == HIT_TEMPLATE,
           "netplay_mobs.c: the hit template is not Squadala's kHitTemplate as it is")
-    rep = block(mobs, "static int replay(const NpmLife *l, uint64_t link, uint64_t *print) {")
+    rep = block(mobs, "static int replay(const NpmLife *l, uint64_t link, uint64_t *print, uint32_t copy[NPM_TAKEN]) {")
     order = [rep.index(s) for s in ("memcpy(GP(life + LIFE_HEADER), header", "memcpy(GP(life + LIFE_AMOUNT), amount",
                                     "memcpy(GP(life + LIFE_RECORD), rec", "LIFE_RECORD + 4 * REC_PRESENT), 1u")]
     check(order == sorted(order) and "rec[REC_PRESENT] = 0;" in rep, "netplay_mobs.c: the hit is not written header, amount, record, present last")
     check("const uint32_t header[4] = {rec[REC_KIND], rec[REC_KIND + 1], rec[REC_ID_AGAIN], 2};" in rep and
           "const int32_t amount[2] = {4, l->amount};" in rep, "netplay_mobs.c: the hit's header or amount is not Squadala's")
-    check("hos_netplay_puppet_actor(l->hitter)" in rep and "attacker = link;" in rep and "!l->lethal" in rep,
-          "netplay_mobs.c: a replayed hit's attacker is not the hitter's puppet, else our Link")
+    # (12-07, the lab's first copy run: our Link named as a replay's attacker made the copy's fall our own hit, sent back to the
+    # owner, whose next sample then had the copy replay again: Squadala's replay-handle-0122 names the puppet or none; a killing
+    # hit naming none was refused eight times running, so a kill names our Link, as Squadala's row 177)
+    check("uint64_t attacker = l->lethal ? link : l->hitter ? hos_netplay_puppet_actor(l->hitter) : 0;" in rep and
+          "if (attacker && !alive(attacker, 1)) attacker = 0;" in rep and "attacker_handle(attacker, &handle, &id);" in rep,
+          "netplay_mobs.c: a replayed hit's attacker is not our Link for a kill, else the hitter's puppet or none")
+    check("memcpy(copy, rec + REC_KIND, 4 * TAKEN_WORDS);" in rep and "npm_life_copy(&sync, l->key, copy);" in mobs,
+          "netplay_mobs.c: the copy a replay leaves in its step is not given to the rules")
     check("rec[REC_FROM + 2] ^= 1u" in rep, "netplay_mobs.c: a replay may equal the copy the step keeps (its take not told)")
     rd = block(mobs, "static void read_enemy(uint64_t a, NpmRead *r) {")
-    check("r->record[0] = r->record[1] = r->record[REC_PRESENT] = 0;" in rd and "LIFE_TAKEN" in rd and "0x10c" in rd and "0xd4" in rd,
+    check("r->record[0] = r->record[1] = r->record[REC_PRESENT] = 0;" in rd and "LIFE_TAKEN" in rd and "0x10c" in rd and "0xd4" in rd and
+          "r->has_taken = 1, memcpy(r->taken, again, sizeof r->taken);" in rd,
           "netplay_mobs.c: an enemy's read misses its hit record (words 0, 1, 3 zeroed), the step's copy or its animation")
     check("hos_region_alloc(B_SIZE" in mobs and "0x814e6c90" not in mobs and "malloc" not in mobs.lower().replace("never the game's malloc", ""),
           "netplay_mobs.c: guest memory not from hos_region_alloc")

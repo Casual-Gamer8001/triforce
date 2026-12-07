@@ -111,7 +111,6 @@ int npm_lod_or_hide(const char *name) {
 
 static void take_read(NpmSync *s, NpmObj *o, const NpmRead *r, int64_t now) {
     NpmRead in = *r;
-    (void)s;
     in.anim[NPM_NAME - 1] = 0;
     if (!finite_n(in.pos, 3) || !finite_n(in.rows, 9)) {   /* (a place that is no number: the last one kept) */
         memcpy(in.pos, o->r.pos, sizeof in.pos), memcpy(in.rows, o->r.rows, sizeof in.rows);
@@ -127,7 +126,26 @@ static void take_read(NpmSync *s, NpmObj *o, const NpmRead *r, int64_t now) {
     } else memset(o->vel, 0, sizeof o->vel);
     /* (what its Life step took since the last read: our replay, whose copy we know, or a hit of this game's own) */
     const int moved = in.has_print && o->print_known && in.print != o->print_was;
-    const int replay = moved && o->our_print && in.print == o->our_print;
+    int replay = moved && o->our_print && in.print == o->our_print;
+    if (moved && !replay && o->hurt_left > 0 && o->has_our_copy && in.has_taken) {
+        /* (a take while our replay waits whose copy is not ours bit for bit. The game sets some words again as it takes a hit
+           (the lab, 12-07: its kind +0x250 and +0x254, and +0x2b8 to +0x2d0, the same words in every take): ours when its two
+           places, the hit's +0x27c and the attacker's +0x2a0, are ours bit for bit (the attacker place's z made ours to the
+           ulp); a hit of our game's own has places of its own. The probe says which words differed, theirs and ours) */
+        char diff[160] = "";
+        int differ = 0, placed = 0, shown_n = 0;
+        for (int w = 0; w < NPM_TAKEN; w++) {
+            if (in.taken[w] == o->our_copy[w]) continue;
+            differ++, placed += (w >= 11 && w < 14) || (w >= 20 && w < 23);   /* (the record's +0x27c and +0x2a0) */
+            const size_t at = strlen(diff);
+            if (shown_n++ < 4 && at + 24 < sizeof diff)
+                snprintf(diff + at, sizeof diff - at, "%s%d:%08x(%08x)", at ? " " : "", w, (unsigned)in.taken[w], (unsigned)o->our_copy[w]);
+        }
+        replay = !placed;
+        if (s->verbose)
+            note(s, "%s %016llx: a take while our replay of %d waited: %s; %d of %d words not ours: %s%s", o->name, hex(o->key),
+                 (int)o->hurt_left, replay ? "ours" : "our game's own hit", differ, NPM_TAKEN, diff[0] ? diff : "-", shown_n > 4 ? " ..." : "");
+    }
     const int own = moved && !replay;
     if (replay) o->hurt_until = 0;   /* (taken: its fall is read now or at the next read) */
     if (own) memcpy(o->seen_record, in.record, sizeof o->seen_record), o->record_at = now ? now : 1;
@@ -172,7 +190,7 @@ int npm_walk_seen(NpmSync *s, uint64_t key, uint64_t actor, const char *name, co
     NpmObj *o = &s->o[i];
     if (o->actor != actor) {   /* (another actor of it: what was read of the last one is not its) */
         o->actor = actor, o->has_read = o->print_known = o->showing = 0;
-        o->our_print = 0, o->hurt_left = 0, o->hurt_until = 0, o->deleted_at = 0;
+        o->our_print = 0, o->has_our_copy = 0, o->hurt_left = 0, o->hurt_until = 0, o->deleted_at = 0;
     }
     snprintf(o->name, sizeof o->name, "%s", name ? name : "");
     o->seen = 1, o->missed = 0, o->away_until = 0;
@@ -536,7 +554,14 @@ void npm_life_done(NpmSync *s, uint64_t key, int ok, uint64_t print, int64_t now
         return;
     }
     if (print) o->our_print = print;
+    o->has_our_copy = 0;
     s->counts.replays++;
+}
+
+void npm_life_copy(NpmSync *s, uint64_t key, const uint32_t copy[NPM_TAKEN]) {
+    const int i = npm_find(s, key);
+    if (i < 0 || !copy) return;
+    memcpy(s->o[i].our_copy, copy, sizeof s->o[i].our_copy), s->o[i].has_our_copy = 1;
 }
 
 /* ---- the frame: the copies shown ---- */

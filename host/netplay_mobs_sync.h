@@ -17,9 +17,10 @@
 #define NPM_KEEP 8          /* (samples kept a copy: the two around the moment shown are among them) */
 #define NPM_OUT_MOST 64     /* (a step's entries of each kind, and its game work, at most: the rest waits for the next) */
 #define NPM_RECORD 38       /* (a hit record's words: the Life's +0x240) */
+#define NPM_TAKEN 34        /* (the copy the Life step keeps of the record it took last: +0x1b20, the record's +0x250 on) */
 #define NPM_NAME 48
 #define NPM_NOTES 32
-#define NPM_NOTE 176
+#define NPM_NOTE 256
 #define NPM_HERE_MOST ((NP_MAX_PAYLOAD - 3 - sizeof(NpObjs)) / sizeof(NpObj))   /* (one HERE: NP_OBJS_MOST(NP_EV_OBJ_HERE)) */
 #define NPM_SAMPLE_SIZE (sizeof(NpObj) + sizeof(NpObjPose))
 #define NPM_REMOVE_SIZE (sizeof(NpObj) + sizeof(NpObjWhere))
@@ -64,6 +65,8 @@ typedef struct {
     int has_print;
     uint64_t print;               /* (the fingerprint of the copy its Life step keeps of the record it took last) */
     uint32_t record[NPM_RECORD];  /* (the hit record its Life holds, words 0, 1 and 3 zeroed: this game's own) */
+    int has_taken;
+    uint32_t taken[NPM_TAKEN];    /* (that copy itself: told from our replay's word by word, HOS_NETPLAY_MOB_PROBE) */
 } NpmRead;
 
 typedef struct {   /* a copy's sample kept */
@@ -116,6 +119,8 @@ typedef struct {
     int32_t hurt_left, hurt_target;
     int64_t hurt_until, hurt_keep;
     uint64_t our_print;
+    int has_our_copy;
+    uint32_t our_copy[NPM_TAKEN];        /* (the copy its step keeps once it took our replay: npm_life_copy) */
     int64_t raised_at;
     /* our hits on a copy */
     int32_t hit_sum;
@@ -206,6 +211,9 @@ void npm_event(NpmSync *s, uint8_t sender, unsigned kind, unsigned count, const 
 void npm_tick(NpmSync *s, int64_t now, uint8_t status, int act, NpmOut *out);
 /* a life change written (ok) or not: a replay's copy fingerprint, which tells its take from our own game's hits */
 void npm_life_done(NpmSync *s, uint64_t key, int ok, uint64_t print, int64_t now);
+/* (after npm_life_done ok) the copy its step keeps once it took that replay, word by word: a take the game changed a place
+   of is still told ours, and the probe says which words differed */
+void npm_life_copy(NpmSync *s, uint64_t key, const uint32_t copy[NPM_TAKEN]);
 /* the frame: the copies shown, and those let go */
 void npm_frame(NpmSync *s, int64_t now, NpmFrame *f);
 /* every copy shown let go (their keys and actors into out, at most cap; how many) */
