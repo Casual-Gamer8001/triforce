@@ -151,6 +151,24 @@ static struct {
 static unsigned objs_in_r, objs_in_w;
 static uint32_t objs_in_scene;
 static uint8_t objs_in_variant;
+/* the thrown things (NP_EV_SHOT, host/netplay_shots.c), under objs_lock, this join's alone: ours, each with its map, sent at
+   the network tick as they came while their map is the network's (another's dropped); the others' of the network's map
+   (objs_in_scene, objs_in_variant), an event a slot, for the game's thread to take */
+#define SHOT_OUT 256
+#define SHOT_IN_SLOTS 32
+#define SHOT_EVENT_MOST 32
+static struct {
+    uint32_t scene;
+    uint8_t variant;
+    NpShot e;
+} shots_out[SHOT_OUT];
+static unsigned shots_out_r, shots_out_w;
+static struct {
+    uint8_t sender;
+    uint16_t count;
+    NpShot e[SHOT_EVENT_MOST];
+} shots_in[SHOT_IN_SLOTS];
+static unsigned shots_in_r, shots_in_w;
 
 static void set_status(int st, const char *fmt, ...) {
     char line[sizeof status];
@@ -330,6 +348,7 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
         ReleaseSRWLockExclusive(&save_lock);
         AcquireSRWLockExclusive(&objs_lock);   /* (the enemies' of the last join: none of them is this one's) */
         objs_session = joined, objs_here.due = 0, objs_samples_n = 0, objs_out_r = objs_out_w, objs_in_r = objs_in_w, objs_lost = 0;
+        shots_out_r = shots_out_w, shots_in_r = shots_in_w;
         ReleaseSRWLockExclusive(&objs_lock);
         memcpy(lobby_now, p, NP_NAME), lobby_now[NP_NAME] = 0;
         my_id = p[NP_NAME];
@@ -473,6 +492,19 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
                     const unsigned at = objs_in_w++ % OBJ_IN_SLOTS;
                     objs_in[at].sender = p[0], objs_in[at].kind = (uint16_t)kind, objs_in[at].count = h.count;
                     memcpy(objs_in[at].e, p + 3 + sizeof h, (size_t)h.count * np_obj_entry(kind));
+                } else objs_lost++;
+            }
+            ReleaseSRWLockExclusive(&objs_lock);
+        } else if (n >= 3 + sizeof(NpObjs) && (p[1] | p[2] << 8) == NP_EV_SHOT) {   /* (thrown things: kept when of our map) */
+            NpObjs h;
+            memcpy(&h, p + 3, sizeof h);
+            if (h.version != 1 || !h.count || h.count > SHOT_EVENT_MOST || n != 3 + sizeof h + (size_t)h.count * sizeof(NpShot)) return 1;
+            AcquireSRWLockExclusive(&objs_lock);
+            if (h.scene && h.scene == objs_in_scene && h.variant == objs_in_variant) {
+                if (shots_in_w - shots_in_r < SHOT_IN_SLOTS) {
+                    const unsigned at = shots_in_w++ % SHOT_IN_SLOTS;
+                    shots_in[at].sender = p[0], shots_in[at].count = h.count;
+                    memcpy(shots_in[at].e, p + 3 + sizeof h, (size_t)h.count * sizeof(NpShot));
                 } else objs_lost++;
             }
             ReleaseSRWLockExclusive(&objs_lock);
@@ -625,7 +657,8 @@ static DWORD WINAPI net_main(void *arg) {
             if (known && map[0]) variant = np_place(map, place, sizeof place);   /* (a place's maps for either age: one scene) */
             const uint32_t sc = place[0] ? np_scene_id(place) : 0;
             AcquireSRWLockExclusive(&objs_lock);   /* (the enemies' events kept from now on are this map's: before our scene goes) */
-            if (objs_in_scene != sc || objs_in_variant != variant) objs_in_scene = sc, objs_in_variant = (uint8_t)variant, objs_in_r = objs_in_w;
+            if (objs_in_scene != sc || objs_in_variant != variant)
+                objs_in_scene = sc, objs_in_variant = (uint8_t)variant, objs_in_r = objs_in_w, shots_in_r = shots_in_w;
             ReleaseSRWLockExclusive(&objs_lock);
             variant_sent = variant;
             if (!scene_told || sc != scene_sent) {
@@ -766,6 +799,23 @@ static DWORD WINAPI net_main(void *arg) {
                 ReleaseSRWLockExclusive(&objs_lock);
                 if (!k) break;
                 const size_t len = objs_head(m, kind, scene_sent, (uint8_t)variant_sent, 0, k);
+                alive = send_frame(conn.fd, NP_EVENT, m, len), objs_tokens -= (double)(len + OBJ_FRAME);
+            }
+            while (alive) {   /* (the thrown things: all of them, as they came, SHOT_EVENT_MOST an event) */
+                size_t k = 0;
+                AcquireSRWLockExclusive(&objs_lock);
+                while (shots_out_r != shots_out_w && k < SHOT_EVENT_MOST) {
+                    const unsigned at = shots_out_r++ % SHOT_OUT;
+                    if (shots_out[at].scene == scene_sent && shots_out[at].variant == variant_sent)   /* (another map's: its time is past) */
+                        memcpy(entries + k * sizeof(NpShot), &shots_out[at].e, sizeof(NpShot)), k++;
+                }
+                ReleaseSRWLockExclusive(&objs_lock);
+                if (!k) break;
+                NpObjs h;
+                memset(&h, 0, sizeof h);
+                h.scene = scene_sent, h.variant = (uint8_t)variant_sent, h.version = 1, h.count = (uint16_t)k;
+                m[0] = (uint8_t)NP_EV_SHOT, m[1] = (uint8_t)(NP_EV_SHOT >> 8), memcpy(m + 2, &h, sizeof h);
+                const size_t len = 2 + sizeof h + k * sizeof(NpShot);
                 alive = send_frame(conn.fd, NP_EVENT, m, len), objs_tokens -= (double)(len + OBJ_FRAME);
             }
             AcquireSRWLockExclusive(&objs_lock);   /* (HERE: the newest list, once its map is the network's; before the samples) */
@@ -960,6 +1010,33 @@ unsigned hos_netplay_objs_lost(void) {
     AcquireSRWLockShared(&objs_lock);
     const unsigned n = objs_lost;
     ReleaseSRWLockShared(&objs_lock);
+    return n;
+}
+/* host/netplay_shots.c, the game's thread, each for one join (session: hos_netplay_save_session's; another join's are
+   dropped): our thrown things' entries for the network's tick, in order (1; 0 not all taken: another join, no room); the
+   others' next event of our map (its sender and entries: its count; 0 none, or the network's map is another) */
+int hos_netplay_shots_out(int session, uint32_t scene, unsigned variant, const NpShot *e, size_t n) {
+    AcquireSRWLockExclusive(&objs_lock);
+    int ok = session && session == objs_session;
+    for (size_t k = 0; ok && k < n; k++) {
+        if (shots_out_w - shots_out_r >= SHOT_OUT) {
+            ok = 0, objs_lost++;
+            break;
+        }
+        const unsigned at = shots_out_w++ % SHOT_OUT;
+        shots_out[at].scene = scene, shots_out[at].variant = (uint8_t)variant, shots_out[at].e = e[k];
+    }
+    ReleaseSRWLockExclusive(&objs_lock);
+    return ok;
+}
+size_t hos_netplay_shots_in(int session, uint32_t scene, unsigned variant, uint8_t *sender, NpShot *out, size_t cap) {
+    size_t n = 0;
+    AcquireSRWLockExclusive(&objs_lock);
+    if (session && session == objs_session && scene && scene == objs_in_scene && variant == objs_in_variant && shots_in_r != shots_in_w) {
+        const unsigned at = shots_in_r++ % SHOT_IN_SLOTS;
+        if (shots_in[at].count <= cap) *sender = shots_in[at].sender, memcpy(out, shots_in[at].e, shots_in[at].count * sizeof *out), n = shots_in[at].count;
+    }
+    ReleaseSRWLockExclusive(&objs_lock);
     return n;
 }
 

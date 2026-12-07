@@ -2341,6 +2341,40 @@ def patch_damage(s):
     return s, 1
 
 
+# ((Triforce) NetPlay's shots, host/netplay_shots.c) Another player's bomb shown here (a copy) takes nothing off an enemy: the
+# thrower's game hits its own enemies and the enemy sync carries those hits, so a copy's would count twice (Amber's rule,
+# 12-07). Before the life write that takes a hit off (f_804bd8c0's first LIFE_CAS, after the heart protection's and the
+# Damage taken row's guards: x19 the Life, x11 its life before, x12 after, x13 the life's place), the host says whether the
+# hit is a copy's on an enemy; then the life stays as it was. Link, walls, rocks and the rest take it as from any bomb.
+SHOT_GUARD = ("    if ((uint32_t)c->x[12] < (uint32_t)c->x[11] && c->x[13] == recomp_load64(c,c->x[19] + 7184) + 8 &&\n"
+              "        hos_netplay_shot_guard(c, c->x[19]))   /* (nx2/oot_patches.py: NetPlay's shots) */\n"
+              "        c->x[12] = c->x[11];\n")
+SHOT_DECL = "extern int hos_netplay_shot_guard(Ctx *c, uint64_t life);\n"
+
+
+def patch_shot_guard(s):
+    """NetPlay's shot guard before the life write that takes a hit off: (s, 1) when f_804bd8c0 is in s with it (made now or
+    before), (s, 0) when the function is not here or its code differs (another game version: left as it is)"""
+    at = _function(s, LIFE_HEAD)
+    if at is None:
+        return s, 0
+    head, end = at
+    body = s[head:end]
+    if body.count(LIFE_CAS) != 2:
+        return s, 0
+    cas = body.index(LIFE_CAS)   # (the first of the two: the hit's)
+    if body.count(SHOT_GUARD):   # (made before: once, before the hit's write, nothing but guards between the two)
+        at = body.index(SHOT_GUARD)
+        return s, int(body.count(SHOT_GUARD) == 1 and at < cas and _straight(body[at:cas]))
+    label = body.rfind(":;\n", 0, cas)
+    if label < 0 or body[label:cas].count(DAMAGE_SUB) != 1 or "goto " in body[label:cas]:   # (x12 = x10 - x9 in the CAS's own straight line)
+        return s, 0
+    s = s[:head + cas] + SHOT_GUARD + s[head + cas:]
+    if SHOT_DECL not in s:
+        s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + SHOT_DECL, 1)
+    return s, 1
+
+
 # Skip opening (host/oot_opening.c; the System tab's row), the supported build's three functions: an event's request
 # (SeqOneShotRequestEvent, f_80d9a820), a timeline's start (f_83b5bfb0) and the events' skip query (IsEventSkipedMostRecent,
 # f_80de6cb0). Each asks the host at its head: the request is watched and always sent; the opening's two movies are not
@@ -2831,6 +2865,7 @@ def apply(gen, *, protect_hearts=False, required=False):
     text_size_sites = 0   # ((Triforce) patch_text_size: the Text size row's one call)
     centering_sites = 0   # ((Triforce) patch_camera_centering: the Camera centering row's one test)
     damage_sites = 0   # ((Triforce) patch_damage: the Damage taken row's one call)
+    shot_guard_sites = 0   # ((Triforce) patch_shot_guard: NetPlay's shot guard, one call)
     opening_sites = 0   # ((Triforce) patch_opening: the Skip opening row's three calls)
     autosave_sites = 0   # ((Triforce) patch_autosave: the Autosave row's one call)
     amiibo_sites = 0   # ((Triforce) patch_amiibo_uses: the Unlimited amiibo uses row's one call)
@@ -3213,6 +3248,11 @@ def apply(gen, *, protect_hearts=False, required=False):
             if damaged != out:
                 print("oot_patches: the Damage taken row's call in", os.path.basename(path))
             out = damaged
+            guarded, found = patch_shot_guard(out)
+            shot_guard_sites += found
+            if guarded != out:
+                print("oot_patches: NetPlay's shot guard in", os.path.basename(path))
+            out = guarded
             opened, found = patch_opening(out)
             opening_sites += found
             if opened != out:
@@ -3340,6 +3380,8 @@ def apply(gen, *, protect_hearts=False, required=False):
         print("oot_patches: WARNING: the camera's yaw follow for the Camera centering row was found at %d of 1 place" % centering_sites)
     if protect_hearts and damage_sites != 1:   # (without it the Damage taken row does nothing: host/oot_damage.c)
         print("oot_patches: WARNING: the life write for the Damage taken row was found at %d of 1 place" % damage_sites)
+    if protect_hearts and shot_guard_sites != 1:   # (without it another player's bomb hurts enemies twice: host/netplay_shots.c)
+        print("oot_patches: WARNING: the life write for NetPlay's shot guard was found at %d of 1 place" % shot_guard_sites)
     if protect_hearts and opening_sites != len(OPENING_SITES):   # (without them the Skip opening row does nothing, or half: host/oot_opening.c)
         print("oot_patches: WARNING: the Skip opening row's functions were found at %d of %d places" % (opening_sites, len(OPENING_SITES)))
     if protect_hearts and autosave_sites != 1:   # (without it the Autosave row does nothing: host/oot_autosave.c)

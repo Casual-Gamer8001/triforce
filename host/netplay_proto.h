@@ -90,7 +90,27 @@ enum {
                                too, from the last owner); the dead kept per map for whoever comes in, while anyone is in it */
     NP_EV_OBJ_DAMAGE = 8,   /* c->s->owner: hits our copy took, summed 100 ms (who: the cause): + NpObjHit; to its owner alone,
                                whatever the epoch */
+    /* the things a player throws or sets down (a bomb, a bombchu: host/netplay_shots.c), shown in the other games of that map,
+       as Squadala's co-op mod shows them (docs/spawns.md): NpObjs (the map), then its count NpShot. Relayed to the whole lobby
+       by every server (a kind it does not know); each game keeps those of its map */
+    NP_EV_SHOT = 9,
 };
+typedef struct {
+    uint32_t id;       /* (the thrower's own count: with the event's sender, one thing in every game) */
+    uint8_t what;      /* (NP_SHOT_BOMB, NP_SHOT_BOMBCHU, NP_SHOT_BOOMERANG) */
+    uint8_t step;      /* (NP_SHOT_MOVE: where it is now, the first one makes it; NP_SHOT_BLOWN: it blew up there; NP_SHOT_GONE) */
+    uint8_t flags;     /* (NP_SHOT_HELD: in its thrower's hands) */
+    uint8_t pad;
+    float pos[3];
+    float rot[4];      /* (a quaternion: x, y, z, w) */
+    float vel[3];      /* (m/s) */
+    uint32_t seq;      /* (the thrower's entries of it, counted) */
+} NpShot;
+_Static_assert(sizeof(NpShot) == 52, "NpShot is sent as it is: no padding");
+enum { NP_SHOT_BOMB = 1, NP_SHOT_BOMBCHU = 2, NP_SHOT_BOOMERANG = 3 };
+enum { NP_SHOT_MOVE = 0, NP_SHOT_BLOWN = 1, NP_SHOT_GONE = 2 };
+enum { NP_SHOT_HELD = 1 };
+#define NP_SHOTS_MOST ((NP_MAX_PAYLOAD - 3 - 12) / sizeof(NpShot))   /* (an event's entries at most: its kind, the sender, NpObjs) */
 typedef struct {
     uint32_t scene;   /* (np_scene_id: the sender's, when it rose) */
     uint8_t key;      /* 0 a Bool (value: its name's hash), 1 a Bool64bitKey */
