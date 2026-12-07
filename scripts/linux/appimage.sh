@@ -58,6 +58,10 @@ for h in $(grep -rhoE 'gpu/vk/[A-Za-z0-9_]+[.]h' host | sort -u); do if [ -f "$h
 # ((Triforce) zstd's decoder here, with what host/ compiles: host/host_zstd.h includes its headers since the host's zstd
 # decoder for the game's files, and tests/test_appimage_source_headers.py checks the copy up to the next line)
 cp -a third_party/zstd "$T/third_party/"
+# ((Triforce) NetPlay's encryption, Monocypher 4.0.2 (BSD-2-Clause or CC0), which host/netplay.c includes through
+# host/netplay_crypto.h and nx2/build.py compiles (its MONOCYPHER): left out, and every player's build from the AppImage
+# stopped at build.py's read of monocypher.h)
+cp -a third_party/monocypher "$T/third_party/"
 cp -a third_party/opus "$T/third_party/"
 cp -a third_party/kenney_input "$T/third_party/"
 # ((Triforce) v0.5.0: SMAA's lookup textures, which gpu/vk/vk_aa.cpp includes: left out of v0.5.0's first AppImage, and every
@@ -134,6 +138,9 @@ cp third_party/stb_image/LICENSE third_party/stb_image/PROVENANCE.md "$T/license
 # ((Triforce VR) the OpenXR API headers (Apache-2.0 OR MIT), which gpu/vk/vk_xr.cpp is compiled against
 mkdir -p "$T/licenses/openxr"
 cp third_party/openxr/LICENSE third_party/openxr/PROVENANCE.md "$T/licenses/openxr/"
+# ((Triforce) NetPlay's Monocypher (BSD-2-Clause or CC0), compiled into the player's game: host/netplay.c)
+mkdir -p "$T/licenses/monocypher"
+cp third_party/monocypher/LICENCE.md "$T/licenses/monocypher/"
 # ---- end of the licences ----
 
 # the sysroot: this system's C library (headers, start files, the libraries to link against) and GCC's runtime pieces
