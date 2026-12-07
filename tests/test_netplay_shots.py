@@ -264,7 +264,7 @@ def check_source():
     send = send[:send.index("AcquireSRWLockExclusive(&objs_lock);   /* (HERE")]
     check("shots_out[at].scene == scene_sent && shots_out[at].variant == variant_sent" in send and "NP_EV_SHOT" in send,
           "netplay.c: ours are sent while their map is not the network's")
-    check("shots_out_r = shots_out_w, shots_in_r = shots_in_w;" in net and "objs_in_r = objs_in_w, shots_in_r = shots_in_w;" in net,
+    check("shots_out_r = shots_out_w, shots_in_r = shots_in_w" in net and "objs_in_r = objs_in_w, shots_in_r = shots_in_w" in net,
           "netplay.c: a join's or a map's shots are kept past it")
     check('getenv("HOS_NETPLAY_SHOTS")' in shots and 'atoi(getenv("HOS_NETPLAY_SHOTS")) == 1' in shots and "if (!share && !probe) return;" in shots,
           "netplay_shots.c: on without HOS_NETPLAY_SHOTS=1")

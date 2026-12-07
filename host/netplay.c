@@ -169,6 +169,22 @@ static struct {
     NpShot e[SHOT_EVENT_MOST];
 } shots_in[SHOT_IN_SLOTS];
 static unsigned shots_in_r, shots_in_w;
+/* the map's breaks (NP_EV_BREAK, host/netplay_breaks.c), as the shots: ours waiting for the network tick, each with its map;
+   the others' of the network's map, an event a slot */
+#define BREAK_OUT 512
+#define BREAK_IN_SLOTS 32
+static struct {
+    uint32_t scene;
+    uint8_t variant;
+    NpBreak e;
+} breaks_out[BREAK_OUT];
+static unsigned breaks_out_r, breaks_out_w;
+static struct {
+    uint8_t sender;
+    uint16_t count;
+    NpBreak e[NP_BREAKS_EVENT_MOST];
+} breaks_in[BREAK_IN_SLOTS];
+static unsigned breaks_in_r, breaks_in_w;
 
 static void set_status(int st, const char *fmt, ...) {
     char line[sizeof status];
@@ -348,7 +364,7 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
         ReleaseSRWLockExclusive(&save_lock);
         AcquireSRWLockExclusive(&objs_lock);   /* (the enemies' of the last join: none of them is this one's) */
         objs_session = joined, objs_here.due = 0, objs_samples_n = 0, objs_out_r = objs_out_w, objs_in_r = objs_in_w, objs_lost = 0;
-        shots_out_r = shots_out_w, shots_in_r = shots_in_w;
+        shots_out_r = shots_out_w, shots_in_r = shots_in_w, breaks_out_r = breaks_out_w, breaks_in_r = breaks_in_w;
         ReleaseSRWLockExclusive(&objs_lock);
         memcpy(lobby_now, p, NP_NAME), lobby_now[NP_NAME] = 0;
         my_id = p[NP_NAME];
@@ -508,6 +524,19 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
                 } else objs_lost++;
             }
             ReleaseSRWLockExclusive(&objs_lock);
+        } else if (n >= 3 + sizeof(NpObjs) && (p[1] | p[2] << 8) == NP_EV_BREAK) {   /* (a map's breaks: kept when of our map) */
+            NpObjs h;
+            memcpy(&h, p + 3, sizeof h);
+            if (h.version != 1 || !h.count || h.count > NP_BREAKS_EVENT_MOST || n != 3 + sizeof h + (size_t)h.count * sizeof(NpBreak)) return 1;
+            AcquireSRWLockExclusive(&objs_lock);
+            if (h.scene && h.scene == objs_in_scene && h.variant == objs_in_variant) {
+                if (breaks_in_w - breaks_in_r < BREAK_IN_SLOTS) {
+                    const unsigned at = breaks_in_w++ % BREAK_IN_SLOTS;
+                    breaks_in[at].sender = p[0], breaks_in[at].count = h.count;
+                    memcpy(breaks_in[at].e, p + 3 + sizeof h, (size_t)h.count * sizeof(NpBreak));
+                } else objs_lost++;
+            }
+            ReleaseSRWLockExclusive(&objs_lock);
         }
         return 1;
     case NP_SAVE:   /* (the lobby's items new to us, whole items only) */
@@ -658,7 +687,7 @@ static DWORD WINAPI net_main(void *arg) {
             const uint32_t sc = place[0] ? np_scene_id(place) : 0;
             AcquireSRWLockExclusive(&objs_lock);   /* (the enemies' events kept from now on are this map's: before our scene goes) */
             if (objs_in_scene != sc || objs_in_variant != variant)
-                objs_in_scene = sc, objs_in_variant = (uint8_t)variant, objs_in_r = objs_in_w, shots_in_r = shots_in_w;
+                objs_in_scene = sc, objs_in_variant = (uint8_t)variant, objs_in_r = objs_in_w, shots_in_r = shots_in_w, breaks_in_r = breaks_in_w;
             ReleaseSRWLockExclusive(&objs_lock);
             variant_sent = variant;
             if (!scene_told || sc != scene_sent) {
@@ -816,6 +845,23 @@ static DWORD WINAPI net_main(void *arg) {
                 h.scene = scene_sent, h.variant = (uint8_t)variant_sent, h.version = 1, h.count = (uint16_t)k;
                 m[0] = (uint8_t)NP_EV_SHOT, m[1] = (uint8_t)(NP_EV_SHOT >> 8), memcpy(m + 2, &h, sizeof h);
                 const size_t len = 2 + sizeof h + k * sizeof(NpShot);
+                alive = send_frame(conn.fd, NP_EVENT, m, len), objs_tokens -= (double)(len + OBJ_FRAME);
+            }
+            while (alive) {   /* (the map's breaks: all of them, as they came, NP_BREAKS_EVENT_MOST an event) */
+                size_t k = 0;
+                AcquireSRWLockExclusive(&objs_lock);
+                while (breaks_out_r != breaks_out_w && k < NP_BREAKS_EVENT_MOST) {
+                    const unsigned at = breaks_out_r++ % BREAK_OUT;
+                    if (breaks_out[at].scene == scene_sent && breaks_out[at].variant == variant_sent)   /* (another map's: its time is past) */
+                        memcpy(entries + k * sizeof(NpBreak), &breaks_out[at].e, sizeof(NpBreak)), k++;
+                }
+                ReleaseSRWLockExclusive(&objs_lock);
+                if (!k) break;
+                NpObjs h;
+                memset(&h, 0, sizeof h);
+                h.scene = scene_sent, h.variant = (uint8_t)variant_sent, h.version = 1, h.count = (uint16_t)k;
+                m[0] = (uint8_t)NP_EV_BREAK, m[1] = (uint8_t)(NP_EV_BREAK >> 8), memcpy(m + 2, &h, sizeof h);
+                const size_t len = 2 + sizeof h + k * sizeof(NpBreak);
                 alive = send_frame(conn.fd, NP_EVENT, m, len), objs_tokens -= (double)(len + OBJ_FRAME);
             }
             AcquireSRWLockExclusive(&objs_lock);   /* (HERE: the newest list, once its map is the network's; before the samples) */
@@ -1039,6 +1085,35 @@ size_t hos_netplay_shots_in(int session, uint32_t scene, unsigned variant, uint8
     ReleaseSRWLockExclusive(&objs_lock);
     return n;
 }
+/* host/netplay_breaks.c, the game's thread, as the shots': our breaks for the network's tick, in order (1; 0 not all taken);
+   the others' next event of our map (its sender and keys: its count; 0 none) */
+int hos_netplay_breaks_out(int session, uint32_t scene, unsigned variant, const NpBreak *e, size_t n) {
+    AcquireSRWLockExclusive(&objs_lock);
+    int ok = session && session == objs_session;
+    for (size_t k = 0; ok && k < n; k++) {
+        if (breaks_out_w - breaks_out_r >= BREAK_OUT) {
+            ok = 0, objs_lost++;
+            break;
+        }
+        const unsigned at = breaks_out_w++ % BREAK_OUT;
+        breaks_out[at].scene = scene, breaks_out[at].variant = (uint8_t)variant, breaks_out[at].e = e[k];
+    }
+    ReleaseSRWLockExclusive(&objs_lock);
+    return ok;
+}
+size_t hos_netplay_breaks_in(int session, uint32_t scene, unsigned variant, uint8_t *sender, NpBreak *out, size_t cap) {
+    size_t n = 0;
+    AcquireSRWLockExclusive(&objs_lock);
+    if (session && session == objs_session && scene && scene == objs_in_scene && variant == objs_in_variant && breaks_in_r != breaks_in_w) {
+        const unsigned at = breaks_in_r++ % BREAK_IN_SLOTS;
+        if (breaks_in[at].count <= cap) *sender = breaks_in[at].sender, memcpy(out, breaks_in[at].e, breaks_in[at].count * sizeof *out), n = breaks_in[at].count;
+    }
+    ReleaseSRWLockExclusive(&objs_lock);
+    return n;
+}
+/* (the players in our scene now, bit 1 << id, ours too as the server says it; 0 in no lobby: host/netplay_breaks.c, to give a
+   newcomer the map's breaks) */
+uint32_t hos_netplay_audience(void) { return InterlockedCompareExchange(&state, 0, 0) == HOS_NETPLAY_IN_LOBBY ? __atomic_load_n(&audience, __ATOMIC_RELAXED) : 0; }
 
 /* host/netplay_puppet.c, the game's thread: whether our Link's animation is wanted (in a lobby, someone in our scene); our
    Link's animation now; a player's animation (1), 0 none yet */

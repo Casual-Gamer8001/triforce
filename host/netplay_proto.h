@@ -94,7 +94,19 @@ enum {
        as Squadala's co-op mod shows them (docs/spawns.md): NpObjs (the map), then its count NpShot. Relayed to the whole lobby
        by every server (a kind it does not know); each game keeps those of its map */
     NP_EV_SHOT = 9,
+    /* the rocks, boulders and cracked walls broken in a map (host/netplay_breaks.c): NpObjs (the map), then its count NpBreak;
+       sent by a game that saw them break, and its whole list again when another player comes into its scene. Relayed to the
+       whole lobby by every server (a kind it does not know); each game keeps those of its map */
+    NP_EV_BREAK = 10,
 };
+typedef struct {
+    uint64_t key;      /* (its placement's hash: the map's Banc instance, the same in every game) */
+    uint8_t flags;     /* (NP_BREAK_LISTED: from a list given again, not a break just seen) */
+    uint8_t pad[7];
+} NpBreak;
+_Static_assert(sizeof(NpBreak) == 16, "NpBreak is sent as it is: no padding");
+enum { NP_BREAK_LISTED = 1 };
+#define NP_BREAKS_EVENT_MOST 64   /* (an event's entries at most) */
 typedef struct {
     uint32_t id;       /* (the thrower's own count: with the event's sender, one thing in every game) */
     uint8_t what;      /* (NP_SHOT_BOMB, NP_SHOT_BOMBCHU, NP_SHOT_BOOMERANG) */
