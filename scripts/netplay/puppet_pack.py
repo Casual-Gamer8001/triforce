@@ -41,6 +41,7 @@ GEAR_PREFIXES = ("Weapon_", "Armor_")
 ACTOR_INFO = "RSDB/ActorInfo.Product.111.rstbl.byml"
 GAME_ACTOR_INFO = "RSDB/GameActorInfo.Product.111.rstbl.byml"
 POUCH_ACTOR_INFO = "RSDB/PouchActorInfo.Product.111.rstbl.byml"   # (a gear piece's kind, its sheath: the equip reads it)
+POUCH_ITEM_KEYS = ("AssignableItem", "MaxNumGameData", "BottleItem", "SmallBagActor", "IsAbleToGetBagIfGet", "PouchStockable")
 
 
 def fail(msg):
@@ -143,7 +144,9 @@ def gear_rows(tables, size_t, sizes):
             g["__RowId"] = name
             tables[GAME_ACTOR_INFO].append(g)
             if row_id in pouch:   # (a piece the equip looks up there: a shield's kind; without it the piece was not made)
-                pr = dict(pouch[row_id])
+                # (not what names the item it is: the menu takes the first row of an AssignableItem, and the copies sort first, so
+                # the Deku Stick, Slingshot, Boomerang, Bow, Hammer and bottles were none of the player's own)
+                pr = {k: x for k, x in pouch[row_id].items() if k not in POUCH_ITEM_KEYS}
                 pr["__RowId"] = name
                 tables[POUCH_ACTOR_INFO].append(pr)
             sizes[ACTOR_PARAM % name] = ap

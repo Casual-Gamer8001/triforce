@@ -44,6 +44,7 @@ void hos_netplay_peer_hero(int id, char *out, size_t cap);
 void hos_netplay_peer_name(int id, char *out, size_t cap);
 const char *hos_netplay_char_missing(const char *hero);   /* host/netplay_chars.c */
 void hos_netplay_game_free(uint64_t bytes);
+int hos_netplay_room_other_age(int child);   /* host/netplay_chars.c */
 void hos_save_share_say(int row, const char *text);   /* host/save_share.c: HOS_SHARE_NOTICE, the line at the foot of the screen */
 const char *hos_netplay_char_local(void);   /* host/netplay_chars.c */
 int hos_netplay_anim_wanted(void);
@@ -615,9 +616,14 @@ int hos_netplay_hookshot_skip(Ctx *c) {
 /* an item a puppet's player holds, or has put away, as the game's own state says it for Link's: its hold component (hold_comp:
    +0x98 bits 0 and 1 set and +0x9c 1 held; +0x9c 2 put away), which the EquipmentUser's frame reads (f_8022ec80: held, it hangs
    the item in the hand), and its slot's record in the EquipmentUser (+0x4b0, 0xa8 a slot: +0xa0 bit 11, put away), which its
-   item component reads (f_8023b950: put away, back to sleep, each frame) */
+   item component reads (f_8023b950: put away, back to sleep, each frame); +0xa4 1 while held, else the piece is not drawn (its
+   player's actions set it on Link) */
 static void hold(uint64_t eu, int k, uint64_t a, int on) {
     const uint64_t hc = hold_comp(a, k), rec = eu + 0x4b0 + 0xa8 * (uint64_t)k + 0xa0;
+    if (ok(rec + 4, 4) && ld32(rec + 4) != (uint32_t)(on ? 1 : 0)) {
+        const uint32_t shown = on ? 1 : 0;
+        memcpy(GP(rec + 4), &shown, 4);
+    }
     if (hc && ok(hc + 0x98, 8)) {
         const uint8_t f = *(const uint8_t *)GP(hc + 0x98), to = on ? (uint8_t)(f | 3) : (uint8_t)(f & ~2);
         const uint32_t st = on ? 1 : 2;
@@ -799,6 +805,7 @@ void hos_netplay_frame(Ctx *c) {
             snprintf(s->hero, sizeof s->hero, "%s", loop ? hero0 : "");
             if (loop && s->phase == LIVE && strcmp(s->made_as, name)) drop(c, s, i, "its character is ready");
             want = name && *name && now - map_since > 3000000000LL;
+            if (s->phase == FAILED && now - s->failed_at > 5000000000LL) s->phase = FREE;
             if (want && s->phase == FREE) {
                 memcpy(p.pos, link, sizeof p.pos), p.pos[0] += loop ? ghost_x[gk] : 2.0f, memcpy(p.rot, link_rot, sizeof p.rot);
                 memset(s->cmd, 0, sizeof s->cmd), memset(s->strs, 0, sizeof s->strs), memset(s->worn, 0, sizeof s->worn);
@@ -844,7 +851,20 @@ void hos_netplay_frame(Ctx *c) {
         if (s->phase == LIVE && s->age != age) drop(c, s, i, "another age");
         else if (s->phase == LIVE && strcmp(s->made_as, as)) drop(c, s, i, "another character");
         if (s->phase == FAILED && now - s->failed_at > 5000000000LL) s->phase = FREE;
-        if (s->phase == FREE) {
+        if (s->phase == FREE) {   /* (one of the age we are not: only while there is room for Link's files of that age) */
+            static int told_room[NP_MAX_PLAYERS + 1];
+            if (!age != !child && !hos_netplay_room_other_age(age)) {
+                if (!told_room[i]) {
+                    char who[NP_NAME + 1], line[64];
+                    hos_netplay_peer_name(i, who, sizeof who);
+                    snprintf(line, sizeof line, "%s is not shown: too little memory free", who[0] ? who : "A player");
+                    hos_save_share_say(HOS_SHARE_NOTICE, line);
+                    hos_log("netplay: %s", line);
+                    told_room[i] = 1;
+                }
+                continue;
+            }
+            told_room[i] = 0;
             s->age = age;
             memset(s->cmd, 0, sizeof s->cmd), memset(s->strs, 0, sizeof s->strs), memset(s->worn, 0, sizeof s->worn);
             memset(s->gear_at, 0, sizeof s->gear_at), memset(s->gear_tries, 0, sizeof s->gear_tries), memset(s->off_since, 0, sizeof s->off_since);

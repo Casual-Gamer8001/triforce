@@ -1112,6 +1112,45 @@ static int room_for(int c, int child) {
     return ok;
 }
 
+/* host/netplay_puppet.c: 1 when there is room for a puppet of the age our Link is not, whose Link's body and animations our game
+   has not loaded (adult 263 MB, child 159 MB). Asked once a frame while one waits; its free memory as room_for's */
+int hos_netplay_room_other_age(int child) {
+    static uint64_t base[2];
+    static int64_t at;
+    static uint64_t ram;
+    child = child ? 1 : 0;
+    if (!base[child] && hos_romfs_dir) {
+        const char *age = child ? "Child" : "Adult";
+        char pat[MAX_PATH], path[MAX_PATH];
+        snprintf(path, sizeof path, "%s/Model/Player_%s.Player_%s.bfres.zs", hos_romfs_dir, age, age);
+        base[child] = zs_size(path);
+        snprintf(pat, sizeof pat, "%s/Model/Player_%s*.anim.bfres.zs", hos_romfs_dir, age);
+        WIN32_FIND_DATAA fd;
+        HANDLE f = FindFirstFileA(pat, &fd);
+        if (f != INVALID_HANDLE_VALUE) {
+            do snprintf(path, sizeof path, "%s/Model/%s", hos_romfs_dir, fd.cFileName), base[child] += zs_size(path);
+            while (FindNextFileA(f, &fd));
+            FindClose(f);
+        }
+        if (!base[child]) base[child] = 1;
+    }
+    const int64_t now = hos_now_ns();
+    if (!at || now - at > 1000000000LL) at = now, ram = ram_free();
+    const uint64_t need = base[child], game = game_free;
+    static int off = -1;
+    if (off < 0) off = getenv("HOS_NETPLAY_ROOM") && atoi(getenv("HOS_NETPLAY_ROOM")) == 0;
+    const int ok = off || ((ram == ~0ull || ram >= need + ROOM_RAM_SPARE) && (game == ~0ull || game >= need + ROOM_GAME_SPARE));
+    static int last[2] = {-1, -1};
+    if (last[child] != ok) {
+        char g[24] = "?";
+        if (game != ~0ull) snprintf(g, sizeof g, "%llu", (unsigned long long)(game >> 20));
+        hos_log("netplay: %s a%s puppet (%llu MB; %llu MB of RAM free, %s MB of the game's)", ok ? "room for" : "no room for",
+                child ? " child's" : "n adult's", (unsigned long long)(need >> 20), (unsigned long long)(ram >> 20), g);
+        last[child] = ok;
+    }
+    return ok;
+}
+
 /* (TEST: HOS_NETPLAY_TINT_TEST=RRGGBB[,RRGGBB...], a colour for each loopback puppet in turn (host/netplay_puppet.c: slot 0, then
    the last slots): the slot's own copy of its character's adult tunic texture, under a name of the slot's own and marked with a
    tint of the slot's, and the slot's own copy of the model naming it) */
