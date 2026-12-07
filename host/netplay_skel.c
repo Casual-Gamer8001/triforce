@@ -4,13 +4,15 @@
    whatever the animation; a puppet loads no animations of its own (host/netplay_chars.c anims_shared). The physics bones (Ph_*:
    hair, cloth, straps, the skirt) are not sent: the puppet's own simulation moves them.
 
-   Each bone goes as its change from its skeleton's rest pose, put on the puppet's own rest: a character whose bones rest elsewhere
-   (Linkle's face on Link) keeps its own shape. The whole pose in every packet (a lost one leaves nothing behind), ~870 bytes as
-   an adult stands: NP_MOTION's tail (host/netplay.c), SK_TAG first:
-     u8 SK_TAG, u8 n (the bones sent: the skeleton's non-physics bones, in its order), u32 the hash of their names (a puppet whose
-     skeleton has other bones is left as it is), u8 flags (SK_MIRRORED: Right handed Link's mirror on, what the puppet holds and
-     carries mirrored as his are: host/oot_right_handed.c oot_rh_others), n u32 rotations (the smallest three of the change's
-     quaternion, 10 bits each, the largest's index in the top 2), (n + 7) / 8 bytes of which bones moved off their rest, then 3 i16 for each (SK_STEP a step)
+   Each bone goes as its turn as the animation leaves it and its place's change from its rest, put on the puppet's own rest: a
+   character whose bones rest elsewhere (Linkle's face on Link) keeps its own shape; a puppet of another rig (young Linkle's,
+   shown as Link) takes the bones it shares with it by name (pup_map). The whole pose in every packet (a lost one leaves nothing
+   behind), ~870 bytes as an adult stands: NP_MOTION's tail (host/netplay.c), SK_TAG first:
+     u8 SK_TAG, u8 n (the bones sent: the skeleton's non-physics bones, in its order), u32 the hash of their names (a puppet of
+     another rig maps them by name, pup_map), u8 flags (SK_MIRRORED: Right handed Link's mirror on, what the puppet holds and
+     carries mirrored as his are: host/oot_right_handed.c oot_rh_others), n u32 rotations (the smallest three of the turn's
+     quaternion, 10 bits each, the largest's index in the top 2), (n + 7) / 8 bytes of which bones moved off their rest, then
+     3 i16 for each (SK_STEP a step)
 
    A skeleton (the world pass's x0): [+0] its BFRES skeleton (+4 its flags: SK_EULER the rest's rotations as angles; +0x38 the
    bones' count; +0x10 their entries, 0x58 each: +0 the name, a u16 length and its bytes, +0x3c the rest's rotation, +0x4c its
@@ -31,7 +33,7 @@
 #define SKEL_BONES 512
 #define SKEL_SLOTS 17
 #define SK_SENT 255
-#define SK_TAG 0x81
+#define SK_TAG 0x82
 #define SK_STEP 1e-4f
 #define SK_EULER 0x1000
 #define SK_HEAD 7
@@ -68,8 +70,15 @@ typedef struct {
     int n, sent;
     int16_t bone[SK_SENT];   /* (the sent bone's index in the skeleton) */
     float rest_q[SK_SENT][4], rest_t[SK_SENT][3];
+    uint32_t name_h[SK_SENT];   /* (each sent bone's name's hash: a pose of another rig's put on this one by name) */
     uint32_t hash;
 } Rig;
+
+static uint32_t name_hash(const char *s, int len) {
+    uint32_t h = 2166136261u;
+    for (int i = 0; i < len; i++) h = (h ^ (uint8_t)s[i]) * 16777619u;
+    return h;
+}
 
 static int bone_name(Ctx *c, uint64_t res, int i, char out[48]) {
     const uint64_t arr = recomp_load64(c, res + 0x10), p = plausible(arr, 0x58) ? recomp_load64(c, arr + (uint64_t)i * 0x58) : 0;
@@ -79,13 +88,6 @@ static int bone_name(Ctx *c, uint64_t res, int i, char out[48]) {
     for (int k = 0; k < len; k++) out[k] = (char)recomp_load8(c, p + 2 + k);
     out[len] = 0;
     return 1;
-}
-
-static void q_mul(const float a[4], const float b[4], float o[4]) {   /* (x, y, z, w) */
-    o[0] = a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1];
-    o[1] = a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0];
-    o[2] = a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3];
-    o[3] = a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2];
 }
 
 /* a rotation's quaternion from its matrix's columns (m[col * 3 + row]) and back */
@@ -130,6 +132,7 @@ static int rig_read(Ctx *c, uint64_t res, Rig *r) {
         if (!bone_name(c, res, i, nm)) return 0;
         if (!strncmp(nm, "Ph_", 3)) continue;
         if (sent == SK_SENT) return 0;
+        r->name_h[sent] = name_hash(nm, (int)strlen(nm));
         for (const char *p = nm;; p++) {
             h = (h ^ (uint8_t)*p) * 16777619u;
             if (!*p) break;
@@ -190,9 +193,8 @@ size_t hos_netplay_skel_encode(uint8_t *out, size_t cap) {
     memset(out + mask, 0, (size_t)(n + 7) / 8);
     for (int j = 0; j < n; j++) {
         const float *m = link_local[r->bone[j]];
-        float q[4], inv[4] = {-r->rest_q[j][0], -r->rest_q[j][1], -r->rest_q[j][2], r->rest_q[j][3]}, d[4];
-        q_of(m, q);
-        q_mul(inv, q, d);   /* (the change: q = rest * d) */
+        float d[4];
+        q_of(m, d);   /* (its turn as the animation leaves it: another rig of the same animations (Linkle's) takes it as it is) */
         int big = 0;
         for (int k = 1; k < 4; k++) if (fabsf(d[k]) > fabsf(d[big])) big = k;
         const float sign = d[big] < 0 ? -1.0f : 1.0f;
@@ -231,7 +233,79 @@ static struct {
     int have, said, mirrored, hand_l, hand_r;
     uint64_t model;
     float local[SK_SENT][12];
+    uint32_t map_for;          /* (the player's rig, by its hash, that map is for: 0 none) */
+    int16_t map[SK_SENT];      /* (each of its sent bones' bone in this rig, by name; -1 none) */
 } pup[SKEL_SLOTS];
+
+/* a model's skeleton's sent bones (not Ph_) from its BFRES (its first FSKL: +0x10 the bones, 0x58 each, the name's offset first;
+   +0x38 their count): each one's name's hash, how many, and the rig's hash as rig_read makes it; 0 not read */
+static int bfres_bones(const uint8_t *d, size_t n, uint32_t *name_h, uint32_t *rig_h) {
+    size_t f = 0;
+    while (f + 0x40 <= n && memcmp(d + f, "FSKL", 4)) f++;
+    if (f + 0x40 > n) return 0;
+    uint64_t arr;
+    uint16_t count;
+    memcpy(&arr, d + f + 0x10, 8), memcpy(&count, d + f + 0x38, 2);
+    if (!count || count > SKEL_BONES || arr + (uint64_t)count * 0x58 > n) return 0;
+    uint32_t h = 2166136261u;
+    int sent = 0;
+    for (int b = 0; b < count; b++) {
+        uint64_t so;
+        uint16_t len;
+        memcpy(&so, d + arr + (uint64_t)b * 0x58, 8);
+        if (so + 2 > n) return 0;
+        memcpy(&len, d + so, 2);
+        if (!len || len >= 48 || so + 2 + len > n) return 0;
+        const char *nm = (const char *)d + so + 2;
+        if (len >= 3 && !memcmp(nm, "Ph_", 3)) continue;
+        if (sent == SK_SENT) return 0;
+        name_h[sent++] = name_hash(nm, len);
+        for (int k = 0; k < len; k++) h = (h ^ (uint8_t)nm[k]) * 16777619u;
+        h *= 16777619u;   /* (its end: the 0 rig_read hashes too) */
+    }
+    *rig_h = h;
+    return sent;
+}
+
+uint8_t *hos_netplay_char_model(const char *hero, int child, size_t *n);   /* host/netplay_chars.c */
+void hos_netplay_slot_hero(int slot, char *out, size_t cap);                /* host/netplay_puppet.c */
+int hos_netplay_slot_child(int slot);
+
+/* puppet s's map from its player's rig (hash h, count bones) to its own, by the bones' names: our own Link's for the loopback's,
+   else its player's character's model of its age (host/netplay_chars.c); 1 made */
+static int pup_map(int s, uint32_t h, int count) {
+    if (pup[s].map_for == h) return 1;
+    uint32_t names[SK_SENT], got_h = 0;
+    int got = 0;
+    if (loopback_on() && s == 0) {
+        AcquireSRWLockShared(&pose_lock);
+        got = link_rig.sent, got_h = link_rig.hash;
+        memcpy(names, link_rig.name_h, sizeof(uint32_t) * (size_t)got);
+        ReleaseSRWLockShared(&pose_lock);
+    } else {
+        char hero[32];
+        size_t mn = 0;
+        hos_netplay_slot_hero(s, hero, sizeof hero);
+        uint8_t *m = hos_netplay_char_model(hero, hos_netplay_slot_child(s), &mn);
+        if (m) got = bfres_bones(m, mn, names, &got_h), free(m);
+    }
+    if (got != count || got_h != h) return 0;
+    const Rig *r = &pup[s].rig;
+    int mapped = 0;
+    for (int j = 0; j < count; j++) {
+        pup[s].map[j] = -1;
+        for (int i = 0; i < r->sent && pup[s].map[j] < 0; i++)
+            if (r->name_h[i] == names[j]) pup[s].map[j] = (int16_t)i, mapped++;
+    }
+    for (int i = 0; i < r->sent; i++) {   /* (its own bones the player's rig has none of: at their rest) */
+        m_of(r->rest_q[i], pup[s].local[i]);
+        for (int k = 0; k < 3; k++) pup[s].local[i][9 + k] = r->rest_t[i][k];
+    }
+    pup[s].map_for = h;
+    hos_log("netplay: skeleton: puppet %d is another rig than its player's: %d of their %d bones put on its %d by name", s, mapped,
+            count, r->sent);
+    return 1;
+}
 
 static int pup_read(int s, const uint8_t *p, size_t n) {
     const Rig *r = &pup[s].rig;
@@ -239,9 +313,10 @@ static int pup_read(int s, const uint8_t *p, size_t n) {
     const int count = p[1];
     uint32_t h;
     memcpy(&h, p + 2, 4);
-    if (count != r->sent || h != r->hash) {
-        if (!pup[s].said++) hos_log("netplay: skeleton: puppet %d's bones are not its player's (%d sent, %d of its own): left as it is", s,
-                                    count, r->sent);
+    const int same = count == r->sent && h == r->hash;
+    if (!same && !pup_map(s, h, count)) {
+        if (!pup[s].said++) hos_log("netplay: skeleton: puppet %d's bones are not its player's (%d sent, %d of its own) and their "
+                                    "rig is not known here: left as it is", s, count, r->sent);
         return 0;
     }
     const size_t mask = SK_HEAD + 4 * (size_t)count;
@@ -257,17 +332,16 @@ static int pup_read(int s, const uint8_t *p, size_t n) {
             d[k] = ((float)((v >> sh) & 1023) / 511.5f - 1.0f) / (0.70710678f * 2.0f), sum += d[k] * d[k], sh -= 10;
         }
         d[big] = sqrtf(sum < 1 ? 1 - sum : 0);
-        float q[4];
-        q_mul(r->rest_q[j], d, q);
-        float *m = pup[s].local[j];
-        m_of(q, m);
-        for (int k = 0; k < 3; k++) m[9 + k] = r->rest_t[j][k];
+        const int i = same ? j : pup[s].map[j];   /* (its bone in this rig: -1 none, its moves read past) */
+        int16_t t[3] = {0, 0, 0};
         if (p[mask + j / 8] & (1 << (j % 8))) {
             if (at + 6 > n) return 0;
-            int16_t t[3];
             memcpy(t, p + at, 6), at += 6;
-            for (int k = 0; k < 3; k++) m[9 + k] += t[k] * SK_STEP;
         }
+        if (i < 0) continue;
+        float *m = pup[s].local[i];
+        m_of(d, m);
+        for (int k = 0; k < 3; k++) m[9 + k] = r->rest_t[i][k] + t[k] * SK_STEP;
     }
     pup[s].mirrored = (p[6] & SK_MIRRORED) != 0;
     return 1;
@@ -278,7 +352,7 @@ static void pup_write(Ctx *c, int s, uint64_t bones) {
     const int n = plausible(res, 0x40) ? recomp_load16(c, res + 0x38) : 0;
     if (n <= 0 || n > SKEL_BONES || !plausible(slots, (uint64_t)n * 0x60)) return;
     if (pup[s].rig.res != res || pup[s].rig.n != n) {
-        pup[s].have = 0, pup[s].said = 0, pup[s].seq = 0;
+        pup[s].have = 0, pup[s].said = 0, pup[s].seq = 0, pup[s].map_for = 0;
         if (!rig_read(c, res, &pup[s].rig)) {
             pup[s].rig.res = res, pup[s].rig.n = n, pup[s].rig.sent = 0;
             return;

@@ -1279,6 +1279,25 @@ static void slot_tint(int c, int child, int slot, int g, const char *project, co
     free(model);
 }
 
+/* host/netplay_skel.c: a character's model of an age, unpacked, for its skeleton's bones (a player's pose on a puppet of another
+   character: its bones by name): the edition made for it, else for Link the game's own; NULL none. Freed by the caller */
+uint8_t *hos_netplay_char_model(const char *hero, int child, size_t *n) {
+    const char *h = hero && *hero ? hero : "link";
+    int c = 0;
+    while (c < NCHARS && strcmp(characters[c].id, h)) c++;
+    child = child ? 1 : 0;
+    if (c < NCHARS && InterlockedCompareExchange(&baked[c].state, 2, 2) == 2 && baked[c].age[child].model[0]) {
+        uint8_t *d = read_zs(baked[c].age[child].model, n);
+        if (d) return d;
+    }
+    if (strcmp(h, "link") || !hos_romfs_dir) return NULL;
+    load_dicts();
+    const char *age = child ? "Child" : "Adult";
+    char path[MAX_PATH];
+    snprintf(path, sizeof path, "%s/Model/Player_%s.Player_%s.bfres.zs", hos_romfs_dir, age, age);
+    return read_zs(path, n);
+}
+
 /* host/netplay.c: our colours of an age, from the launcher's colours folder that is on (mods/~Link colors or ~Linkle colors,
    link_colors.json: its "colors", by the age, "linkle:<age>" for her), or HOS_NETPLAY_COLORS=<part>=RRGGBB[,...] (a test: both
    ages). Read once */

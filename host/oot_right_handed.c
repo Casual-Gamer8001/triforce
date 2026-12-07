@@ -361,7 +361,7 @@ static int item_for(const char *name, int age) {
         if ((!mir_items[k].age || mir_items[k].age == age) && !strncmp(name, mir_items[k].prefix, strlen(mir_items[k].prefix))) return k;
     return -1;
 }
-#define MI_MAX 64
+#define MI_MAX 256
 static uint64_t mi_bones[MI_MAX], mi_inst[MI_MAX];
 static char mi_name[MI_MAX][48];
 static int mi_n;
@@ -382,6 +382,8 @@ static int mirrored_item(Ctx *c, uint64_t bones) {   /* (this skeleton's index i
         for (int i = 0; plausible(list, 1024 * 0x60) && i < 1024 && n < MI_MAX; i++) {
             const uint64_t w = recomp_load64(c, list + (uint64_t)i * 0x60 + 0x40);
             if (!w || !plausible(w, 0x40) || recomp_load64(c, w) != 0x84b45e18ULL || !actor_name(c, w, name)) continue;
+            if (!strncmp(name, "NetGear", 7) && name[7] >= '0' && name[7] <= '9' && name[8] == '_')   /* (a NetPlay puppet's character's */
+                memmove(name, name + 9, strlen(name + 9) + 1);                                          /* own copy: as the thing it is) */
             int any = 0;   /* (a thing the table mirrors at either age: whose it is, and so its age, is asked as it is placed) */
             for (int age = 1; age <= 2 && !any; age++) {
                 const int it = item_for(name, age);
@@ -486,13 +488,12 @@ static uint64_t owner_inst(Ctx *c, const Owner *o) {   /* (the instance of the o
     const int part = part_of(c, o->model, o->bones);
     return part < 0 ? 0 : recomp_load64(c, recomp_load64(c, recomp_load64(c, o->model + 0x28) + (uint64_t)part * 8));
 }
-/* ((Scout, 11-26) a placing of the owner's: the thing's base (its place in the world: base +0x30 and its instance's origin) within
-   0.75 m of one of the owner's bones' places. The things to mirror are found by name in the game's list of every actor
-   (mirrored_item), so a thing of the same name elsewhere was mirrored too: Kakariko's Hylian Shield on show (0.8 scale, 7.6 m
-   from him) was reflected and given his strap (strap_place), its strap mesh stretched from that shield across tens of metres,
-   the long orange rod by his left arm. His own things are placed on him (hands, back, belt); another's from its own holder.
-   -1: not known (as before, Link's alone) */
-static int on_owner(Ctx *c, const Owner *o, int it, uint64_t base) {
+/* ((Scout, 11-26) how far a thing's base (its place in the world: base +0x30 and its instance's origin) is from the nearest of the
+   owner's bones, metres: -1 not known. The things to mirror are found by name in the game's list of every actor (mirrored_item),
+   so a thing of the same name elsewhere was mirrored too: Kakariko's Hylian Shield on show (0.8 scale, 7.6 m from him) was
+   reflected and given his strap (strap_place), its strap mesh stretched from that shield across tens of metres, the long orange
+   rod by his left arm. His own things are placed on him (hands, back, belt); another's from its own holder */
+static double owner_dist(Ctx *c, const Owner *o, int it, uint64_t base) {
     const uint64_t inst = mi_inst[it], own = owner_inst(c, o);
     if (!own || !plausible(inst + 0x2d0, 12)) return -1;
     const uint64_t worlds = recomp_load64(c, o->bones + 0x20);
@@ -509,7 +510,7 @@ static int on_owner(Ctx *c, const Owner *o, int it, uint64_t base) {
         }
         if (d2 < best) best = d2;
     }
-    return best < 0.75 * 0.75;
+    return sqrt(best);
 }
 /* a thing placed in one of the owner's hands (its base within 12 cm of Weapon_L's or Weapon_R's place, in the world): mirrored
    only there; put away (the back, the belt) it sits on the body, which is not mirrored */
@@ -531,20 +532,24 @@ static int in_owner_hand(Ctx *c, const Owner *o, int it, uint64_t base) {
     }
     return 0;
 }
-/* the owner of a found thing placed at base: our Link (his own, or not known), else a puppet it is placed on; 0 nobody's */
+/* the owner of a found thing placed at base: whose bones it is nearest, within 0.75 m (our Link's when his are not known, as
+   before); 0 nobody's (another player's puppet stands beside him: its things are near his bones too) */
 static int owner_of(Ctx *c, int f, uint64_t base, int wanted, Owner *o) {
     const MaPart *mp = &ma.part[0];
-    *o = (Owner){ma.actor, ma.model, mp->bones, mp->n, mp->hand_l, mp->hand_r, oot_game_childhood() ? 1 : 2, wanted, 1};
-    const int his = on_owner(c, o, f, base);
-    if (his) return 1;   /* (his, or not known: as before) */
+    const Owner link = {ma.actor, ma.model, mp->bones, mp->n, mp->hand_l, mp->hand_r, oot_game_childhood() ? 1 : 2, wanted, 1};
+    double best = owner_dist(c, &link, f, base);
+    if (best < 0) return *o = link, 1;
+    *o = link;
     OotRhOther p[16];
     const int n = others ? others(c, p, 16) : 0;
     for (int i = 0; i < n; i++) {
-        *o = (Owner){p[i].actor, p[i].model, p[i].bones, p[i].n, p[i].hand_l, p[i].hand_r, p[i].child ? 1 : 2, p[i].mirrored, 0};
-        if (on_owner(c, o, f, base) == 1) return 1;
+        const Owner q = {p[i].actor, p[i].model, p[i].bones, p[i].n, p[i].hand_l, p[i].hand_r, p[i].child ? 1 : 2, p[i].mirrored, 0};
+        const double d = owner_dist(c, &q, f, base);
+        if (d >= 0 && d < best) best = d, *o = q;
     }
+    if (best < 0.75) return 1;
     static int told;   /* (the first few) */
-    if (told < 10) told++, hos_log("right handed: a %s placed away from his bones and any puppet's: not mirrored", mi_name[f]);
+    if (told < 10) told++, hos_log("right handed: a %s placed %.1f m from his bones and any puppet's: not mirrored", mi_name[f], best);
     return 0;
 }
 /* a thing's placing (f_81500960, f_81500720: its bones from the base matrix x1, the skeleton x0), for a thing in the table:

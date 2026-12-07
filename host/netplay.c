@@ -48,7 +48,7 @@ typedef int NpSock;
 #include "netplay_proto.h"
 #include "netplay_crypto.h"
 #include "netplay_anim.h"
-#define SK_TAG 0x81   /* (host/netplay_skel.c: NP_MOTION's tail a skeleton's pose, not an animation's change) */
+#define SK_TAG 0x82   /* (host/netplay_skel.c: NP_MOTION's tail a skeleton's pose, not an animation's change) */
 int hos_netplay_skel_on(void);
 size_t hos_netplay_skel_encode(uint8_t *out, size_t cap);
 
