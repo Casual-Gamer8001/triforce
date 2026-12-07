@@ -484,13 +484,16 @@ static int tint_mark(uint8_t *bntx, size_t n, const char *name, unsigned id) {
     if (!brti || (size_t)(brti - bntx) + 0x78 > n) return 0;
     const uint32_t kind = u32(brti + 0x1c) >> 8, levels = u16(brti + 0x16);
     const uint64_t table = (uint64_t)u32(brti + 0x70) | (uint64_t)u32(brti + 0x74) << 32;
-    const int astc = kind >= 0x2d && kind <= 0x3a, bc = kind == 0x1a ? 1 : kind == 0x1c ? 3 : 0;
-    if ((!astc && !bc) || !levels || table + 8ull * levels > n) return 0;   /* (ASTC, BC1 and BC3: the renderer decodes those) */
+    const int astc = kind >= 0x2d && kind <= 0x3a, bc = kind == 0x1a ? 1 : kind == 0x1c ? 3 : kind == 0x20 ? 7 : 0;
+    if ((!astc && !bc) || !levels || table + 8ull * levels > n) return 0;   /* (ASTC, BC1, BC3 and BC7: the renderer decodes those) */
     const uint8_t *e = bntx + table + 8ull * (levels - 1);
     const uint64_t last = (uint64_t)u32(e) | (uint64_t)u32(e + 4) << 32;
     if (last + 16 > n) return 0;
     if (astc) {
         const uint8_t mark[16] = {0xfc, 0xfd, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x4e, 0x50, 0x49, 0x54, (uint8_t)id, (uint8_t)(id >> 8), 0xff, 0xff};
+        memcpy(bntx + last, mark, 16);
+    } else if (bc == 7) {   /* (a BC7 block of its reserved mode (a first byte of 0: no texture's), then 'NPTI', the id and A5 5A) */
+        const uint8_t mark[16] = {0, 0x4e, 0x50, 0x54, 0x49, (uint8_t)id, (uint8_t)(id >> 8), 0xa5, 0x5a, 0, 0, 0, 0, 0, 0, 0};
         memcpy(bntx + last, mark, 16);
     } else {   /* (a BC1 block, or BC3's colour half: colours 'NP' > 'TI', then the id and A5 5A as its indices) */
         const uint8_t mark[8] = {0x50, 0x4e, 0x54, 0x49, (uint8_t)id, (uint8_t)(id >> 8), 0xa5, 0x5a};

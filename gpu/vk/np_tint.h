@@ -2,8 +2,8 @@
 // (host/netplay_chars.c) whose last level's first block is the mark, an ASTC void-extent block of the colour 'NP' 'TI' <id> 1.0
 // (the 1 x 1 level, seen from afar alone). Such a texture is made RGBA8 and decoded on the CPU (not kept as BC3, not the GPU's
 // decoder: vk_texture.cpp), and its texels after the decode are dyed by the entry's parts (apply). Not on a GPU that samples ASTC itself: nothing is decoded there.
-// A BC1 or BC3 texture is marked in its last level's first colour block (id_of_bc): it is made RGBA8, its blocks decoded on the CPU
-// (decode_bc) and tinted the same.
+// A BC1 or BC3 texture is marked in its last level's first colour block (id_of_bc), a BC7 one in its first block (id_of_bc7): it
+// is made RGBA8, its blocks decoded on the CPU (decode_bc) and tinted the same.
 // The host names an entry over option_set: HOS_OPT_NP_TINT_BYTE its bytes (its parts: each one's colour, band and areas: parse),
 // then HOS_OPT_NP_TINT_SAID its id. The dye is the launcher's (launcher TextureRecolor.cs Weight and Dye), so a puppet looks as
 // its player's own Link does.
@@ -17,6 +17,8 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+
+#include "vk_bc_decoder.h"   // (BC7: Skyline's decoder, as the Salesman's)
 
 namespace np_tint {
 
@@ -92,8 +94,20 @@ inline uint32_t id_of_bc(const uint8_t b[8]) {
     return (uint32_t)(b[4] | b[5] << 8);
 }
 
-/// BC1 (kind 1) or BC3 (3) blocks, tw x th of them in rows, decoded into w x h RGBA8 texels
+/// the id a BC7 block marks: a first byte of 0 (BC7's reserved mode, no texture's block), 'N' 'P' 'T' 'I', the id, A5 5A
+inline uint32_t id_of_bc7(const uint8_t b[16]) {
+    if (b[0] != 0 || b[1] != 0x4e || b[2] != 0x50 || b[3] != 0x54 || b[4] != 0x49 || b[7] != 0xa5 || b[8] != 0x5a) return 0;
+    return (uint32_t)(b[5] | b[6] << 8);
+}
+
+/// BC1 (kind 1), BC3 (3) or BC7 (7) blocks, tw x th of them in rows, decoded into w x h RGBA8 texels
 inline void decode_bc(int kind, const uint8_t* blocks, uint32_t tw, uint32_t th, uint8_t* out, uint32_t w, uint32_t h) {
+    if (kind == 7) {
+        for (uint32_t by = 0; by < th; by++)
+            for (uint32_t bx = 0; bx < tw; bx++)
+                bcn::DecodeBc7(blocks + ((size_t)by * tw + bx) * 16, out + ((size_t)by * 4 * w + bx * 4) * 4, bx * 4, by * 4, w, h);
+        return;
+    }
     const uint32_t bpb = kind == 3 ? 16 : 8;
     for (uint32_t by = 0; by < th; by++)
         for (uint32_t bx = 0; bx < tw; bx++) {

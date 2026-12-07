@@ -29,6 +29,14 @@ public static class NetPlayParts
         ("child", "feathers", new[] { "Mt_Feather_Player_Child_Alb" }),
         ("child", "kokiri_belt", new[] { "Mt_Leather_Player_Child_Alb" }),
         ("child", "hair", new[] { "Player_Child_Hairs_Alb" }),
+        ("adult", "eyes", new[] { LinkColors.EyeIris }),
+        ("child", "eyes", new[] { LinkColors.EyeIris }),
+    };
+
+    /// <summary>Linkle's parts the colour tool dyes as it dyes Link's (her Pieces leave them out): whole textures.</summary>
+    static readonly (string Age, string Part, string[] Textures)[] LinkleWhole =
+    {
+        ("adult", "hair", new[] { "Mt_Hairs_Player_Adult_Alb" }),
     };
 
     static string F(float v) => v.ToString("0.###", CultureInfo.InvariantCulture);
@@ -46,6 +54,8 @@ public static class NetPlayParts
             foreach (var t in textures) sb.Append(Line("link", age, part, t, ColorBand.All)).Append('\n');
         foreach (var ((age, part), pieces) in Linkle.Pieces)
             foreach (var p in pieces) sb.Append(Line("linkle", age, part, p.Texture, p.Band)).Append('\n');
+        foreach (var (age, part, textures) in LinkleWhole)
+            foreach (var t in textures) sb.Append(Line("linkle", age, part, t, ColorBand.All)).Append('\n');
         return sb.ToString();
     }
 

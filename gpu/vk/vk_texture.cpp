@@ -3739,13 +3739,16 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
     } else if (x.levels >= 1 && x.type == VK_IMAGE_TYPE_2D && x.layers == 1) {   // ((Triforce) and a BC1 or BC3 one: decoded on the CPU
         const VkFormat f = x.format;
         const int kind = f >= VK_FORMAT_BC1_RGB_UNORM_BLOCK && f <= VK_FORMAT_BC1_RGBA_SRGB_BLOCK ? 1
-                       : f == VK_FORMAT_BC3_UNORM_BLOCK || f == VK_FORMAT_BC3_SRGB_BLOCK ? 3 : 0;
+                       : f == VK_FORMAT_BC3_UNORM_BLOCK || f == VK_FORMAT_BC3_SRGB_BLOCK ? 3
+                       : f == VK_FORMAT_BC7_UNORM_BLOCK || f == VK_FORMAT_BC7_SRGB_BLOCK ? 7 : 0;
         const LevelGeo g = kind ? level_geo(x, x.levels - 1) : LevelGeo{};
         std::vector<uint8_t> scratch;
         if (kind && g.offset + 16 <= x.guest_size)
-            if (const uint8_t* b = guest_bytes(x.gpu + g.offset, 16, scratch)) x.np_tint = np_tint::id_of_bc(b + (kind == 3 ? 8 : 0));
+            if (const uint8_t* b = guest_bytes(x.gpu + g.offset, 16, scratch))
+                x.np_tint = kind == 7 ? np_tint::id_of_bc7(b) : np_tint::id_of_bc(b + (kind == 3 ? 8 : 0));
         if (x.np_tint) {
-            const bool srgb = f == VK_FORMAT_BC1_RGB_SRGB_BLOCK || f == VK_FORMAT_BC1_RGBA_SRGB_BLOCK || f == VK_FORMAT_BC3_SRGB_BLOCK;
+            const bool srgb = f == VK_FORMAT_BC1_RGB_SRGB_BLOCK || f == VK_FORMAT_BC1_RGBA_SRGB_BLOCK || f == VK_FORMAT_BC3_SRGB_BLOCK ||
+                              f == VK_FORMAT_BC7_SRGB_BLOCK;
             x.dec_bc = (uint8_t)kind, x.format = srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
             logf("vk: texture %#llx %ux%u BC%d: a NetPlay puppet's, decoded and tinted %u", (unsigned long long)x.gpu, x.width, x.height,
                  kind, x.np_tint);
@@ -6403,7 +6406,8 @@ VkImageView texture_view(Texture* tex, const nvn_tex* t, const nvn_view* v, VkIm
     const int nf = view_nvn_format(t, v);
     VkFormat f = view_format_of(tex->format, tex->astc, nf);
     if (tex->dec_bc)   // ((Triforce) a NetPlay puppet's BC texture, its image RGBA8 texels (np_tint.h): viewed as such, its sRGB the view's
-        f = f == VK_FORMAT_BC1_RGB_SRGB_BLOCK || f == VK_FORMAT_BC1_RGBA_SRGB_BLOCK || f == VK_FORMAT_BC3_SRGB_BLOCK
+        f = f == VK_FORMAT_BC1_RGB_SRGB_BLOCK || f == VK_FORMAT_BC1_RGBA_SRGB_BLOCK || f == VK_FORMAT_BC3_SRGB_BLOCK ||
+                    f == VK_FORMAT_BC7_SRGB_BLOCK
                 ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
     const bool depth = is_depth_format(tex->format);
     if (tex->bc) {
