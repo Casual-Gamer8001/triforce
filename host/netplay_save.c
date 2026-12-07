@@ -16,7 +16,8 @@
    The flags the game lowers itself are not progress (saved as progress is): the list's build gives each a class
    (scripts/netplay/lowered_flags.txt). Own (a conversation's state, Link's side of an NPC): never shared. Once (a cutscene's
    or a trigger's, lowered again at once): when it rises in our game and not from the network, sent as a one-off
-   (NP_EV_FLAG) that the server gives only to those in our scene, who set it once and never send it on. Down (progress that
+   (NP_EV_FLAG) that the server gives only to those in our scene, who set it once (in the same map of the place alone: a
+   place's maps for either age share a scene) and never send it on. Down (progress that
    goes down: Mido stops blocking, a carpenter is freed): its lowering is what is shared; read only once the save has every
    start flag (past the intro). A flag outside the classes that our game lowers while Link stays in a map is taken as own
    from then on, for this run. The netplay-flag-hunting branch (NETPLAY_FLAG_HUNTING 1) also writes it to
@@ -495,8 +496,8 @@ static int apply(Ctx *c, uint64_t gdm, int mirror, int64_t now) {
 }
 
 /* host/netplay_puppet.c: once a frame while Link is in a steady map (event: one plays; map: when that map began; scene: its
-   np_scene_id) */
-void hos_netplay_save_frame(Ctx *c, int event, int64_t map, uint32_t scene) {
+   place's np_scene_id; variant: the map's of its place, np_place) */
+void hos_netplay_save_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsigned variant) {
     if (!list.tried) load();
     if (!list.ok) return;
     const uint64_t gdm = ld64(ld64(GDM_SLOT));
@@ -535,7 +536,7 @@ void hos_netplay_save_frame(Ctx *c, int event, int64_t map, uint32_t scene) {
             else {
                 NpFlagEvent e;
                 memset(&e, 0, sizeof e);
-                e.scene = scene, e.key = g >= list.nb, e.value = g < list.nb ? list.bools[g] : list.keys[g - list.nb];
+                e.scene = scene, e.variant = (uint8_t)variant, e.key = g >= list.nb, e.value = g < list.nb ? list.bools[g] : list.keys[g - list.nb];
                 hos_netplay_flag_out(&e);
                 hos_log("netplay: one-off %s 0x%llx sent to our scene", e.key ? "key" : "flag", (unsigned long long)e.value);
             }
@@ -544,11 +545,11 @@ void hos_netplay_save_frame(Ctx *c, int event, int64_t map, uint32_t scene) {
     }
     memcpy(prev, local, sizeof prev), prev_ok = 1;
     NpFlagEvent in;
-    while (!event && hos_netplay_flag_in(&in)) {   /* (another's one-off: set once, in the scene it rose in) */
+    while (!event && hos_netplay_flag_in(&in)) {   /* (another's one-off: set once, in the scene it rose in, the same map of it) */
         const int64_t g = place(in.key, in.value);
         const int k = g >= 0 ? once_of((uint32_t)g) : -1;
         const uint32_t rb = room(gdm + 0x40, gdm + 0x30), rk = room(gdm + 0xc78, gdm + 0xc68);
-        if (k < 0 || in.scene != scene || list.at[g] < 0 || !(in.key ? rk : rb)) continue;
+        if (k < 0 || in.scene != scene || in.variant != variant || list.at[g] < 0 || !(in.key ? rk : rb)) continue;
         once_net[k] = 1;
         call3(c, in.key ? KEY_SET : BOOL_SET, gdm, 1, in.value);
         hos_log("netplay: another's one-off %s 0x%llx set", in.key ? "key" : "flag", (unsigned long long)in.value);

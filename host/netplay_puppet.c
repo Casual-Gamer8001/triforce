@@ -12,9 +12,10 @@
      +0x358 and +0x364.
    Read from the same game build's notes in Squadala's co-op mod (docs/puppet.md); its addresses are main + 0x80020000 here.
 
-   A puppet per player whose poses come (the server sends them only while we share a map), of their age, made 1 s after our
-   map is steady, eased toward their newest pose each frame, deleted 2 s after their poses stop. A map change takes every
-   puppet with it (the game deletes them) and they are made again in the new one.
+   A puppet per player whose poses come (the server sends them only while we share a place: its maps for either age are one
+   scene, netplay_proto.h np_place), of their age, made 1 s after our map is steady, eased toward their newest pose each
+   frame, deleted 2 s after their poses stop: a child's puppet in the adult's map and an adult's in the child's. A map change
+   takes every puppet with it (the game deletes them) and they are made again in the new one.
    HOS_NETPLAY_TEST_ACTOR=<an actor's name>: one more, of that actor, 2 m beside Link, kept there (a test of the create).
 
    The animation (minimal data): a puppet runs Link's own AS (AS/Player_<Age>.root.asb), so what it needs is what drives it:
@@ -52,7 +53,7 @@ int hos_netplay_peer_gear(int id, char out[][64], int kinds);
 void hos_netplay_gear_local(const char g[][64], int kinds);
 size_t hos_netplay_peer_hands(int id, uint8_t *out, size_t cap, uint32_t *seq);
 void hos_netplay_hands_local(const uint8_t *body, size_t n);
-void hos_netplay_save_frame(Ctx *c, int event, int64_t map, uint32_t scene);   /* host/netplay_save.c */
+void hos_netplay_save_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsigned variant);   /* host/netplay_save.c */
 void hos_netplay_autoconnect(void);   /* host/netplay.c: connected again at the start when left connected */
 int oot_paused(void);   /* host/radial_menu_game.c: the pause menu open (or the game's own pause before or after it) */
 const char *hos_netplay_char_actor(int slot, int child, const char *hero);   /* host/netplay_chars.c */
@@ -126,6 +127,8 @@ static const char *gear_actor(const Slot *s, const char *row) {
 }
 static char map_now[96];
 static int64_t map_since;
+static uint32_t scene_now;     /* (map_now's place's np_scene_id: the network's scene; 0 none) */
+static unsigned variant_now;   /* (and its variant of the place, np_place: a one-off is the same map's alone) */
 static volatile uint64_t placed[SLOTS][8];   /* (by player and hand slot, the sword and shield their hands put: in_table) */
 static volatile int held_any;
 static volatile uint64_t live_actor[SLOTS];   /* (by player, its puppet while it is LIVE: in_table, no_player, any thread) */
@@ -732,6 +735,8 @@ void hos_netplay_frame(Ctx *c) {
     if (!in_map || strcmp(map, map_now)) {   /* (a new map, or none: its actors went with the old one) */
         for (int i = 0; i < SLOTS; i++) slots[i].phase = FREE, slots[i].actor = 0, went(i);
         snprintf(map_now, sizeof map_now, "%s", in_map ? map : "");
+        char place[96];
+        variant_now = np_place(map_now, place, sizeof place), scene_now = in_map ? np_scene_id(place) : 0;
         map_since = now;
         return;
     }
@@ -750,7 +755,7 @@ void hos_netplay_frame(Ctx *c) {
             if (!is_root && !said++) hos_log("netplay: the game's root heap is not where it was: its free memory not known");
         }
     }
-    hos_netplay_save_frame(c, event, map_since, np_scene_id(map_now));
+    hos_netplay_save_frame(c, event, map_since, scene_now, variant_now);
     if (hos_netplay_anim_wanted()) {   /* (our Link's animation, for the network's tick) */
         NetAnim mine;
         const uint64_t me = oot_link_actor();
