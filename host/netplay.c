@@ -59,6 +59,7 @@ int oot_childhood(void);                          /* host/radial_menu_game.c */
 #define GEAR_KINDS 18
 int hos_oot_discord_map(char *out, size_t cap);   /* (the map Link is in: the Discord status's) */
 int hos_oot_discord_state(int *event, int *loading, int *child);
+void hos_oot_netplay_watch(int on);   /* (that map read while we are in a lobby, the Discord status on or not) */
 
 #define PASSWORD_CAP 64
 static const int caps[HOS_NETPLAY_FIELDS] = {128, 8, NP_NAME + 1, PASSWORD_CAP, NP_NAME + 1};
@@ -616,6 +617,7 @@ static DWORD WINAPI net_main(void *arg) {
         if (alive && my_id && now >= next_tick) {   /* (the network tick: our scene when it changed; Link's pose while anyone shares it) */
             next_tick += 1000000000LL / NP_TICK_HZ;
             if (next_tick < now) next_tick = now;
+            hos_oot_netplay_watch(1);   /* (the map read for us, as for a Discord status that names it: in a lobby, always) */
             char map[96] = "", place[96] = "";
             int event = 0, loading = 0, child = 1;
             unsigned variant = 0;
@@ -801,6 +803,7 @@ static DWORD WINAPI net_main(void *arg) {
             alive = send_frame(conn.fd, NP_PING, p, 4);
         }
     }
+    hos_oot_netplay_watch(0);
     if (!InterlockedCompareExchange(&want, 1, 1)) {
         send_frame(conn.fd, NP_LEAVE, NULL, 0);
         set_status(HOS_NETPLAY_OFF, "Not connected.");

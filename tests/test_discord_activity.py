@@ -233,8 +233,15 @@ def check_source():
     if '"1571462295710597261"' not in rpc:
         raise SystemExit("host/discord_rpc.c: Triforce's own Discord application id changed")
     main = (HOST / "hos_main.c").read_text(encoding="utf-8")
-    if "oot_discord_watching, __ATOMIC_RELAXED) || now < next" not in main:
+    if "__atomic_load_n(&oot_discord_watching, __ATOMIC_RELAXED) ||" not in main or "if (!asked || now < next) return;" not in main:
         raise SystemExit("host/hos_main.c: the Discord status's reads do not wait for it to ask")
+    # (12-07: NetPlay's scene, puppets and enemies go by the map read here: with Discord closed or its status off, a player in a
+    # lobby never said a scene)
+    if "|| __atomic_load_n(&oot_netplay_watching, __ATOMIC_RELAXED)" not in main:
+        raise SystemExit("host/hos_main.c: the map is not read while NetPlay is in a lobby")
+    netplay = (HOST / "netplay.c").read_text(encoding="utf-8")
+    if "hos_oot_netplay_watch(1)" not in netplay or "hos_oot_netplay_watch(0)" not in netplay:
+        raise SystemExit("host/netplay.c: NetPlay does not ask for the map while in a lobby")
     if "Item_Token_Gold" not in main or "int hos_oot_stats(" not in main:
         raise SystemExit("host/hos_main.c: the Gold Skulltula tokens or hos_oot_stats are gone")
     if "int64_t hos_oot_player_seen_ns(void)" not in main:
