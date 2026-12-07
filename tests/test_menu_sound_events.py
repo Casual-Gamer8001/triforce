@@ -189,7 +189,9 @@ int main() {
     CHECK(sound_for(sound_of(rows(1, 0), rows(2, 0), In().tr()), false, false) == kTabRight);
     CHECK(kSettingsNavigate == kSysDecide + 1 && kSettingsSelect == kSettingsNavigate + 1 && kSettingsBack == kSettingsSelect + 1);
     CHECK(kModsNavigate == kSettingsBack + 1 && kModsSelect == kModsNavigate + 1 && kModsBack == kModsSelect + 1);
-    CHECK(kPauseBack == kModsBack + 1 && kSettingsOn == kPauseBack + 1 && kSettingsOff == kSettingsOn + 1 && kLast == kSettingsOff);
+    CHECK(kPauseBack == kModsBack + 1 && kSettingsOn == kPauseBack + 1 && kSettingsOff == kSettingsOn + 1);
+    // ((Triforce) the item menus' sounds after the settings': the radial and N64 menus', the last kOverlayClose)
+    CHECK(kItemEquip == kSettingsOff + 1 && kOverlayClose == kItemEquip + 7 && kLast == kOverlayClose);
     {   /* ((Triforce, 11-25) a toggle switched: On or Off by its value now; a row that is no toggle, another row, or no change
            keeps the sound it had; the Mods screen's and the other sounds as they are */
         State off = rows(1, 2, 0), on = rows(1, 2, 1);
@@ -215,14 +217,14 @@ int main() {
     /* ((Triforce) 11-19) the Mods entry's and screen's own: the system menu's cursor and decide, and the fanfare, are queued
        and taken as the others are (they were dropped: the entry under the title's list made no sound) */
     CHECK(kFanfare == kTabRight + 1 && kSysCursor == kFanfare + 1 && kSysDecide == kSysCursor + 1 && kLast > kSysDecide);
-    CHECK(kItemEquip == kSettingsOff + 1 && kItemError == kItemEquip + 1 && kRadialCursor == kItemError + 1 && kRadialSwap == kRadialCursor + 1 && kLast == kRadialSwap);
+    CHECK(kItemEquip == kSettingsOff + 1 && kItemError == kItemEquip + 1 && kRadialCursor == kItemError + 1 && kRadialSwap == kRadialCursor + 1 && kPageLeft == kRadialSwap + 1 && kPageRight == kPageLeft + 1 && kOverlayOpen == kPageRight + 1 && kOverlayClose == kOverlayOpen + 1);
     CHECK(q.put(kSysCursor, 1000) && q.put(kSysDecide, 1000) && q.put(kFanfare, 1000));
     CHECK(q.take(1000) == kSysCursor && q.take(1000) == kSysDecide && q.take(1000) == kFanfare);
     /* ((Triforce, 11-25) and the nine that say whose sound it is (a toggle's On and Off the last two), the last of them the
        queue's last */
     for (int s = kSettingsNavigate; s <= kSettingsOff; s++) CHECK(q.put(s, 1000));
     for (int s = kSettingsNavigate; s <= kSettingsOff; s++) CHECK(q.take(1000) == s);
-    CHECK(!q.put(kSettingsOff + 1, 1000));
+    CHECK(!q.put(kLast + 1, 1000));
     CHECK(q.take(2000) == kNone);
     CHECK(q.put(kCursor, 0) && q.put(kDecide, kStaleNs) && q.put(kCancel, kStaleNs + 10));
     CHECK(q.take(kStaleNs + 1) == kDecide);   /* (the cursor a quarter second and more ago: dropped) */
@@ -351,7 +353,9 @@ def main():
     state = block(menu, "static menu_sound::State sound_state() {")
     check("const bool n64_page = page == 0 && cur_tab == TAB_N64;" in state and
           "s.page = motion ? kSoundPageMotion : n64_page ? kSoundPageN64 : turf_page ? kSoundPageSimTurf : page;" in state and
-          "cur_tab == TAB_N64 || cur_tab == TAB_SIM_TURF ? (int)TAB_GRAPHICS : cur_tab" in state,
+          ("cur_tab == TAB_N64 || cur_tab == TAB_SIM_TURF ? (int)TAB_GRAPHICS : cur_tab" in state or
+           ("s.tab = motion || n64_page || turf_page ? page_parent(cur_tab) : cur_tab;" in state and
+            ": tab == TAB_N64 || tab == TAB_SIM_TURF ? TAB_GRAPHICS" in menu)),
           "sound_state: the Remembered page is not its own page under Graphics' tab")
     # ((Triforce, 11-24) the Simulated turf page likewise, a page of its own to the ear, and its Reset's press kept for the sound)
     check("constexpr int kSoundPageSimTurf = 11;" in menu and
