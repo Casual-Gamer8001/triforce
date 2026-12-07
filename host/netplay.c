@@ -4,6 +4,9 @@
    makes the connection's keys (netplay_crypto.h: every frame after is sealed), says HELLO and JOIN with the proof of the
    lobby's password (never the password itself; CREATE gives a new lobby its verifier), then at the network tick (NP_TICK_HZ) sends Link's pose, and reads what the server relays: who is in
    the lobby, their poses, the lobby's save items. Nothing of theirs is shown in the game yet (the puppets come next).
+   The enemies of our map (NP_EV_OBJ_*, host/netplay_mobs.c): the game's thread queues ours (HERE, samples, the reliable
+   kinds) and takes the others' of the network's map; sent at the network tick within a byte rate of their own, the samples
+   alone waiting (and the oldest dropped first) when there is no room.
    netplay.txt beside the game keeps the fields, the password too (the player's alone: 0600), and connected=1 from Connect
    until Disconnect: a start (a restart too) connects again by itself while it is set (hos_netplay_autoconnect) */
 #ifdef _WIN32
@@ -108,6 +111,45 @@ static NpRules rules_now;   /* (the lobby's) */
 #define FLAG_RING 64
 static NpFlagEvent flags_out[FLAG_RING], flags_in[FLAG_RING];   /* (one-offs: ours to send, others' to set; under save_lock) */
 static unsigned flags_out_r, flags_out_w, flags_in_r, flags_in_w;
+/* the enemies (NP_EV_OBJ_*, host/netplay_mobs.c), under objs_lock, this join's alone (objs_session: save_session's from its
+   JOINED). Ours, each with its map: the HERE list (a whole list, the newest replacing the last), the samples (the newest of
+   each enemy, in the order they began to wait) and STATE, REMOVE and DAMAGE as they come; sent at the network tick, and
+   only while their map is the network's (scene_sent, variant_sent: another's dropped), within OBJ_RATE bytes a second and a
+   burst of OBJ_BURST (the server closes a connection past 64000 a second, all it sends counted): the samples wait for room,
+   a newer one of an enemy taking its older one's place and the oldest dropped first when the queue is full; HERE and the
+   others never wait. The others' events of the network's map alone (objs_in_scene, objs_in_variant: set before our scene
+   goes, so what the server gives on our coming in is kept), an event a slot, for the game's thread to take */
+#define OBJ_SAMPLES 512
+#define OBJ_OUT 512
+#define OBJ_IN_SLOTS 64
+#define OBJ_RATE 24000.0    /* (bytes a second, steady: our motions and the save's batches take the rest of the server's) */
+#define OBJ_BURST 48000.0
+#define OBJ_FRAME 19        /* (a sealed frame's own bytes: length, type, MAC) */
+#define OBJ_HERE_MOST ((NP_MAX_PAYLOAD - 3 - sizeof(NpObjs)) / sizeof(NpObj))
+typedef struct {
+    uint32_t scene;
+    uint8_t variant, kind;
+    uint8_t e[sizeof(NpObj) + sizeof(NpObjHit)];   /* (an entry: the largest kind's room) */
+} ObjOut;
+static SRWLOCK objs_lock = SRWLOCK_INIT;
+static int objs_session;
+static struct {
+    int due;
+    uint32_t scene;
+    uint8_t variant, status;
+    size_t n;
+    NpObj e[OBJ_HERE_MOST];
+} objs_here;
+static ObjOut objs_samples[OBJ_SAMPLES], objs_out[OBJ_OUT];
+static unsigned objs_samples_n, objs_out_r, objs_out_w, objs_lost;
+static struct {
+    uint8_t sender;
+    uint16_t kind, count;
+    uint8_t e[NP_MAX_PAYLOAD];
+} objs_in[OBJ_IN_SLOTS];
+static unsigned objs_in_r, objs_in_w;
+static uint32_t objs_in_scene;
+static uint8_t objs_in_variant;
 
 static void set_status(int st, const char *fmt, ...) {
     char line[sizeof status];
@@ -265,6 +307,15 @@ static void lobby_line(void) {
     set_status(HOS_NETPLAY_IN_LOBBY, "In lobby '%s'%s: %s.", lobby_now, ping, who[0] ? who : "nobody else yet");
 }
 
+/* an enemies' event's kind and head into m, its count entries (already at m's entries) after them: the event's size */
+static size_t objs_head(uint8_t *m, unsigned kind, uint32_t scene, uint8_t variant, uint8_t status, size_t count) {
+    NpObjs h;
+    memset(&h, 0, sizeof h);
+    h.scene = scene, h.variant = variant, h.version = 1, h.count = (uint16_t)count, h.status = status;
+    m[0] = (uint8_t)kind, m[1] = (uint8_t)(kind >> 8), memcpy(m + 2, &h, sizeof h);
+    return 2 + sizeof h + count * np_obj_entry(kind);
+}
+
 static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the connection ends */
     switch (type) {
     case NP_WELCOME: return 1;
@@ -274,7 +325,11 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
         AcquireSRWLockExclusive(&save_lock), save_out_n = save_in_n = 0, save_session++, save_lost = 0;
         save_ask = save_seeded = save_state = rules_have = 0;
         flags_out_r = flags_out_w, flags_in_r = flags_in_w;
+        const int joined = save_session;
         ReleaseSRWLockExclusive(&save_lock);
+        AcquireSRWLockExclusive(&objs_lock);   /* (the enemies' of the last join: none of them is this one's) */
+        objs_session = joined, objs_here.due = 0, objs_samples_n = 0, objs_out_r = objs_out_w, objs_in_r = objs_in_w, objs_lost = 0;
+        ReleaseSRWLockExclusive(&objs_lock);
         memcpy(lobby_now, p, NP_NAME), lobby_now[NP_NAME] = 0;
         my_id = p[NP_NAME];
         const int count = p[NP_NAME + 1];
@@ -405,6 +460,21 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
             AcquireSRWLockExclusive(&save_lock);
             if (flags_in_w - flags_in_r < FLAG_RING) memcpy(&flags_in[flags_in_w++ % FLAG_RING], p + 3, sizeof(NpFlagEvent));
             ReleaseSRWLockExclusive(&save_lock);
+        } else if (n >= 3 + sizeof(NpObjs) && np_obj_entry((unsigned)(p[1] | p[2] << 8))) {   /* (the enemies': kept when of our map) */
+            const unsigned kind = (unsigned)(p[1] | p[2] << 8);
+            NpObjs h;
+            memcpy(&h, p + 3, sizeof h);
+            /* (whole events alone; HERE is the server's alone: an old server relays the others' to us) */
+            if (h.version != 1 || !h.count || n != 3 + sizeof h + (size_t)h.count * np_obj_entry(kind) || kind == NP_EV_OBJ_HERE) return 1;
+            AcquireSRWLockExclusive(&objs_lock);
+            if (h.scene && h.scene == objs_in_scene && h.variant == objs_in_variant) {
+                if (objs_in_w - objs_in_r < OBJ_IN_SLOTS) {
+                    const unsigned at = objs_in_w++ % OBJ_IN_SLOTS;
+                    objs_in[at].sender = p[0], objs_in[at].kind = (uint16_t)kind, objs_in[at].count = h.count;
+                    memcpy(objs_in[at].e, p + 3 + sizeof h, (size_t)h.count * np_obj_entry(kind));
+                } else objs_lost++;
+            }
+            ReleaseSRWLockExclusive(&objs_lock);
         }
         return 1;
     case NP_SAVE:   /* (the lobby's items new to us, whole items only) */
@@ -507,7 +577,9 @@ static DWORD WINAPI net_main(void *arg) {
     }
     int64_t next_tick = hos_now_ns(), next_ping = next_tick + 1000000000LL;
     uint32_t tick = 0;
-    int64_t next_save = next_tick, next_appear = next_tick;
+    int64_t next_save = next_tick, next_appear = next_tick, next_objs = next_tick, objs_at = next_tick;
+    double objs_tokens = OBJ_BURST;   /* (the enemies' events' bytes that may go now: OBJ_RATE a second, OBJ_BURST at most) */
+    unsigned variant_sent = 0;   /* (our map's variant of the scene's place, np_place) */
     while (alive && InterlockedCompareExchange(&want, 1, 1)) {
         struct pollfd pf = {conn.fd, POLLIN, 0};
         const int r = np_poll(&pf, 1, 20);
@@ -546,9 +618,14 @@ static DWORD WINAPI net_main(void *arg) {
             if (next_tick < now) next_tick = now;
             char map[96] = "", place[96] = "";
             int event = 0, loading = 0, child = 1;
+            unsigned variant = 0;
             const int known = hos_oot_discord_map(map, sizeof map) && hos_oot_discord_state(&event, &loading, &child) && !loading;
-            if (known && map[0]) np_place(map, place, sizeof place);   /* (a place's maps for either age: one scene) */
+            if (known && map[0]) variant = np_place(map, place, sizeof place);   /* (a place's maps for either age: one scene) */
             const uint32_t sc = place[0] ? np_scene_id(place) : 0;
+            AcquireSRWLockExclusive(&objs_lock);   /* (the enemies' events kept from now on are this map's: before our scene goes) */
+            if (objs_in_scene != sc || objs_in_variant != variant) objs_in_scene = sc, objs_in_variant = (uint8_t)variant, objs_in_r = objs_in_w;
+            ReleaseSRWLockExclusive(&objs_lock);
+            variant_sent = variant;
             if (!scene_told || sc != scene_sent) {
                 const uint8_t m[4] = {(uint8_t)sc, (uint8_t)(sc >> 8), (uint8_t)(sc >> 16), (uint8_t)(sc >> 24)};
                 alive = send_frame(conn.fd, NP_SCENE, m, 4);
@@ -660,6 +737,62 @@ static DWORD WINAPI net_main(void *arg) {
             if (mn) alive = send_frame(conn.fd, NP_SAVE, m, mn);
             if (alive && ask) alive = send_frame(conn.fd, NP_SAVE_ASK, NULL, 0);
             if (alive && seeded) alive = send_frame(conn.fd, NP_SAVE_SEEDED, NULL, 0), hos_log("netplay: our save seeded the lobby's");
+        }
+        if (alive && my_id && scene_sent && now >= next_objs) {   /* (the enemies' events of our map: a network tick's) */
+            next_objs = now + 1000000000LL / NP_TICK_HZ;
+            objs_tokens += (double)(now - objs_at) * (OBJ_RATE / 1e9), objs_at = now;
+            if (objs_tokens > OBJ_BURST) objs_tokens = OBJ_BURST;
+            static uint8_t m[NP_MAX_PAYLOAD];
+            uint8_t *const entries = m + 2 + sizeof(NpObjs);
+            /* (STATE, REMOVE, DAMAGE first: all of them, in their order, a run of one kind an event. A death said before the
+               HERE that no longer lists it, or the server would hand the enemy on first and take the death as a late one) */
+            while (alive) {
+                unsigned kind = 0;
+                size_t k = 0;
+                AcquireSRWLockExclusive(&objs_lock);
+                while (objs_out_r != objs_out_w) {
+                    const ObjOut *q = &objs_out[objs_out_r % OBJ_OUT];
+                    if (q->scene != scene_sent || q->variant != variant_sent) {   /* (another map's: its time is past) */
+                        if (k) break;
+                        objs_out_r++;
+                        continue;
+                    }
+                    if (k && (q->kind != kind || k == NP_OBJS_MOST(kind))) break;
+                    kind = q->kind;
+                    memcpy(entries + k * np_obj_entry(kind), q->e, np_obj_entry(kind)), k++, objs_out_r++;
+                }
+                ReleaseSRWLockExclusive(&objs_lock);
+                if (!k) break;
+                const size_t len = objs_head(m, kind, scene_sent, (uint8_t)variant_sent, 0, k);
+                alive = send_frame(conn.fd, NP_EVENT, m, len), objs_tokens -= (double)(len + OBJ_FRAME);
+            }
+            AcquireSRWLockExclusive(&objs_lock);   /* (HERE: the newest list, once its map is the network's; before the samples) */
+            const int here = objs_here.due && objs_here.scene == scene_sent && objs_here.variant == variant_sent;
+            const size_t hn = here ? objs_here.n : 0;
+            const uint8_t status_now = objs_here.status;
+            if (here) memcpy(entries, objs_here.e, hn * sizeof(NpObj)), objs_here.due = 0;
+            ReleaseSRWLockExclusive(&objs_lock);
+            if (alive && here) {
+                const size_t len = objs_head(m, NP_EV_OBJ_HERE, scene_sent, (uint8_t)variant_sent, status_now, hn);
+                alive = send_frame(conn.fd, NP_EVENT, m, len), objs_tokens -= (double)(len + OBJ_FRAME);
+            }
+            const size_t es = sizeof(NpObj) + sizeof(NpObjPose), head = 2 + sizeof(NpObjs) + OBJ_FRAME;
+            size_t fit = objs_tokens > (double)(head + es) ? (size_t)((objs_tokens - (double)head) / (double)es) : 0, k = 0;
+            if (fit > NP_OBJS_MOST(NP_EV_OBJ_SAMPLE)) fit = NP_OBJS_MOST(NP_EV_OBJ_SAMPLE);
+            AcquireSRWLockExclusive(&objs_lock);   /* (the samples: the oldest waiting first, as many as there is room for) */
+            unsigned w = 0;
+            for (unsigned i = 0; i < objs_samples_n; i++) {
+                const ObjOut *q = &objs_samples[i];
+                if (q->scene != scene_sent || q->variant != variant_sent) continue;
+                if (k < fit) memcpy(entries + k * es, q->e, es), k++;
+                else objs_samples[w++] = *q;
+            }
+            objs_samples_n = w;
+            ReleaseSRWLockExclusive(&objs_lock);
+            if (alive && k) {
+                const size_t len = objs_head(m, NP_EV_OBJ_SAMPLE, scene_sent, (uint8_t)variant_sent, 0, k);
+                alive = send_frame(conn.fd, NP_EVENT, m, len), objs_tokens -= (double)(len + OBJ_FRAME);
+            }
         }
         if (alive && now >= next_ping) {
             next_ping = now + 2000000000LL;
@@ -773,6 +906,58 @@ int hos_netplay_flag_in(NpFlagEvent *e) {
     if (has) *e = flags_in[flags_in_r++ % FLAG_RING];
     ReleaseSRWLockExclusive(&save_lock);
     return has;
+}
+/* host/netplay_mobs.c, the game's thread, each for one join (session: hos_netplay_save_session's; another join's are dropped):
+   our id (0 in no lobby); our HERE, a whole list replacing the last; our events of another kind (a SAMPLE the newest of its
+   enemy, in the place its older one waited; STATE, REMOVE, DAMAGE in order) (1; 0 not taken: no room, another join); the
+   others' next event of our map (its sender, kind and entries: its count; 0 none, or the network's map is another) */
+int hos_netplay_objs_self(void) { return InterlockedCompareExchange(&state, 0, 0) == HOS_NETPLAY_IN_LOBBY ? my_id : 0; }
+int hos_netplay_objs_here(int session, uint32_t scene, unsigned variant, uint8_t status, const NpObj *e, size_t n) {
+    if (n > OBJ_HERE_MOST) n = OBJ_HERE_MOST;
+    AcquireSRWLockExclusive(&objs_lock);
+    const int ok = session && session == objs_session;
+    if (ok) objs_here.due = 1, objs_here.scene = scene, objs_here.variant = (uint8_t)variant, objs_here.status = status, objs_here.n = n,
+            memcpy(objs_here.e, e, n * sizeof *e);
+    ReleaseSRWLockExclusive(&objs_lock);
+    return ok;
+}
+int hos_netplay_objs_out(int session, unsigned kind, uint32_t scene, unsigned variant, const void *entries, size_t n) {
+    const size_t es = np_obj_entry(kind);
+    if (!es || es > sizeof(((ObjOut *)0)->e) || kind == NP_EV_OBJ_HERE) return 0;
+    AcquireSRWLockExclusive(&objs_lock);
+    int ok = session && session == objs_session;
+    for (size_t k = 0; ok && k < n; k++) {
+        const uint8_t *e = (const uint8_t *)entries + k * es;
+        ObjOut *q = NULL;
+        if (kind == NP_EV_OBJ_SAMPLE) {   /* (the newest of an enemy takes its older one's place; full, the oldest goes) */
+            for (unsigned i = 0; i < objs_samples_n && !q; i++)
+                if (objs_samples[i].scene == scene && objs_samples[i].variant == variant && !memcmp(objs_samples[i].e, e, 10)) q = &objs_samples[i];   /* (key, kind, maker) */
+            if (!q && objs_samples_n == OBJ_SAMPLES) memmove(objs_samples, objs_samples + 1, (OBJ_SAMPLES - 1) * sizeof *objs_samples), objs_samples_n--;
+            if (!q) q = &objs_samples[objs_samples_n++];
+        } else if (objs_out_w - objs_out_r < OBJ_OUT) q = &objs_out[objs_out_w++ % OBJ_OUT];
+        else ok = 0, objs_lost++;
+        if (q) q->scene = scene, q->variant = (uint8_t)variant, q->kind = (uint8_t)kind, memcpy(q->e, e, es);
+    }
+    ReleaseSRWLockExclusive(&objs_lock);
+    return ok;
+}
+size_t hos_netplay_objs_in(int session, uint32_t scene, unsigned variant, uint8_t *sender, unsigned *kind, void *entries, size_t cap) {
+    size_t n = 0;
+    AcquireSRWLockExclusive(&objs_lock);
+    if (session && session == objs_session && scene && scene == objs_in_scene && variant == objs_in_variant && objs_in_r != objs_in_w) {
+        const unsigned at = objs_in_r++ % OBJ_IN_SLOTS;
+        const size_t bytes = (size_t)objs_in[at].count * np_obj_entry(objs_in[at].kind);
+        if (bytes <= cap) *sender = objs_in[at].sender, *kind = objs_in[at].kind, memcpy(entries, objs_in[at].e, bytes), n = objs_in[at].count;
+    }
+    ReleaseSRWLockExclusive(&objs_lock);
+    return n;
+}
+/* (the enemies' events that found no room since the join: the probe's) */
+unsigned hos_netplay_objs_lost(void) {
+    AcquireSRWLockShared(&objs_lock);
+    const unsigned n = objs_lost;
+    ReleaseSRWLockShared(&objs_lock);
+    return n;
 }
 
 /* host/netplay_puppet.c, the game's thread: whether our Link's animation is wanted (in a lobby, someone in our scene); our

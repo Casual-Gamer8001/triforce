@@ -56,6 +56,9 @@ void hos_netplay_gear_local(const char g[][64], int kinds);
 size_t hos_netplay_peer_hands(int id, uint8_t *out, size_t cap, uint32_t *seq);
 void hos_netplay_hands_local(const uint8_t *body, size_t n);
 void hos_netplay_save_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsigned variant);   /* host/netplay_save.c */
+void hos_netplay_mobs_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsigned variant);   /* host/netplay_mobs.c */
+void hos_netplay_mobs_beat(void);   /* host/netplay_mobs_hooks.c: the frame's head, for the brain hold's table */
+void hos_netplay_mobs_hold_set(const uint64_t *components, size_t n, uint32_t and_mask, uint32_t or_mask);
 void hos_netplay_autoconnect(void);   /* host/netplay.c: connected again at the start when left connected */
 int oot_paused(void);   /* host/radial_menu_game.c: the pause menu open (or the game's own pause before or after it) */
 const char *hos_netplay_char_actor(int slot, int child, const char *hero, const NpColor *cols, int ncols);   /* host/netplay_chars.c */
@@ -163,6 +166,10 @@ static void let_go(int i) {   /* (a puppet's pieces left to the game again: it w
 static void went(int i) {   /* (a puppet gone, or about to be) */
     let_go(i);
     __atomic_store_n(&live_actor[i], 0, __ATOMIC_RELAXED);
+}
+/* (host/netplay_mobs.c: a player's puppet while it is LIVE, 0 none: the attacker a hit of theirs names when it is replayed) */
+uint64_t hos_netplay_puppet_actor(int id) {
+    return id >= 1 && id < SLOTS ? __atomic_load_n(&live_actor[id], __ATOMIC_RELAXED) : 0;
 }
 
 static int ok(uint64_t a, uint64_t n) { return a >= 0x10000 && hos_guest_range(a, n); }   /* (the image's data as well as the heap) */
@@ -757,6 +764,7 @@ void hos_netplay_frame(Ctx *c) {
     static int loop;
     if (!checked) checked = 1, test_name = getenv("HOS_NETPLAY_TEST_ACTOR"), loop = getenv("HOS_NETPLAY_LOOPBACK") && atoi(getenv("HOS_NETPLAY_LOOPBACK")) == 1,
                   ghost = getenv("HOS_NETPLAY_GHOST");   /* (=<character>: the loopback's puppet plays it, netplay_chars.c) */
+    hos_netplay_mobs_beat();
     hos_netplay_autoconnect();
     char map[96] = "";
     int event = 0, loading = 0, child = 1;
@@ -764,6 +772,7 @@ void hos_netplay_frame(Ctx *c) {
     const int64_t now = hos_now_ns();
     if (!in_map || strcmp(map, map_now)) {   /* (a new map, or none: its actors went with the old one) */
         for (int i = 0; i < SLOTS; i++) slots[i].phase = FREE, slots[i].actor = 0, went(i);
+        hos_netplay_mobs_hold_set(NULL, 0, ~0u, 0);   /* (no enemy held: their components went too) */
         snprintf(map_now, sizeof map_now, "%s", in_map ? map : "");
         char place[96];
         variant_now = np_place(map_now, place, sizeof place), scene_now = in_map ? np_scene_id(place) : 0;
@@ -786,6 +795,7 @@ void hos_netplay_frame(Ctx *c) {
         }
     }
     hos_netplay_save_frame(c, event, map_since, scene_now, variant_now);
+    hos_netplay_mobs_frame(c, event, map_since, scene_now, variant_now);
     if (!hos_netplay_skel_on() && hos_netplay_anim_wanted()) {   /* (our Link's animation, for the network's tick) */
         NetAnim mine;
         const uint64_t me = oot_link_actor();

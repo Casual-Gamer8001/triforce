@@ -186,6 +186,8 @@ def main():
         oot_jitter.install(L, img)
         import oot_occlusion   # (no occlusion queries when HOOKSHOT_OCCLUSION_OFF=1: Fritchii's Occlusion Off)
         oot_occlusion.install(L, img)
+        import oot_enemies   # ((Triforce) NetPlay's enemies: the brain hold and the delete request, host/netplay_mobs_hooks.c; the supported build)
+        oot_enemies.install(L, img, next((m["build_id"] for m in meta["modules"] if m["name"] == "main"), ""))
     # ((Triforce, 11-24) its first loop's walks in spawned processes where there is no fork, the kit's result: nx2/discover.py)
     discover.discover(L, img_dir, chunks.emit_jobs(), max_insns=a.max_func)
     print("discovered %d functions (%.0fs)" % (len(L.funcs), time.time() - t0))

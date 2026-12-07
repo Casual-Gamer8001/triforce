@@ -696,7 +696,7 @@ def set_patched(addresses):
 # splice C after an instruction at lift time: every guest code address one of them names is taken as a place an edit may
 # change. All of them are files of the lift key (nx2/make_game.py lift_key), so a change of one lifts again.
 # tests/test_fastfp_override.py holds this list to the files of nx2/ that name a lifted function or label.
-PATCH_SOURCES = ("oot_patches.py", "oot_native_resolution.py", "oot_wide.py", "oot_jitter.py", "oot_occlusion.py")
+PATCH_SOURCES = ("oot_patches.py", "oot_native_resolution.py", "oot_wide.py", "oot_jitter.py", "oot_occlusion.py", "oot_enemies.py")
 _ADDRESS = re.compile(r"(?:f_|L_|0x)(8[0-9a-fA-F]{7})(?![0-9a-fA-F])")
 
 

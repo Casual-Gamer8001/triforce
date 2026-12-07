@@ -1,0 +1,628 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+   ((Triforce) NetPlay, the enemies) A map's placed enemies shared by the players in it (the same scene and variant:
+   netplay_proto.h np_place), as Squadala's co-op mod shares them: each has one owner, the server's choice, whose game runs it
+   and samples it; every other game in the map shows a copy (its brain held, posed and played as its owner's samples say, its
+   life following the owner's through the game's own damage step), sends the hits it takes to the owner, and dies when the
+   owner's dies. The rules are host/netplay_mobs_sync.c's (no game memory there); here the game is read and written, on the
+   game's thread from the frame's head (host/netplay_puppet.c hos_netplay_frame), never in the pause menu (copies are kept
+   held there), and no place, play, hit or delete while an event plays. With a server that names no owner (an older one)
+   nothing changes: every game keeps its own enemies.
+
+   Ported from Squadala's co-op mod (github.com/daurosk/oot-remake-multiplayer, lichii/hook/coop_objects.cpp: the walk,
+   the Mover's poses, plays, removes and holds, NewHits and ReadHitRecord; coop_hit_replay.h: the Replayer's write, its
+   kHitTemplate as it is, Distinguish, AttackerHandle; coop_hit_taken.h: the fingerprint; docs/objects.md, docs/puppet.md;
+   GPL-3.0-or-later), its addresses main + 0x80020000 here:
+   - the actor list: [[0x84eb1888] + 0x118] + 0x670 its head ({next, prev}, its count at +0x10); each node {next, prev, owner
+     +0x10}, an actor's own at actor + 0x538 (other objects share the list: passed over). Other threads change it while it is
+     read: a walk whose length is not the head's count is dropped, and an enemy is off the walk after two walks miss it.
+   - an actor: its vtable [a] 0x84b45e18 (every actor's); its name (char *) at +0x260; its state at +0x2c (4 present, 6 asleep:
+     some 25 m or more from Link, 7 to 11 going); its place +0x31c and rotation's rows +0x328 (48 bytes), moved by the game's
+     own setter 0x804e6580 (its vtable slot 0x218: (actor, 0); it marks bit 23 of +0x4a8 and hands the place to the physics; a
+     plain write is undone within a frame); its placement's hash at [+0x3d8] + 0x88 (the map's Banc instance, the same in
+     every game; ~0 one the game made itself, not shared); components [+0x270]: its BSA +0xb0 (the brain skip bit 0 of its
+     u16 +0xc4: nx2/oot_enemies.py's hold, host/netplay_mobs_hooks.c), its Life +0x2b8 (life [+0x1c10] + 8, s32, its most
+     [+0x1c18] + 8; the hit record it is to take at +0x240, 38 words: its present word +0x24c, its attack header at +0x1f8, the
+     amount at +0x224; the copy its step keeps of the record it took last at +0x1b20, 34 words), its AS +0x40 (the controller
+     [[+0x18] + 0x18], its slots' count +0x18 and array +0x20 (0x48 each, the slot first): slot 0's command (char *) +0x10, its
+     rate +0xd4, its playing frame +0x10c (its timer since played: a place in the animation only near its start). A command is
+     played with 0x802222a0(request: +0 the actor, +8 its name, +0x10 the slot, +0x14 the rate, +0x18 and +0x1c -1), a frame
+     set with 0x837d5d70(controller, slot, s0 the frame); an actor deleted with 0x800c6490(actor, 0).
+   - an enemy: Enemy_..., with a placement hash and a life; not a boss nor a boss's part (Enemy_DungeonBoss_, Enemy_MiddleBoss_,
+     Enemy_DeadHand and its hands, Twinrova's battle manager, Phantom Ganon's riders, Big Octo's bubbles: their fights come
+     later), not the picture book's (_Dictionary), not one the game rolls (Enemy_Stalchild, Enemy_Stalchild_Big, Enemy_Poe),
+     and each game's own, as Squadala keeps them (lichii/hook/coop_objects_sync.cpp IsOwnPuzzle, IsHatchingEgg, SplitsAtZero,
+     PartRules): the order puzzles and shops (Enemy_Scrub_Deku_Brothers, Enemy_Scrub_ForestStage, Enemy_Scrub_Business: their
+     order and sales are counted by each game's own hits and talks), Gohma's eggs and larvae, the Floormasters (life 0 splits
+     them: no death), and the enemies with parts or a brood of their own (an _Attention part, the Anubis' field, the Guay
+     flock, the Peahat's larvae, the Big Leever): groups come later.
+   - a hit replayed (another player's on our enemy, or the owner's life on our copy): the template hit with the hitter's kind
+     and strength, its attacker (by the game's own handle, actor +0x1b0 and its id +0x18) our Link for a killing hit (the
+     game's death runs as for its own kills: one naming no one was refused eight times running in the lab, 12-07), else the
+     hitter's puppet when known (host/netplay_puppet.c), else none: never our Link, whose hit this game would then take it for
+     (sent back to the owner as ours: the lab, 12-07; Squadala's replay-handle-0122); at the enemy a metre above its feet,
+     from the hitter's place (its puppet's, else our Link's); header, amount and record written in that order, its present
+     word last; made to differ from the copy the step keeps (one ulp of the attacker place's z), so its take is told from this
+     game's own hits: the step sets its kind and +0x2b8 to +0x2d0 again as it takes it, so its two places tell it.
+   The walk 4 times a second by the clock (who is here, HERE), the enemies we own or copy read 20 times a second (samples, our
+   hits), the rules' step 20 times a second; the copies placed, played and held each frame (they are transforms). The frame's
+   head fires twice in some frames (main+0x6e6dd8 besides main+0x6e70f8): once a frame here.
+
+   HOS_NETPLAY_MOBS=1 shares them (off unless set). HOS_NETPLAY_MOB_HOLD: 0 (as set) no hold, as Squadala has it (theirs is off
+   and unproven too); 1 holds a copy's brain with the brain skip bit, 2 clears that bit instead. In the lab (12-07) the hook
+   ran for other BSA components (some 300 a second in the Deku Tree and the villages, none in Death Mountain Trail or Hyrule
+   Field), never once for a copy's, with 1 or 2 alike: the copies are kept by their pose each frame and the owner's animation
+   put back over their own (that they drifted 0 to 7 mm a frame, and a few plays a 10 s were put back, the probe says).
+   HOS_NETPLAY_MOB_PROBE=1 logs the map's enemies as they are read (seen, changed, gone), in a lobby or not, and with sharing
+   every change of owner and a count every 10 s (samples, hits, replays, deletes, the hold's hook and the copies' drift).
+   A killing replay its game refuses (a Deku Baba still in the ground, its Life step not running while no Link is near:
+   Squadala's lane NEXT5b) leaves the copy to the delete 3 s on, with no death of its own.
+   Not yet: see host/netplay_mobs_sync.c (made enemies, the rolled Stalchild, groups, bosses, drops, shots, the kill gate,
+   difficulty, the brain path, stuns, the Life step's hooks: nx2/oot_enemies.py has the hold and the delete alone). */
+#include "hos.h"
+#include "netplay_proto.h"
+#include "netplay_mobs_sync.h"
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+int oot_paused(void);              /* host/radial_menu_game.c */
+uint64_t oot_link_actor(void);     /* host/vr_game.c */
+int hos_netplay_save_session(void);   /* host/netplay.c */
+int hos_netplay_objs_self(void);
+int hos_netplay_objs_here(int session, uint32_t scene, unsigned variant, uint8_t status, const NpObj *e, size_t n);
+int hos_netplay_objs_out(int session, unsigned kind, uint32_t scene, unsigned variant, const void *entries, size_t n);
+size_t hos_netplay_objs_in(int session, uint32_t scene, unsigned variant, uint8_t *sender, unsigned *kind, void *entries, size_t cap);
+unsigned hos_netplay_objs_lost(void);
+uint64_t hos_netplay_puppet_actor(int id);   /* host/netplay_puppet.c */
+void hos_netplay_mobs_hold_set(const uint64_t *components, size_t n, uint32_t and_mask, uint32_t or_mask);   /* host/netplay_mobs_hooks.c */
+uint32_t hos_netplay_mobs_held_calls(void);
+uint32_t hos_netplay_mobs_held_seen(void);
+uint32_t hos_netplay_mobs_hold_any(uint64_t *last, size_t cap);
+void hos_netplay_mobs_watch(int on);
+size_t hos_netplay_mobs_deletes(uint64_t *out, size_t cap);
+
+#define MANAGER_AT 0x84eb1888ULL
+#define LISTS 0x118
+#define LIST_HEAD 0x670
+#define LIST_COUNT 0x10
+#define NODE_OWNER 0x10
+#define ACTOR_NODE 0x538
+#define WALK_MOST 8192
+#define ACTOR_VTABLE 0x84b45e18ULL   /* (main+0x4b25e18) */
+#define SET_MATRIX_FN 0x804e6580ULL  /* (main+0x4c6580) */
+#define PLAY_FN 0x802222a0ULL
+#define SET_FRAME_FN 0x837d5d70ULL
+#define DELETE_FN 0x800c6490ULL
+#define FRAME_RARE_RETURN 0x80706ddcULL   /* (the frame head's second caller's return, main+0x6e6ddc) */
+#define FLAGS 0x4a8
+#define WARP_BIT (1u << 23)
+#define LIFE_HEADER 0x1f8
+#define LIFE_AMOUNT 0x224
+#define LIFE_RECORD 0x240
+#define LIFE_TAKEN 0x1b20
+#define SCAN_NS 250000000LL   /* (the walk, 4 times a second) */
+#define STEP_NS 50000000LL    /* (the reads and the rules' step, 20 times a second) */
+#define CELL 0x40             /* (an animation name's cell: written once and kept, as a slot may keep the pointer) */
+#define CELLS 1024
+#define B_PLAY 0x0            /* (the block: the play request, then the cells) */
+#define B_CELLS 0x40
+#define B_SIZE (B_CELLS + CELL * CELLS)
+#define PLAYS_A_FRAME 32
+#define PROBE_MOST 512
+
+/* the Kokiri Sword hit a ReDead took (Squadala's live dump, 2026-11-09: coop_hit_replay.h kHitTemplate), the Life's
+   +0x240..+0x2d8: attacker handle +0x240, its id +0x248, present +0x24c, attack kind +0x250, the hit's place +0x27c, the
+   attacker's place +0x2a0, the attack's id again +0x2c4, its strength +0x2d0 */
+static const uint32_t hit_template[NPM_RECORD] = {
+    0x472d7288, 0x00000021, 0x000000b9, 0x00000001,
+    0x00060001, 0x40040000, 0x00000014, 0x00000000,
+    0x00220000, 0x00001000, 0x0000000a, 0x00000000,
+    0x00000200, 0x00000000, 0x00000000, 0xc21085f6,
+    0x42c63e88, 0x40501269, 0x3e76ed80, 0xb3c00000,
+    0xbf787210, 0x40588db0, 0xc1129418, 0xc0cb90a0,
+    0xc210600c, 0x42c45791, 0x409352f5, 0xbdcc4eb0,
+    0x3ecc555c, 0xc0d481b8, 0x000343ff, 0x00040000,
+    0x00000004, 0x000000be, 0x00000002, 0x03000000,
+    0x03010102, 0x00030000,
+};
+enum { REC_HANDLE_ID = 2, REC_PRESENT = 3, REC_KIND = 4, REC_PLACE = 15, REC_FROM = 24, REC_ID_AGAIN = 33, REC_STRENGTH = 36,
+       TAKEN_WORDS = NPM_RECORD - REC_KIND };
+_Static_assert(TAKEN_WORDS == NPM_TAKEN, "the step's copy: the record's +0x250 to its end");
+
+static NpmSync sync;
+static NpmOut out;
+static NpmFrame shown;
+static uint64_t block;
+static char cells[CELLS][CELL];
+static int n_cells, cells_full_said;
+
+static int ok(uint64_t a, uint64_t n) { return a >= 0x10000 && hos_guest_range(a, n); }
+static uint64_t ld64(uint64_t a) { return ok(a, 8) ? *(const uint64_t *)GP(a) : 0; }
+static uint32_t ld32(uint64_t a) { return ok(a, 4) ? *(const uint32_t *)GP(a) : 0; }
+static uint8_t ld8(uint64_t a) { return ok(a, 1) ? *(const uint8_t *)GP(a) : 0; }
+static float ldf(uint64_t a) {
+    float f = 0.0f;
+    if (ok(a, 4)) memcpy(&f, GP(a), 4);
+    return f;
+}
+
+/* a game function called with x0 and x1 (and s0 when with_s0), from a frame of its own below ours */
+static void call_at(Ctx *c, uint64_t fn, uint64_t x0, uint64_t x1, int with_s0, float s0) {
+    const A64Fn f = a64_lookup(fn);
+    if (!f) return;
+    const Ctx saved = *c;
+    const uint64_t sp = (c->x[31] - 0x200) & ~15ULL;
+    for (int i = 0; i < 4; i++) recomp_store64_sp(c, sp + 8 * (uint64_t)i, 0);
+    c->x[31] = sp;
+    c->x[0] = x0, c->x[1] = x1, c->x[2] = c->x[3] = c->x[4] = c->x[5] = c->x[6] = c->x[7] = 0;
+    if (with_s0) {
+        uint32_t bits;
+        memcpy(&bits, &s0, 4);
+        c->vreg[0][0] = bits, c->vreg[0][1] = 0;
+    }
+    f(c);
+    *c = saved;
+}
+static void call(Ctx *c, uint64_t fn, uint64_t x0, uint64_t x1) { call_at(c, fn, x0, x1, 0, 0.0f); }
+
+/* the game's actor list's actors into out (at most cap; *n of them) (1); 0 a walk that met the list changing */
+static int walk(uint64_t *out_actors, int cap, int *n) {
+    *n = 0;
+    const uint64_t manager = ld64(MANAGER_AT), lists = manager ? ld64(manager + LISTS) : 0;
+    if (!lists) return 0;
+    const uint64_t head = lists + LIST_HEAD;
+    const uint32_t count = ld32(head + LIST_COUNT);
+    uint64_t node = ld64(head);
+    uint32_t walked = 0;
+    while (node && node != head && walked < WALK_MOST) {
+        walked++;
+        const uint64_t owner = ld64(node + NODE_OWNER);
+        if (owner && owner + ACTOR_NODE == node && *n < cap) out_actors[(*n)++] = owner;
+        node = ld64(node);
+    }
+    return node == head && walked == count;
+}
+
+/* an enemy's name into out (1); 0 not an enemy shared (no name, another kind of actor, a boss or its part, one the game rolls,
+   each game's own) */
+static int enemy(uint64_t actor, char *out_name, size_t cap) {
+    static const char *const starts[] = {   /* (by their names' start: a boss, its parts, each game's own) */
+        "Enemy_DungeonBoss_", "Enemy_MiddleBoss_", "Enemy_DeadHand", "Enemy_KotakeKoumeBattleManager", "Enemy_PhantomGanonHorse",
+        "Enemy_GhostPicturePerformer_", "Enemy_Shabom_BigOctoChild", "Enemy_Scrub_Deku_Brothers", "Enemy_Scrub_ForestStage",
+        "Enemy_Scrub_Business", "Enemy_Gohma_", "Enemy_Floormaster", "Enemy_Anubis_MagicField", "Enemy_FlockGuayManager",
+        "Enemy_Guay_Flock", "Enemy_Peahat_Larva", "Enemy_Leever_Big"};
+    static const char *const not_shared[] = {"Enemy_Stalchild", "Enemy_Stalchild_Big", "Enemy_Poe"};   /* (rolled) */
+    const uint64_t p = ld64(actor + 0x260);
+    size_t i = 0;
+    for (; p && i + 1 < cap && ok(p + i, 1) && ld8(p + i); i++) out_name[i] = (char)ld8(p + i);
+    out_name[i] = 0;
+    if (strncmp(out_name, "Enemy_", 6) || strstr(out_name, "_Dictionary") || strstr(out_name, "_Attention")) return 0;
+    for (size_t k = 0; k < sizeof starts / sizeof *starts; k++)
+        if (!strncmp(out_name, starts[k], strlen(starts[k]))) return 0;
+    for (size_t k = 0; k < sizeof not_shared / sizeof *not_shared; k++)
+        if (!strcmp(out_name, not_shared[k])) return 0;
+    return 1;
+}
+static uint64_t hash_of(uint64_t actor) {
+    const uint64_t p = ld64(actor + 0x3d8);
+    return p ? ld64(p + 0x88) : 0;
+}
+static uint64_t component(uint64_t actor, uint64_t at) {
+    const uint64_t comps = ld64(actor + 0x270);
+    return comps ? ld64(comps + at) : 0;
+}
+static uint64_t life_value(uint64_t actor, uint64_t at) {   /* (at 0x1c10 its life's, 0x1c18 its most's: the s32's place, 0 none) */
+    const uint64_t life = component(actor, 0x2b8), v = life ? ld64(life + at) : 0;
+    return v && ok(v + 8, 4) ? v + 8 : 0;
+}
+/* (Squadala's Alive: present, its own node on the list, an actor's vtable; asleep too when the caller says so) */
+static int alive(uint64_t a, int asleep) {
+    const uint32_t st = ld32(a + 0x2c);
+    return a && (st == 4 || (asleep && st == 6)) && ld64(a + ACTOR_NODE + NODE_OWNER) == a && ld64(a) == ACTOR_VTABLE;
+}
+/* (still that enemy: alive and its placement's: an address the walk saw may be another actor's by now) */
+static int is_enemy(uint64_t a, uint64_t key, int asleep) { return alive(a, asleep) && hash_of(a) == key; }
+static uint64_t as_ctl(uint64_t actor) {
+    const uint64_t as = component(actor, 0x40), inner = as ? ld64(as + 0x18) : 0, ctl = inner ? ld64(inner + 0x18) : 0;
+    return ctl && (int32_t)ld32(ctl + 0x18) >= 1 ? ctl : 0;
+}
+static uint64_t slot0(uint64_t ctl) {
+    const uint64_t arr = ld64(ctl + 0x20);
+    return arr ? ld64(arr) : 0;
+}
+static void slot_name(uint64_t slot, char *name, size_t cap) {
+    const uint64_t p = ld64(slot + 0x10);
+    size_t i = 0;
+    for (; p && i + 1 < cap && ok(p + i, 1) && ld8(p + i); i++) name[i] = (char)ld8(p + i);
+    name[i] = 0;
+}
+
+/* (FNV-1a over the words, their bytes little-endian: coop_hit_taken.h Fingerprint, one number a record's content) */
+static uint64_t fingerprint(const uint32_t *w) {
+    uint64_t h = 0xcbf29ce484222325ULL;
+    for (int i = 0; i < TAKEN_WORDS; i++)
+        for (int b = 0; b < 4; b++) h = (h ^ ((w[i] >> (8 * b)) & 0xffu)) * 0x100000001b3ULL;
+    return h;
+}
+
+/* what is read of an enemy (has_life 0: no Life to read, not followed) */
+static void read_enemy(uint64_t a, NpmRead *r) {
+    memset(r, 0, sizeof *r);
+    if (ok(a + 0x31c, 48)) memcpy(r->pos, GP(a + 0x31c), 12), memcpy(r->rows, GP(a + 0x328), 36);
+    r->state = ld32(a + 0x2c) & 0xffff;
+    const uint64_t life = component(a, 0x2b8), lv = life_value(a, 0x1c10), mv = life_value(a, 0x1c18);
+    if (lv) r->has_life = 1, r->life = (int32_t)ld32(lv), r->most = mv ? (int32_t)ld32(mv) : 0;
+    if (life && ok(life + LIFE_TAKEN, 4 * TAKEN_WORDS) && ok(life + LIFE_RECORD, 4 * NPM_RECORD)) {
+        /* (the copy its step keeps, its life, the copy again: a step that landed between, its life read after it) */
+        uint32_t first[TAKEN_WORDS], again[TAKEN_WORDS];
+        memcpy(first, GP(life + LIFE_TAKEN), sizeof first);
+        if (lv) r->life = (int32_t)ld32(lv);
+        memcpy(again, GP(life + LIFE_TAKEN), sizeof again);
+        if (memcmp(first, again, sizeof first) && lv) r->life = (int32_t)ld32(lv);
+        r->has_print = 1, r->print = fingerprint(again);
+        r->has_taken = 1, memcpy(r->taken, again, sizeof r->taken);
+        memcpy(r->record, GP(life + LIFE_RECORD), sizeof r->record);
+        r->record[0] = r->record[1] = r->record[REC_PRESENT] = 0;   /* (the attacker and present are this game's own) */
+    }
+    const uint64_t ctl = as_ctl(a), slot = ctl ? slot0(ctl) : 0;
+    if (slot) slot_name(slot, r->anim, sizeof r->anim), r->frame = ldf(slot + 0x10c), r->rate = ldf(slot + 0xd4);
+}
+
+/* ---- the game written ---- */
+
+static uint64_t cell(const char *name) {   /* (the fixed cell holding name, written once; 0 no room) */
+    if (!block && !(block = hos_region_alloc(B_SIZE, 0x1000))) return 0;
+    for (int i = 0; i < n_cells; i++)
+        if (!strcmp(cells[i], name)) return block + B_CELLS + CELL * (uint64_t)i;
+    const size_t n = strlen(name);
+    if (n_cells == CELLS || n >= CELL) {
+        if (!cells_full_said++) hos_log("netplay: enemies: no room for another animation's name (%d kept)", n_cells);
+        return 0;
+    }
+    const uint64_t at = block + B_CELLS + CELL * (uint64_t)n_cells;
+    memset(GP(at), 0, CELL), memcpy(GP(at), name, n);
+    snprintf(cells[n_cells++], CELL, "%s", name);
+    return at;
+}
+
+static void put_pose(Ctx *c, const NpmShow *w) {
+    float m[12];
+    memcpy(m, w->pos, 12), memcpy(m + 3, w->rows, 36);
+    memcpy(GP(w->actor + 0x31c), m, sizeof m);
+    call(c, SET_MATRIX_FN, w->actor, 0);
+}
+
+/* the owner's slot 0 put on a copy when it shows another, started at the owner's frame near its start */
+static int put_play(Ctx *c, const NpmShow *w) {
+    const uint64_t ctl = as_ctl(w->actor), slot = ctl ? slot0(ctl) : 0;
+    char now_name[NPM_NAME];
+    if (!slot || !w->anim[0]) return 0;
+    slot_name(slot, now_name, sizeof now_name);
+    if (!strcmp(now_name, w->anim)) return 0;   /* (it plays it already) */
+    const uint64_t text = cell(w->anim), req = block + B_PLAY;
+    if (!text) return 0;
+    const float minus1 = -1.0f;
+    const int32_t index = 0;
+    memset(GP(req), 0, 0x30);
+    memcpy(GP(req + 0x0), &w->actor, 8), memcpy(GP(req + 0x8), &text, 8), memcpy(GP(req + 0x10), &index, 4);
+    memcpy(GP(req + 0x14), &w->rate, 4), memcpy(GP(req + 0x18), &minus1, 4), memcpy(GP(req + 0x1c), &minus1, 4);
+    call(c, PLAY_FN, req, 0);
+    if (w->frame > NPM_FRAME_SLACK && w->frame <= NPM_START_WINDOW) call_at(c, SET_FRAME_FN, ctl, 0, 1, w->frame);
+    return 1;
+}
+
+static uint64_t resolve(uint64_t handle, uint32_t id) {   /* (the actor a hit's attacker handle names, as the Life step finds it) */
+    if (!handle || id == 0xffffffffu || !ok(handle + 0x40, 0x10) || ld32(handle + 0x48) != id) return 0;
+    const uint64_t a = ld64(handle + 0x40);
+    const uint32_t st = a ? ld32(a + 0x2c) : 0;
+    return a && !(st >= 7 && st <= 11) ? a : 0;
+}
+static void attacker_handle(uint64_t actor, uint64_t *handle, uint32_t *id) {   /* (none: 0 and ~0, so no attacker is named) */
+    *handle = 0, *id = 0xffffffffu;
+    if (!actor || !ok(actor + 0x1b0, 8)) return;
+    const uint64_t h = __atomic_load_n((const uint64_t *)GP(actor + 0x1b0), __ATOMIC_ACQUIRE);
+    const uint32_t i = ld32(actor + 0x18);
+    if (resolve(h, i) == actor) *handle = h, *id = i;
+}
+static uint32_t replay_strength(uint32_t theirs) {   /* (each byte of theirs that is an enum value, 1 to 15; else the template's) */
+    uint32_t r = 0;
+    for (unsigned shift = 0; shift < 32; shift += 8) {
+        const uint32_t b = (theirs >> shift) & 0xffu, ours = (hit_template[REC_STRENGTH] >> shift) & 0xffu;
+        r |= (b && b < 16 ? b : ours) << shift;
+    }
+    return r;
+}
+
+/* a hit written into the enemy's Life for its own damage step to take (1; *print and copy: what that step will keep of it) */
+static int replay(const NpmLife *l, uint64_t link, uint64_t *print, uint32_t copy[NPM_TAKEN]) {
+    const uint64_t life = component(l->actor, 0x2b8);
+    if (!life || !ok(life + LIFE_HEADER, 0xe0) || !ok(life + LIFE_TAKEN, 4 * TAKEN_WORDS)) return 0;
+    uint32_t rec[NPM_RECORD];
+    memcpy(rec, hit_template, sizeof rec);
+    if (l->has_record) {   /* (the hitter's game's hit kind, +0x250 up to its place, and its strength: nothing else of it) */
+        for (int i = REC_KIND; i < REC_PLACE; i++) rec[i] = l->record[i];
+        rec[REC_STRENGTH] = replay_strength(l->record[REC_STRENGTH]);
+    }
+    /* (the attacker named: a killing hit's our Link, so the game's death runs as it does for its own kills (a kill naming no
+       one was refused eight times running in the lab, 12-07; Squadala's row 177: drops, room counters and kill flags may ask
+       for the Player); another hit's the hitter's puppet when known, else none: never our Link, whose hit this game would
+       then take it for, sent back to the owner as ours (Squadala's replay-handle-0122). A killing hit is never sent back:
+       the owner's enemy is dead or dies) */
+    uint64_t attacker = l->lethal ? link : l->hitter ? hos_netplay_puppet_actor(l->hitter) : 0;
+    if (attacker && !alive(attacker, 1)) attacker = 0;
+    uint64_t handle;
+    uint32_t id;
+    attacker_handle(attacker, &handle, &id);
+    memcpy(&rec[0], &handle, 8), rec[REC_HANDLE_ID] = id;
+    float at[3], from[3];   /* (the knock-back away from the hitter: its puppet's place, else our Link's) */
+    memcpy(at, GP(l->actor + 0x31c), sizeof at), at[1] += 1.0f;
+    const uint64_t by = attacker ? attacker : link;
+    if (by && ok(by + 0x31c, 12)) memcpy(from, GP(by + 0x31c), sizeof from);
+    else memcpy(from, at, sizeof from);
+    memcpy(&rec[REC_PLACE], at, sizeof at), memcpy(&rec[REC_FROM], from, sizeof from);
+    rec[REC_PRESENT] = 0;
+    const uint32_t header[4] = {rec[REC_KIND], rec[REC_KIND + 1], rec[REC_ID_AGAIN], 2};
+    const int32_t amount[2] = {4, l->amount};
+    uint32_t step[TAKEN_WORDS];   /* (ours never the copy its step holds now: else its take could not be told) */
+    float z;
+    memcpy(step, GP(life + LIFE_TAKEN), sizeof step), memcpy(&z, &rec[REC_FROM + 2], 4);
+    if (isfinite(z) && !memcmp(step, rec + REC_KIND, sizeof step)) rec[REC_FROM + 2] ^= 1u;
+    memcpy(GP(life + LIFE_HEADER), header, sizeof header);
+    memcpy(GP(life + LIFE_AMOUNT), amount, sizeof amount);
+    memcpy(GP(life + LIFE_RECORD), rec, sizeof rec);
+    __atomic_store_n((uint32_t *)GP(life + LIFE_RECORD + 4 * REC_PRESENT), 1u, __ATOMIC_RELEASE);   /* (present last) */
+    *print = fingerprint(rec + REC_KIND);
+    memcpy(copy, rec + REC_KIND, 4 * TAKEN_WORDS);
+    return 1;
+}
+
+static void life_change(const NpmLife *l, uint64_t link, int64_t now, int probe) {
+    if (!is_enemy(l->actor, l->key, 0)) {
+        if (!l->raise) npm_life_done(&sync, l->key, 0, 0, now);
+        return;
+    }
+    if (l->raise) {   /* (a copy's life up to its owner's, with no hit of ours in flight: never from 0, never past its most) */
+        const uint64_t lv = life_value(l->actor, 0x1c10), mv = life_value(l->actor, 0x1c18);
+        int32_t was = lv ? (int32_t)ld32(lv) : 0;
+        const int32_t most = mv ? (int32_t)ld32(mv) : 0;
+        if (lv && was > 0 && l->amount > was && (most <= 0 || l->amount <= most) &&
+            __atomic_compare_exchange_n((int32_t *)GP(lv), &was, l->amount, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST) && probe)
+            hos_log("netplay: enemies: %016llx: life written up %d -> %d (its owner's)", (unsigned long long)l->key, (int)was, (int)l->amount);
+        return;
+    }
+    uint64_t print = 0;
+    uint32_t copy[NPM_TAKEN];
+    const uint64_t lc = component(l->actor, 0x2b8);   /* (the probe's: the record before still waiting, its step not run since) */
+    const int waited = lc && ok(lc + LIFE_RECORD + 4 * REC_PRESENT, 4) && ld32(lc + LIFE_RECORD + 4 * REC_PRESENT) != 0;
+    const uint64_t bsa = component(l->actor, 0xb0);
+    const int skip = bsa && ok(bsa + 0xc4, 2) && (ld8(bsa + 0xc4) & 1u);
+    const int done = replay(l, link, &print, copy);
+    npm_life_done(&sync, l->key, done, print, now);
+    if (done) npm_life_copy(&sync, l->key, copy);
+    if (probe)
+        hos_log("netplay: enemies: %016llx: a hit of %d replayed%s%s (from player %u; state %u, brain skip bit %d%s)",
+                (unsigned long long)l->key, (int)l->amount, l->lethal ? ", lethal" : "", l->has_record ? ", the hitter's kind" : "",
+                (unsigned)l->hitter, ld32(l->actor + 0x2c) & 0xffffu, skip, waited ? "; the record before still waiting" : "");
+}
+
+static void release(const NpmActor *a, int n) {   /* (no longer moved by us: the setter's mark cleared once) */
+    for (int i = 0; i < n; i++)
+        if (is_enemy(a[i].actor, a[i].key, 1) && ok(a[i].actor + FLAGS, 4))
+            __atomic_fetch_and((uint32_t *)GP(a[i].actor + FLAGS), ~WARP_BIT, __ATOMIC_RELAXED);
+}
+
+/* ---- the probe's own list (HOS_NETPLAY_MOB_PROBE=1): the reads logged, in a lobby or not ---- */
+typedef struct {
+    uint64_t key, actor;
+    char name[48];
+    int32_t life, most;
+    uint32_t state;
+    int missed, seen;
+} Probed;
+static Probed probed[PROBE_MOST];
+static int n_probed;
+static float off_sum, off_max;   /* (the probe's: how far the copies' own frames took them, and the plays put on them) */
+static unsigned off_n, plays_put;
+
+static void probe_seen(uint64_t a, const char *name, uint64_t key, const NpmRead *r) {
+    Probed *m = NULL;
+    for (int i = 0; i < n_probed && !m; i++)
+        if (probed[i].key == key) m = &probed[i];
+    if (!m) {
+        if (n_probed == PROBE_MOST) return;
+        m = &probed[n_probed++];
+        memset(m, 0, sizeof *m);
+        m->key = key, m->actor = a, m->life = r->life, m->most = r->most, m->state = r->state;
+        snprintf(m->name, sizeof m->name, "%s", name);
+        hos_log("netplay: enemies: %s 0x%016llx seen: state %u, life %d of %d, at %.1f %.1f %.1f, slot 0 '%s'", name,
+                (unsigned long long)key, r->state, (int)r->life, (int)r->most, r->pos[0], r->pos[1], r->pos[2], r->anim);
+    } else if (r->life != m->life || r->state != m->state || a != m->actor) {
+        hos_log("netplay: enemies: %s 0x%016llx: state %u -> %u, life %d -> %d%s", name, (unsigned long long)key, m->state, r->state,
+                (int)m->life, (int)r->life, a != m->actor ? ", another actor" : "");
+        m->actor = a, m->life = r->life, m->most = r->most, m->state = r->state;
+    }
+    m->seen = 1, m->missed = 0;
+}
+
+/* host/netplay_puppet.c, the game's thread, once a frame while Link is in a steady map (event: one plays; map: when that map
+   began; scene and variant: its place's np_scene_id, the map's np_place) */
+void hos_netplay_mobs_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsigned variant) {
+    static int checked, share, probe, hold_mode = 0;
+    if (!checked) {
+        checked = 1;
+        share = getenv("HOS_NETPLAY_MOBS") && atoi(getenv("HOS_NETPLAY_MOBS")) == 1;
+        probe = getenv("HOS_NETPLAY_MOB_PROBE") && atoi(getenv("HOS_NETPLAY_MOB_PROBE")) == 1;
+        if (getenv("HOS_NETPLAY_MOB_HOLD")) hold_mode = atoi(getenv("HOS_NETPLAY_MOB_HOLD"));
+        hos_netplay_mobs_watch(share);
+        if (share || probe)
+            hos_log("netplay: enemies: %s%s; the brain hold %s", share ? "shared (HOS_NETPLAY_MOBS=1)" : "not shared",
+                    probe ? ", probed (HOS_NETPLAY_MOB_PROBE=1)" : "", hold_mode == 1 ? "sets the brain skip bit" : hold_mode == 2 ? "clears the brain skip bit" : "off");
+    }
+    if (!share && !probe) return;
+    const int64_t now = hos_now_ns();
+    static int64_t ran_at;
+    if (c->x[30] == FRAME_RARE_RETURN || (ran_at && now - ran_at < 2000000LL)) return;   /* (once a frame) */
+    ran_at = now;
+    const int session = share ? hos_netplay_save_session() : 0, self = session ? hos_netplay_objs_self() : 0;
+    static int64_t map_was = -1, next_scan, next_step, said_at;
+    static int session_was = -1;
+    static unsigned walks, dropped;
+    if (map != map_was || session != session_was || (uint8_t)self != sync.self) {   /* (another map, join or id) */
+        NpmActor let[NPM_MOST];
+        const int n = npm_release_all(&sync, let, NPM_MOST);
+        if (map == map_was) release(let, n);   /* (the same map: its copies let go; another map's actors went with it) */
+        hos_netplay_mobs_hold_set(NULL, 0, ~0u, 0);
+        npm_reset(&sync, scene, variant, (uint8_t)self), sync.verbose = probe;
+        if (map != map_was) n_probed = 0, walks = dropped = 0;
+        if (probe) {
+            static uint32_t hook_was;
+            uint64_t last[8];
+            const uint32_t any = hos_netplay_mobs_hold_any(last, 8);
+            hos_log("netplay: enemies: %s (scene %08x, variant %u%s); the hold's hook ran %u times since the last", map != map_was ? "a new map" : "another join",
+                    scene, variant, session ? "" : ", in no lobby", (unsigned)(any - hook_was));
+            hook_was = any;
+        }
+        map_was = map, session_was = session, next_scan = next_step = now;
+    }
+    const int paused = oot_paused(), act = !paused && !event;
+    static uint64_t held[NPM_HELD_MOST];
+    static size_t n_held;
+    static uint32_t hold_and = ~0u, hold_or;
+    if (paused) {   /* (nothing in the pause menu but the copies kept held) */
+        if (session) hos_netplay_mobs_hold_set(held, n_held, hold_and, hold_or);
+        if (!session || now < next_step) return;
+    }
+    if (session) {   /* (the deletes the game asked for, and the network's events of this map) */
+        uint64_t gone[64];
+        for (size_t got; (got = hos_netplay_mobs_deletes(gone, 64));)
+            for (size_t i = 0; i < got; i++) npm_deleted(&sync, gone[i], now);
+        static uint8_t ev[NP_MAX_PAYLOAD];
+        uint8_t sender = 0;
+        unsigned kind = 0;
+        size_t count;
+        for (int k = 0; k < 256 && (count = hos_netplay_objs_in(session, scene, variant, &sender, &kind, ev, sizeof ev)); k++)
+            npm_event(&sync, sender, kind, (unsigned)count, ev, now);
+    }
+    const uint64_t link = oot_link_actor();
+    if (now >= next_step) {   /* (20 times a second: the reads, the walk 4 times a second, the rules' step) */
+        next_step += STEP_NS;
+        if (next_step < now) next_step = now + STEP_NS;
+        if (!paused && (session || probe) && now >= next_scan) {
+            next_scan = now + SCAN_NS;
+            static uint64_t actors[WALK_MOST];
+            int n = 0;
+            walks++;
+            if (!walk(actors, WALK_MOST, &n)) dropped++;
+            else {
+                if (session) npm_walk_begin(&sync);
+                for (int i = 0; i < n_probed; i++) probed[i].seen = 0;
+                for (int k = 0; k < n; k++) {
+                    const uint64_t a = actors[k];
+                    char name[NPM_NAME];
+                    if (!enemy(a, name, sizeof name)) continue;
+                    const uint64_t key = hash_of(a);
+                    NpmRead r;
+                    if (!key || key == ~0ULL) continue;
+                    read_enemy(a, &r);
+                    if (!r.has_life) continue;
+                    if (session) npm_walk_seen(&sync, key, a, name, &r, now);
+                    if (probe) probe_seen(a, name, key, &r);
+                }
+                if (session) npm_walk_end(&sync, now);
+                for (int i = 0; i < n_probed;) {   /* (gone: two walks in a row missed it) */
+                    if (!probed[i].seen && ++probed[i].missed >= NPM_MISSED) {
+                        hos_log("netplay: enemies: %s 0x%016llx gone (life %d)", probed[i].name, (unsigned long long)probed[i].key, (int)probed[i].life);
+                        probed[i] = probed[--n_probed];
+                        continue;
+                    }
+                    i++;
+                }
+            }
+        } else if (!paused && session)   /* (between walks: the ones we own or copy) */
+            for (int i = 0; i < sync.n; i++) {
+                const NpmObj *o = &sync.o[i];
+                NpmRead r;
+                if (o->role == NPM_NONE || o->away_until || !is_enemy(o->actor, o->key, 1)) continue;
+                read_enemy(o->actor, &r);
+                if (probe && o->role == NPM_COPY)   /* (how far its own frame took a copy from where we put it: the hold's work) */
+                    for (int k = 0; k < shown.n_show; k++) {
+                        if (shown.show[k].key != o->key) continue;
+                        const float dx = r.pos[0] - shown.show[k].pos[0], dy = r.pos[1] - shown.show[k].pos[1], dz = r.pos[2] - shown.show[k].pos[2];
+                        const float d = sqrtf(dx * dx + dy * dy + dz * dz);
+                        if (isfinite(d)) off_sum += d, off_n++, off_max = d > off_max ? d : off_max;
+                        break;
+                    }
+                if (r.has_life) npm_read(&sync, i, &r, now);
+            }
+        if (session) {
+            uint8_t status = (uint8_t)((paused ? NP_PLAYER_PAUSED : 0) | (event ? NP_PLAYER_EVENT : 0));
+            const uint64_t lv = !paused && link ? life_value(link, 0x1c10) : 0;
+            if (lv && (int32_t)ld32(lv) <= 0) status |= NP_PLAYER_DEAD;
+            npm_tick(&sync, now, status, act, &out);
+            if (out.here) hos_netplay_objs_here(session, scene, variant, out.status, out.here_e, (size_t)out.n_here);
+            if (out.n_samples) hos_netplay_objs_out(session, NP_EV_OBJ_SAMPLE, scene, variant, out.samples, (size_t)out.n_samples);
+            if (out.n_states) hos_netplay_objs_out(session, NP_EV_OBJ_STATE, scene, variant, out.states, (size_t)out.n_states);
+            if (out.n_removes) hos_netplay_objs_out(session, NP_EV_OBJ_REMOVE, scene, variant, out.removes, (size_t)out.n_removes);
+            if (out.n_damages) hos_netplay_objs_out(session, NP_EV_OBJ_DAMAGE, scene, variant, out.damages, (size_t)out.n_damages);
+            for (int i = 0; i < out.n_life; i++) life_change(&out.life[i], link, now, probe);
+            for (int i = 0; i < out.n_deletes; i++)   /* (copies their owner saw die, still here after the grace) */
+                if (is_enemy(out.deletes[i].actor, out.deletes[i].key, 0)) call(c, DELETE_FN, out.deletes[i].actor, 0);
+        }
+    }
+    if (session && !paused) {   /* (each frame: the copies placed, played and held; those let go) */
+        npm_frame(&sync, now, &shown);
+        release(shown.release, shown.n_release);
+        int plays = PLAYS_A_FRAME;
+        n_held = 0;
+        for (int i = 0; i < shown.n_show; i++) {
+            const NpmShow *w = &shown.show[i];
+            if (!is_enemy(w->actor, w->key, 0)) continue;
+            if (!event) {
+                put_pose(c, w);
+                if (plays && put_play(c, w)) plays--, plays_put++;
+            }
+            const uint64_t bsa = component(w->actor, 0xb0);
+            if (n_held < NPM_HELD_MOST && bsa && ok(bsa + 0xc4, 2)) held[n_held++] = bsa;
+        }
+        hold_and = hold_mode == 2 ? ~1u : ~0u, hold_or = hold_mode == 1 ? 1u : 0u;
+        if (hold_mode != 1 && hold_mode != 2) n_held = 0;
+        hos_netplay_mobs_hold_set(held, n_held, hold_and, hold_or);
+    }
+    char notes[NPM_NOTES][NPM_NOTE];
+    const int nn = npm_take_notes(&sync, notes, NPM_NOTES);
+    for (int i = 0; i < nn; i++) hos_log("netplay: enemies: %s", notes[i]);
+    if (probe && now - said_at > 10000000000LL) {
+        said_at = now;
+        int ours = 0, copies = 0, asked = 0, skip_ours = 0, skip_copies = 0;
+        for (int i = 0; i < sync.n; i++) {
+            const NpmObj *o = &sync.o[i];
+            ours += o->role == NPM_OWNER, copies += o->role == NPM_COPY;
+            const uint64_t bsa = o->role != NPM_NONE && is_enemy(o->actor, o->key, 1) ? component(o->actor, 0xb0) : 0;
+            const int skip = bsa && ok(bsa + 0xc4, 2) && (ld8(bsa + 0xc4) & 1u);   /* (its game's own brain skip bit, as read now) */
+            skip_ours += o->role == NPM_OWNER && skip, skip_copies += o->role == NPM_COPY && skip;
+        }
+        for (size_t i = 0; i < n_held; i++) asked += (ld8(held[i] + 0xc4) & 1u) == (hold_mode == 1 ? 1u : 0u);
+        hos_log("netplay: enemies: %d read, %d followed (%d ours, %d copies, %d shown, %d held, the brain skip bit as asked on %d; "
+                "%u holds made of %u held calls; the bit set on %d of ours, %d of the copies); %u walks, %u dropped as the list changed",
+                n_probed, sync.n, ours, copies, shown.n_show, (int)n_held, asked, (unsigned)hos_netplay_mobs_held_calls(),
+                (unsigned)hos_netplay_mobs_held_seen(), skip_ours, skip_copies, walks, dropped);
+        if (session && (off_n || plays_put))   /* (the hold at work: small offsets, few plays put back over the copies' own) */
+            hos_log("netplay: enemies: the copies' own frames took them %.3f m on average from where they were put (%.3f m at most, "
+                    "%u reads); %u plays put on them", off_n ? off_sum / (float)off_n : 0.0f, off_max, off_n, plays_put);
+        if (n_held || !session) {   /* (the hold's hook: does it run, and for which components: ours among them?) */
+            uint64_t last[8];
+            const uint32_t any = hos_netplay_mobs_hold_any(last, 8);
+            hos_log("netplay: enemies: the hold's hook ran %u times; lately for %llx %llx %llx %llx; ours held %llx %llx %llx",
+                    (unsigned)any, (unsigned long long)last[0], (unsigned long long)last[1], (unsigned long long)last[2],
+                    (unsigned long long)last[3], (unsigned long long)(n_held ? held[0] : 0), (unsigned long long)(n_held > 1 ? held[1] : 0),
+                    (unsigned long long)(n_held > 2 ? held[2] : 0));
+        }
+        off_sum = off_max = 0.0f, off_n = 0, plays_put = 0;
+        if (session)
+            hos_log("netplay: enemies: sent %u samples, %u states, %u deaths, %u hits; %u hits given us; %u replays, %u raises, %u kills, "
+                    "%u deletes, %u takeovers, %u late dropped, %u HERE; %u events found no room", sync.counts.samples, sync.counts.states,
+                    sync.counts.removes, sync.counts.damages, sync.counts.damages_in, sync.counts.replays, sync.counts.raises,
+                    sync.counts.kills, sync.counts.deletes, sync.counts.takeovers, sync.counts.stale, sync.counts.heres, hos_netplay_objs_lost());
+    }
+}

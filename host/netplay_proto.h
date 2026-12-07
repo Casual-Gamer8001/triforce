@@ -74,6 +74,22 @@ enum {
     NP_EV_FLAG = 1,   /* a one-off flag (a cutscene's or a trigger's, which the game lowers again at once): NpFlagEvent; relayed
                          only to those in the sender's scene, the scene its own; set once there, in the same map of the place
                          alone (its variant), and never sent on again */
+    /* the enemies of a map, as Squadala's co-op mod shares them (github.com/daurosk/oot-remake-multiplayer, docs/protocol.md
+       "Objects"; host/netplay_mobs.c): each has one owner, whose game runs it, picked by the server; every other game in that
+       map shows a copy that follows the owner's samples, sends the hits it takes to the owner, and dies when the owner says. Each
+       event is NpObjs, then its count entries, each an NpObj and what its kind adds. A server before relays them to the whole
+       lobby and names no owner: each game keeps its own enemies, as without them */
+    NP_EV_OBJ_HERE = 2,     /* c->s: the enemies our game has in our map now (who: NP_OBJ_* flags), on a change and every 2 s;
+                               NpObjs.status ours (NP_PLAYER_*). The server's alone: never relayed */
+    NP_EV_OBJ_OWNER = 3,    /* s->c: who runs each (who: its owner's id, 0 none) from which epoch (one each change of owner) */
+    NP_EV_OBJ_ASK = 4,      /* s->c, to its owner: hand it over (who: to whom, at that epoch): answered with STATE at once */
+    NP_EV_OBJ_STATE = 5,    /* c->s, the owner's answer to an ask; s->c, to the new owner: + NpObjPose, how it is now */
+    NP_EV_OBJ_SAMPLE = 6,   /* c->s->c: the owner's, 20 a second while it changes, once a second while still: + NpObjPose; relayed
+                               to the map's others only from the owner at its epoch */
+    NP_EV_OBJ_REMOVE = 7,   /* c->s->c: it is gone (who: NP_REMOVE_*): + NpObjWhere; from its owner at its epoch (dead: 2 s late
+                               too, from the last owner); the dead kept per map for whoever comes in, while anyone is in it */
+    NP_EV_OBJ_DAMAGE = 8,   /* c->s->owner: hits our copy took, summed 100 ms (who: the cause): + NpObjHit; to its owner alone,
+                               whatever the epoch */
 };
 typedef struct {
     uint32_t scene;   /* (np_scene_id: the sender's, when it rose) */
@@ -83,6 +99,63 @@ typedef struct {
     uint64_t value;
 } NpFlagEvent;
 _Static_assert(sizeof(NpFlagEvent) == 16, "NpFlagEvent is sent as it is: no padding");
+
+/* an enemies' event's head (NP_EV_OBJ_*): the map its entries are of */
+typedef struct {
+    uint32_t scene;    /* (np_scene_id: the place) */
+    uint8_t variant;   /* (the map's, np_place: a place's maps for each age have enemies of their own) */
+    uint8_t version;   /* (1) */
+    uint16_t count;    /* (the entries after it) */
+    uint8_t status;    /* (HERE: the sender's NP_PLAYER_*) */
+    uint8_t pad[3];
+} NpObjs;
+_Static_assert(sizeof(NpObjs) == 12, "NpObjs is sent as it is: no padding");
+enum { NP_PLAYER_PAUSED = 1, NP_PLAYER_DEAD = 2, NP_PLAYER_EVENT = 4 };
+/* an enemy, the same in every game of that map: placed (kind 0: key its placement's hash, the map's Banc instance) or made in a
+   game (kind 1: maker its player, key that game's count: to come) */
+typedef struct {
+    uint64_t key;
+    uint8_t kind;
+    uint8_t maker;
+    uint16_t epoch;    /* (its owner's run of it, as the sender has it; u16, wrapping) */
+    uint8_t who;       /* (by the event's kind) */
+    uint8_t pad[3];
+} NpObj;
+_Static_assert(sizeof(NpObj) == 16, "NpObj is sent as it is: no padding");
+enum { NP_OBJ_AWAKE = 1, NP_OBJ_IN_FIGHT = 2, NP_OBJ_TARGETING = 4 };   /* (HERE's flags; TARGETING from a copy: it chases our Link) */
+enum { NP_REMOVE_GONE = 0, NP_REMOVE_DEAD = 1 };
+enum { NP_OBJ_STATE_FIGHT = 1, NP_OBJ_STATE_ASLEEP = 4, NP_OBJ_STATE_ATTACKING = 16 };
+typedef struct {       /* how an enemy is in its owner's game (STATE, SAMPLE) */
+    float pos[3];
+    float rot[4];      /* (a quaternion: x, y, z, w) */
+    float vel[3];      /* (m/s) */
+    int32_t life, most;
+    uint32_t seq;      /* (the owner's samples of it, counted) */
+    float frame, rate; /* (its animation's slot 0: the frame, the rate) */
+    uint8_t state;     /* (NP_OBJ_STATE_*) */
+    uint8_t anim_n;
+    char anim[42];     /* (that animation's name, anim_n bytes) */
+} NpObjPose;
+_Static_assert(sizeof(NpObjPose) == 104, "NpObjPose is sent as it is: no padding");
+typedef struct {       /* hits a copy took (DAMAGE) */
+    int32_t amount;    /* (life taken; 0 a stun) */
+    float at[3];       /* (where the hit was) */
+    uint32_t record[38];   /* (the game's hit record, its Life component's +0x240: replayed by the owner's game as its own) */
+} NpObjHit;
+_Static_assert(sizeof(NpObjHit) == 168, "NpObjHit is sent as it is: no padding");
+typedef struct {       /* where it went (REMOVE) */
+    float at[3];
+    uint32_t pad;
+} NpObjWhere;
+_Static_assert(sizeof(NpObjWhere) == 16, "NpObjWhere is sent as it is: no padding");
+/* an entry's size by its event's kind (0: not an enemies' event), and the most entries one event holds (the kind's 2 bytes, the
+   sender's 1) */
+static inline size_t np_obj_entry(unsigned kind) {
+    return kind == NP_EV_OBJ_HERE || kind == NP_EV_OBJ_OWNER || kind == NP_EV_OBJ_ASK ? sizeof(NpObj)
+         : kind == NP_EV_OBJ_STATE || kind == NP_EV_OBJ_SAMPLE ? sizeof(NpObj) + sizeof(NpObjPose)
+         : kind == NP_EV_OBJ_REMOVE ? sizeof(NpObj) + sizeof(NpObjWhere) : kind == NP_EV_OBJ_DAMAGE ? sizeof(NpObj) + sizeof(NpObjHit) : 0;
+}
+#define NP_OBJS_MOST(kind) ((NP_MAX_PAYLOAD - 3 - sizeof(NpObjs)) / np_obj_entry(kind))
 
 enum { NP_ERR_VERSION = 1, NP_ERR_PASSWORD, NP_ERR_FULL, NP_ERR_BAD, NP_ERR_RATE, NP_ERR_NAME, NP_ERR_ORDER };
 
