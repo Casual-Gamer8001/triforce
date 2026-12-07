@@ -1263,7 +1263,7 @@ static void slot_tint(int c, int child, int slot, int g, const char *project, co
         size_t tn = 0;
         uint8_t *tex = read_zs(src, &tn);
         const unsigned id = 100 + (unsigned)idx * 32 + (unsigned)t;
-        if (tex && rename_in(model, mn, ed, name) && rename_in(tex, tn, ed, name) && tint_mark(tex, tn, name, id)) {
+        if (tex && rename_in(tex, tn, ed, name) && tint_mark(tex, tn, name, id) && rename_in(model, mn, ed, name)) {   /* (the model last: a texture the renderer cannot dye (BC7) is left as it is) */
             snprintf(dst, sizeof dst, "%snetplay_chars/slots/Tex/%s.bntx.zs", dir, name);
             make_dirs(dst);
             if (write_zs(dst, tex, tn)) snprintf(rel, sizeof rel, "Tex/%s.bntx.zs", name), alias(rel, dst), tinted++;
