@@ -110,8 +110,10 @@ def main():
           "a piece is not woken with the game's wake")
     check("hand_make(k)" in ah and "s->hand_tries[k] >= 3" in ah and "now - s->hand_at[k] < 1000000000LL" in ah and "EQUIP_FN" in ah,
           "what is taken out is not made through hand_make, 3 tries a second apart")
-    check("h->bone << 16" in ah and "memcpy(GP(bind + 8), h->m" in ah and ah.count("h->bone << 16") == 2,
-          "the bones and placements are not written (the sword's and shield's, and an item's after the game hung it)")
+    check("(uint32_t)bone << 16" in ah and "memcpy(GP(bind + 8), h->m" in ah and ah.count("(uint32_t)bone << 16") == 2 and
+          ah.count("hos_netplay_skel_bone(id, h->bone)") == 2,
+          "the bones and placements are not written (the sword's and shield's, and an item's after the game hung it), each "
+          "bone their rig's mapped to the puppet's own (host/netplay_skel.c hos_netplay_skel_bone)")
     check("hold(eu, k, a, 1);" in ah and "hold(eu, k, a, 0);" in ah, "what is taken out is not held, or let go, as the game holds Link's")
     hd = block(src, "static void hold(uint64_t eu, int k, uint64_t a, int on) {")
     check("hold_comp(a, k)" in hd and "eu + 0x4b0 + 0xa8 * (uint64_t)k + 0xa0" in hd, "hold does not read the item's hold component and slot record")

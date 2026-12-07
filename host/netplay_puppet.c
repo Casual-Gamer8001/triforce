@@ -722,8 +722,9 @@ static void apply_hands(Ctx *c, Slot *s, int id, const uint8_t *b, size_t n) {
         hold(eu, k, a, 1);   /* (then the EquipmentUser hangs it in the hand, as Link's) */
         const uint32_t why = ld32(a + 0x30) & 0x3ff;
         if ((why || ld32(a + 0x2c) == 6) && now - s->hand_at[k] >= 250000000LL) s->hand_at[k] = now, wake(c, s, a, why);
-        if (bind) {   /* (and from its player's bone: the hammer hangs from his other hand) */
-            const uint32_t was = ld32(bind), to = (uint32_t)h->bone << 16 | (was & 0xffff);
+        const int bone = bind ? hos_netplay_skel_bone(id, h->bone) : -1;   /* (their bone in its own rig, by name) */
+        if (bone >= 0) {   /* (and from its player's bone: the hammer hangs from his other hand) */
+            const uint32_t was = ld32(bind), to = (uint32_t)bone << 16 | (was & 0xffff);
             if (was != to) memcpy(GP(bind), &to, 4);
             if (memcmp(GP(bind + 8), h->m, sizeof h->m)) memcpy(GP(bind + 8), h->m, sizeof h->m);
         }
