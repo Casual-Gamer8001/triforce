@@ -49,6 +49,7 @@ void hos_save_share_say(int row, const char *text);   /* host/save_share.c: HOS_
 const char *hos_netplay_char_local(void);   /* host/netplay_chars.c */
 int hos_netplay_anim_wanted(void);
 int hos_netplay_skel_on(void);   /* (host/netplay_skel.c: puppets posed by their players' skeletons, not animations) */
+int hos_netplay_skel_bone(int slot, int bone);
 void hos_netplay_anim_local(const NetAnim *a);
 int hos_netplay_peer_anim(int id, NetAnim *out);
 int hos_netplay_peer_gear(int id, char out[][64], int kinds);
@@ -690,7 +691,9 @@ static void apply_hands(Ctx *c, Slot *s, int id, const uint8_t *b, size_t n) {
         if (h->on && same && !item && bind) __atomic_store_n(&held_any, 1, __ATOMIC_RELAXED);
         if (!item) {   /* (the sword, the shield: hung as their player's) */
             if (!h->on || !bind) continue;
-            const uint32_t was = ld32(bind), to = (uint32_t)h->bone << 16 | (was & 0xffff);
+            const int bone = hos_netplay_skel_bone(id, h->bone);   /* (their bone in its own rig, by name: another rig's numbers differ) */
+            if (bone < 0) continue;
+            const uint32_t was = ld32(bind), to = (uint32_t)bone << 16 | (was & 0xffff);
             if (was != to) memcpy(GP(bind), &to, 4);
             if (memcmp(GP(bind + 8), h->m, sizeof h->m)) memcpy(GP(bind + 8), h->m, sizeof h->m);
             continue;
