@@ -97,7 +97,7 @@ enum {
 };
 typedef struct {
     uint32_t id;       /* (the thrower's own count: with the event's sender, one thing in every game) */
-    uint8_t what;      /* (NP_SHOT_BOMB, NP_SHOT_BOMBCHU) */
+    uint8_t what;      /* (NP_SHOT_BOMB, NP_SHOT_BOMBCHU, NP_SHOT_BOOMERANG) */
     uint8_t step;      /* (NP_SHOT_MOVE: where it is now, the first one makes it; NP_SHOT_BLOWN: it blew up there; NP_SHOT_GONE) */
     uint8_t flags;     /* (NP_SHOT_HELD: in its thrower's hands) */
     uint8_t pad;
@@ -107,7 +107,7 @@ typedef struct {
     uint32_t seq;      /* (the thrower's entries of it, counted) */
 } NpShot;
 _Static_assert(sizeof(NpShot) == 52, "NpShot is sent as it is: no padding");
-enum { NP_SHOT_BOMB = 1, NP_SHOT_BOMBCHU = 2 };
+enum { NP_SHOT_BOMB = 1, NP_SHOT_BOMBCHU = 2, NP_SHOT_BOOMERANG = 3 };
 enum { NP_SHOT_MOVE = 0, NP_SHOT_BLOWN = 1, NP_SHOT_GONE = 2 };
 enum { NP_SHOT_HELD = 1 };
 #define NP_SHOTS_MOST ((NP_MAX_PAYLOAD - 3 - 12) / sizeof(NpShot))   /* (an event's entries at most: its kind, the sender, NpObjs) */

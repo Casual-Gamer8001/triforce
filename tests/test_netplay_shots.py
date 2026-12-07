@@ -63,6 +63,7 @@ int oot_paused(void) { return 0; }
 uint64_t oot_link_actor(void) { return 0; }
 int hos_netplay_save_session(void) { return 0; }
 int hos_netplay_objs_self(void) { return 0; }
+uint64_t hos_netplay_puppet_actor(int id) { (void)id; return 0; }
 '''
 
 HARNESS = r'''
@@ -99,11 +100,21 @@ int main(void) {
     /* another's words */
     NpShot w = word(5, NP_SHOT_BOMB, NP_SHOT_MOVE, NP_SHOT_HELD, 1, 1.0f);
     hear(2, &w, fake_now, 0);
-    CHECK(!find(2, 5));   /* (in its thrower's hands: not shown yet) */
+    Copy *k = find(2, 5);
+    CHECK(k && k->phase == C_WANT && k->held && wants_stand(k) == 1);   /* (in its thrower's hands: its stand-in) */
+    stand_missing[NP_SHOT_BOMB] = 1;
+    CHECK(k && wants_stand(k) == -1);   /* (a build with none: shown once thrown) */
+    stand_missing[NP_SHOT_BOMB] = 0;
+    k->phase = C_FREE;
+    stand_missing[NP_SHOT_BOMB] = 1;
+    hear(2, &w, fake_now, 0);
+    CHECK(!find(2, 5));   /* (held, no stand-in: nothing made yet) */
+    stand_missing[NP_SHOT_BOMB] = 0;
     w = word(5, NP_SHOT_BOMB, NP_SHOT_MOVE, 0, 2, 2.0f);
     hear(2, &w, fake_now, 0);
-    Copy *k = find(2, 5);
-    CHECK(k && k->phase == C_WANT && k->what == NP_SHOT_BOMB && k->pos[0] == 2.0f && !k->blow_due && !k->gone_due);
+    k = find(2, 5);
+    CHECK(k && k->phase == C_WANT && k->what == NP_SHOT_BOMB && k->pos[0] == 2.0f && !k->blow_due && !k->gone_due && !k->held &&
+          wants_stand(k) == 0);
     w = word(5, NP_SHOT_BOMB, NP_SHOT_MOVE, 0, 1, 9.0f);
     hear(2, &w, fake_now, 0);
     CHECK(k && k->pos[0] == 2.0f);   /* (older: dropped) */
@@ -124,9 +135,19 @@ int main(void) {
     w = word(7, NP_SHOT_BOMBCHU, NP_SHOT_BLOWN, 0, 1, 7.0f);
     hear(3, &w, fake_now, 0);
     CHECK(find(3, 7) && find(3, 7)->blow_due && find(3, 7)->phase == C_WANT);   /* (blown, never shown: made there, then blown) */
-    w = word(8, 3, NP_SHOT_MOVE, 0, 1, 0.0f);
+    w = word(8, 4, NP_SHOT_MOVE, 0, 1, 0.0f);
     hear(3, &w, fake_now, 0);
     CHECK(!find(3, 8));   /* (a kind not known) */
+    w = word(9, NP_SHOT_BOOMERANG, NP_SHOT_MOVE, 0, 1, 1.0f);
+    hear(3, &w, fake_now, 0);
+    CHECK(find(3, 9) && wants_stand(find(3, 9)) == 1);   /* (a boomerang: its stand-in, never the game's own) */
+    w = word(9, NP_SHOT_BOOMERANG, NP_SHOT_BLOWN, 0, 2, 1.0f);
+    hear(3, &w, fake_now, 0);
+    CHECK(find(3, 9) && !find(3, 9)->blow_due && find(3, 9)->gone_due);   /* (nothing to blow: gone) */
+    w = word(10, NP_SHOT_BOMB, NP_SHOT_BLOWN, 0, 3, 1.0f);
+    w.flags = NP_SHOT_HELD;
+    hear(3, &w, fake_now, 0);
+    CHECK(find(3, 10) && find(3, 10)->blow_due && wants_stand(find(3, 10)) == 0);   /* (blown in the hands: the game's own, to blow) */
     w = word(5, NP_SHOT_BOMB, NP_SHOT_MOVE, 0, 1, 1.0f);
     hear(4, &w, fake_now, 0);
     CHECK(find(4, 5) && find(4, 5) != k);   /* (another sender's id 5: another copy) */

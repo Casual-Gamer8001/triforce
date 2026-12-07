@@ -180,6 +180,69 @@ def pack(data):
     return zstandard.ZstdCompressor(level=19, write_content_size=True).compress(data)
 
 
+# (host/netplay_shots.c) another player's thrown things that the game's own actor cannot show here, as model-only stand-ins made
+# from the thing's own pack: its model and LOD (and the listed components), with the shared defaults a simple actor has; no
+# physics, life, attack or AI. As Squadala's co-op mod makes them (github.com/daurosk/oot-remake-multiplayer, tools/puppet_pack/
+# build.py STAND_INS, GPL-3.0-or-later): a bomb in its thrower's hands (the game's own bomb, placed there each frame, fell out of
+# them between frames), with its animations for the fuse's blink; a thrown boomerang (the game's own homed on and hit this
+# game's enemies)
+STAND_INS = (("Item_Bomb", "NetShot_Bomb", ("ASRef", "ASInfoRef", "AnimationRef")),
+             ("Weapon_Boomerang", "NetShot_Boomerang", ()))
+STAND_IN_KEEP = ("ModelInfoRef", "LODRef")
+STAND_IN_DROP_INFO = ("ActorName", "ELinkUserName", "SLinkUserName")
+
+
+def actor_param_chain(files, actor):
+    """[(path, params, version)] of an actor's ActorParam and its $parent chain in its pack, the actor's first"""
+    out, path, seen = [], ACTOR_PARAM % actor, set()
+    while path and path in files and path not in seen:
+        seen.add(path)
+        params, version = byml.read(files[path])
+        out.append((path, params, version))
+        parent = params.get("$parent") if isinstance(params, dict) else None
+        path = as_path(parent) if parent else None
+    return out
+
+
+def stand_in(source, name, extra, src_files):
+    """(the stand-in's pack files, its ActorParam chain's paths in the source pack)"""
+    chain = actor_param_chain(src_files, source)
+    if not chain:
+        fail("%s's pack has no ActorParam" % source)
+    components = {}
+    for _, params, _ in reversed(chain):   # (the child's win)
+        components.update(params.get("Components", {}))
+    if "ModelInfoRef" not in components:
+        fail("%s's ActorParam has no ModelInfoRef" % source)
+    kept = {k: components[k] for k in STAND_IN_KEEP + tuple(extra) if k in components}
+    kept.update(DEFAULTS)
+    files = {ACTOR_PARAM % name: byml.write({"Components": kept}, chain[0][2])}
+    todo = [as_path(v) for v in kept.values()]
+    while todo:   # (the component files the source's pack holds, and the ones they name in turn)
+        p = todo.pop()
+        if not p or p in files or p not in src_files:
+            continue
+        files[p] = src_files[p]
+        if p.endswith(".bgyml"):
+            todo += [as_path(s) for s in referenced(src_files[p])]
+    return files, [p for p, _, _ in chain]
+
+
+def stand_in_rows(tables, source, name):
+    """the stand-in's rows: ActorInfo the source's, less its name, effect and sound users, run and drawn at any distance, no core
+    level (as the puppets'); GameActorInfo its id alone. 0: the source has no row"""
+    if any(r.get("__RowId") == name for r in tables[ACTOR_INFO]):
+        return 1
+    src = next((r for r in tables[ACTOR_INFO] if r.get("__RowId") == source), None)
+    if src is None:
+        return 0
+    row = {k: v for k, v in src.items() if k not in STAND_IN_DROP_INFO}
+    row["__RowId"], row["CalcRadius"], row["CoreUsedLevel"] = name, byml.F32.of(100000.0), byml.Int(0)
+    tables[ACTOR_INFO] = sorted(tables[ACTOR_INFO] + [row], key=lambda r: r["__RowId"].encode())
+    tables[GAME_ACTOR_INFO] = sorted(tables[GAME_ACTOR_INFO] + [{"__RowId": name}], key=lambda r: r["__RowId"].encode())
+    return 1
+
+
 def main():
     a = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     a.add_argument("out")
@@ -217,6 +280,30 @@ def main():
             sizes[ANIM_PARAM % slot_name] = an
         print("puppet_pack: %s: %d files, %d slot actors" % (name, len(files), len(slot_actors(name))), flush=True)
     gear_rows(tables, size_t, sizes)
+    for source, name, extra in STAND_INS:   # (host/netplay_shots.c's stand-ins; a romfs without the source has none)
+        rel = "Pack/Actor/%s.pack.zs" % source
+        try:
+            src_files = sarc.files(unpack(None, rom, rel, b"pack.zsdic"))
+        except Exception as e:   # (not in this romfs: the copies go without it)
+            print("puppet_pack: %s: no %s here (%s): left out" % (name, rel, e), flush=True)
+            continue
+        if not stand_in_rows(tables, source, name):
+            print("puppet_pack: %s: ActorInfo has no %s row: left out" % (name, source), flush=True)
+            continue
+        try:
+            files, chain = stand_in(source, name, extra, src_files)
+        except (Exception, SystemExit) as e:   # (the puppets are built still: the copies go without it)
+            tables[ACTOR_INFO] = [r for r in tables[ACTOR_INFO] if r.get("__RowId") != name]
+            tables[GAME_ACTOR_INFO] = [r for r in tables[GAME_ACTOR_INFO] if r.get("__RowId") != name]
+            print("puppet_pack: %s: %s: left out" % (name, e), flush=True)
+            continue
+        built = sarc.build(files)
+        written["Pack/Actor/%s.pack.zs" % name] = pack(built)
+        sizes["Pack/Actor/%s.pack" % name] = add_anims.room(len(built))
+        # (parsed in a heap of its entry's size: the source's chain's together, as Squadala sizes theirs (its issue 111))
+        ap = sum(add_anims.restbl_entry(size_t, p) for p in chain)
+        sizes[ACTOR_PARAM % name] = max(ap, len(files[ACTOR_PARAM % name])) + (4 << 10)
+        print("puppet_pack: %s (from %s): %d files" % (name, source, len(files)), flush=True)
     for rel, rows in tables.items():
         data = byml.write(rows, 7)
         written[rel + ".zs"] = pack(data)

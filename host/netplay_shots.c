@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
-   ((Triforce) NetPlay, thrown things) A player's bombs and bombchus shown in the other games of the same map (the same scene
-   and variant: netplay_proto.h np_place), as Squadala's co-op mod shows them (github.com/daurosk/oot-remake-multiplayer,
+   ((Triforce) NetPlay, thrown things) A player's bombs, bombchus and boomerang shown in the other games of the same map (the
+   same scene and variant: netplay_proto.h np_place), as Squadala's co-op mod shows them (github.com/daurosk/oot-remake-multiplayer,
    lichii/hook/coop_spawn.cpp, coop_projectiles.cpp, docs/spawns.md; GPL-3.0-or-later): each game sends its own (NP_EV_SHOT:
    where each is, 20 times a second while it moves and twice a second while still; blown; gone), and the others make the
    game's own actor for each (Item_Bomb, Item_Bombchu: a copy), put it where its thrower's is each frame while that moves, and
@@ -13,13 +13,17 @@
    metre of one: a copy's place kept 1.5 s past its blast). Link and everything else take it as from any bomb.
 
    Ours: an Item_Bomb new since the map began that our Link held (his Lifter's held id, +0x1a8, its id +0x458; or right over
-   his head) or that flew from beside him, within 1.5 s of being seen; an Item_Bombchu new and within 4 m of him. A copy is
-   never ours, nor one appearing beside a copy being made. Blown: its life 0 when read; else gone, once it lived 1 s out of
-   his hands (gone in his hands: put away).
-   Copies: made once their thrower's is out of his hands (a bomb held is shown by his puppet's lift alone: the game's bomb
-   placed each frame in the air falls between frames, Squadala's lesson; their stand-in is still to come); placed by the
-   game's setter (as the enemies' copies are) at the thrower's newest place, ahead by its speed (0.15 s at most); left to the
-   game once still; gone when their thrower's is, or after 6 s with no word of it; forgotten with the map.
+   his head) or that flew from beside him, within 1.5 s of being seen; an Item_Bombchu new and within 4 m of him; a
+   Weapon_Boomerang new and within 4 m of him (not by another's puppet, whose hand shows theirs), said while it is away from
+   him (1.5 m, back at 1 m: each throw a thing of its own). A copy is never ours, nor one appearing beside a copy being made.
+   Blown: its life 0 when read; else gone, once it lived 1 s out of his hands (gone in his hands: put away).
+   Copies: the game's own actor once their thrower's is out of his hands, placed by the game's setter (as the enemies' copies
+   are) at the thrower's newest place, ahead by its speed (0.15 s at most), and left to the game once still; a bomb in its
+   thrower's hands and a boomerang shown by their stand-ins (scripts/netplay/puppet_pack.py STAND_INS: the model alone,
+   placed each frame: the game's own bomb placed in the air fell out of the hands between frames, and the game's own
+   boomerang homed on and hit this game's enemies, Squadala's lessons), the bomb's swapped for the game's own when it is
+   thrown (or blows in the hands); a build with no stand-in shows a held bomb once thrown and no boomerang. Gone when their
+   thrower's is, or after 6 s with no word of it; forgotten with the map.
 
    On the game's thread from the frame's head (host/netplay_puppet.c hos_netplay_frame, after the enemies), never in the
    pause menu (the words are kept), no copy made or placed while an event plays. HOS_NETPLAY_SHOTS=1 shares them (off unless
@@ -38,6 +42,7 @@ int hos_netplay_save_session(void);   /* host/netplay.c */
 int hos_netplay_objs_self(void);
 int hos_netplay_shots_out(int session, uint32_t scene, unsigned variant, const NpShot *e, size_t n);
 size_t hos_netplay_shots_in(int session, uint32_t scene, unsigned variant, uint8_t *sender, NpShot *out, size_t cap);
+uint64_t hos_netplay_puppet_actor(int id);   /* host/netplay_puppet.c */
 
 #define MANAGER_AT 0x84eb1888ULL
 #define LISTS 0x118
@@ -134,9 +139,14 @@ static void name_of(uint64_t actor, char *out, size_t cap) {
     out[i] = 0;
 }
 static int shot_kind(const char *name) {
-    return !strcmp(name, "Item_Bomb") ? NP_SHOT_BOMB : !strcmp(name, "Item_Bombchu") ? NP_SHOT_BOMBCHU : 0;
+    return !strcmp(name, "Item_Bomb") ? NP_SHOT_BOMB : !strcmp(name, "Item_Bombchu") ? NP_SHOT_BOMBCHU
+         : !strcmp(name, "Weapon_Boomerang") ? NP_SHOT_BOOMERANG : 0;
 }
-static const char *kind_name(int what) { return what == NP_SHOT_BOMBCHU ? "Item_Bombchu" : "Item_Bomb"; }
+static const char *kind_name(int what) {
+    return what == NP_SHOT_BOMBCHU ? "Item_Bombchu" : what == NP_SHOT_BOOMERANG ? "Weapon_Boomerang" : "Item_Bomb";
+}
+/* (a thing's stand-in, scripts/netplay/puppet_pack.py STAND_INS: its model alone; 0 none) */
+static const char *stand_name(int what) { return what == NP_SHOT_BOMB ? "NetShot_Bomb" : what == NP_SHOT_BOOMERANG ? "NetShot_Boomerang" : NULL; }
 static uint64_t component(uint64_t actor, uint64_t at) {
     const uint64_t comps = ld64(actor + 0x270);
     return comps ? ld64(comps + at) : 0;
@@ -264,7 +274,7 @@ enum { S_OLD, S_WATCH, S_OURS, S_NOT, S_COPY };
 typedef struct {
     uint64_t actor, life;
     uint32_t actor_id, id, seq;
-    uint8_t what, state, held, sent_held, blown, missed;
+    uint8_t what, state, held, sent_held, blown, missed, out;   /* (out: a boomerang away from Link, its words going) */
     int32_t life_now;
     int64_t seen_at, read_at, sent_at;
     float first[3], link_first[3], pos[3], rot[4], vel[3], sent_pos[3], sent_rot[4];
@@ -277,6 +287,8 @@ static uint32_t next_id;
 enum { C_FREE, C_WANT, C_ASKED, C_LIVE, C_ENDED };
 typedef struct {
     uint8_t phase, sender, what, blow_due, gone_due, blown, settled;
+    uint8_t held;    /* (its thrower's newest word says it is in their hands) */
+    uint8_t stand;   /* (the actor asked for or out is its stand-in, not the game's own) */
     uint32_t id, seq, actor_id;
     uint64_t actor, handle;
     uint32_t handle_id;
@@ -287,6 +299,15 @@ typedef struct {
 static Copy copies[COPIES_MOST];
 static uint64_t blocks;
 static unsigned copies_made, copies_blown, copies_failed, words_heard, words_lost, ours_sent;
+static uint8_t stand_missing[4];   /* (by kind: its stand-in was not made once, so this build has none) */
+
+/* (what a copy is to be now: its stand-in (1) while held or a boomerang, the game's own (0) to fly, lie and blow; -1 nothing
+   (held, with no stand-in: shown once thrown)) */
+static int wants_stand(const Copy *k) {
+    if (k->what == NP_SHOT_BOOMERANG) return stand_missing[k->what] ? -1 : 1;
+    if (k->blow_due || !k->held || k->what != NP_SHOT_BOMB) return 0;
+    return stand_missing[k->what] ? -1 : 1;
+}
 
 static int is_copy(uint64_t a, uint32_t aid) {   /* (by its id too: an ended copy's place may be a new actor's by now) */
     for (int i = 0; i < COPIES_MOST; i++)
@@ -295,7 +316,7 @@ static int is_copy(uint64_t a, uint32_t aid) {   /* (by its id too: an ended cop
 }
 static int asking_near(int what, const float p[3]) {   /* (a copy being made there: what appears there may be it) */
     for (int i = 0; i < COPIES_MOST; i++)
-        if (copies[i].phase == C_ASKED && copies[i].what == what && dist2(copies[i].shown, p) < 2.0f * 2.0f) return 1;
+        if (copies[i].phase == C_ASKED && !copies[i].stand && copies[i].what == what && dist2(copies[i].shown, p) < 2.0f * 2.0f) return 1;
     return 0;
 }
 
@@ -310,8 +331,8 @@ static void entry_of(const Seen *e, uint8_t step, NpShot *out) {
     memcpy(out->pos, e->pos, sizeof out->pos), memcpy(out->rot, e->rot, sizeof out->rot), memcpy(out->vel, e->vel, sizeof out->vel);
 }
 
-/* the game's own actor for a copy asked for where its thrower's is (1) */
-static int ask(Ctx *c, Copy *k, int slot) {
+/* the actor for a copy asked for where its thrower's is: the game's own, or its stand-in (1) */
+static int ask(Ctx *c, Copy *k, int slot, int stand) {
     const uint64_t manager = ld64(MANAGER_AT), dflt = ld64(DEFAULT_STRING_AT);
     if (!manager || (!blocks && !(blocks = hos_region_alloc(BLOCK * COPIES_MOST, 0x1000)))) return 0;
     const uint64_t b = blocks + BLOCK * (uint64_t)slot;
@@ -322,21 +343,27 @@ static int ask(Ctx *c, Copy *k, int slot) {
     memcpy(GP(b + B_ARG + 0x0), k->pos, 12), memcpy(GP(b + B_ARG + 0xc), rows, 36), memcpy(GP(b + B_ARG + 0x30), scale, 12);
     memcpy(GP(b + B_ARG + 0x40), &dflt, 8);
     *(uint8_t *)GP(b + B_ARG + 0x98) = 1;
-    snprintf((char *)GP(b + B_TEXT), TEXT_CAP, "%s", kind_name(k->what));
+    snprintf((char *)GP(b + B_TEXT), TEXT_CAP, "%s", stand ? stand_name(k->what) : kind_name(k->what));
     const uint64_t text = b + B_TEXT, cap = TEXT_CAP;
     memcpy(GP(b + B_NAME), &text, 8), memcpy(GP(b + B_NAME + 8), &cap, 8);
     call5(c, CREATE_FN, manager, b + B_NAME, b + B_ARG, b + B_HANDLE, 1);
-    k->phase = C_ASKED, k->asked_at = hos_now_ns(), k->actor = 0;
+    k->phase = C_ASKED, k->asked_at = hos_now_ns(), k->actor = 0, k->stand = (uint8_t)stand, k->settled = 0;
     memcpy(k->shown, k->pos, sizeof k->shown);
     return 1;
 }
 static void end_copy(Copy *k, int64_t now) { k->phase = C_ENDED, k->ended_at = now; }
 
-static void put(Ctx *c, Copy *k, const float pos[3]) {
+static void put(Ctx *c, Copy *k, const float pos[3]) {   /* (the game's own: by its setter, as its physics has it) */
     float m[12];
     memcpy(m, pos, 12), np_rows_of(k->rot, m + 3);
     memcpy(GP(k->actor + 0x31c), m, sizeof m);
     call5(c, SET_MATRIX_FN, k->actor, 0, 0, 0, 0);
+    memcpy(k->shown, pos, sizeof k->shown);
+}
+static void put_stand(Copy *k, const float pos[3]) {   /* (a stand-in, no physics: its place and the pending one, as a puppet's) */
+    float m[12];
+    memcpy(m, pos, 12), np_rows_of(k->rot, m + 3);
+    memcpy(GP(k->actor + 0x31c), m, sizeof m), memcpy(GP(k->actor + 0x358), m, sizeof m);
     memcpy(k->shown, pos, sizeof k->shown);
 }
 static void blow(Ctx *c, Copy *k, int64_t now, int probe) {
@@ -357,14 +384,15 @@ static void drop_copy(Ctx *c, Copy *k, int64_t now, const char *why, int probe) 
 
 /* another player's word of one of theirs */
 static void hear(uint8_t sender, const NpShot *w, int64_t now, int probe) {
-    if (!w->what || w->what > NP_SHOT_BOMBCHU) return;
+    if (!w->what || w->what > NP_SHOT_BOOMERANG) return;
     words_heard++;
     Copy *k = NULL;
     for (int i = 0; i < COPIES_MOST && !k; i++)
         if (copies[i].phase != C_FREE && copies[i].sender == sender && copies[i].id == w->id) k = &copies[i];
     if (k && k->phase == C_ENDED) return;   /* (its end is had: late words) */
     if (!k) {
-        if (w->step == NP_SHOT_GONE || (w->step == NP_SHOT_MOVE && (w->flags & NP_SHOT_HELD))) return;   /* (nothing shown yet) */
+        const int held = w->step == NP_SHOT_MOVE && (w->flags & NP_SHOT_HELD);
+        if (w->step == NP_SHOT_GONE || (held && stand_missing[w->what])) return;   /* (nothing to show yet) */
         for (int i = 0; i < COPIES_MOST && !k; i++)
             if (copies[i].phase == C_FREE) k = &copies[i];
         if (!k) {
@@ -375,12 +403,12 @@ static void hear(uint8_t sender, const NpShot *w, int64_t now, int probe) {
         k->phase = C_WANT, k->sender = sender, k->what = w->what, k->id = w->id;
         if (probe) say_shot("player's new", w);
     } else if (w->seq && k->seq && (int32_t)(w->seq - k->seq) <= 0) return;   /* (older than one had) */
-    k->seq = w->seq, k->heard_at = k->newest_at = now;
+    k->seq = w->seq, k->heard_at = k->newest_at = now, k->held = (w->flags & NP_SHOT_HELD) != 0;
     memcpy(k->pos, w->pos, sizeof k->pos), memcpy(k->rot, w->rot, sizeof k->rot), memcpy(k->vel, w->vel, sizeof k->vel);
     const float r = k->rot[0] * k->rot[0] + k->rot[1] * k->rot[1] + k->rot[2] * k->rot[2] + k->rot[3] * k->rot[3];
     if (!(r > 0.5f && r < 1.5f)) k->rot[0] = k->rot[1] = k->rot[2] = 0, k->rot[3] = 1;   /* (no rotation said: upright) */
-    if (w->step == NP_SHOT_BLOWN) k->blow_due = 1;
-    else if (w->step == NP_SHOT_GONE) k->gone_due = 1;
+    if (w->step == NP_SHOT_BLOWN && k->what != NP_SHOT_BOOMERANG) k->blow_due = 1;
+    else if (w->step != NP_SHOT_MOVE) k->gone_due = 1;
 }
 
 /* each frame, out of the pause menu and events: the copies made, placed, blown and let go */
@@ -388,10 +416,13 @@ static void act(Ctx *c, int64_t now, int probe) {
     int asks = 0;
     for (int i = 0; i < COPIES_MOST; i++) {
         Copy *k = &copies[i];
+        const int want = wants_stand(k);
         switch (k->phase) {
         case C_WANT:
             if (k->gone_due || now - k->heard_at > SILENT_NS) k->phase = C_FREE;
-            else if (asks < ASKS_A_FRAME && ask(c, k, i)) asks++;
+            else if (want < 0) {   /* (held, with no stand-in: shown once thrown; a boomerang with none: never) */
+                if (k->what == NP_SHOT_BOOMERANG) end_copy(k, now);
+            } else if (asks < ASKS_A_FRAME && ask(c, k, i, want)) asks++;
             break;
         case C_ASKED: {
             const uint64_t req = ld64(blocks + BLOCK * (uint64_t)i + B_HANDLE);
@@ -402,14 +433,15 @@ static void act(Ctx *c, int64_t now, int probe) {
                 memset(GP(blocks + BLOCK * (uint64_t)i + B_HANDLE), 0, 8);
                 k->phase = C_LIVE, k->made_at = now, k->actor_id = ld32(k->actor + ACTOR_ID), copies_made++;
                 if (probe)
-                    hos_log("netplay: shots: player %u's %s #%u made after %lld ms", k->sender, kind_name(k->what), (unsigned)k->id,
-                            (long long)((now - k->asked_at) / 1000000));
+                    hos_log("netplay: shots: player %u's %s #%u made after %lld ms%s", k->sender, kind_name(k->what), (unsigned)k->id,
+                            (long long)((now - k->asked_at) / 1000000), k->stand ? " (its stand-in)" : "");
             } else if (st == 4 || st == 5 || st == 6 || now - k->asked_at > ASK_NS) {
                 if (st == 4) call5(c, DROP_FN, req, 0, 0, 0, 0);
                 copies_failed++;
-                hos_log("netplay: shots: player %u's %s #%u not made (request state %u%s)", k->sender, kind_name(k->what), (unsigned)k->id, st,
-                        st ? "" : ", no answer in 5 s");
-                end_copy(k, now);
+                hos_log("netplay: shots: player %u's %s #%u not made (request state %u%s)%s", k->sender, kind_name(k->what), (unsigned)k->id, st,
+                        st ? "" : ", no answer in 5 s", k->stand ? ": no stand-in in this build, the game's own shown once thrown" : "");
+                if (k->stand) stand_missing[k->what] = 1, k->phase = C_WANT;   /* (the game's own when it is not held) */
+                else end_copy(k, now);
             }
             break;
         }
@@ -420,8 +452,27 @@ static void act(Ctx *c, int64_t now, int probe) {
         if (!alive(k->actor)) {   /* (not yet present (a second at most); else blown by itself, or the game took it) */
             if (now - k->made_at < 1000000000LL) continue;
             if (probe) hos_log("netplay: shots: player %u's %s #%u went by itself", k->sender, kind_name(k->what), (unsigned)k->id);
-            k->blown = 1;   /* (most likely its own blast: its place kept for the guard) */
+            k->blown = !k->stand;   /* (most likely its own blast: its place kept for the guard) */
             end_copy(k, now);
+            continue;
+        }
+        if (want >= 0 && want != k->stand) {   /* (thrown from the hands, or lifted again: the other actor) */
+            call5(c, DELETE_FN, k->actor, 0, 0, 0, 0);
+            if (probe)
+                hos_log("netplay: shots: player %u's %s #%u %s", k->sender, kind_name(k->what), (unsigned)k->id,
+                        want ? "lifted: its stand-in from now" : "out of the hands: the game's own from now");
+            k->phase = C_WANT;
+            continue;
+        }
+        if (k->stand) {   /* (a stand-in: placed each frame where its thrower's is, ahead by its speed) */
+            if (k->gone_due) drop_copy(c, k, now, "its thrower's is gone", probe);
+            else if (now - k->heard_at > SILENT_NS) drop_copy(c, k, now, "no word of it in 6 s", probe);
+            else {
+                float ahead = (float)(now - k->newest_at) / 1e9f, at[3];
+                if (ahead > AHEAD_S) ahead = AHEAD_S;
+                for (int j = 0; j < 3; j++) at[j] = k->pos[j] + k->vel[j] * ahead;
+                put_stand(k, at);
+            }
             continue;
         }
         handle_of(k->actor, &k->handle, &k->handle_id);
@@ -450,6 +501,17 @@ static int held_by(uint64_t link, uint64_t a, const float pos[3], const float li
     if (lifter && ok(lifter + 0x2b0, 4) && ld32(lifter + 0x2b0) && ld32(lifter + 0x1a8) == ld32(a + ACTOR_ID)) return 1;
     const float dx = pos[0] - link_pos[0], dy = pos[1] - link_pos[1], dz = pos[2] - link_pos[2];
     return dx * dx + dz * dz < 0.9f * 0.9f && dy > 0.3f && dy < 2.8f;
+}
+/* within 2 m of another player's puppet (host/netplay_puppet.c): what it holds is shown by our game, not thrown by us */
+static int near_puppet(const float p[3]) {
+    for (int id = 1; id <= NP_MAX_PLAYERS; id++) {
+        const uint64_t a = hos_netplay_puppet_actor(id);
+        float q[3];
+        if (!a || !ok(a + 0x31c, 12)) continue;
+        ldv(a + 0x31c, q, 3);
+        if (dist2(p, q) < 2.0f * 2.0f) return 1;
+    }
+    return 0;
 }
 
 static void send_ours(int session, uint32_t scene, unsigned variant, const NpShot *e, size_t n) {
@@ -582,7 +644,13 @@ void hos_netplay_shots_frame(Ctx *c, int event, int64_t map, uint32_t scene, uns
             int there = alive(e->actor) && ld32(e->actor + ACTOR_ID) == e->actor_id && e->missed < 2;
             if (there) name_of(e->actor, name, sizeof name), there = shot_kind(name) == e->what;
             if (!there) {
-                if (e->state == S_OURS && !e->blown && n_out < SEEN_MOST) {
+                if (e->state == S_OURS && e->what == NP_SHOT_BOOMERANG) {   /* (caught, or gone: its copies go) */
+                    if (e->out && n_out < SEEN_MOST) {
+                        e->seq++, entry_of(e, NP_SHOT_GONE, &out[n_out]), out[n_out].seq = e->seq;
+                        if (probe) say_shot("ours", &out[n_out]);
+                        n_out++;
+                    }
+                } else if (e->state == S_OURS && !e->blown && n_out < SEEN_MOST) {
                     const int blown = e->life_now <= 0 || (!e->held && now - e->seen_at >= BLOWN_MIN_NS);
                     e->seq++, entry_of(e, blown ? NP_SHOT_BLOWN : NP_SHOT_GONE, &out[n_out]), out[n_out].seq = e->seq;
                     if (probe) say_shot("ours", &out[n_out]);
@@ -602,18 +670,31 @@ void hos_netplay_shots_frame(Ctx *c, int event, int64_t map, uint32_t scene, uns
             e->held = e->what == NP_SHOT_BOMB && link && held_by(link, e->actor, p, link_pos);
             const float speed = sqrtf(e->vel[0] * e->vel[0] + e->vel[1] * e->vel[1] + e->vel[2] * e->vel[2]);
             if (e->state == S_WATCH) {
-                const int near_link = dist2(e->first, e->link_first) < (e->what == NP_SHOT_BOMBCHU ? 4.0f * 4.0f : 3.0f * 3.0f);
-                if (e->what == NP_SHOT_BOMBCHU ? near_link : e->held || (near_link && speed > 1.5f)) {
+                const int near_link = dist2(e->first, e->link_first) < (e->what == NP_SHOT_BOMB ? 3.0f * 3.0f : 4.0f * 4.0f);
+                const int puppet_s = e->what == NP_SHOT_BOOMERANG && near_puppet(e->first);   /* (a puppet's in its hand: its player's) */
+                if (!puppet_s && (e->what != NP_SHOT_BOMB ? near_link : e->held || (near_link && speed > 1.5f))) {
                     e->state = S_OURS, e->id = ++next_id;
                     if (probe) hos_log("netplay: shots: our %s #%u (%s)", kind_name(e->what), (unsigned)e->id, e->held ? "held" : "from beside Link");
-                } else if (e->what == NP_SHOT_BOMBCHU || now - e->seen_at > CLAIM_NS) {
+                } else if (e->what != NP_SHOT_BOMB || now - e->seen_at > CLAIM_NS) {
                     e->state = S_NOT;
                     if (probe) hos_log("netplay: shots: %s at %.2f %.2f %.2f not ours", kind_name(e->what), p[0], p[1], p[2]);
                     continue;
                 }
             }
+            if (e->state == S_OURS && e->what == NP_SHOT_BOOMERANG && n_out < SEEN_MOST) {   /* (said while away from Link's hand alone) */
+                const float dx = p[0] - link_pos[0], dz = p[2] - link_pos[2], flat = dx * dx + dz * dz;
+                const int away = e->out ? flat > 1.0f * 1.0f : flat > 1.5f * 1.5f;
+                if (away && !e->out) e->out = 1, e->id = ++next_id, e->seq = 0, e->sent_at = 0;   /* (each throw a thing of its own) */
+                else if (!away && e->out) {
+                    e->out = 0, e->seq++, entry_of(e, NP_SHOT_GONE, &out[n_out]), out[n_out].seq = e->seq;
+                    if (probe) say_shot("ours (back)", &out[n_out]);
+                    n_out++;
+                    continue;
+                }
+                if (!e->out) continue;
+            }
             if (e->state != S_OURS || e->blown || n_out == SEEN_MOST) continue;
-            if (e->life && e->life_now <= 0) {   /* (its blast: the game's, now) */
+            if (e->what != NP_SHOT_BOOMERANG && e->life && e->life_now <= 0) {   /* (its blast: the game's, now) */
                 e->blown = 1, e->seq++, entry_of(e, NP_SHOT_BLOWN, &out[n_out]), out[n_out].seq = e->seq;
                 if (probe) say_shot("ours", &out[n_out]);
                 n_out++;
@@ -634,7 +715,8 @@ void hos_netplay_shots_frame(Ctx *c, int event, int64_t map, uint32_t scene, uns
         uint32_t n = 0;
         for (int i = 0; i < COPIES_MOST; i++) {
             const Copy *k = &copies[i];
-            if (k->phase == C_LIVE) m[n].handle = k->handle, m[n].handle_id = k->handle_id, memcpy(m[n].pos, k->shown, 12), m[n++].until = now + 300000000LL;
+            if (k->phase == C_LIVE && !k->stand)
+                m[n].handle = k->handle, m[n].handle_id = k->handle_id, memcpy(m[n].pos, k->shown, 12), m[n++].until = now + 300000000LL;
             else if (k->phase == C_ENDED && k->blown && now - k->ended_at < KEEP_NS)
                 m[n].handle = k->handle, m[n].handle_id = k->handle_id, memcpy(m[n].pos, k->pos, 12), m[n++].until = k->ended_at + KEEP_NS;
         }
