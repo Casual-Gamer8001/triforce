@@ -10,6 +10,7 @@
    enum) a few reads after the release, once the game's sequence closed the bar. Reads of the game's memory go through
    gpu/vk/oot_game_data.h, which answers 0 for a page that is not committed. */
 #include "radial_menu_game.h"
+#include "oot_game.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -62,14 +63,6 @@ static uint64_t rd_ptr(uint64_t a) { return oot_data_ptr(gw(), a); }
 int oot_event_playing(void) {
     const uint64_t singleton = rd_ptr(OOT_DATA_MAIN + 0x4c7e090), events = singleton ? rd_ptr(singleton) : 0;
     return events && rd_ptr(events + 104) != 0;
-}
-
-void oot_link_state_at(char out[48], uint32_t at) {
-    out[0] = 0;
-    const uint64_t actor = oot_data_player(gw()), components = actor ? rd_ptr(actor + 0x270) : 0;
-    const uint64_t c107 = components ? rd_ptr(components + 107 * 8) : 0;
-    if (!c107 || !oot_data_rd(gw(), c107 + at, out, 47)) out[0] = 0;
-    out[47] = 0;
 }
 
 int oot_childhood(void) {
@@ -490,8 +483,8 @@ void radial_menu_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
                 if (!((pressed & ~gesture) >> item_bits[d] & 1)) continue;
                 const char *member = NULL, *item = w->dpad_equip(d), *gear = item ? NULL : w->dpad_gear(d, &member);
                 if (flat_fp) {   /* (in first person: it ends; an item that aims used, nothing else) */
-                    void vr_game_flat_fp(int on);
-                    flat_fp = 0, vr_game_flat_fp(0);
+                    void oot_fp(int on);
+                    flat_fp = 0, oot_fp(0);
                     if (!aims_value(item)) break;
                 }
                 if (gear) gear_put_on(c, member, gear);
@@ -514,13 +507,13 @@ void radial_menu_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
        too), not in a VR session (its right stick turns the view): the right stick is not the game's; held left, right or down
        its C button's item is used as a D-pad direction's is (radial_menu.h's 4, 5, 6: one put on ZR, ZR held while the stick
        is, from 3 reads on, 9 at least; a gear worn, the ocarina played) */
-    /* C-up: Navi (the game's D-right held while it is) while she has something to say; else first person (host/vr_game.c
-       vr_game_flat_fp: the camera at his eyes, the left stick turning the view and him with it), until any C button or A, B,
+    /* C-up: Navi (the game's D-right held while it is) while she has something to say; else first person (host/oot_first_person.c
+       oot_fp: the camera at his eyes, the left stick turning the view and him with it), until any C button or A, B,
        X or Y (that press kept from the game until let go), or play stops (a menu, an event) */
     static int c_dir = -1, c_reads, c_was = -1, up_was, any_was, up_navi, stick_eat;
     static uint64_t eat;   /* (the face buttons that ended first person: kept from the game until let go) */
     int vr_session_on(void), hos_shield_right_stick(int32_t out[2]), hos_navi_has_advice(void);
-    void vr_game_flat_fp(int on);
+    void oot_fp(int on);
     eat &= *buttons;
     *buttons &= ~eat;
     if (rstick_c() && !open && !oot_paused() && !oot_event_playing() && oot_data_player(gw()) && !vr_session_on()) {
@@ -535,7 +528,7 @@ void radial_menu_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
             const int any = !scripted && ux * ux + uy * uy >= 0.5 * 0.5, up = any && fabs(uy) >= fabs(ux) && uy > 0;
             const uint64_t face = *buttons & 0xfull;   /* (A, B, X, Y: the eaten ones are off already) */
             if (flat_fp && (scripted || (any && !any_was) || face)) {
-                flat_fp = 0, vr_game_flat_fp(0);
+                flat_fp = 0, oot_fp(0);
                 eat |= face, *buttons &= ~face;
                 if (any) {   /* (the C button that ended it: not its item too, unless that aims) */
                     const int d = fabs(ux) > fabs(uy) ? (ux < 0 ? 4 : 5) : (uy < 0 ? 6 : -1);
@@ -543,14 +536,14 @@ void radial_menu_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
                 }
             } else if (!flat_fp && up && !up_was) {
                 up_navi = hos_navi_has_advice();
-                if (!up_navi && !guarding) flat_fp = 1, vr_game_flat_fp(1);   /* (not with the shield up) */
+                if (!up_navi && !guarding) flat_fp = 1, oot_fp(1);   /* (not with the shield up) */
             }
             if (!up) up_navi = 0;
             up_was = up, any_was = any;
             if (up_navi) *buttons |= 1ull << 14;
             if (flat_fp) {   /* (Link stands; the left stick turns the view) */
-                void vr_game_flat_fp_look(int32_t x, int32_t y);
-                vr_game_flat_fp_look(stick[0], stick[1]);
+                void oot_fp_look(int32_t x, int32_t y);
+                oot_fp_look(stick[0], stick[1]);
                 stick[0] = stick[1] = stick[2] = stick[3] = 0;
                 *buttons = 0;
                 c_dir = -1, c_was = -1;
@@ -563,19 +556,19 @@ void radial_menu_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
         const int shielding = hos_shield_right_stick(own);
         /* (aiming a ranged item: standing, the left stick is the game's right (the aim, Link still); with ZL held, the left
            stick's sideways his (a strafe) and its up and down the game's right stick's (the aim's), back level when let go) */
-        int vr_game_aim_mode(void), vr_game_aim_boomerang(void), vr_game_view_up(double *deg);
-        void vr_game_hold_facing(int on);
+        int oot_aim_mode(void), oot_aim_boomerang(void), oot_view_up(double *deg);
+        void oot_hold_facing(int on);
         int hos_shield_zl_held(void);   /* (ZL before the Shield button's lock-on split takes it from the buttons) */
-        const int aim = !scripted && !shielding && vr_game_aim_mode(), zl_aim = aim && ((*buttons >> 8 & 1) || hos_shield_zl_held());
-        void vr_game_hold_facing_now(void);
-        vr_game_hold_facing(zl_aim), vr_game_hold_facing_now();
-        /* (the Aim view row's First person: aiming without ZL looks from his eyes, host/vr_game.c; the boomerang the game's view.
+        const int aim = !scripted && !shielding && oot_aim_mode(), zl_aim = aim && ((*buttons >> 8 & 1) || hos_shield_zl_held());
+        void oot_hold_facing_now(void);
+        oot_hold_facing(zl_aim), oot_hold_facing_now();
+        /* (the Aim view row's First person: aiming without ZL looks from his eyes, host/oot_first_person.c; the boomerang the game's view.
            Its up and down inverted, with ZL too: back looks up) */
         static int aim_file = -1;
-        void vr_game_aim_fp(int on);
+        void oot_aim_fp(int on);
         if (aim_file < 0) aim_file = hos_ini_option("aim_view", 1);
-        const int fp_aim = aim && rx_option(HOS_OPT_AIM_VIEW, aim_file) == 1 && !vr_game_aim_boomerang();
-        vr_game_aim_fp(fp_aim && !zl_aim);
+        const int fp_aim = aim && rx_option(HOS_OPT_AIM_VIEW, aim_file) == 1 && !oot_aim_boomerang();
+        oot_aim_fp(fp_aim && !zl_aim);
         const double sx = own[0] / 32767.0, sy = own[1] / 32767.0, m = sx * sx + sy * sy;
         if (stick_eat && m < 0.5 * 0.5) stick_eat = 0;
         const int now_dir = scripted || stick_eat || m < 0.5 * 0.5 ? -1 : fabs(sx) > fabs(sy) ? (sx < 0 ? 4 : 5) : (sy < 0 ? 6 : -1);
@@ -593,11 +586,11 @@ void radial_menu_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
             double up;
             const int32_t ly = stick[1];
             if (a_now && !a_was && ly < -16384 && abs(stick[0]) < -ly) flip_until = t + 250000000;
-            void vr_game_strafe_off(void);
-            vr_game_strafe_off();   /* (the game strafes here itself: the ZL-alone helper's forced move test none) */
+            void oot_strafe_off(void);
+            oot_strafe_off();   /* (the game strafes here itself: the ZL-alone helper's forced move test none) */
             if (t < flip_until) stick[3] = 0;
             else if (stick[1] = 0, fabs(ly / 32767.0) > 0.15) stick[3] = !fp_aim ? ly : ly == -32768 ? 32767 : -ly;
-            else if (vr_game_view_up(&up) && fabs(up) >= 0.3) {   /* (as the VR aim's steer: full past 10 degrees, a quarter least) */
+            else if (oot_view_up(&up) && fabs(up) >= 0.3) {   /* (as the VR aim's steer: full past 10 degrees, a quarter least) */
                 const double push = copysign(fmax(0.25, fmin(1.0, fabs(up) / 10.0)), -up);
                 stick[3] = (int32_t)(push * 32767);
             }
@@ -620,10 +613,10 @@ void radial_menu_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
         }
     c_done:;
     } else {
-        void vr_game_hold_facing(int on), vr_game_aim_fp(int on);
-        vr_game_hold_facing(0), vr_game_aim_fp(0);
+        void oot_hold_facing(int on), oot_aim_fp(int on);
+        oot_hold_facing(0), oot_aim_fp(0);
         c_dir = -1, c_was = -1, up_was = 0, any_was = 0, up_navi = 0, stick_eat = 0;
-        if (flat_fp) flat_fp = 0, vr_game_flat_fp(0);
+        if (flat_fp) flat_fp = 0, oot_fp(0);
     }
     if (pouch_sync > 0) {   /* (once the change is in the game data, or a second on) */
         char now[64] = "";

@@ -914,7 +914,7 @@ struct Menus {
     uint64_t dpad_was = 0;   // (the D-pad held at the last read while a radial menu was open)
     bool zl_was = false, zr_was = false;
     // ((Triforce) the N64 item menu: open, its cursor's cell (kept between opens), the stick's direction held and its next repeat
-    int n64_open = 0, n64_cell = 0, n64_dir = -1, n64_flick = -1, n64_page = 0, n64_gcell = 0;   // (page 1 the Equipment's, its cursor n64_gcell)
+    int n64_open = 0, n64_cell = 0, n64_dir = -1, n64_flick = -1, radial_flick = -1, n64_page = 0, n64_gcell = 0;   // (page 1 the Equipment's, its cursor n64_gcell)
     bool n64_a_was = false, n64_b_was = false, n64_l_was = false, n64_r_was = false;   // (each at the last read)
     uint64_t n64_eat = 0;      // (the buttons that shut it, kept from the game until let go)
     int n64_by = 0;            // (the shoulder it was opened with, 1 L, 2 R: held for the game while it is open, its bar paused)
@@ -1071,8 +1071,8 @@ int radial_menu_pad(uint64_t *buttons, int32_t left[2], int32_t right[2], int wa
             shut(1ull);
             return 0;
         }
-        // (with the R Stick Mode's C buttons the left stick alone moves the cursor and a flick of the right puts the item on C-left,
-        // C-right or C-down; with the camera's either stick moves it)
+        // (the left stick moves the cursor; with the R Stick Mode's C buttons a flick of the right puts the item on C-left, C-right
+        // or C-down)
         const bool cmode = menu_rstick_c() != 0;
         const float lx = left[0] / 32767.0f, ly = left[1] / 32767.0f, rx = right[0] / 32767.0f, ry = right[1] / 32767.0f;
         if (cmode && cur >= 0) {
@@ -1084,8 +1084,7 @@ int radial_menu_pad(uint64_t *buttons, int32_t left[2], int32_t right[2], int wa
             }
             w.n64_flick = flick;
         }
-        const bool use_r = !cmode && rx * rx + ry * ry > lx * lx + ly * ly;
-        const float sx = use_r ? rx : lx, sy = use_r ? ry : ly;
+        const float sx = lx, sy = ly;   // (the left stick alone moves the cursor, whatever the right stick is)
         int dir = -1;   // (0 up, 1 right, 2 down, 3 left: the stronger axis past half)
         if (sx * sx + sy * sy > 0.25f) dir = std::fabs(sx) > std::fabs(sy) ? (sx > 0 ? 1 : 3) : (sy > 0 ? 0 : 2);
         // ((Triforce) as the N64's: on a tab, any push toward the field goes into it (Select Item's ZL: the Deku Stick's cell;
@@ -1165,8 +1164,9 @@ int radial_menu_pad(uint64_t *buttons, int32_t left[2], int32_t right[2], int wa
     }
     w.n64_open = 0, w.n64_pending = 0;
     const int held = want == RADIAL_MENU_GEAR ? 1 : want == RADIAL_MENU_ITEMS ? 2 : 0;
-    // (the right stick picks for both: the left thumb stays on the D-pad, to put what it points at there)
-    const float rx = right[0] / 32767.0f, ry = right[1] / 32767.0f, sticks[2][2] = {{rx, ry}, {rx, ry}};
+    // (the left stick picks for both, as the N64 item menu's cursor: the right stick stays free for the R Stick Mode's C buttons,
+    // whose flick puts what it points at on C-left, C-right or C-down, below)
+    const float lx = left[0] / 32767.0f, ly = left[1] / 32767.0f, sticks[2][2] = {{lx, ly}, {lx, ly}};
     // (ZR steps the picked slot's variants on, ZL back)
     const bool zl = *buttons >> kZL & 1, zr = *buttons >> kZR & 1;
     const int swap = !w.pad.open ? 0 : zr && !w.zr_was ? 1 : zl && !w.zl_was ? -1 : 0;
@@ -1177,6 +1177,19 @@ int radial_menu_pad(uint64_t *buttons, int32_t left[2], int32_t right[2], int wa
     if (!w.pad.open) {
         w.dpad_was = 0;
         return 0;
+    }
+    if (menu_rstick_c()) {   // (the C buttons: a flick of the right stick puts the item the left points at on C-left, C-right or C-down)
+        const float rx = right[0] / 32767.0f, ry = right[1] / 32767.0f;
+        const int flick = rx < -0.6f ? 4 : rx > 0.6f ? 5 : ry < -0.6f ? 6 : rx * rx + ry * ry < 0.16f ? -1 : w.radial_flick;
+        const int open = w.pad.open, slot = w.pad.slot;
+        if (flick >= 4 && flick != w.radial_flick && slot >= 0) {
+            const char *member, *value = nullptr;
+            if (radial_menu_usable(open, slot))
+                value = open == RADIAL_MENU_GEAR ? radial_menu_gear_equip(slot, &member) : radial_menu_equip(slot);
+            if (!key_of(value)) put_refused(open, slot);
+            else if (dpad_put(flick, key_of(value))) fly_start(flick, open, slot, false, 0, 0);
+        }
+        w.radial_flick = flick;
     }
     {   // (a D-pad press while a radial menu is open: the item the stick points at put on that direction (the variant shown,
         // the gear's as its gear); the stick at no slot does nothing; a slot with nothing usable (empty, gray) is refused)

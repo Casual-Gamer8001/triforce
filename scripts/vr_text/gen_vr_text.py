@@ -9,7 +9,7 @@ import os
 import re
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "text_tweak")]
 import byml_dump  # noqa: E402
 import ctrlguide  # noqa: E402
 import mals_dump  # noqa: E402

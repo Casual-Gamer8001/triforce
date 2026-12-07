@@ -19,7 +19,7 @@ import zstandard
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
-sys.path[:0] = [HERE, os.path.join(ROOT, "nx2"), os.path.join(ROOT, "scripts", "vr_text")]
+sys.path[:0] = [HERE, os.path.join(ROOT, "nx2"), os.path.join(ROOT, "scripts", "text_tweak")]
 import prompt_assets  # noqa: E402
 import resdict  # noqa: E402
 from mals_edit import sarc_rebuild  # noqa: E402

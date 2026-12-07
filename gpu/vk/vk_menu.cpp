@@ -2490,7 +2490,7 @@ Row rows[] = {
     {TAB_CONTROLS, "Right stick dead zone", &opts.rstick_dead_zone, -1, 50, 1, tx_own_dead_zone,
      "How far the right stick moves from its centre before the game sees it, in percent of its travel: lower for a precise "
      "stick, higher for one that drifts. The game's own dead zone still follows.", nullptr, false, true},
-    // ((Triforce) host/vr_game.c ocarina_notes: taken at once. Chosen in the game's own options (Ocarina Controls' N64, host/
+    // ((Triforce) host/oot_pad.c ocarina_notes: taken at once. Chosen in the game's own options (Ocarina Controls' N64, host/
     // vr_game.c hos_oot_option_label), kept here)
     {TAB_HIDDEN, "Ocarina style", &opts.ocarina_stick, 0, 1, 1, tx_ocarina_notes,
      "How the ocarina's notes are played: the buttons the game's own Ocarina controls option sets, or N64: the right "
@@ -2550,6 +2550,10 @@ Row rows[] = {
     {TAB_CONTROLS, "Camera centering", &opts.camera_centering, 0, 1, 1, tx_onoff,
      "Whether the camera turns by itself the way Link moves. Off: it stays where you put it, which suits the mouse; the "
      "game's own recentring still works.", nullptr, false, true},
+    // ((Triforce, 12-04) host/mouse_native.c camera_follow_again; taken at once)
+    {TAB_CONTROLS, "Camera follows again", &opts.camera_follow, 0, 4, 1, tx_camera_follow,
+     "After you turn the camera with the right stick, the game leaves it there until R3 or ZL. With a time here the camera "
+     "goes back to following Link once the stick has been let go that long.", nullptr, false, true},
     {TAB_CONTROLS, "Right handed Link", &opts.right_handed, 0, 1, 1, tx_onoff,
      "Link holds his sword (main hand) and what he uses in his right hand, and his shield (off hand) on his left arm: his "
      "moves and stances are mirrored, his body is not.", nullptr, false, true},
@@ -2584,7 +2588,7 @@ Row rows[] = {
      "Camera: the game's default right stick behavior. C Buttons: the N64's C button scheme, trading free camera movement "
      "for extra item buttons within easy reach. First person and item aiming use the left stick alone, as on the N64. Not "
      "active in VR.", nullptr, false, true},
-    {TAB_CONTROLS, "Projectile Aim Style", &opts.aim_view, 0, 1, 1, tx_aim_view,   // ((Triforce) host/vr_game.c aim_fp_camera)
+    {TAB_CONTROLS, "Projectile Aim Style", &opts.aim_view, 0, 1, 1, tx_aim_view,   // ((Triforce) host/oot_first_person.c aim_fp_camera)
      "First person: N64 style first person aiming. Third person: NX2 style over-the-shoulder aiming.", nullptr, false, true,
      -1, false, "aim_view"},
     {TAB_CONTROLS, "DPad Mode", &opts.radial_dpad, 0, 3, 1, tx_radial_dpad,   // ((Triforce) radial_menu.cpp)
@@ -2592,14 +2596,6 @@ Row rows[] = {
      "D-pad slots, which work with the alternative inventory overlays. Assignable+Navi: used without the C Buttons, gives "
      "Navi's slot back on D-pad up, making the D-pad a non-destructive extension of the N64's C buttons.",
      nullptr, false, true, -1, false, "dpad"},
-    // (Triforce: nx2/oot_patches.py patch_camera_centering, host/mouse_native.c hos_disable_camera_centering; taken at once)
-    {TAB_CONTROLS, "Camera centering", &opts.camera_centering, 0, 1, 1, tx_onoff,
-     "Whether the camera turns by itself the way Link moves. Off: it stays where you put it, which suits the mouse; the "
-     "game's own recentring still works.", nullptr, false, true},
-    // ((Triforce, 12-04) host/mouse_native.c camera_follow_again; taken at once)
-    {TAB_CONTROLS, "Camera follows again", &opts.camera_follow, 0, 4, 1, tx_camera_follow,
-     "After you turn the camera with the right stick, the game leaves it there until R3 or ZL. With a time here the camera "
-     "goes back to following Link once the stick has been let go that long.", nullptr, false, true},
     {TAB_MOTION, "Motion controls", &opts.gyro, 0, 1, 1, tx_gyro,
      "Aims and looks with the controller's gyroscope where the game uses motion, as on the Switch: Switch Pro controllers "
      "and pads in Switch mode, DualSense and DualShock 4.", hn_gyro, false, true},
@@ -10336,7 +10332,7 @@ extern "C" void menu_vr_recommended(uint32_t w, uint32_t h, int steamvr) {
 }
 namespace mkwvk {
 void menu_option_set(int id, int value) {
-    if (id == HOS_OPT_OCARINA_STICK) {   // ((Triforce) the game's Ocarina Controls set to N64 or off it: host/vr_game.c)
+    if (id == HOS_OPT_OCARINA_STICK) {   // ((Triforce) the game's Ocarina Controls set to N64 or off it: host/oot_pad.c)
         std::lock_guard<std::recursive_mutex> lk(menu_mu);
         if (opts.ocarina_stick != (value != 0)) opts.ocarina_stick = value != 0, save();
         return;
@@ -12521,7 +12517,7 @@ void draw_overlays(uint32_t w, uint32_t h, const Showing& s, ImDrawList* under) 
                 if (radial_menu_dpad_mode()) draw_radial_dpad(rc, true, s.pause_page);
                 if (menu_rstick_c()) draw_c_buttons(rc, s.pause_page);
             }
-            if (s.cbtn || (s.wheel == RADIAL_MENU_N64 && menu_rstick_c())) draw_c_buttons(rc);   // ((Triforce) the N64 item menu's flights to C)
+            if (s.cbtn || (s.wheel && menu_rstick_c())) draw_c_buttons(rc);   // ((Triforce) the item menus' flights to C, the radials' too)
             ui::extra_list = list;
             ui::extra_set_at = (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
         }

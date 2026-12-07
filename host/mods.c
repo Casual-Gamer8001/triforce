@@ -343,7 +343,7 @@ static void mods_scan(void) {
 }
 
 /* ((Triforce VR) VR's texts and HUD hints: vr_text/<scheme>/romfs beside the game, laid out as a mod's romfs (the text tools'
-   vr_build.py writes them, one folder per Control Scheme: gesture, simplified; all/ is every mode's, all_text_scan). With VR on (the options file's vr=1) the
+   vr_build.py writes them, one folder per Control Scheme: gesture, simplified; text_tweak/ is every mode's, all_text_scan). With VR on (the options file's vr=1) the
    Control Scheme's (vr_control_scheme: 0 Standard, 1 Full Gesture) are put over the mods' own; with VR off, none: the game's texts.
    The game reads its texts once, at its start, as it takes VR's switch: either changed, at the next start */
 static void vr_text_scan(void) {
@@ -361,14 +361,14 @@ static void vr_text_scan(void) {
     hos_log("mods: VR's texts (%s): %d RomFS files", scheme, index_romfs(root, "", 0));
 }
 
-/* ((Triforce) vr_text/all/romfs: every mode's, every language's texts (the ocarina's N64 controls: vr_build.py build_all), under
+/* ((Triforce) text_tweak/romfs: every mode's, every language's texts (the ocarina's N64 controls: scripts/text_tweak), under
    the mods' own (a mod's texts are its own) and VR's */
 static void all_text_scan(void) {
     char root[MAX_PATH];
     hos_game_path_a(root, sizeof root);
     char *slash = (char *)last_sep(root);
     if (!slash) return;
-    snprintf(slash + 1, sizeof root - (size_t)(slash + 1 - root), "vr_text\\all\\romfs");
+    snprintf(slash + 1, sizeof root - (size_t)(slash + 1 - root), "text_tweak\\romfs");
     if (GetFileAttributesA(root) != INVALID_FILE_ATTRIBUTES) hos_log("mods: the texts for every mode: %d RomFS files", index_romfs(root, "", 0));
 }
 

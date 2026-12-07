@@ -1,11 +1,11 @@
 /* (Triforce) The Shield button row (0 none, the game's controls; 1 ZR; HOS_SHIELD_BUTTON=none|zr over it). ZR: in free play
-   (vr_game_free_play: not paused, no conversation or cutscene, Link in no scripted state) a press of ZR is kept from the
+   (oot_game_free_play: not paused, no conversation or cutscene, Link in no scripted state) a press of ZR is kept from the
    game: it no longer uses the item on ZR. The Assignable D-Pad's and the radial menus' presses of ZR come after
    (host/nn_hid.c), so theirs still use it. A press is decided at its start for its whole length; out of free play it is
    the game's. In a VR session ZR is the hand controllers' item button: left as it is.
-   ZR is the shield instead: the ZL split on (host/vr_game.c hos_oot_lock_button), ZR held in free play is the game's ZL
+   ZR is the shield instead: the ZL split on (host/oot_pad.c hos_oot_lock_button), ZR held in free play is the game's ZL
    for Link's guard and Z stance, nothing locked on. ZL is the lock-on button alone, as the N64's Z: kept from the game in
-   free play (no stance, so no shield), Link strafing as with it while the stick moves him (vr_game_strafe), the camera
+   free play (no stance, so no shield), Link strafing as with it while the stick moves him (oot_strafe), the camera
    turned behind him as ZL does (hos_oot_shield_camera); ZR and ZL together are the game's ZL. In a VR session
    the split is Full Gesture's hands' own, whatever this row (host/vr_game.c vr_pad_read). The shield alone (ZR without ZL)
    holds Link where he stands, as the N64's R did (the left stick none); while ZL is held the right stick is kept from the game
@@ -15,7 +15,7 @@
    direction (not a number while the shield is down) that it turns by his rotation (his actor's +0x328, by rows) into the aim
    his component 64 holds at +0x1368 (f_80609d00); within its reach, 50 degrees to either side, 40 up, 60 down. The
    shield's stick turns the camera as the game's right stick does. With the Shield crouch
-   row on he crouches behind the shield alone (host/vr_body.c shield_crouch), not in the game's own CrouchGuard, and the
+   row on he crouches behind the shield alone (scripts/add_anims ShieldCrouch), not in the game's own CrouchGuard, and the
    sword's press there (Y, or B with the Sword button B) is a stab, with no stick (the stick ahead walks him in the stance):
    Link's attack's kind (component 107 +0x1780: 0 a slash, 5 the thrust, as the stance and the stick ahead make it) set to the
    thrust and his combo counter (+0x177c) back to its start from the press until the attack begins (his state past the
@@ -43,7 +43,7 @@
 
 int rx_option(int id, int otherwise);
 int hos_ini_option(const char *key, int otherwise);
-int vr_game_free_play(void);   /* host/vr_game.c */
+int oot_game_free_play(void);   /* host/oot_game.c */
 int vr_session_on(void);
 
 #define PAD_A (1ull << 0)    /* HidNpadButton */
@@ -54,12 +54,12 @@ int vr_session_on(void);
 #define ROLL_NS 250000000LL   /* (the standing roll's window: the roll asked for until it starts, or this long) */
 int hos_sword_button_b(void);   /* host/oot_sword_button.c */
 #define PAD_ZR (1ull << 9)
-void vr_game_zl_split(int on);   /* host/vr_game.c */
-void vr_game_lock_button(int held);
+void oot_zl_split(int on);   /* host/oot_pad.c */
+void oot_lock_button(int held);
 uint64_t oot_link_component(int n);
 uint64_t oot_link_actor(void);
 uint64_t oot_link_c107(void);
-void vr_game_strafe(void);
+void oot_strafe(void);
 #include <math.h>
 #define STATUS_SETUP_RET 0x8341630cULL
 
@@ -267,7 +267,7 @@ int hos_navi_has_advice(void) {
 }
 
 /* f_80c225d0, Link's stance and camera update (x0 his component 107), which makes his shield's animation's left and right from
-   component 109's aim (+0x430, a world direction): with Right handed Link (his animations mirrored, host/vr_body.c) run with that
+   component 109's aim (+0x430, a world direction): with Right handed Link (his animations mirrored, host/oot_right_handed.c) run with that
    aim reflected across his facing (its part along his side, his rotation's first column, turned about) and put back after, so the
    mirrored animation turns the shield the way the aim is; the game's own aim and the Shield button's alike */
 int hos_oot_stance_mirror(Ctx *c) {
@@ -298,15 +298,15 @@ int hos_oot_stance_mirror(Ctx *c) {
     return 1;
 }
 
-int vr_game_rd(uint64_t a, void *out, size_t n);   /* host/vr_game.c */
-int vr_game_poke(uint64_t a, const void *from, size_t n);
+int oot_game_rd(uint64_t a, void *out, size_t n);   /* host/oot_game.c */
+int oot_game_poke(uint64_t a, const void *from, size_t n);
 /* f_80156ae0, an actor's new transform (x0 the actor, x1 the 3x4 by rows): Link's kept at the crouched stab's place */
 void hos_oot_stab_hold(Ctx *c) {
     if (!g_stab_hold) return;
     const uint64_t c107 = oot_link_c107();
     if (!c107 || c->x[0] != ld64(c107 + 0x18)) return;
     const float x = g_stab_at[0], z = g_stab_at[2];
-    vr_game_poke(c->x[1] + 0xc, &x, 4), vr_game_poke(c->x[1] + 0x2c, &z, 4);
+    oot_game_poke(c->x[1] + 0xc, &x, 4), oot_game_poke(c->x[1] + 0x2c, &z, 4);
 }
 
 /* ((Triforce) f_8081c350, the game's roll test (x0 the actor; w2 bit 0 forces it past its A check): Link's, in the standing
@@ -332,7 +332,7 @@ static int crouch_setting(void) {
     if (file < 0) file = hos_ini_option("shield_crouch", 0);
     return rx_option(HOS_OPT_SHIELD_CROUCH, file) == 1;
 }
-/* host/vr_body.c's crouch, after every model's late bone pass: the shield alone with Shield crouch on, Link not in the game's
+/* the crouch (scripts/add_anims ShieldCrouch): the shield alone with Shield crouch on, Link not in the game's
    own crouching guard (the child's Hylian Shield's, CrouchGuard); made at each pad read */
 static volatile int g_crouch;
 
@@ -486,24 +486,24 @@ void hos_oot_shield_pad(uint64_t *buttons, int32_t stick[4]) {
        crouch, Link free to move) */
     const int vr_own = vr_session_on();
     if (vr_own || !setting()) {   /* (in a VR session Full Gesture's split: vr_pad_read) */
-        if (!vr_session_on()) vr_game_zl_split(0), vr_game_lock_button(0);
+        if (!vr_session_on()) oot_zl_split(0), oot_lock_button(0);
         zr_kept = 0, last = now, g_own_right_set = 0, g_aim_on = 0;
         g_guard_alone = g_lock_alone = g_crouch = g_stab_hold = 0;
         g_roll_until = 0;
         shield_clip(0);
         return;
     }
-    vr_game_zl_split(1);
-    vr_game_lock_button((now & PAD_ZL) != 0);
+    oot_zl_split(1);
+    oot_lock_button((now & PAD_ZL) != 0);
     if (now & ~last & PAD_ZR) {
-        zr_kept = vr_game_free_play();
+        zr_kept = oot_game_free_play();
         if (zr_kept && getenv("HOS_SHIELD_BUTTON_LOG")) hos_log("shield button: ZR kept from the items");
     }
-    if (now & ~last & PAD_ZL) zl_mine = vr_game_free_play();
+    if (now & ~last & PAD_ZL) zl_mine = oot_game_free_play();
     if (!(now & PAD_ZR)) zr_kept = 0;
     if (!(now & PAD_ZL)) zl_mine = 0;
     last = now;
-    const int play = vr_game_free_play();   /* (a menu opened with ZR held: the stick and the buttons the menu's) */
+    const int play = oot_game_free_play();   /* (a menu opened with ZR held: the stick and the buttons the menu's) */
     if (zr_kept && play) *buttons = (now & ~PAD_ZR) | PAD_ZL;   /* (the guard: ZL, the split keeping it from the lock-on) */
     const int32_t left[2] = {stick[0], stick[1]};
     if (zr_kept && play && !(now & PAD_ZL)) stick[0] = stick[1] = 0, guard = 1;
@@ -551,7 +551,7 @@ void hos_oot_shield_pad(uint64_t *buttons, int32_t stick[4]) {
         if (ahead) {
             const int64_t m = (int64_t)sqrt((double)(x * x + y * y));
             stick[0] = 0, stick[1] = (int32_t)(m > 32767 ? 32767 : m);
-        } else if (x * x + y * y > (int64_t)6000 * 6000) vr_game_strafe();
+        } else if (x * x + y * y > (int64_t)6000 * 6000) oot_strafe();
     }
     {   /* (the standing roll: A, Link standing in the Z stance or with the lock-on alone, the stick let go, A's action none) */
         static int a_kept;   /* (the A press now held is the roll's: kept from the game) */

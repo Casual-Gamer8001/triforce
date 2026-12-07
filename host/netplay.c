@@ -48,7 +48,7 @@ typedef int NpSock;
 
 void hos_log(const char *fmt, ...);
 int64_t hos_now_ns(void);
-int oot_link_pose(float pos[3], float rot[9]);   /* host/vr_game.c */
+int oot_link_pose(float pos[3], float rot[9]);   /* host/oot_game.c */
 int oot_childhood(void);                          /* host/radial_menu_game.c */
 #define GEAR_KINDS 18
 int hos_oot_discord_map(char *out, size_t cap);   /* (the map Link is in: the Discord status's) */

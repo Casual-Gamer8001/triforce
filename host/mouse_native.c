@@ -228,14 +228,14 @@ void hos_mouse_camera(uint64_t cam) {
     camera_state_note(cam);
     /* (read at every update, whatever the camera's state or the row: a load may pass while another camera has the view) */
     const int settling_now = settling();
-    {   /* ((Triforce) the R Stick Mode C buttons' first person (host/vr_game.c): the camera's own yaw turned with the view, by the
+    {   /* ((Triforce) the R Stick Mode C buttons' first person (host/oot_first_person.c): the camera's own yaw turned with the view, by the
            offset between it and the camera's way when first person began, so it is behind Link when first person ends */
-        int vr_game_flat_fp_yaw(double *yaw_deg, double *view0_deg, unsigned *begun);
+        int oot_fp_yaw(double *yaw_deg, double *view0_deg, unsigned *begun);
         static unsigned for_begun;
         static double off;
         double yaw, view0;
         unsigned begun;
-        if (looks_like_camera(cam) && vr_game_flat_fp_yaw(&yaw, &view0, &begun)) {
+        if (looks_like_camera(cam) && oot_fp_yaw(&yaw, &view0, &begun)) {
             if (begun != for_begun) for_begun = begun, off = getf(cam + YAW_AT) - view0;
             float y = (float)(yaw + off);
             while (y > 180.0f) y -= 360.0f;

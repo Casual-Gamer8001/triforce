@@ -387,9 +387,11 @@ enum { HOS_OPT_NP_TINT_BYTE = 900, HOS_OPT_NP_TINT_SAID };
    reward once a day), 1 a figure can be scanned again at once, any number of times (host/oot_amiibo_uses.c) */
 enum { HOS_OPT_FOV = 200, HOS_OPT_TEXT_SIZE, HOS_OPT_CAMERA_CENTERING, HOS_OPT_DAMAGE_TAKEN, HOS_OPT_SKIP_OPENING,
        HOS_OPT_SKIP_TITLE, HOS_OPT_AUTOSAVE, HOS_OPT_CHEAT_SPEED, HOS_OPT_AUDIO_OUTPUT, HOS_OPT_MUTE_BACKGROUND,
-       HOS_OPT_MIC_GAIN, HOS_OPT_AMIIBO_UNLIMITED, HOS_OPT_OCARINA_STICK };
+       HOS_OPT_MIC_GAIN, HOS_OPT_AMIIBO_UNLIMITED };
 /* ((Triforce) HOS_OPT_OCARINA_STICK: the Controls tab's Ocarina style row, 1 N64: the right stick and A play the ocarina's notes
-   (host/vr_game.c ocarina_notes), on the screen and in VR alike */
+   (host/oot_pad.c ocarina_notes), on the screen and in VR alike. Its own number: it followed HOS_OPT_AMIIBO_UNLIMITED as 212,
+   which upstream's HOS_OPT_CAMERA_FOLLOW took, so the row read the camera's */
+enum { HOS_OPT_OCARINA_STICK = 470 };
 /* ((Triforce) 11-24) A bug capture's settings changed from the defaults (host/bug_capture.c, capture.txt; 286 to 289 the bug
    capture's). HOS_OPT_BUG_SETTINGS, option_set 1: the menu writes down its rows that are not at their defaults, as it shows
    them, "Name: value (default: value)" a line each, or one line that says none is; option: the next byte of that text,

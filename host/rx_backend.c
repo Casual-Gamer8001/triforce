@@ -659,8 +659,8 @@ void rx_close_asked(void) {
     void (*close_asked)(void) = (void (*)(void))(void *)GetProcAddress(vk_module, "mkwvk_close_asked");
     if (close_asked) close_asked();
 }
-/* ((Triforce VR) right-handed: the mirrored shield's turns (host/vr_body.c) to the back end, which turns the faces of its draws
-   (gpu/vk/vk_draw.cpp xr_draw_mirrored); an older back end without the export: nothing */
+/* ((Triforce) Right handed Link: the mirrored shield's turns (host/oot_right_handed.c) to the back end, which turns the faces of its draws
+   (gpu/vk/vk_draw.cpp mirror_draw_reflected); an older back end without the export: nothing */
 void hos_vk_mirror_publish(const float *turns, int n) {
     static void (*publish)(const float *, int);
     static HMODULE looked;
@@ -668,9 +668,9 @@ void hos_vk_mirror_publish(const float *turns, int n) {
     if (looked != vk_module) looked = vk_module, publish = (void (*)(const float *, int))(void *)GetProcAddress(vk_module, "hos_vk_mirror_publish");
     if (publish) publish(turns, n);
 }
-/* ((Scout, 11-26) right-handed: his mirrored center bones' frames and the reflections of the game's own (host/vr_body.c
+/* ((Scout, 11-26) right-handed: his mirrored center bones' frames and the reflections of the game's own (host/oot_right_handed.c
    mirror_frames_publish) to the back end, which draws an effect laid out in one of them in the reflection (gpu/vk/vk_draw.cpp
-   xr_effect_frame_fix); an older back end without the export: nothing */
+   mirror_effect_frame_fix); an older back end without the export: nothing */
 void hos_vk_mirror_frames_publish(const float *pairs, int n) {
     static void (*publish)(const float *, int);
     static HMODULE looked;

@@ -17,7 +17,7 @@ Edit the files in `edits/` directly: each label is the game's label, and under i
 
 To find where a text you saw in the game lives, dump the game's texts on your PC and search them for the exact words:
 
-    python mals_dump.py <game folder>/romfs <a folder outside the repo> USen
+    python ../text_tweak/mals_dump.py <game folder>/romfs <a folder outside the repo> USen
 
 The dump names each message file and label; copy that file's name (`# <MSBT>` on a file's first line) and the label into
 `edits/`, under the folder its kind goes in (`ui/`, `items/`, `dialogue/`, `other/`; pop-ups and HUD hints in `prompts/`).

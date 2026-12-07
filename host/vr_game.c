@@ -13,6 +13,9 @@
    Reads of the game's memory go through oot_game_data.h, which answers 0 for a page that is not committed; writes only into
    memory committed read-write (poke). */
 #include "vr_game.h"
+#include "oot_first_person.h"
+#include "oot_game.h"
+#include "oot_pad.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -86,8 +89,7 @@ static void set_s(Ctx *c, int r, float v) {
 static uint64_t player(void) {
     /* ((Triforce VR) the game's own pointer to him, else Link as vr_body.c found him: at a start from a file the pointer is
        filled only after its first event, which began third person) */
-    const uint64_t a = oot_data_player(gw());
-    return a ? a : vr_body_link();
+    return oot_link_actor();
 }
 static int player_pos(float xyz[3]) {
     const uint64_t a = player();
@@ -103,67 +105,20 @@ static int player_rot(float m[9]) {
 
 /* an event plays (a cutscene, a conversation): the event manager's singleton (main+0x4c7e090) holds the manager, whose +104
    is the event running, 0 when none. The event camera updates every frame whether one plays or not. */
-static uint64_t oot_event(void) {
-    const uint64_t singleton = rd_ptr(OOT_DATA_MAIN + 0x4c7e090), events = singleton ? rd_ptr(singleton) : 0;
-    return events ? rd_ptr(events + 104) : 0;
-}
+static uint64_t oot_event(void) { return oot_game_event(); }
 static int oot_event_playing(void) { return oot_event() != 0; }
-/* ((Triforce VR) the event's name, kept in the event at +0x14: "Dm_SY_BancChangeGo", "Npc_Hylia_Talon_Child_D_T"...) */
-static void oot_event_name(uint64_t event, char out[64]) {
-    out[0] = 0;
-    if (!event || !rd(event + 0x14, out, 63)) out[0] = 0;
-    out[63] = 0;
-}
+static void oot_event_name(uint64_t event, char out[64]) { oot_game_event_name(event, out); }
 /* Link's state's name (his component 107's name at +at: 0x244 his state, "Wait", "CrouchGuard"...; 0x34c his upper body's,
    "BowChargeUpper"...), "" when there is none */
-static void oot_link_state_at(char out[48], uint32_t at) {
-    out[0] = 0;
-    const uint64_t actor = player(), components = actor ? rd_ptr(actor + 0x270) : 0;
-    const uint64_t c107 = components ? rd_ptr(components + 107 * 8) : 0;
-    if (!c107 || !rd(c107 + at, out, 47)) out[0] = 0;
-    out[47] = 0;
-}
-static int oot_childhood(void) {
-    int child = 1;
-    oot_data_flag(gw(), "Sequence_IsChildhood", &child);
-    return child;
-}
-/* the game paused by its own menus (its three pause steps' flags) */
-static int oot_paused(void) {
-    int p = 0, pre = 0, post = 0;
-    oot_data_flag(gw(), "Sequence_IsPause", &p), oot_data_flag(gw(), "Sequence_IsPreGamePause", &pre);
-    oot_data_flag(gw(), "Sequence_IsPostGamePause", &post);
-    return p || pre || post;
-}
+static int oot_childhood(void) { return oot_game_childhood(); }
+static int oot_paused(void) { return oot_game_paused(); }
 
 int vr_game_paused(void) { return oot_paused(); }
-/* ((Triforce) host/oot_b_extra.c: Link's component 107 (his states, his action masks), 0 when he is not there; and whether
-   the game is in free play: not paused, no event (a conversation, a cutscene, an item got), Link not in a scripted state */
-uint64_t oot_link_c107(void) {
-    const uint64_t actor = player(), components = actor ? rd_ptr(actor + 0x270) : 0;
-    return components ? rd_ptr(components + 107 * 8) : 0;
-}
-int vr_game_rd(uint64_t a, void *out, size_t n) { return rd(a, out, n); }
-uint64_t oot_link_actor(void) { return player(); }
-int oot_link_pose(float pos[3], float rot[9]) { return player_pos(pos) && player_rot(rot); }
-int oot_status_text(const char *flag, char out[64]) { out[0] = 0; return oot_data_text(gw(), flag, out); }   /* (host/netplay.c: a String64 flag) */   /* (host/netplay.c: his place, his rotation by rows) */
-uint64_t oot_link_component(int n) {   /* (host/oot_shield_button.c: component 109, the shield's aim) */
-    const uint64_t actor = player(), components = actor ? rd_ptr(actor + 0x270) : 0;
-    return components ? rd_ptr(components + (uint64_t)n * 8) : 0;
-}
-int vr_game_poke(uint64_t a, const void *from, size_t n) { return poke(a, from, n); }
-int vr_game_free_play(void) {
-    if (oot_paused() || oot_event_playing()) return 0;
-    char st[48];
-    oot_link_state_at(st, 0x244);
-    return st[0] && strncmp(st, "Demo", 4) && strncmp(st, "Evt", 3);
-}
 /* ((Triforce VR) Link moving sideways: sidehops and walking locked on (vr_body.c: his legs left as the animation makes them) */
 static volatile int g_sidestep;
 static uint64_t g_throw_until;   /* (Link turned the way of a throw until then, not the head's way) */
 static double g_throw_power = 1;   /* (hos_vr_throw_velocity: the throw's speed scale, until then) */
 static uint64_t g_power_until;
-static int face_link(uint64_t actor, float s, float co);
 int vr_game_sidestep(void) { return g_sidestep; }
 void hos_vr_screen(Ctx *c, int open) {
     if (!xr()) return;
@@ -272,40 +227,11 @@ static void head_sync_step(Ctx *c) {
         if (pch) game_call(c, 0x80f401b0ULL, pch, 0, 0, 0);
     }
 }
-/* ((Triforce VR) Link shows an item (a quest item: EvtShowItemSuccess, EvtShowItemFailure, and putting it back, EvtGet, in
-   the ShowItem event) */
-int vr_game_showing_item(void) {
-    char state[48];
-    oot_link_state_at(state, 0x244);
-    if (!strncmp(state, "EvtShowItem", 11)) return 1;
-    if (!strcmp(state, "EvtGet")) {
-        char name[64];
-        oot_event_name(oot_event(), name);
-        return !strcmp(name, "ShowItem");
-    }
-    return 0;
-}
+int vr_game_showing_item(void) { return oot_game_showing_item(); }
 int vr_game_childhood(void) { return oot_childhood(); }
 
 static uint64_t head_camera;   /* x19 of the update the head's view was put on (0: none); the game's thread alone */
 
-
-/* First person's hiding of Link: the game fades him out when its camera comes close, through two of his components'
-   alphas (the components at actor +0x270; at their +0x260 an object of vtable main+0x4b4a5a0 with its alpha at +0x118, at
-   +0x278 one of vtable main+0x4b4b4a8 with its alpha at +0x130). Below zero they stay hidden through the game's easing back
-   toward 1, every frame; what he holds is drawn by other actors and stays. Written while first person is on. */
-static void hide_link(uint64_t actor) {
-    static const struct { uint32_t slot; uint64_t vtable; uint32_t field; } fades[] = {
-        {0x260, OOT_DATA_MAIN + 0x4b4a5a0, 0x118}, {0x278, OOT_DATA_MAIN + 0x4b4b4a8, 0x130}};
-    static const float hidden = -1.0f;
-    const uint64_t components = rd_ptr(actor + 0x270);
-    if (!game_rw(components, 0x280)) return;
-    for (unsigned i = 0; i < 2; i++) {
-        const uint64_t object = rd_ptr(components + fades[i].slot);
-        if (!game_rw(object, fades[i].field + 4)) continue;
-        if (rd_ptr(object) == fades[i].vtable) poke(object + fades[i].field, &hidden, sizeof hidden);
-    }
-}
 
 /* First person (VR_CAMERA first): the camera at Link's eyes, from his feet, his facing and his age; the offsets VR_EYE_UP,
    _SIDE and _FORWARD (centimetres, -30..30) move it from the place found right in a Quest 3 (below). 0 while there is no Link. */
@@ -359,7 +285,7 @@ static int first_person_eye(double eye[3]) {
     eye[1] = feet[1] + up;
     eye[2] = feet[2] + ahead * fz + side * fx;
     /* (VR_BODY arms: he stays drawn, his arms on the controllers and his head hidden by vr_body.c; hidden: all of him) */
-    if (strcmp(cfg_value("VR_BODY"), "arms") && !oot_paused()) hide_link(actor);   /* ((Triforce VR) whole in the menus) */
+    if (strcmp(cfg_value("VR_BODY"), "arms") && !oot_paused()) oot_hide_link(actor);   /* ((Triforce VR) whole in the menus) */
     return 1;
 }
 
@@ -445,49 +371,10 @@ static int sword_in_hand;      /* (Triforce VR) a sword's attack, or its draw ju
    Hookshot..., FaceBattleBoomerang), a bottle's use, a swing; out until half a second without, or at once when he puts it
    away (WeaponEquipOff). The item button with a hand item on it puts that item in his hand, the sword's button followed by a
    sword's attack the sword again; aiming puts the item aimed. A bottle's model shows what it holds now (its BottleItem enum). */
-/* all of component 107's names, one after another, each with a space before and after */
-static void link_names(char names[512]) {
-    names[0] = ' ', names[1] = 0;
-    const uint64_t actor = player(), components = actor ? rd_ptr(actor + 0x270) : 0;
-    const uint64_t c107 = components ? rd_ptr(components + 107 * 8) : 0;
-    char b[0x300];
-    if (c107 && rd(c107 + 0x200, b, sizeof b)) {
-        size_t len = 1;
-        for (int o = 0; o < 0x300; o++) {
-            if (b[o] < 'A' || b[o] > 'Z' || (o && b[o - 1])) continue;
-            int n = 0;
-            while (o + n < 0x300 && b[o + n] > 32 && b[o + n] < 127) n++;
-            if (n >= 4 && o + n < 0x300 && !b[o + n] && len + n + 2 < 512)
-                memcpy(names + len, b + o, n), len += n, names[len++] = ' ', names[len] = 0;
-        }
-    }
-}
-/* the aiming names (the bow's and slingshot's, the hookshot's, the boomerang's), with an item on his button */
-static int names_aim(const char *names, int item) {
-    return (strstr(names, " BowReLoadUpper ") || strstr(names, " BowChargeUpper ") || strstr(names, " BowShootUpper ") ||
-            strstr(names, " HoldItem") || strstr(names, " Hookshot") || strstr(names, " FaceBattleBoomerang ")) && item;
-}
-/* ((Triforce) Link aims a ranged item now (as hand_item's g_aiming, without a VR session): host/radial_menu_game.c */
-/* ((Triforce) the item on his button is the boomerang: host/radial_menu_game.c, its aim the game's own view) */
-int vr_game_aim_boomerang(void) {
-    uint32_t item = 0;
-    oot_data_enum(gw(), oot_childhood() ? "PlayerStatus.AssignableItem.Child" : "PlayerStatus.AssignableItem.Adult", &item);
-    return item == oot_data_hash("Boomerang");
-}
-int vr_game_aim_mode(void) {
-    char names[512];
-    link_names(names);
-    uint32_t item = 0;
-    oot_data_enum(gw(), oot_childhood() ? "PlayerStatus.AssignableItem.Child" : "PlayerStatus.AssignableItem.Adult", &item);
-    static const char *const ranged[] = {"SlingShot", "Bow", "Hookshot", "Longshot", "Boomerang"};
-    int is = 0;
-    for (size_t i = 0; i < sizeof ranged / sizeof *ranged; i++) is |= item == oot_data_hash(ranged[i]);
-    return names_aim(names, is);
-}
 static int hand_item(char out[96]) {
     out[0] = 0;
     char names[512];
-    link_names(names);
+    oot_link_names(names);
     const uint64_t actor = player();
     const int child = oot_childhood();
     uint32_t item = 0;
@@ -543,7 +430,7 @@ static int hand_item(char out[96]) {
        further, such as the bow at a trigger pressed by accident); not the hammer's, the Deku Stick's or a bottle's swing) */
     if (held && held[1] && strstr(names, " Cut") && !strstr(names, "Hammer") && !strstr(held, "Hammer") && !strstr(held, "DekuStick"))
         held = NULL;
-    const int aiming = names_aim(names, now_item != NULL);
+    const int aiming = oot_names_aim(names, now_item != NULL);
     if (aiming) held = now_item;
     g_aiming = aiming;
     /* ((Triforce VR) the fishing pond's rod: a state of his own, not an item on a button. His states' names tell it */
@@ -766,7 +653,7 @@ static void vr_tick(Ctx *c, const MkwVkXr *x) {
                     hos_log("vr: throw: toward %.2f %.2f (the hands at %.1f m/s)", fs, fc, n);
                 }
             }
-            if (now_ns() < g_throw_until) face_link(player(), fs, fc);
+            if (now_ns() < g_throw_until) oot_face_link(player(), fs, fc);
         }
         g_carry = !carry || ending ? 0 : !strcmp(state, "LiftReady") || !strcmp(state, "LiftUp") ? 1 : 2;
     }
@@ -819,12 +706,6 @@ static double head_s, head_c = 1;   /* the head's view's level direction (sin, c
 static double base_s, base_c = 1;   /* the game's own camera's, before the head turned it */
 static double run_s, run_c = 1;     /* the way a run straight ahead takes */
 static uint64_t run_at;             /* when the stick last ran him straight ahead */
-static volatile uint64_t strafe_at; /* when the stick last pointed outside RUN_CONE */
-/* ((Triforce) host/oot_shield_button.c: Link strafes as now, his strafe and move tests and side hops as with ZL (hos_oot_strafe_yes,
-   test_with_zl), without the Z stance */
-void vr_game_strafe(void) { strafe_at = now_ns(); }
-void vr_game_strafe_off(void) { strafe_at = 0; }   /* ((Triforce) host/radial_menu_game.c: the C buttons' aim with ZL) */
-
 static void vr_pad(uint64_t *buttons, int32_t *lx, int32_t *ly) {
     {   /* the item button's and the sword's presses, for the item in hand (hand_item) */
         static int zr_was, y_was;
@@ -837,7 +718,7 @@ static void vr_pad(uint64_t *buttons, int32_t *lx, int32_t *ly) {
     const int64_t m2 = (int64_t)*lx * *lx + (int64_t)*ly * *ly;
     if (m2 < (int64_t)8000 * 8000) return;
     if (!g_aiming && atan2(fabs((double)*lx), (double)*ly) > RUN_CONE) {
-        strafe_at = now_ns();
+        oot_strafe();
         return;
     }
     /* the stick's way from the head's forward (head_s, head_c) and right (-head_c, head_s) */
@@ -913,13 +794,6 @@ static void immersive_zoom(int32_t *ry) {
     d *= exp(-push * kZoomRate * (cfg_int("VR_ZOOM_SPEED") / 10.0) * dt);
     zoom_d = fmax(kZoomLeast, d);
 }
-/* ((Triforce) N64's notes: the Controls tab's Ocarina style row's (HOS_OPT_OCARINA_STICK), or VR's hand controllers' always (no
-   pad's buttons for the game's own: all but the Steam Frame's) unless a gamepad was used after them; chosen while the
-   ocarina is put away, kept while it is out. While Link plays
-   the ocarina the right stick's left, up, right and down play the game's Y, X, A and R notes and A its L (the game's
-   Normal controls), the game's own L, R, X, Y and A none and the right stick no turn; the hint's icons follow
-   (the game's own RS and A: hos_oot_ocarina_keys). Once a read, after the hand controllers', before VR's turn */
-static volatile int g_ocarina_stick, g_n64;
 /* (the last use of a gamepad (host/nn_hid.c hos_input_uses: a button, a stick past a third) and of the hand controllers:
    vr_pad_read) */
 static volatile uint64_t g_pad_at, g_hands_at;
@@ -928,115 +802,13 @@ static int pad_last(void) { return g_pad_at > g_hands_at; }
    which an Assignable D-Pad leaves to the game (host/radial_menu_game.c) */
 static uint64_t g_vr_dpad;
 uint64_t vr_pad_dpad(void) { return g_vr_dpad; }
-int hos_ocarina_stick_on(void) { return g_n64; }
-/* (the game's own Ocarina controls option, OptionData.OcarinaKeyAssign: its values "Game" (Normal, L R Y X A, the default)
-   and "Performance" (Classic, R Y X A B). N64 plays on Normal's buttons: held there while it is on (chosen there, it is
-   Game already); the player's own put back once the hand controllers' N64 is over; looked at twice a second) */
-static void ocarina_keys_normal(int n64, int chosen) {
-    static uint32_t theirs;
-    static uint64_t at;
-    if (now_ns() - at < 500000000ull) return;
-    at = now_ns();
-    const uint64_t e = oot_data_entry(gw(), 6, 0x38, oot_data_hash("OptionData.OcarinaKeyAssign"));
-    uint32_t v = 0;
-    if (!e || !rd(e + 0x1c, &v, 4)) return;
-    const uint32_t normal = oot_data_hash("Game");
-    if (n64 && v != normal) theirs = chosen ? 0 : v, poke(e + 0x1c, &normal, 4);
-    else if (!n64 && theirs) {
-        if (v == normal) poke(e + 0x1c, &theirs, 4);
-        theirs = 0;
-    }
-}
-/* ((Triforce) N64 a choice of the game's own Ocarina Controls option: its record in the options' list ([[[main's
-   0x84c9e2a8]]+0x500]: a count, then 0x28-byte records: +0 the option (13 OcarinaKeyAssign), +0x10 its choices' count, +0x18
-   their value ids (24 Game, 25 Performance)) given a third, Game's again, in memory of our own: the game plays Normal under
-   N64. Its label OcarinaKeyAssign_02 is ours (scripts/vr_text/all) */
-uint64_t hos_region_alloc(uint64_t size, uint64_t align);   /* hos_mem.c: guest memory of our own */
-static void option_list_n64(void) {
-    static uint64_t ids;
-    const uint64_t g = rd_ptr(0x84c9e2a8ULL), m = g ? rd_ptr(g) : 0, list = m ? rd_ptr(m + 0x500) : 0;
-    int32_t n = 0;
-    if (!list || !rd(list, &n, 4) || n <= 0 || n > 64) return;
-    const uint64_t recs = rd_ptr(list + 8);
-    for (int i = 0; recs && i < n; i++) {
-        const uint64_t r = recs + (uint64_t)i * 0x28;
-        int32_t id = -1, count = 0;
-        if (!rd(r, &id, 4) || id != 13 || !rd(r + 0x10, &count, 4)) continue;
-        if (count != 2) return;
-        if (!ids) {
-            const uint64_t a = hos_region_alloc(0x10000, 0x10000);
-            if (!a) return;
-            static const int32_t three[3] = {24, 25, 24};
-            if (!poke(a, three, sizeof three)) return;
-            ids = a;
-        }
-        const int32_t three_n = 3;
-        poke(r + 0x18, &ids, 8), poke(r + 0x10, &three_n, 4);
-        hos_log("vr: options: Ocarina Controls has N64 (its third choice)");
-        return;
-    }
-}
-/* nx2/oot_patches.py patch_option_label: f_833ef7f0, an option's choice labelled (x0 the item: +0x58 the option, +0x5c its
-   choice). Ocarina Controls' N64 chosen or left: the Ocarina style (HOS_OPT_OCARINA_STICK); the game keeps Game for it, so
-   shown anew (its choice back to 0, Normal: from N64 no step goes there) it is put back on N64 */
-void hos_oot_option_label(Ctx *c) {
-    const uint64_t item = c->x[0];
-    uint32_t id = 0;
-    int32_t at = 0;
-    if (!rd(item + 0x58, &id, 4) || id != 13 || !rd(item + 0x5c, &at, 4)) return;
-    static uint64_t was_item;
-    static int32_t was = -1;
-    const int fresh = item != was_item || was == 2;
-    if (at == 0 && fresh && rx_option(HOS_OPT_OCARINA_STICK, 0)) {
-        at = 2;
-        poke(item + 0x5c, &at, 4);
-    } else {
-        void rx_option_set(int id, int value);
-        if ((at == 2) != (rx_option(HOS_OPT_OCARINA_STICK, 0) != 0)) rx_option_set(HOS_OPT_OCARINA_STICK, at == 2);
-    }
-    was_item = item, was = at;
-}
-/* (nx2/oot_patches.py patch_ocarina_keys: f_833db570, the ocarina hint's five icons set, x1..x5 GuideKeyIcon's keys (0 None,
-   1 A, 3 X, 4 Y, 5 L, 7 R, 27 RS): Normal's L R Y X A, with N64 none, none, none, RS and A, the game's own icons) */
-/* (the ocarina's screen, as it opens the notes' hint (from 0x8341086c, in x19): +0x278 1 while its songbook is open, which has
-   its own controls, as the game has them and its hint says, not N64's) */
-static volatile uint64_t g_ocarina_screen;
-void hos_oot_ocarina_keys(Ctx *c) {
-    if (c->x[1] != 5 || c->x[2] != 7 || c->x[3] != 4 || c->x[4] != 3 || c->x[5] != 1) return;
-    if (c->x[30] == 0x8341086cULL) g_ocarina_screen = c->x[19];
-    if (g_n64) c->x[1] = c->x[2] = c->x[3] = 0, c->x[4] = 27, c->x[5] = 1;
-}
-static void ocarina_notes(uint64_t *buttons, int32_t stick[4]) {
-    const MkwVkXr *x = xr();
-    const int hands = x && x->active && x->active() && !(x->pad_buttons && x->pad_buttons()) && !pad_last();
-    char st[48] = "";
-    if (!rx_option(1, 0)) oot_link_state_at(st, 0x244);
-    const int playing = !strncmp(st, "DemoOcarina", 11);
-    static int was;
-    if (!playing || !was) g_n64 = rx_option(HOS_OPT_OCARINA_STICK, 0) || hands;
-    was = playing;
-    ocarina_keys_normal(g_n64, rx_option(HOS_OPT_OCARINA_STICK, 0));
-    option_list_n64();
-    uint8_t songbook = 0;
-    if (!playing) g_ocarina_screen = 0;
-    else if (g_ocarina_screen) rd(g_ocarina_screen + 0x278, &songbook, 1);
-    /* (and while the game waits for a note (host/nn_hid.c hos_oc_wait): a warp's question after a song takes A as A) */
-    extern volatile int hos_oc_wait;
-    g_ocarina_stick = g_n64 && playing && songbook != 1 && hos_oc_wait == 1;
-    if (!g_ocarina_stick) return;
-    const int a = (int)(*buttons >> HOS_SW_A & 1);
-    *buttons &= ~(1ull << HOS_SW_A | 1ull << HOS_SW_X | 1ull << HOS_SW_Y | 1ull << HOS_SW_L | 1ull << HOS_SW_R);
-    if (a) *buttons |= 1ull << HOS_SW_L;
-    const int32_t sx = stick[2], sy = stick[3];
-    if ((int64_t)sx * sx + (int64_t)sy * sy > (int64_t)16384 * 16384)
-        *buttons |= 1ull << (abs(sx) > abs(sy) ? (sx < 0 ? HOS_SW_Y : HOS_SW_A) : (sy > 0 ? HOS_SW_X : HOS_SW_R));
-    stick[2] = stick[3] = 0;
-}
 static volatile int g_game_b, g_game_a;
 int vr_game_b_raw(void) { return g_game_b; }   /* ((Triforce VR) host/oot_sword_button.c: B as the game's own */
 int vr_game_a_raw(void) { return g_game_a; }   /* ((Triforce VR) and A (a bomb's drop) */
 void vr_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
     const MkwVkXr *x = xr();
+    static int found;
+    if (!found) found = 1, oot_link_fallback(vr_body_link);   /* ((Triforce VR) Link as vr_body.c finds him before the game's pointer is filled */
     /* (no session, VR off or no headset: nothing of VR's here, which runs on every pad read the game makes) */
     {
         unsigned hos_input_uses(int device);
@@ -1046,7 +818,7 @@ void vr_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
     }
     if (!x || !x->active || !x->active()) {   /* (the ZL split there: the Shield button row's, host/oot_shield_button.c) */
         g_game_b = g_game_a = 0;
-        ocarina_notes(buttons, stick);
+        oot_pad_read(buttons, stick, 0);
         return;
     }
     const uint64_t before = *buttons;
@@ -1056,15 +828,15 @@ void vr_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
         const uint64_t lock = 1ull << 41, split = 1ull << 42, jump = 1ull << 43, game_b = 1ull << 44, game_a = 1ull << 45;
         g_game_b = (*buttons & game_b) != 0;   /* ((Triforce VR) a gesture's B or A: the game's own (vr_game_b_raw, vr_game_a_raw) */
         g_game_a = (*buttons & game_a) != 0;
-        vr_game_zl_split((*buttons & split) && !pad_last());
-        vr_game_lock_button((*buttons & lock) != 0);
+        oot_zl_split((*buttons & split) && !pad_last());
+        oot_lock_button((*buttons & lock) != 0);
         /* ((Triforce VR) Standard's right stick click (bit 43): the game's jump, X, or B with its Swap Jump Controls */
         extern volatile int hos_oot_jump_swapped;
         if (*buttons & jump) *buttons |= hos_oot_jump_swapped > 0 ? 1ull << 1 : 1ull << 2;
         *buttons &= ~(lock | split | jump | game_b | game_a);
     }
     g_vr_dpad = *buttons & ~before & (0xfull << 12);   /* ((Triforce VR) the D-pad the hands' gestures press: the game's own */
-    ocarina_notes(buttons, stick);
+    oot_pad_read(buttons, stick, !(x->pad_buttons && x->pad_buttons()) && !pad_last());   /* (the hand controllers: N64's notes) */
     if (x->combo_want) {   /* ((Triforce VR) the gesture-chosen slash: Link's combo counter (component 107 +0x177c: n-1 plays CutSn next,
                               5 its finisher) set at each read for up to 200 ms, until that slash begins (the game puts it back to the
                               start as it takes a press after the combo's time ran out) */
@@ -1118,127 +890,6 @@ void vr_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
         vr_tick(c, x);
 }
 
-// main+0x7f9d40 (nx2/oot_patches.py patch_strafe): the strafe test, x0 the actor, answers 1 to move as a strafe
-int hos_oot_strafe_yes(Ctx *c) {
-    if (now_ns() - strafe_at > 100000000ull || !c->x[0] || c->x[0] != player()) return 0;
-    c->x[0] = 1;
-    return 1;
-}
-
-// while strafing, the game test at fn sees ZL (bit 2 of [comp107+0x50]) held for its own call
-static int test_with_zl(Ctx *c, uint64_t fn) {
-    static __thread int inside;
-    if (inside || now_ns() - strafe_at > 100000000ull || !c->x[0] || c->x[0] != player()) return 0;
-    const uint64_t comps = rd_ptr(c->x[0] + 0x270), state = comps ? rd_ptr(comps + 107 * 8) : 0;
-    const uint64_t flag = state ? rd_ptr(state + 0x50) : 0;
-    const A64Fn test = a64_lookup(fn);
-    uint8_t b = 0;
-    if (!flag || !test || !rd(flag, &b, 1) || b & 4) return 0;
-    const uint8_t held = b | 4;
-    if (!poke(flag, &held, 1)) return 0;
-    inside = 1;
-    test(c);
-    inside = 0;
-    if (rd(flag, &b, 1) && b & 4) b &= ~4, poke(flag, &b, 1);
-    return 1;
-}
-// patch_strafe: main+0x7f8f30 the move test; main+0x7fb860 and main+0x7fbbb0 the lock-on jumps (the side hop)
-int hos_oot_move_test(Ctx *c) { return test_with_zl(c, 0x80818f30ULL); }
-int hos_oot_jump_test_a(Ctx *c) { return test_with_zl(c, 0x8081b860ULL); }
-int hos_oot_jump_test_b(Ctx *c) { return test_with_zl(c, 0x8081bbb0ULL); }
-
-/* ((Triforce VR) 12-01) The ZL split: the lock-on apart from the shield, so VR can give each its own control. ZL is both in
-   the game: Link's pad reading (f_80594ab0) puts it in his held buttons (bit 2 of [component 107 +0x50]), which his Z stance
-   follows (LockOnWait, LockOnMove: the sword and shield out, the strafe), and, each frame it is held, in his lock-on
-   component's flags (component 43, his [components +0x158], +0x1bc bit 3: the lock-on's button), whose update (f_80608d00,
-   this hook at its head: nx2/oot_patches.py patch_lock_button) locks on, holds and lets go from it. With the split on
-   (vr_game_zl_split: the Shield button row's ZR, host/oot_shield_button.c, a gamepad's ZL the lock-on and ZR the shield; Full
-   Gesture's hands always, the shield hand's trigger the lock-on), bit 3 is the lock-on button's (vr_game_lock_button), so
-   ZL without it is the stance alone, nothing locked on; held together they are ZL as before. While neither is
-   held bit 3 stays as the game set it. Found from outside on a flat screen (12-01, a withered Deku Baba ahead): bit 3 set
-   alone locked on (component 43's +0x108 to 2, then 3) and Link walked freely; ZL held with bit 3 cleared kept the stance and
-   strafed with nothing locked on. 0: the game's update goes on */
-static int g_zl_split, g_lock_button;
-void vr_game_zl_split(int on) { __atomic_store_n(&g_zl_split, on != 0, __ATOMIC_RELAXED); }
-void vr_game_lock_button(int held) { __atomic_store_n(&g_lock_button, held != 0, __ATOMIC_RELAXED); }
-static int zl_split(void) { return __atomic_load_n(&g_zl_split, __ATOMIC_RELAXED); }
-int hos_oot_lock_button(Ctx *c) {
-    static __thread int inside;
-    if (inside || !zl_split() || !c->x[0]) return 0;
-    const uint64_t actor = player(), comps = actor ? rd_ptr(actor + 0x270) : 0;
-    if (!comps || rd_ptr(comps + 0x158) != c->x[0]) return 0;   /* (his lock-on alone, not another actor's) */
-    const uint64_t c107 = rd_ptr(comps + 107 * 8), held = c107 ? rd_ptr(c107 + 0x50) : 0;
-    uint32_t state[2] = {0, 0};   /* (component 107 +0x28, +0x2c) */
-    uint16_t flags = 0;
-    uint8_t buttons = 0;
-    if (!c107 || !rd(c->x[0] + 0x1bc, &flags, 2) || !rd(c107 + 0x28, state, 8) || (held && !rd(held, &buttons, 1))) return 0;
-    /* (the gates the game's own ZL passes, f_80594ab0 +0x400..+0x42c and +0xd78: no lock-on while the manager at 0x84eb4840
-       has its +0x68 (an event), nor while component 107 has +0x2c bit 11 or 12 or +0x28 bit 18; +0x2c bit 28 is the game's
-       own lock-on, which ZL alone does not undo here) */
-    const uint64_t mgr = rd_ptr(0x84eb4840ULL);
-    const int open = !(mgr && rd_ptr(mgr + 0x68)) && !(state[1] & 0x1800) && !(state[0] & 0x40000);
-    const int lock = open && __atomic_load_n(&g_lock_button, __ATOMIC_RELAXED) && !g_ocarina_stick;   /* (L is a note on the ocarina) */
-    uint16_t want = flags;
-    if (lock) want |= 8;
-    else if (buttons & 4 && !(state[1] >> 28 & 1)) want &= (uint16_t)~8;
-    if (want != flags) poke(c->x[0] + 0x1bc, &want, 2);
-    static int told;
-    if (!told && (lock || buttons & 4)) told = 1, hos_log("ZL split on: the shield and the Z stance apart from the lock-on");
-    /* ((Triforce) the shield alone (ZL held for the guard, no lock-on button): nothing is to be locked on, so the update's targets
-       this frame are none (its request slots +0x38..+0x60 -1, their count +0x78 and its next state +0xc8 0), as where none is
-       near: the game raises the shield only with no target at hand, and a friendly one (a sign, a Kokiri) kept it down */
-    if (!(buttons & 4) || lock || state[1] >> 28 & 1) return 0;
-    const A64Fn update = a64_lookup(0x80608d00ULL);
-    if (!update) return 0;
-    const uint64_t comp = c->x[0];
-    inside = 1;
-    update(c);
-    inside = 0;
-    /* (the frame's target entries given back to the update's free list first, as its own next update gives them back before
-       it gathers again (f_80608d00 +0x5e8: each of the +0x78 entries of +0x80's list put at the head of +0x88's, an entry's
-       first word the next): with their count cleared while they were still taken they were lost for good, the guard held at
-       a target used up all 64 in about a second, and the gather then wrote through the empty list's null head
-       (f_80609ac0 +0x198), a crash) */
-    int32_t count = 0;
-    const uint64_t list = rd_ptr(comp + 0x80);
-    uint64_t head = rd_ptr(comp + 0x88);
-    if (list && rd(comp + 0x78, &count, 4))
-        for (int32_t k = 0; k < count && k < 64; k++) {
-            const uint64_t entry = rd_ptr(list + 8 * (uint64_t)k);
-            if (!entry || !poke(entry, &head, 8)) break;
-            head = entry;
-        }
-    poke(comp + 0x88, &head, 8);
-    static const int32_t none[11] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
-    const uint32_t zero = 0;
-    poke(comp + 0x38, none, sizeof none), poke(comp + 0x78, &zero, 4), poke(comp + 0xc8, &zero, 4);
-    return 1;
-}
-
-/* his physics body's rotation, which his facing is made from each frame (his actor's rows, his throws' way): component 506's
-   +0x628 his physics object, its +0x78's +8 its id; the physics world (main's global at 0x84c9df00, +0xc0, the world its
-   +0x70 bit 5 picks, +0xe0) keeps each id's record in chunks of 42 (+0x48, 0xc0 each), whose +0x80 is the body's handle in
-   the world's bodies (+0x708: chunks of 64, 0x80 each), the rotation a quaternion at the body's start. 0 when not found */
-static uint64_t link_body_rec(uint64_t actor, uint64_t *rec_out) {
-    const uint64_t components = rd_ptr(actor + 0x270), c506 = components ? rd_ptr(components + 506 * 8) : 0;
-    const uint64_t obj = c506 ? rd_ptr(c506 + 0x628) : 0, ref = obj ? rd_ptr(obj + 0x78) : 0;
-    uint32_t id = 0, h = 0, back_id = 0;
-    uint64_t flags = 0;
-    if (!ref || !rd(ref + 8, &id, 4) || !rd(obj + 0x70, &flags, 8)) return 0;
-    const uint64_t g = rd_ptr(0x84c9df00ULL), mgr = g ? rd_ptr(g) : 0, worlds = mgr ? rd_ptr(mgr + 0xc0) : 0;
-    const uint64_t w0 = worlds ? rd_ptr(worlds + ((flags >> 5) & 1) * 8 + 0xc8) : 0, world = w0 ? rd_ptr(w0 + 0xe0) : 0;
-    if (!world || rd_ptr(world + 0x1098)) return 0;
-    const uint32_t i = id & 0xffffff;
-    const uint64_t records = rd_ptr(world + 0x48), chunk = records ? rd_ptr(records + (i / 42) * 8) : 0;
-    const uint64_t record = chunk ? chunk + (uint64_t)(i % 42) * 0xc0 : 0;
-    if (!record || rd_ptr(record + 0xb8) != obj || !rd(record + 0x80, &h, 4)) return 0;
-    const uint64_t bodies = rd_ptr(world + 0x708), bchunk = bodies ? rd_ptr(bodies + (uint64_t)(h >> 6) * 8) : 0;
-    const uint64_t body = bchunk ? bchunk + (uint64_t)(h & 63) * 0x80 : 0;
-    if (!body || !rd(body + 0x60, &back_id, 4) || back_id != id || !game_rw(body, 16)) return 0;
-    if (rec_out) *rec_out = record;
-    return body;
-}
-static uint64_t link_body(uint64_t actor) { return link_body_rec(actor, 0); }
 /* ((Triforce VR) a throw's power from the hands: what he throws is launched from 0x804f6698 (nx2/oot_patches.py
    patch_throw_velocity) within 1 s of both hands' throw, its speed ahead scaled by the hands' (g_throw_power), up by its root */
 void hos_vr_throw_velocity(Ctx *c) {
@@ -1250,35 +901,13 @@ void hos_vr_throw_velocity(Ctx *c) {
     if (poke(c->x[2], w, sizeof w))
         hos_log("vr: throw: launched at %.1f %.1f %.1f, made %.1f %.1f %.1f (x%.2f)", v[0], v[1], v[2], w[0], w[1], w[2], f);
 }
-/* Link turned to face s, co (the sine and cosine of the way): his body's look (the object component 0 points at (+0x60), its
-   3x4 matrix by rows at +0x1f8, the position in each row's fourth float) and his facing itself (his physics body's rotation,
-   what the game makes his rotation and his throws' way from). 0 when he is not upright now */
-static int face_link(uint64_t actor, float s, float co) {
-    const uint64_t components = rd_ptr(actor + 0x270), c0 = components ? rd_ptr(components) : 0;
-    const uint64_t facing = c0 ? rd_ptr(c0 + 0x60) : 0;
-    float t[12];
-    if (!game_rw(facing, 0x1f8 + sizeof t)) return 0;
-    rd(facing + 0x1f8, t, sizeof t);
-    if (fabsf(t[5] - 1.0f) > 0.01f) return 0;   /* not upright now */
-    const float r[12] = {co, 0, s, t[3], 0, 1, 0, t[7], -s, 0, co, t[11]};
-    if (!poke(facing + 0x1f8, r, sizeof r)) return 0;
-    static uint64_t was;
-    const uint64_t body = link_body(actor);
-    if (body != was) hos_log("vr: facing: Link's physics body %#llx", (unsigned long long)body), was = body;
-    if (body) {
-        const double half = atan2(s, co) / 2;
-        const float q[4] = {0, (float)sin(half), 0, (float)cos(half)};
-        poke(body, q, sizeof q);
-    }
-    return 1;
-}
 static void turn_link(const double ahead[3]) {
     const uint64_t actor = player();
     if (!actor || strcmp(cfg_value("VR_CAMERA"), "first") || now_ns() < g_throw_until) return;
     const double n = sqrt(ahead[0] * ahead[0] + ahead[2] * ahead[2]);
     if (!(n > 1e-4)) return;
     head_s = ahead[0] / n, head_c = ahead[2] / n, head_at = now_ns();
-    if (now_ns() - strafe_at < 100000000ull) {   /* strafing: the game holds his facing */
+    if (oot_strafing()) {   /* strafing: the game holds his facing */
         fp_at = now_ns();
         return;
     }
@@ -1294,7 +923,7 @@ static void turn_link(const double ahead[3]) {
     }
     const int straight = now_ns() - run_at < 100000000ull;   /* running straight ahead: that way */
     const float s = (float)(straight ? run_s : head_s), co = (float)(straight ? run_c : head_c);
-    if (!face_link(actor, s, co)) return;
+    if (!oot_face_link(actor, s, co)) return;
     fp_at = now_ns();
 }
 
@@ -1360,16 +989,6 @@ static double steer_aim(const MkwVkXr *x, const double d[3], uint64_t state, con
         __atomic_store_n(&stick_aim_at, now_ns(), __ATOMIC_RELEASE);
         return fmax(fabs(yaw_err), pitch_set ? 0.0 : fabs(up_err));
     }
-}
-
-/* the camera's state (x19) has its actor at +0x10, the actor its name at +0x20: 1 the camera that follows Link, 2 the
-   events' camera, 0 another (the interface's 3D models', the sound's) */
-static int scene_camera(uint64_t state) {
-    char name[16] = "";
-    const uint64_t actor = rd_ptr(state + 0x10), np = actor ? rd_ptr(actor + 0x20) : 0;
-    if (!np || !rd(np, name, 15)) return 0;
-    name[15] = 0;
-    return !memcmp(name, "PlayerCamera", 13) ? 1 : !memcmp(name, "EventCamera", 12) ? 2 : 0;
 }
 
 static volatile double step_seconds = -1;   /* (nn_vi.c realtime_step: the seconds the next update steps, -1 the game's own) */
@@ -1451,153 +1070,13 @@ static int event_view(uint64_t event) {
     return strcmp(cfg_value("VR_CUTSCENES"), "first") ? EV_CUTSCENE : EV_EYES;
 }
 
-/* ((Triforce) the R Stick Mode C buttons' first person, on the screen (host/radial_menu_game.c: C-up with nothing from Navi): the
-   gameplay camera at Link's eyes, looking first the way he faces, its own yaw and pitch turned by the left stick
-   (vr_game_flat_fp_look); Link turned to face that way (his facing and its yaw in component 107, +0x102c, +0x18c4, +0x18c8,
-   radians, which his rotation is made again from), and the game's own camera's yaw with him (host/mouse_native.c puts it into
-   the player camera's +0x1a4 at each of its updates: vr_game_flat_fp_yaw), so the third person camera is behind him when it
-   ends and forward is his */
-static volatile int g_flat_fp;
-static volatile int32_t g_fp_look[2];
-void vr_game_flat_fp(int on) { g_flat_fp = on; }
-void vr_game_flat_fp_look(int32_t x, int32_t y) { g_fp_look[0] = x, g_fp_look[1] = y; }
-static volatile double g_fp_yaw_deg, g_fp_view0_deg;   /* (the view's yaw; the game camera's own way when it began) */
-static volatile unsigned g_fp_begun;                     /* (counts each beginning) */
-/* first person's yaw in degrees and the game camera's way at its beginning (both atan2 of x, z); begun counts beginnings */
-int vr_game_flat_fp_yaw(double *yaw_deg, double *view0_deg, unsigned *begun) {
-    if (!g_flat_fp || !g_fp_begun) return 0;
-    *yaw_deg = g_fp_yaw_deg, *view0_deg = g_fp_view0_deg, *begun = g_fp_begun;
-    return 1;
-}
-static void hold_link_yaw(uint64_t actor, double yaw);
-static void flat_fp_camera(Ctx *c) {
-    static int started;
-    static double yaw, pitch;
-    static uint64_t t_last;
-    const uint64_t state = c->x[19];
-    if (scene_camera(state) != 1 || rx_option(HOS_OPT_CHEAT_CAMERA, 0)) return;
-    const uint64_t actor = player();
-    float feet[3], rot[3];
-    if (!actor || !player_pos(feet) || !rd(actor + 0x328, rot, sizeof rot)) return;
-    double pos[3], at[3];
-    for (int i = 0; i < 3; i++) pos[i] = reg_d(c, i), at[i] = reg_d(c, 3 + i);
-    const uint64_t now = now_ns();
-    if (!started || now - t_last > 500000000ull) {   /* (begun: the way he faces; the game camera's own way then) */
-        yaw = atan2(rot[2], rot[0]), pitch = 0;
-        const double cx = at[0] - pos[0], cz = at[2] - pos[2];
-        g_fp_view0_deg = atan2(cx, cz) * 180 / M_PI, g_fp_begun++;
-        started = 1, t_last = now;
-    }
-    const double dt = (now - t_last) / 1e9;
-    t_last = now;
-    const double lx = g_fp_look[0] / 32767.0, ly = g_fp_look[1] / 32767.0;
-    if (fabs(lx) > 0.15) yaw = wrap_pi(yaw - lx * 2.1 * dt);   /* (some 120 degrees a second at the stick's edge) */
-    if (fabs(ly) > 0.15) pitch = fmax(-1.2, fmin(1.2, pitch + ly * 1.6 * dt));
-    else pitch -= copysign(fmin(2.62 * dt, fabs(pitch) * (1 - exp(-6.0 * dt))), pitch);   /* (let go: back level, half the shield aim's) */
-    const double fx = sin(yaw), fz = cos(yaw), cp = cos(pitch);
-    const int child = oot_childhood();
-    const double up = child ? 0.97 : 1.43, ahead = child ? 0.12 : 0.16;   /* (the eyes, as first person's in VR) */
-    const double eye[3] = {feet[0] + ahead * fx, feet[1] + up, feet[2] + ahead * fz};
-    for (int i = 0; i < 3; i++) set_d(c, i, eye[i]);
-    set_d(c, 3, eye[0] + fx * cp), set_d(c, 4, eye[1] + sin(pitch)), set_d(c, 5, eye[2] + fz * cp);
-    {   /* (up straight up: the game's own leans with its old view) */
-        static const int up_reg[3] = {7, 16, 6};
-        static const float up[3] = {0, 1, 0};
-        for (int i = 0; i < 3; i++) set_s(c, up_reg[i], up[i]);
-    }
-    g_fp_yaw_deg = yaw * 180 / M_PI;
-    if (oot_paused()) return;
-    hide_link(actor);
-    hold_link_yaw(actor, yaw);
-}
-/* Link turned to yaw (radians, atan2 of x, z): his facing, its yaws in component 107 (+0x102c, +0x18c4, +0x18c8), his actor's
-   rotation and his physics record's */
-static void hold_link_yaw(uint64_t actor, double yaw) {
-    const double fx = sin(yaw), fz = cos(yaw);
-    if (face_link(actor, (float)fx, (float)fz)) {
-        const uint64_t comps = rd_ptr(actor + 0x270), c107 = comps ? rd_ptr(comps + 107 * 8) : 0;
-        const float y = (float)yaw;
-        if (c107) poke(c107 + 0x102c, &y, 4), poke(c107 + 0x18c4, &y, 4), poke(c107 + 0x18c8, &y, 4);
-        /* (and his actor's own rotation, which those are made from each frame: 3x3 by rows after his place, at +0x328 and
-           again at +0x60c) */
-        const float m[9] = {(float)fz, 0, (float)fx, 0, 1, 0, (float)-fx, 0, (float)fz};
-        poke(actor + 0x328, m, sizeof m), poke(actor + 0x60c, m, sizeof m);
-        /* (and his physics record's transform, 3x4 by rows, the rotation his actor's turned over: left alone, it turns him back
-           once first person ends) */
-        uint64_t rec = 0;
-        if (link_body_rec(actor, &rec) && rec) {
-            const float r[3][3] = {{(float)fz, 0, (float)-fx}, {0, 1, 0}, {(float)fx, 0, (float)fz}};
-            for (int i = 0; i < 3; i++) poke(rec + i * 16, r[i], sizeof r[i]);
-        }
-    }
-}
-/* ((Triforce) the Aim view row's First person (host/radial_menu_game.c: the C buttons, aiming a ranged item without ZL): the
-   gameplay camera at Link's eyes, its way the game's own (the aim's, where its shots go), Link hidden as in first person */
-static volatile int g_aim_fp;
-void vr_game_aim_fp(int on) { g_aim_fp = on; }
-static void aim_fp_camera(Ctx *c) {
-    const uint64_t actor = player();
-    float feet[3];
-    if (!actor || !player_pos(feet)) return;
-    double pos[3], d[3], n = 0;
-    for (int i = 0; i < 3; i++) pos[i] = reg_d(c, i), d[i] = reg_d(c, 3 + i) - pos[i], n += d[i] * d[i];
-    n = sqrt(n);
-    const double h = hypot(d[0], d[2]);
-    if (n < 1e-6 || h < 1e-6) return;
-    const int child = oot_childhood();
-    const double up = child ? 0.97 : 1.43, ahead = child ? 0.12 : 0.16;   /* (the eyes, as first person's) */
-    const double eye[3] = {feet[0] + ahead * d[0] / h, feet[1] + up, feet[2] + ahead * d[2] / h};
-    for (int i = 0; i < 3; i++) set_d(c, i, eye[i]), set_d(c, 3 + i, eye[i] + d[i]);
-    if (!oot_paused()) hide_link(actor);
-}
-static volatile int g_hold_facing;   /* (host/radial_menu_game.c: the C buttons' aim with ZL) */
-void vr_game_hold_facing(int on) { g_hold_facing = on; }
-/* (the C buttons' aim with ZL: his facing held from ZL's press, so the stick's sideways strafes; at the pad's read and the
-   camera's update both) */
-void vr_game_hold_facing_now(void) {
-    static int held;
-    static double held_yaw;
-    const uint64_t actor = g_hold_facing && !oot_paused() ? player() : 0;
-    float rot[3];
-    if (!actor || !rd(actor + 0x328, rot, sizeof rot)) {
-        held = 0;
-        return;
-    }
-    if (!held) held_yaw = atan2(rot[2], rot[0]), held = 1;
-    hold_link_yaw(actor, held_yaw);
-}
-/* ((Triforce) the gameplay camera's view's height in degrees (up positive), as it updates: host/radial_menu_game.c's aim back
-   level. 1 when updated in the last 200 ms */
-static volatile double g_view_up;
-static volatile uint64_t g_view_at;
-int vr_game_view_up(double *deg) {
-    if (now_ns() - g_view_at > 200000000ull) return 0;
-    *deg = g_view_up;
-    return 1;
-}
 void hos_vr_physics(Ctx *c);   /* (vr_physics.c) */
 void hos_vr_camera(Ctx *c) {
     hos_vr_physics(c);
-    if (!g_flat_fp) {
-        const int sc = scene_camera(c->x[19]);
-        if (sc == 1) {
-            double v[3], n = 0;
-            for (int i = 0; i < 3; i++) v[i] = reg_d(c, 3 + i) - reg_d(c, i), n += v[i] * v[i];
-            if (n > 1e-9) g_view_up = asin(fmax(-1, fmin(1, v[1] / sqrt(n)))) * 180 / M_PI, g_view_at = now_ns();
-        }
-        if (sc != 2) vr_game_hold_facing_now();
-        if (g_aim_fp && sc == 1) {
-            aim_fp_camera(c);
-            return;
-        }
-    }
-    if (g_flat_fp) {
-        flat_fp_camera(c);
-        return;
-    }
+    if (oot_camera_owned(c)) return;   /* (host/oot_first_person.c has the view: first person on the screen) */
     static const int up_reg[3] = {7, 16, 6};
     const MkwVkXr *x = xr();
-    const int scene = x ? scene_camera(c->x[19]) : 0;
+    const int scene = x ? oot_scene_camera(c->x[19]) : 0;
     if (scene != 1 && scene != 2) return;
     if (rx_option(HOS_OPT_CHEAT_CAMERA, 0)) return;   /* (the Debug tab's free camera has it) */
     hooks_on = 1;

@@ -235,7 +235,7 @@ def patch_sword(source):
 
 
 STRAFE_HOOKS = (("void f_80819d40(Ctx *__restrict A64_NOESC c) {\n", "hos_oot_strafe_yes"),   # (the strafe test)
-                ("void f_80818f30(Ctx *__restrict A64_NOESC c) {\n", "hos_oot_move_test"),   # (the move test; host/vr_game.c)
+                ("void f_80818f30(Ctx *__restrict A64_NOESC c) {\n", "hos_oot_move_test"),   # (the move test; host/oot_pad.c)
                 ("void f_8081b860(Ctx *__restrict A64_NOESC c) {\n", "hos_oot_jump_test_a"),   # (the lock-on jumps)
                 ("void f_8081bbb0(Ctx *__restrict A64_NOESC c) {\n", "hos_oot_jump_test_b"))
 
@@ -257,7 +257,7 @@ def patch_strafe(source):
     return source, sites
 
 
-# ((Triforce VR) 12-01) the ZL split (host/vr_game.c hos_oot_lock_button): Link's lock-on component's update, x0 the
+# (Triforce, 12-01) the ZL split (host/oot_pad.c hos_oot_lock_button): Link's lock-on component's update, x0 the
 # component (component 43, his [components +0x158]), whose flags' bit 3 (+0x1bc) is the lock-on's button
 LOCK_HEAD = "void f_80608d00(Ctx *__restrict A64_NOESC c) {\n"
 
@@ -387,12 +387,12 @@ def patch_throw_velocity(source):
 
 
 # ((Triforce) the ocarina's N64 controls) an option's choice labelled, f_833ef7f0 (the item in x0): Ocarina Controls' N64 chosen
-# or left (host/vr_game.c hos_oot_option_label)
+# or left (host/oot_pad.c hos_oot_option_label)
 OPTION_LABEL_HEAD = "void f_833ef7f0(Ctx *__restrict A64_NOESC c) {\n"
 
 
 # ((Triforce) the ocarina's N64 controls) the ocarina hint's five icons set, f_833db570 (GuideKeyIcon's keys in x1..x5): N64's
-# none, none, none, RS and A; the ocarina's screen kept for its songbook (host/vr_game.c hos_oot_ocarina_keys)
+# none, none, none, RS and A; the ocarina's screen kept for its songbook (host/oot_pad.c hos_oot_ocarina_keys)
 OCARINA_KEYS_HEAD = "void f_833db570(Ctx *__restrict A64_NOESC c) {\n"
 
 
@@ -457,6 +457,28 @@ def patch_vr_screens(source):
     return source, sites
 
 
+# (Triforce) first person on the screen and the C buttons' aims (host/oot_first_person.c hos_oot_camera) at VR's camera site,
+# ahead of VR's own hook when it is there (VR leaves the view to it while it has it: oot_camera_owned)
+def patch_camera(source):
+    start = source.find(VIEW_HEAD)
+    if start < 0:
+        return None
+    end = source.find("\n}", start)
+    if end < 0:
+        return None
+    body = source[start:end]
+    if "hos_oot_camera(c);" in body:
+        return source
+    for anchor in VR_CAMERA_ANCHORS:
+        if body.count(anchor) == 1:
+            break
+    else:
+        return None
+    body = body.replace(anchor, anchor + "    hos_oot_camera(c);\n", 1)
+    return (source[:start] + body + source[end:]).replace(
+        '#include "a64.h"\n', '#include "a64.h"\nextern void hos_oot_camera(Ctx *c);\n', 1)
+
+
 def patch_vr(source):
     start = source.find(VIEW_HEAD)
     if start < 0:
@@ -483,7 +505,8 @@ def patch_vr(source):
     if body.startswith(fov, end_of_line):
         end_of_line += len(fov)
     body = body[:end_of_line] + "\n" + VR_LENS_HOOK.rstrip("\n") + body[end_of_line:]
-    body = body.replace(anchor, anchor + "    hos_vr_camera(c);\n", 1)
+    after = anchor + "    hos_oot_camera(c);\n" if anchor + "    hos_oot_camera(c);\n" in body else anchor
+    body = body.replace(after, after + "    hos_vr_camera(c);\n", 1)
     return (source[:start] + body + source[end:]).replace(
         '#include "a64.h"\n', '#include "a64.h"\nextern void hos_vr_camera(Ctx *c);\nextern void hos_vr_lens(Ctx *c);\n', 1)
 # (Triforce) The radial menus (host/radial_menu_game.c): the item bar is the sequence's ShortCut.module, which pauses the game
@@ -2751,6 +2774,7 @@ def apply(gen, *, protect_hearts=False, required=False):
         done["player flight rotation"] = 0
         done["free camera"] = 0
         done["mouse camera"] = 0
+        done["first person camera"] = 0   # ((Triforce) without it no first person on the screen: host/oot_first_person.c)
         done["vr camera"] = 0   # ((Triforce VR) without it VR shows the game on its screen alone: host/vr_game.c)
         for name, *_ in RADIAL_SITES:   # ((Triforce) without them the item bar shows behind a radial menu, the D-pad's icons)
             done[name] = 0
@@ -2925,6 +2949,11 @@ def apply(gen, *, protect_hearts=False, required=False):
             out = view
             done["free camera"] += 1
             print("oot_patches: free camera in", os.path.basename(path))
+        cam = patch_camera(out) if protect_hearts else None
+        if cam is not None:
+            out = cam
+            done["first person camera"] += 1
+            print("oot_patches: first person's camera hook in", os.path.basename(path))
         vr = patch_vr(out) if protect_hearts else None
         if vr is not None:
             out = vr
@@ -2938,6 +2967,11 @@ def apply(gen, *, protect_hearts=False, required=False):
             out, n = patch_vr_screens(out)
             if n:
                 print("oot_patches: VR's screen hooks at %d node(s) in %s" % (n, os.path.basename(path)))
+            out, n = patch_throw_velocity(out)
+            if n:
+                throw_sites += n
+                print("oot_patches: the throw's speed hook in %s" % os.path.basename(path))
+        if protect_hearts:   # ((Triforce) the gameplay features' hooks: host/oot_right_handed.c, oot_pad.c, oot_ledge_jump.c...)
             out, n = patch_sword(out)
             if n:
                 sword_sites += n
@@ -2949,7 +2983,7 @@ def apply(gen, *, protect_hearts=False, required=False):
             out, n = patch_strafe(out)
             if n:
                 strafe_sites += n
-                print("oot_patches: %d of the first-person strafe's hooks in %s" % (n, os.path.basename(path)))
+                print("oot_patches: %d of the strafe's hooks in %s" % (n, os.path.basename(path)))
             out, n = patch_lock_button(out)
             if n:
                 lock_sites += n
@@ -2966,10 +3000,6 @@ def apply(gen, *, protect_hearts=False, required=False):
             if n:
                 ledge_sites += n
                 print("oot_patches: %d of the Ledge Jump's hooks in %s" % (n, os.path.basename(path)))
-            out, n = patch_throw_velocity(out)
-            if n:
-                throw_sites += n
-                print("oot_patches: the throw's speed hook in %s" % os.path.basename(path))
             out, n = patch_ocarina_keys(out)
             if n:
                 ocarina_keys_sites += n
