@@ -355,8 +355,16 @@ static void mir_items_read(void) {   /* (the table, once) */
     for (int k = 0; !changed && k < n; k++) changed = strcmp(t[k].prefix, mir_items[k].prefix) || t[k].hand != mir_items[k].hand || t[k].age != mir_items[k].age || t[k].always != mir_items[k].always || t[k].back != mir_items[k].back || memcmp(t[k].K, mir_items[k].K, sizeof t[k].K);
     if (changed) memcpy(mir_items, t, sizeof t[0] * n), mir_items_n = n;
 }
-static uint64_t mi_bones[16], mi_inst[16];
-static int mi_hand[16], mi_back[16], mi_item[16], mi_always[16], mi_n;
+/* (the table's entry for a thing of this name at an age (1 child, 2 adult): the first that matches, -1 none) */
+static int item_for(const char *name, int age) {
+    for (int k = 0; k < mir_items_n; k++)
+        if ((!mir_items[k].age || mir_items[k].age == age) && !strncmp(name, mir_items[k].prefix, strlen(mir_items[k].prefix))) return k;
+    return -1;
+}
+#define MI_MAX 64
+static uint64_t mi_bones[MI_MAX], mi_inst[MI_MAX];
+static char mi_name[MI_MAX][48];
+static int mi_n;
 static int mirrored_item(Ctx *c, uint64_t bones) {   /* (this skeleton's index in the found things, -1 if none) */
     static int64_t at;
     static SRWLOCK lock = SRWLOCK_INIT;
@@ -371,22 +379,24 @@ static int mirrored_item(Ctx *c, uint64_t bones) {   /* (this skeleton's index i
         const uint64_t link = ma.actor;
         const uint64_t list = plausible(link + 0x1b0, 8) ? recomp_load64(c, link + 0x1b0) : 0;
         char name[48];
-        for (int i = 0; plausible(list, 1024 * 0x60) && i < 1024 && n < 16; i++) {
+        for (int i = 0; plausible(list, 1024 * 0x60) && i < 1024 && n < MI_MAX; i++) {
             const uint64_t w = recomp_load64(c, list + (uint64_t)i * 0x60 + 0x40);
             if (!w || !plausible(w, 0x40) || recomp_load64(c, w) != 0x84b45e18ULL || !actor_name(c, w, name)) continue;
-            int it = -1;
-            const int age = oot_game_childhood() ? 1 : 2;
-            for (int k = 0; k < mir_items_n && it < 0; k++)
-                if ((!mir_items[k].age || mir_items[k].age == age) && !strncmp(name, mir_items[k].prefix, strlen(mir_items[k].prefix))) it = k;
-            if (it < 0 || !(mir_items[it].hand | mir_items[it].back)) continue;
+            int any = 0;   /* (a thing the table mirrors at either age: whose it is, and so its age, is asked as it is placed) */
+            for (int age = 1; age <= 2 && !any; age++) {
+                const int it = item_for(name, age);
+                any = it >= 0 && (mir_items[it].hand | mir_items[it].back);
+            }
+            if (!any) continue;
             const uint64_t model = oot_call(c, 0x80994de0ULL, w, 0, 0, 0);
             if (!plausible(model, 0x30)) continue;
             const uint64_t parts = recomp_load64(c, model + 0x28);
             const int np = (int)recomp_load32(c, model + 0x20);
-            for (int k = 0; k < np && k < 8 && n < 16 && plausible(parts, 8); k++) {
+            for (int k = 0; k < np && k < 8 && n < MI_MAX && plausible(parts, 8); k++) {
                 const uint64_t pk = recomp_load64(c, parts + (uint64_t)k * 8);
                 if (!plausible(pk, 8) || !plausible(recomp_load64(c, pk) + 0xf8, 8)) continue;
-                mi_inst[n] = recomp_load64(c, pk), mi_bones[n] = recomp_load64(c, mi_inst[n] + 0xf8), mi_hand[n] = mir_items[it].hand, mi_item[n] = it, mi_always[n] = mir_items[it].always, mi_back[n++] = mir_items[it].back;
+                mi_inst[n] = recomp_load64(c, pk), mi_bones[n] = recomp_load64(c, mi_inst[n] + 0xf8);
+                snprintf(mi_name[n++], sizeof mi_name[0], "%s", name);
             }
         }
         mi_n = n;
@@ -454,24 +464,44 @@ static void bangle_place(Ctx *c) {
     for (int k = 0; k < 4; k++)
         for (int r = 0; r < 3; r++) st_f(c, e + k * 16 + r * 4, want.m[r][k]);
 }
-/* ((Scout, 11-26) a placing of his: the thing's base (its place in the world: base +0x30 and its instance's origin) within
-   0.75 m of one of his bones' places. The things to mirror are found by name in the game's list of every actor (mirrored_item),
-   so a thing of the same name elsewhere was mirrored too: Kakariko's Hylian Shield on show (0.8 scale, 7.6 m from him) was
-   reflected and given his strap (strap_place), its strap mesh stretched from that shield across tens of metres, the long
-   orange rod by his left arm. His own things are placed on him (hands, back, belt); another's from its own holder */
-static int on_him(Ctx *c, int it, uint64_t base) {
-    const MaPart *mp = &ma.part[0];
-    const int part = ma_part_index(c, mp->bones);
-    const uint64_t inst = mi_inst[it];
-    if (part < 0 || !plausible(inst + 0x2d0, 12)) return 1;   /* (not known: as before) */
-    const uint64_t link_inst = recomp_load64(c, recomp_load64(c, recomp_load64(c, ma.model + 0x28) + (uint64_t)part * 8));
-    const uint64_t worlds = recomp_load64(c, mp->bones + 0x20);
-    if (!plausible(link_inst + 0x2d0, 12) || !plausible(worlds, (uint64_t)mp->n * 64)) return 1;
+/* whose things are mirrored: our Link, or another player's puppet (oot_rh_others: NetPlay's), each with its skeleton (the
+   model's part with its hands), its age and whether its pose is mirrored now */
+typedef struct {
+    uint64_t actor, model, bones;
+    int n, hand_l, hand_r, age, wanted, link;
+} Owner;
+static OotRhOthers others;   /* (NetPlay's puppets: none without it) */
+void oot_rh_others(OotRhOthers fn) { others = fn; }
+static int part_of(Ctx *c, uint64_t model, uint64_t bones) {   /* (the part of a model with these bones, -1 none) */
+    if (!plausible(model, 0x30)) return -1;
+    const int np = (int)recomp_load32(c, model + 0x20);
+    const uint64_t parts = recomp_load64(c, model + 0x28);
+    for (int k = 0; k < np && k < 16 && plausible(parts, (uint64_t)(k + 1) * 8); k++) {
+        const uint64_t pk = recomp_load64(c, parts + (uint64_t)k * 8);
+        if (plausible(pk, 8) && plausible(recomp_load64(c, pk) + 0xf8, 8) && recomp_load64(c, recomp_load64(c, pk) + 0xf8) == bones) return k;
+    }
+    return -1;
+}
+static uint64_t owner_inst(Ctx *c, const Owner *o) {   /* (the instance of the owner's part: its origin at +0x2d0) */
+    const int part = part_of(c, o->model, o->bones);
+    return part < 0 ? 0 : recomp_load64(c, recomp_load64(c, recomp_load64(c, o->model + 0x28) + (uint64_t)part * 8));
+}
+/* ((Scout, 11-26) a placing of the owner's: the thing's base (its place in the world: base +0x30 and its instance's origin) within
+   0.75 m of one of the owner's bones' places. The things to mirror are found by name in the game's list of every actor
+   (mirrored_item), so a thing of the same name elsewhere was mirrored too: Kakariko's Hylian Shield on show (0.8 scale, 7.6 m
+   from him) was reflected and given his strap (strap_place), its strap mesh stretched from that shield across tens of metres,
+   the long orange rod by his left arm. His own things are placed on him (hands, back, belt); another's from its own holder.
+   -1: not known (as before, Link's alone) */
+static int on_owner(Ctx *c, const Owner *o, int it, uint64_t base) {
+    const uint64_t inst = mi_inst[it], own = owner_inst(c, o);
+    if (!own || !plausible(inst + 0x2d0, 12)) return -1;
+    const uint64_t worlds = recomp_load64(c, o->bones + 0x20);
+    if (!plausible(own + 0x2d0, 12) || !plausible(worlds, (uint64_t)o->n * 64)) return -1;
     double at[3];
     for (int r = 0; r < 3; r++)
-        at[r] = ld_f(c, base + 0x30 + (uint64_t)r * 4) + ld_f(c, inst + 0x2d0 + (uint64_t)r * 4) - ld_f(c, link_inst + 0x2d0 + (uint64_t)r * 4);
+        at[r] = ld_f(c, base + 0x30 + (uint64_t)r * 4) + ld_f(c, inst + 0x2d0 + (uint64_t)r * 4) - ld_f(c, own + 0x2d0 + (uint64_t)r * 4);
     double best = 1e18;
-    for (int b = 0; b < mp->n; b++) {
+    for (int b = 0; b < o->n; b++) {
         double d2 = 0;
         for (int r = 0; r < 3; r++) {
             const double d = ld_f(c, worlds + (uint64_t)b * 64 + 0x30 + (uint64_t)r * 4) - at[r];
@@ -479,36 +509,42 @@ static int on_him(Ctx *c, int it, uint64_t base) {
         }
         if (d2 < best) best = d2;
     }
-    const int his = best < 0.75 * 0.75;
-    static int told;   /* (the first few) */
-    if (!his && told < 10)
-        told++, hos_log("right handed: a %s placed %.1f m from his bones: not his, left alone",
-                        mir_items[mi_item[it]].prefix, sqrt(best));
-    return his;
+    return best < 0.75 * 0.75;
 }
-/* a thing placed in one of his hands (its base within 12 cm of Weapon_L's or Weapon_R's place, in the world): mirrored only
-   there; put away (his back, his belt) it sits on his body, which is not mirrored */
-static int in_his_hand(Ctx *c, uint64_t bones, uint64_t base) {
-    uint64_t inst = 0;
-    for (int i = 0; i < mi_n; i++)
-        if (mi_bones[i] == bones) inst = mi_inst[i];
-    const MaPart *mp = &ma.part[0];
-    const int part = ma_part_index(c, mp->bones);
-    if (!plausible(inst + 0x2d0, 12) || part < 0 || mp->hand_l < 0 || mp->hand_r < 0) return 0;
-    const uint64_t link_inst = recomp_load64(c, recomp_load64(c, recomp_load64(c, ma.model + 0x28) + (uint64_t)part * 8));
-    const uint64_t worlds = recomp_load64(c, mp->bones + 0x20);
-    if (!plausible(link_inst + 0x2d0, 12) || !plausible(worlds, (uint64_t)mp->n * 64)) return 0;
+/* a thing placed in one of the owner's hands (its base within 12 cm of Weapon_L's or Weapon_R's place, in the world): mirrored
+   only there; put away (the back, the belt) it sits on the body, which is not mirrored */
+static int in_owner_hand(Ctx *c, const Owner *o, int it, uint64_t base) {
+    const uint64_t inst = mi_inst[it], own = owner_inst(c, o);
+    if (!plausible(inst + 0x2d0, 12) || !own || o->hand_l < 0 || o->hand_r < 0) return 0;
+    const uint64_t worlds = recomp_load64(c, o->bones + 0x20);
+    if (!plausible(own + 0x2d0, 12) || !plausible(worlds, (uint64_t)o->n * 64)) return 0;
     double at[3];
     for (int k = 0; k < 3; k++) at[k] = ld_f(c, base + 0x30 + k * 4) + ld_f(c, inst + 0x2d0 + k * 4);
     for (int h = 0; h < 2; h++) {
-        const uint64_t e = worlds + (uint64_t)(h ? mp->hand_r : mp->hand_l) * 64;
+        const uint64_t e = worlds + (uint64_t)(h ? o->hand_r : o->hand_l) * 64;
         double d2 = 0;
         for (int k = 0; k < 3; k++) {
-            const double d = ld_f(c, e + 0x30 + k * 4) + ld_f(c, link_inst + 0x2d0 + k * 4) - at[k];
+            const double d = ld_f(c, e + 0x30 + k * 4) + ld_f(c, own + 0x2d0 + k * 4) - at[k];
             d2 += d * d;
         }
         if (d2 < 0.12 * 0.12) return 1;
     }
+    return 0;
+}
+/* the owner of a found thing placed at base: our Link (his own, or not known), else a puppet it is placed on; 0 nobody's */
+static int owner_of(Ctx *c, int f, uint64_t base, int wanted, Owner *o) {
+    const MaPart *mp = &ma.part[0];
+    *o = (Owner){ma.actor, ma.model, mp->bones, mp->n, mp->hand_l, mp->hand_r, oot_game_childhood() ? 1 : 2, wanted, 1};
+    const int his = on_owner(c, o, f, base);
+    if (his) return 1;   /* (his, or not known: as before) */
+    OotRhOther p[16];
+    const int n = others ? others(c, p, 16) : 0;
+    for (int i = 0; i < n; i++) {
+        *o = (Owner){p[i].actor, p[i].model, p[i].bones, p[i].n, p[i].hand_l, p[i].hand_r, p[i].child ? 1 : 2, p[i].mirrored, 0};
+        if (on_owner(c, o, f, base) == 1) return 1;
+    }
+    static int told;   /* (the first few) */
+    if (told < 10) told++, hos_log("right handed: a %s placed away from his bones and any puppet's: not mirrored", mi_name[f]);
     return 0;
 }
 /* a thing's placing (f_81500960, f_81500720: its bones from the base matrix x1, the skeleton x0), for a thing in the table:
@@ -570,25 +606,29 @@ static int mirror_attach(Ctx *c, uint64_t fn) {
     if (shield_inside || !ma.parts) return 0;
     const int wanted = ma_wanted();
     if (wanted) bangle_place(c), mirror_frames_publish(c);
-    const int it = mirrored_item(c, c->x[0]);
+    const int f = mirrored_item(c, c->x[0]);
     const uint64_t base = c->x[1];
-    if (it < 0 || !plausible(base, 64)) return 0;
-    if (!on_him(c, it, base)) return 0;   /* ((Scout, 11-26) a thing of the same name placed elsewhere: not his */
-    if (mi_back[it] == -2 && vr.quest) vr.quest(mir_items[mi_item[it]].prefix);   /* (a thing only ever in his hand: a trade item) */
-    const int hand = mi_back[it] == -2 ? 0 : in_his_hand(c, c->x[0], base);
-    if (!wanted && (hand || !mi_always[it] || mi_back[it] != -1)) return 0;   /* (the mirror off: only the always-fixed, put away) */
-    const int axes = hand ? mi_hand[it] : mi_back[it];
+    if (f < 0 || !plausible(base, 64)) return 0;
+    Owner o;
+    if (!owner_of(c, f, base, wanted, &o)) return 0;   /* ((Scout, 11-26) a thing of the same name placed elsewhere: not his */
+    const int it = item_for(mi_name[f], o.age);
+    if (it < 0) return 0;
+    const MirItem *mi = &mir_items[it];
+    if (mi->back == -2 && vr.quest && o.link) vr.quest(mi->prefix);   /* (a thing only ever in his hand: a trade item) */
+    const int hand = mi->back == -2 ? 0 : in_owner_hand(c, &o, f, base);
+    if (!o.wanted && (hand || !mi->always || mi->back != -1)) return 0;   /* (the mirror off: only the always-fixed, put away) */
+    const int axes = hand ? mi->hand : mi->back;
     if (!axes) return 0;
     const uint64_t m = (c->x[31] - 256) & ~15ULL;   /* (the reflected base on the guest's stack, the call's frame below it) */
     int odd;
     if (axes == -2) {   /* (its place reflected in his x, through his place; its turn as the game has it) */
-        const uint64_t inst = mi_inst[it];
-        if (!plausible(inst + 0x2d0, 12) || !plausible(ma.actor + 0x328, 36)) return 0;
+        const uint64_t inst = mi_inst[f];
+        if (!plausible(inst + 0x2d0, 12) || !plausible(o.actor + 0x328, 36)) return 0;
         double nx[3], d = 0, w[3];
         for (int r = 0; r < 3; r++) {
-            nx[r] = ld_f(c, ma.actor + 0x328 + (uint64_t)r * 12);   /* (his x in the world: the first column of his rows) */
+            nx[r] = ld_f(c, o.actor + 0x328 + (uint64_t)r * 12);   /* (the owner's x in the world: the first column of its rows) */
             w[r] = ld_f(c, base + 0x30 + (uint64_t)r * 4) + ld_f(c, inst + 0x2d0 + (uint64_t)r * 4);
-            d += (w[r] - ld_f(c, ma.actor + 0x31c + (uint64_t)r * 4)) * nx[r];
+            d += (w[r] - ld_f(c, o.actor + 0x31c + (uint64_t)r * 4)) * nx[r];
         }
         for (int k = 0; k < 16; k++) {
             uint32_t v = recomp_load32(c, base + (uint64_t)k * 4);
@@ -607,7 +647,7 @@ static int mirror_attach(Ctx *c, uint64_t fn) {
         }
         odd = __builtin_popcount((unsigned)axes) & 1;
     } else {   /* (the base through K: base K, columns: the base's axes mixed by K's, its place moved by K's) */
-        const float *K = mir_items[mi_item[it]].K;
+        const float *K = mi->K;
         float B[4][4];   /* (column k, row r) */
         for (int k = 0; k < 4; k++)
             for (int r = 0; r < 4; r++) B[k][r] = ld_f(c, base + (uint64_t)(k * 16 + r * 4));
@@ -631,7 +671,7 @@ static int mirror_attach(Ctx *c, uint64_t fn) {
        is on his back then, and its strap put at the animation's arm stretched from there to his hand, which the controller
        drawing it has elsewhere) */
     const char *held = vr.held ? vr.held() : "";
-    if (wanted && !strstr(held, "Bow") && !strstr(held, "SlingShot")) strap_place(c, c->x[0], mi_inst[it], odd);
+    if (o.link && wanted && !strstr(held, "Bow") && !strstr(held, "SlingShot")) strap_place(c, c->x[0], mi_inst[f], odd);
     shield_inside = 0;
     if (odd) {   /* (reflected: its bones' turns, rows, to the renderer: the draws it turns the faces of) */
         extern void hos_vk_mirror_publish(const float *turns, int n);

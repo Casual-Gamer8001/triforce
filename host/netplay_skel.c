@@ -8,8 +8,9 @@
    (Linkle's face on Link) keeps its own shape. The whole pose in every packet (a lost one leaves nothing behind), ~870 bytes as
    an adult stands: NP_MOTION's tail (host/netplay.c), SK_TAG first:
      u8 SK_TAG, u8 n (the bones sent: the skeleton's non-physics bones, in its order), u32 the hash of their names (a puppet whose
-     skeleton has other bones is left as it is), n u32 rotations (the smallest three of the change's quaternion, 10 bits each, the
-     largest's index in the top 2), (n + 7) / 8 bytes of which bones moved off their rest, then 3 i16 for each (SK_STEP a step)
+     skeleton has other bones is left as it is), u8 flags (SK_MIRRORED: Right handed Link's mirror on, what the puppet holds and
+     carries mirrored as his are: host/oot_right_handed.c oot_rh_others), n u32 rotations (the smallest three of the change's
+     quaternion, 10 bits each, the largest's index in the top 2), (n + 7) / 8 bytes of which bones moved off their rest, then 3 i16 for each (SK_STEP a step)
 
    A skeleton (the world pass's x0): [+0] its BFRES skeleton (+4 its flags: SK_EULER the rest's rotations as angles; +0x38 the
    bones' count; +0x10 their entries, 0x58 each: +0 the name, a u16 length and its bytes, +0x3c the rest's rotation, +0x4c its
@@ -25,13 +26,16 @@
 #include "netplay_proto.h"
 #include "oot_body.h"
 #include "oot_game.h"
+#include "oot_right_handed.h"
 
 #define SKEL_BONES 512
 #define SKEL_SLOTS 17
 #define SK_SENT 255
-#define SK_TAG 0x80
+#define SK_TAG 0x81
 #define SK_STEP 1e-4f
 #define SK_EULER 0x1000
+#define SK_HEAD 7
+#define SK_MIRRORED 1
 
 uint64_t hos_netplay_live_actor(int slot);   /* host/netplay_puppet.c: a puppet while it is LIVE, 0 none */
 size_t hos_netplay_peer_skel(int id, uint8_t *out, size_t cap, uint32_t *seq);   /* host/netplay.c: a player's last pose */
@@ -175,14 +179,14 @@ size_t hos_netplay_skel_encode(uint8_t *out, size_t cap) {
     AcquireSRWLockShared(&pose_lock);
     const Rig *r = &link_rig;
     const int n = r->sent;
-    size_t at = 6 + 4 * (size_t)n;
+    size_t at = SK_HEAD + 4 * (size_t)n;
     const size_t mask = at;
     at += (size_t)(n + 7) / 8;
     if (!n || !link_seq || at > cap) {
         ReleaseSRWLockShared(&pose_lock);
         return 0;
     }
-    out[0] = SK_TAG, out[1] = (uint8_t)n, memcpy(out + 2, &r->hash, 4);
+    out[0] = SK_TAG, out[1] = (uint8_t)n, memcpy(out + 2, &r->hash, 4), out[6] = oot_rh_on() ? SK_MIRRORED : 0;
     memset(out + mask, 0, (size_t)(n + 7) / 8);
     for (int j = 0; j < n; j++) {
         const float *m = link_local[r->bone[j]];
@@ -199,7 +203,7 @@ size_t hos_netplay_skel_encode(uint8_t *out, size_t cap) {
             b = b < 0 ? 0 : b > 1023 ? 1023 : b;
             v |= (uint32_t)b << sh, sh -= 10;
         }
-        memcpy(out + 6 + 4 * j, &v, 4);
+        memcpy(out + SK_HEAD + 4 * j, &v, 4);
         int16_t t[3];
         int moved = 0;
         for (int k = 0; k < 3; k++) {
@@ -224,13 +228,14 @@ static struct {
     uint64_t actor, bones;
     Rig rig;
     uint32_t seq;
-    int have, said;
+    int have, said, mirrored, hand_l, hand_r;
+    uint64_t model;
     float local[SK_SENT][12];
 } pup[SKEL_SLOTS];
 
 static int pup_read(int s, const uint8_t *p, size_t n) {
     const Rig *r = &pup[s].rig;
-    if (n < 6 || p[0] != SK_TAG) return 0;
+    if (n < SK_HEAD || p[0] != SK_TAG) return 0;
     const int count = p[1];
     uint32_t h;
     memcpy(&h, p + 2, 4);
@@ -239,12 +244,12 @@ static int pup_read(int s, const uint8_t *p, size_t n) {
                                     count, r->sent);
         return 0;
     }
-    const size_t mask = 6 + 4 * (size_t)count;
+    const size_t mask = SK_HEAD + 4 * (size_t)count;
     size_t at = mask + (size_t)(count + 7) / 8;
     if (at > n) return 0;
     for (int j = 0; j < count; j++) {
         uint32_t v;
-        memcpy(&v, p + 6 + 4 * j, 4);
+        memcpy(&v, p + SK_HEAD + 4 * j, 4);
         const int big = (int)(v >> 30);
         float d[4], sum = 0;
         for (int k = 0, sh = 20; k < 4; k++) {
@@ -264,6 +269,7 @@ static int pup_read(int s, const uint8_t *p, size_t n) {
             for (int k = 0; k < 3; k++) m[9 + k] += t[k] * SK_STEP;
         }
     }
+    pup[s].mirrored = (p[6] & SK_MIRRORED) != 0;
     return 1;
 }
 
@@ -277,7 +283,15 @@ static void pup_write(Ctx *c, int s, uint64_t bones) {
             pup[s].rig.res = res, pup[s].rig.n = n, pup[s].rig.sent = 0;
             return;
         }
-        hos_log("netplay: skeleton: puppet %d, %d bones, %d of them posed by its player's", s, n, pup[s].rig.sent);
+        pup[s].hand_l = pup[s].hand_r = -1;
+        for (int i = 0; i < n; i++) {
+            char nm[48];
+            if (!bone_name(c, res, i, nm)) continue;
+            if (!strcmp(nm, "Weapon_L")) pup[s].hand_l = i;
+            if (!strcmp(nm, "Weapon_R")) pup[s].hand_r = i;
+        }
+        hos_log("netplay: skeleton: puppet %d, %d bones, %d of them posed by its player's; hands %d/%d", s, n, pup[s].rig.sent,
+                pup[s].hand_l, pup[s].hand_r);
     }
     if (!pup[s].rig.sent) return;
     uint8_t buf[2048];
@@ -297,9 +311,24 @@ static void pup_write(Ctx *c, int s, uint64_t bones) {
         said = hos_now_ns(), hos_log("netplay: skeleton: loopback, %zu bytes a pose", len);
 }
 
+/* (host/oot_right_handed.c: the puppets whose players' mirror is on, what they hold and carry mirrored as theirs) */
+int hos_netplay_slot_child(int slot);   /* host/netplay_puppet.c */
+static int mirrored_puppets(Ctx *c, OotRhOther *out, int cap) {
+    (void)c;
+    int n = 0;
+    for (int s = 0; s < SKEL_SLOTS && n < cap; s++) {
+        if (!pup[s].actor || !pup[s].have || !pup[s].bones || hos_netplay_live_actor(s) != pup[s].actor) continue;
+        out[n++] = (OotRhOther){pup[s].actor, pup[s].model, pup[s].bones, pup[s].rig.n, pup[s].hand_l, pup[s].hand_r,
+                                hos_netplay_slot_child(s), pup[s].mirrored};
+    }
+    return n;
+}
+
 /* the world pass's start (x0 the skeleton), after the mirror's hook: our Link's pose taken; a puppet's put on it */
 void hos_netplay_world_pass(Ctx *c) {
     if (!hos_netplay_skel_on()) return;
+    static volatile LONG told_mirror;
+    if (!InterlockedCompareExchange(&told_mirror, 1, 0)) oot_rh_others(mirrored_puppets);
     const uint64_t bones = c->x[0];
     static __thread int inside;
     if (inside || !bones) return;
@@ -310,7 +339,9 @@ void hos_netplay_world_pass(Ctx *c) {
             pup[s].actor = 0;
             continue;
         }
-        if (pup[s].actor != a) pup[s].actor = a, pup[s].bones = skeleton_of(c, a), pup[s].rig.res = 0;
+        if (pup[s].actor != a)
+            pup[s].actor = a, pup[s].bones = skeleton_of(c, a), pup[s].rig.res = 0, pup[s].mirrored = 0,
+            pup[s].model = oot_call(c, 0x80994de0ULL, a, 0, 0, 0);
         if (pup[s].bones == bones) {
             pup_write(c, s, bones);
             inside = 0;

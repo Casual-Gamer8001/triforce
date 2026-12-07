@@ -51,6 +51,14 @@ typedef struct {
     void (*pass_arms)(Ctx *c);
 } OotRhVr;
 void oot_rh_vr(const OotRhVr *hooks);
+/* other players' puppets whose things are mirrored as theirs (host/netplay_skel.c): each one's actor, model, skeleton (the part
+   with its hands: Weapon_L and Weapon_R, -1 none), its bones' count, its age and its pose's mirror; how many */
+typedef struct {
+    uint64_t actor, model, bones;
+    int n, hand_l, hand_r, child, mirrored;
+} OotRhOther;
+typedef int (*OotRhOthers)(Ctx *c, OotRhOther *out, int cap);
+void oot_rh_others(OotRhOthers fn);
 uint64_t oot_rh_model(void);
 const MaPart *oot_rh_part0(void);
 int oot_rh_part_index(Ctx *c, uint64_t bones);

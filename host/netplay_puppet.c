@@ -157,6 +157,7 @@ static unsigned variant_now;   /* (and its variant of the place, np_place: a one
 static volatile uint64_t placed[SLOTS][8];   /* (by player and hand slot, the sword and shield their hands put: in_table) */
 static volatile int held_any;
 static volatile uint64_t live_actor[SLOTS];   /* (by player, its puppet while it is LIVE: in_table, no_player, any thread) */
+int hos_netplay_slot_child(int slot) { return slot >= 0 && slot < SLOTS && slots[slot].age; }   /* (host/netplay_skel.c) */
 uint64_t hos_netplay_live_actor(int slot) {   /* (host/netplay_skel.c) */
     return slot >= 0 && slot < SLOTS ? __atomic_load_n(&live_actor[slot], __ATOMIC_RELAXED) : 0;
 }
