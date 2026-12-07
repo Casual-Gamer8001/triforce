@@ -352,7 +352,7 @@ static void vr_text_scan(void) {
     hos_game_path_a(root, sizeof root);
     char *slash = (char *)last_sep(root);
     if (!slash) return;
-    if (!hos_ini_option("vr", 0)) return;
+    if (!hos_ini_option("vr", 1)) return;
     int v = hos_ini_option("vr_control_scheme", -1);   /* (0 Standard, 1 Full Gesture; before 12-02 vr_scheme: 0 Full Gesture, 1 Simplified) */
     if (v < 0) v = hos_ini_option("vr_scheme", 0) == 1 ? 0 : 1;
     const char *scheme = v == 0 ? "simplified" : "gesture";
