@@ -484,20 +484,29 @@ static int tint_mark(uint8_t *bntx, size_t n, const char *name, unsigned id) {
     if (!brti || (size_t)(brti - bntx) + 0x78 > n) return 0;
     const uint32_t kind = u32(brti + 0x1c) >> 8, levels = u16(brti + 0x16);
     const uint64_t table = (uint64_t)u32(brti + 0x70) | (uint64_t)u32(brti + 0x74) << 32;
-    if (kind < 0x2d || kind > 0x3a || !levels || table + 8ull * levels > n) return 0;   /* (ASTC alone) */
+    const int astc = kind >= 0x2d && kind <= 0x3a, bc = kind == 0x1a ? 1 : kind == 0x1c ? 3 : 0;
+    if ((!astc && !bc) || !levels || table + 8ull * levels > n) return 0;   /* (ASTC, BC1 and BC3: the renderer decodes those) */
     const uint8_t *e = bntx + table + 8ull * (levels - 1);
     const uint64_t last = (uint64_t)u32(e) | (uint64_t)u32(e + 4) << 32;
     if (last + 16 > n) return 0;
-    const uint8_t mark[16] = {0xfc, 0xfd, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x4e, 0x50, 0x49, 0x54, (uint8_t)id, (uint8_t)(id >> 8), 0xff, 0xff};
-    memcpy(bntx + last, mark, 16);
+    if (astc) {
+        const uint8_t mark[16] = {0xfc, 0xfd, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x4e, 0x50, 0x49, 0x54, (uint8_t)id, (uint8_t)(id >> 8), 0xff, 0xff};
+        memcpy(bntx + last, mark, 16);
+    } else {   /* (a BC1 block, or BC3's colour half: colours 'NP' > 'TI', then the id and A5 5A as its indices) */
+        const uint8_t mark[8] = {0x50, 0x4e, 0x54, 0x49, (uint8_t)id, (uint8_t)(id >> 8), 0xa5, 0x5a};
+        memcpy(bntx + last + (bc == 3 ? 8 : 0), mark, 8);
+    }
     hos_log("netplay: %s marked for tint %u (its last level at %#llx)", name, id, (unsigned long long)last);
     return 1;
 }
 void rx_option_set(int id, int value);   /* (host/rx_backend.c: the renderer's options) */
-static void tint_say(unsigned id, unsigned rgb) {   /* (the game's thread: a tint's colour to the renderer) */
-    rx_option_set(HOS_OPT_NP_TINT_BYTE, (int)(rgb >> 16 & 0xff)), rx_option_set(HOS_OPT_NP_TINT_BYTE, (int)(rgb >> 8 & 0xff));
-    rx_option_set(HOS_OPT_NP_TINT_BYTE, (int)(rgb & 0xff)), rx_option_set(HOS_OPT_NP_TINT_SAID, (int)id);
-    hos_log("netplay: tint %u is #%06x", id, rgb);
+#define NP_TINT_BYTES 512   /* (gpu/vk/np_tint.h kBytes) */
+/* (a tint to the renderer: u8 its parts, then each part's colour (r, g, b), its band (u16 hues x 10, u8 saturation and the values'
+   least and most x 250) and u8 its areas, each four u16 x 10000: gpu/vk/np_tint.h option) */
+static void tint_say(unsigned id, const uint8_t *say, int n, int parts) {
+    for (int i = 0; i < n; i++) rx_option_set(HOS_OPT_NP_TINT_BYTE, say[i]);
+    rx_option_set(HOS_OPT_NP_TINT_SAID, (int)id);
+    hos_log("netplay: tint %u: %d part(s), the first #%02x%02x%02x", id, parts, say[1], say[2], say[3]);
 }
 
 typedef struct { uint8_t *d; size_t n; } Loaded;
@@ -1152,42 +1161,197 @@ int hos_netplay_room_other_age(int child) {
     return ok;
 }
 
-/* (TEST: HOS_NETPLAY_TINT_TEST=RRGGBB[,RRGGBB...], a colour for each loopback puppet in turn (host/netplay_puppet.c: slot 0, then
-   the last slots): the slot's own copy of its character's adult tunic texture, under a name of the slot's own and marked with a
-   tint of the slot's, and the slot's own copy of the model naming it) */
-static void slot_tint(int c, int child, int slot, int g, const char *project) {
-    const char *t = getenv("HOS_NETPLAY_TINT_TEST");
-    unsigned cols[4];
-    int nc = 0;
-    for (const char *q = t; q && *q && nc < 4; q = strchr(q, ',') ? strchr(q, ',') + 1 : NULL) sscanf(q, "%x", &cols[nc++]);
-    const int k = slot == 0 ? 0 : SLOTS - slot;
-    if (!t || child || k < 0 || k >= nc) return;
+/* ---- a player's colours (launcher LinkColors.cs: its part ids), dyed by the launcher's parts (launcher NetPlayParts.cs: the game's
+   folder's netplay_parts.tsv, written as the launcher starts the game): each part's textures and its colour band on each (Linkle's;
+   Link's are whole textures). Each texture a slot's colours touch is copied for the slot under a name of the slot's own (the same
+   length), marked with a tint of the slot's and the texture's (100 + 32 x the slot's actor + the texture's place) and named to the
+   renderer with each of its parts' band and colour (gpu/vk/np_tint.h dyes it as the launcher does); the slot's own copy of the
+   model names them */
+typedef struct { char hero[12], age[8], part[NP_LOOK_PART_MAX], tex[96]; float hue_lo, hue_hi, min_sat, min_val, max_val, rects[4][4];
+                 int nrects; } PartRow;
+#define PART_ROWS 160
+static PartRow part_rows[PART_ROWS];
+static int nparts = -1;
+static SRWLOCK parts_lock = SRWLOCK_INIT;
+static void parts_load(void) {
+    AcquireSRWLockExclusive(&parts_lock);
+    if (nparts >= 0) { ReleaseSRWLockExclusive(&parts_lock); return; }
+    nparts = 0;
+    char dir[MAX_PATH], path[MAX_PATH];
+    size_t n = 0;
+    uint8_t *f = game_dir(dir, sizeof dir) ? (snprintf(path, sizeof path, "%snetplay_parts.tsv", dir), read_file(path, &n)) : NULL;
+    char *text = f ? (char *)realloc(f, n + 1) : NULL;
+    if (f && !text) free(f);
+    if (text) {
+        text[n] = 0;
+        for (char *line = text, *next; line && *line && nparts < PART_ROWS; line = next) {
+            next = strchr(line, '\n');
+            if (next) *next++ = 0;
+            PartRow *r = &part_rows[nparts];
+            char rects[256] = "";
+            memset(r, 0, sizeof *r);
+            if (sscanf(line, "%11[^\t]\t%7[^\t]\t%23[^\t]\t%95[^\t]\t%f\t%f\t%f\t%f\t%f\t%255s", r->hero, r->age, r->part, r->tex,
+                       &r->hue_lo, &r->hue_hi, &r->min_sat, &r->min_val, &r->max_val, rects) != 10) continue;
+            for (char *q = rects; q && *q && *q != '-' && r->nrects < 4; q = strchr(q, ';') ? strchr(q, ';') + 1 : NULL) {
+                float *x = r->rects[r->nrects];
+                if (sscanf(q, "%f,%f,%f,%f", &x[0], &x[1], &x[2], &x[3]) == 4) r->nrects++;
+            }
+            nparts++;
+        }
+        free(text);
+    }
+    hos_log("netplay: the launcher's parts for puppets' colours: %d (%s)", nparts, text ? path : "none: no colours shown");
+    ReleaseSRWLockExclusive(&parts_lock);
+}
+static int alias_host(const char *rel, char *out, size_t cap) {   /* (an alias's host file, 0 none) */
+    char key[200];
+    key_of(rel, key, sizeof key);
+    int got = 0;
+    AcquireSRWLockShared(&alias_lock);
+    for (int i = 0; i < naliases && !got; i++) if (!strcmp(aliases[i].key, key)) snprintf(out, cap, "%s", aliases[i].host), got = 1;
+    ReleaseSRWLockShared(&alias_lock);
+    return got;
+}
+static void say16(uint8_t *o, int *k, unsigned v) { o[(*k)++] = (uint8_t)v, o[(*k)++] = (uint8_t)(v >> 8); }
+static uint8_t unit8(float v) { return (uint8_t)(v <= 0 ? 0 : v * 250 >= 255 ? 255 : (int)(v * 250 + 0.5f)); }
+static void slot_tint(int c, int child, int slot, int g, const char *project, const NpColor *cols, int ncols) {
+    if (!ncols) return;
+    parts_load();
     Baked *b = &baked[c];
-    char base[64], name[64], dir[MAX_PATH], src[MAX_PATH], dst[MAX_PATH], rel[200];
-    snprintf(base, sizeof base, "~%c_Vest_Player_Adult_Alb", characters[c].tag);
+    char dir[MAX_PATH], dst[MAX_PATH], rel[260];
+    size_t mn = 0;
+    uint8_t *model = game_dir(dir, sizeof dir) ? read_zs(b->age[child].model, &mn) : NULL;
+    if (!model) return;
     const int idx = slot * GENS + g;
     static const char digits[] = "0123456789abcdefghijklmnopqrstuvwxyz";
-    snprintf(name, sizeof name, "%c%c%s", idx < 36 ? '~' : '^', digits[idx % 36], base + 2);   /* (the same length: the slot's own) */
-    if (!game_dir(dir, sizeof dir)) return;
-    snprintf(src, sizeof src, "%snetplay_chars/%s/Tex/%s.bntx.zs", dir, characters[c].id, base);
-    size_t tn = 0, mn = 0;
-    uint8_t *tex = read_zs(src, &tn), *model = tex ? read_zs(b->age[child].model, &mn) : NULL;
-    const unsigned id = 100 + (unsigned)idx;
-    if (tex && model && rename_in(model, mn, base, name) && rename_in(tex, tn, base, name) && tint_mark(tex, tn, name, id)) {
-        snprintf(dst, sizeof dst, "%snetplay_chars/slots/Tex/%s.bntx.zs", dir, name);
-        make_dirs(dst);
-        if (write_zs(dst, tex, tn)) snprintf(rel, sizeof rel, "Tex/%s.bntx.zs", name), alias(rel, dst);
+    const char *age = child ? "child" : "adult";
+    const char *texs[32];
+    int ntex = 0, tinted = 0;
+    for (int j = 0; j < ncols; j++)   /* (the textures the colours touch, each once, in the colours' order) */
+        for (int i = 0; i < nparts; i++) {
+            const PartRow *r = &part_rows[i];
+            if (strcmp(r->hero, characters[c].id) || strcmp(r->age, age) || strcmp(r->part, cols[j].part)) continue;
+            int t = 0;
+            while (t < ntex && strcmp(texs[t], r->tex)) t++;
+            if (t == ntex && ntex < 32) texs[ntex++] = r->tex;
+        }
+    for (int t = 0; t < ntex; t++) {
+        uint8_t say[NP_TINT_BYTES];
+        int k = 1, np = 0;
+        for (int j = 0; j < ncols; j++)   /* (each part on it: its colour and band; a texel in two takes the first, as the launcher's) */
+            for (int i = 0; i < nparts; i++) {
+                const PartRow *r = &part_rows[i];
+                if (strcmp(r->hero, characters[c].id) || strcmp(r->age, age) || strcmp(r->part, cols[j].part) || strcmp(r->tex, texs[t]) ||
+                    k + 11 + 8 * r->nrects > (int)sizeof say) continue;
+                say[k++] = cols[j].rgb[0], say[k++] = cols[j].rgb[1], say[k++] = cols[j].rgb[2];
+                say16(say, &k, (unsigned)(r->hue_lo * 10 + 0.5f)), say16(say, &k, (unsigned)(r->hue_hi * 10 + 0.5f));
+                say[k++] = unit8(r->min_sat), say[k++] = unit8(r->min_val), say[k++] = unit8(r->max_val), say[k++] = (uint8_t)r->nrects;
+                for (int q = 0; q < r->nrects; q++)
+                    for (int e = 0; e < 4; e++) say16(say, &k, (unsigned)(r->rects[q][e] * 10000 + 0.5f));
+                np++;
+            }
+        say[0] = (uint8_t)np;
+        char ed[160], src[MAX_PATH], name[160];
+        renamed(texs[t], characters[c].tag, ed, sizeof ed);   /* (the edition's own copy, when it made one) */
+        snprintf(rel, sizeof rel, "Tex/%s.bntx.zs", ed);
+        if (!alias_host(rel, src, sizeof src)) {   /* (else the texture as the game or the mod has it, its own name) */
+            snprintf(ed, sizeof ed, "%s", texs[t]), snprintf(rel, sizeof rel, "Tex/%s.bntx.zs", ed);
+            if (!mod_or_game(b->mod, rel, src, sizeof src)) continue;
+        }
+        if (strlen(ed) < 4 || !np) continue;
+        snprintf(name, sizeof name, "%c%c%s", idx < 36 ? '~' : '^', digits[idx % 36], ed + 2);
+        size_t tn = 0;
+        uint8_t *tex = read_zs(src, &tn);
+        const unsigned id = 100 + (unsigned)idx * 32 + (unsigned)t;
+        if (tex && rename_in(model, mn, ed, name) && rename_in(tex, tn, ed, name) && tint_mark(tex, tn, name, id)) {
+            snprintf(dst, sizeof dst, "%snetplay_chars/slots/Tex/%s.bntx.zs", dir, name);
+            make_dirs(dst);
+            if (write_zs(dst, tex, tn)) snprintf(rel, sizeof rel, "Tex/%s.bntx.zs", name), alias(rel, dst), tinted++;
+            tint_say(id, say, k, np);
+        }
+        free(tex);
+    }
+    if (tinted) {
         snprintf(dst, sizeof dst, "%snetplay_chars/slots/%s.bfres.zs", dir, project);
         if (write_zs(dst, model, mn)) snprintf(rel, sizeof rel, "Model/%s.%s.bfres.zs", project, b->age[child].fmdb), alias(rel, dst);
-        tint_say(id, cols[k]);
-    } else hos_log("netplay: puppet %d: no tunic of %s's to tint (%s)", slot, characters[c].id, src);
-    free(tex), free(model);
+        hos_log("netplay: puppet %d: %d of %s's textures in its player's colours", slot, tinted, characters[c].id);
+    }
+    free(model);
+}
+
+/* host/netplay.c: our colours of an age, from the launcher's colours folder that is on (mods/~Link colors or ~Linkle colors,
+   link_colors.json: its "colors", by the age, "linkle:<age>" for her), or HOS_NETPLAY_COLORS=<part>=RRGGBB[,...] (a test: both
+   ages). Read once */
+static NpColor local_cols[2][NP_LOOK_COLORS_MAX];
+static volatile LONG local_n[2] = {-1, -1};   /* (-1 until read whole: colors_load) */
+static int loading_n[2];
+static void colors_add(int a, const char *part, size_t pl, const char *hex) {
+    unsigned rgb = 0;
+    if (loading_n[a] >= NP_LOOK_COLORS_MAX || !pl || pl >= NP_LOOK_PART_MAX || sscanf(hex, "%6x", &rgb) != 1) return;
+    NpColor *col = &local_cols[a][loading_n[a]++];
+    memcpy(col->part, part, pl), col->part[pl] = 0;
+    col->rgb[0] = (uint8_t)(rgb >> 16), col->rgb[1] = (uint8_t)(rgb >> 8), col->rgb[2] = (uint8_t)rgb;
+}
+static void colors_read(void);
+static void colors_load(void) {
+    colors_read();
+    InterlockedExchange(&local_n[0], loading_n[0]), InterlockedExchange(&local_n[1], loading_n[1]);
+}
+static void colors_read(void) {
+    const char *env = getenv("HOS_NETPLAY_COLORS");
+    if (env) {
+        for (const char *q = env; q && *q; q = strchr(q, ',') ? strchr(q, ',') + 1 : NULL) {
+            const char *eq = strchr(q, '=');
+            if (eq) colors_add(0, q, (size_t)(eq - q), eq + 1), colors_add(1, q, (size_t)(eq - q), eq + 1);
+        }
+        return;
+    }
+    const char *hero = hos_netplay_char_local();
+    char dir[MAX_PATH], path[MAX_PATH];
+    if (!game_dir(dir, sizeof dir)) return;
+    snprintf(path, sizeof path, "%smods/%s/link_colors.json", dir, !strcmp(hero, "linkle") ? "~Linkle colors" : "~Link colors");
+    size_t n = 0;
+    uint8_t *j = read_file(path, &n);
+    if (!j) return;
+    char *text = (char *)realloc(j, n + 1);
+    if (!text) { free(j); return; }
+    text[n] = 0;
+    for (int a = 0; a < 2; a++) {
+        char key[32];
+        snprintf(key, sizeof key, "\"%s%s\"", !strcmp(hero, "linkle") ? "linkle:" : "", a ? "child" : "adult");
+        const char *at = strstr(text, key), *open = at ? strchr(at + strlen(key), '{') : NULL, *end = open ? strchr(open, '}') : NULL;
+        for (const char *q = open; q && q < end;) {   /* ("part": "#rrggbb" pairs) */
+            const char *k0 = strchr(q, '"');
+            if (!k0 || k0 > end) break;
+            const char *k1 = strchr(k0 + 1, '"'), *v0 = k1 ? strchr(k1 + 1, '"') : NULL, *v1 = v0 ? strchr(v0 + 1, '"') : NULL;
+            if (!v1 || v1 > end) break;
+            if (v0[1] == '#') colors_add(a, k0 + 1, (size_t)(k1 - k0 - 1), v0 + 2);
+            q = v1 + 1;
+        }
+    }
+    free(text);
+    hos_log("netplay: our colours: %d as an adult, %d as a child (%s)", loading_n[0], loading_n[1], path);
+}
+int hos_netplay_colors_local(int child, NpColor *out, int cap) {
+    static volatile LONG once;
+    if (!InterlockedCompareExchange(&once, 1, 0)) colors_load();
+    while (local_n[child ? 1 : 0] < 0) Sleep(0);
+    const int n = local_n[child ? 1 : 0] < cap ? local_n[child ? 1 : 0] : cap;
+    memcpy(out, local_cols[child ? 1 : 0], sizeof *out * (size_t)n);
+    return n;
 }
 
 /* host/netplay_puppet.c, the game's thread: the actor to make for slot's puppet of that age playing hero ("link", "" or an
    unknown one: NULL, the plain NetPuppet_<Age>). NULL too while the character's puppet is being made (asked again later) */
-const char *hos_netplay_char_actor(int slot, int child, const char *hero) {
+const char *hos_netplay_char_actor(int slot, int child, const char *hero, const NpColor *cols, int ncols) {
     static char names[2][SLOTS][GENS][40];
+    static uint32_t bound_cols[2][SLOTS][GENS];   /* (the colours each slot actor shows, by their hash: another set, another actor) */
+    uint32_t hash = 2166136261u;
+    for (int k = 0; k < ncols; k++) {   /* (the part's name and its colour: not what lies past the name's end) */
+        for (const char *q = cols[k].part; *q; q++) hash = (hash ^ (uint8_t)*q) * 16777619u;
+        for (int x = 0; x < 3; x++) hash = (hash ^ cols[k].rgb[x]) * 16777619u;
+    }
+    if ((!hero || !*hero) && ncols) hero = "link";   /* (Link in colours of his own: his own puppet's model, from the game's files) */
     int c = 0;
     while (c < NCHARS && (!hero || strcmp(characters[c].id, hero))) c++;
     if (c == NCHARS || slot < 0 || slot >= SLOTS) return NULL;
@@ -1201,7 +1365,7 @@ const char *hos_netplay_char_actor(int slot, int child, const char *hero) {
     if (b->state != 2) return NULL;
     child = child ? 1 : 0;
     int g = 0;
-    while (g < GENS && bound[child][slot][g] != c + 1) g++;
+    while (g < GENS && !(bound[child][slot][g] == c + 1 && bound_cols[child][slot][g] == hash)) g++;
     if (g == GENS) {
         if (!room_for(c, child)) return NULL;
         g = 0;
@@ -1223,8 +1387,8 @@ const char *hos_netplay_char_actor(int slot, int child, const char *hero) {
         char own[200], host[MAX_PATH];   /* (the model's own animations, <project>.anim, under the slot's name) */
         snprintf(own, sizeof own, "Model/%s.anim.bfres.zs", b->age[child].project);
         if (mod_or_game(b->mod, own, host, sizeof host)) snprintf(rel, sizeof rel, "Model/%s.anim.bfres.zs", project), alias(rel, host);
-        slot_tint(c, child, slot, g, project);
-        bound[child][slot][g] = c + 1;
+        slot_tint(c, child, slot, g, project, cols, ncols);
+        bound[child][slot][g] = c + 1, bound_cols[child][slot][g] = hash;
         hos_log("netplay: puppet %d shows %s as %s", slot, characters[c].id, names[child][slot][g]);
     }
     return names[child][slot][g];

@@ -141,6 +141,7 @@ public sealed class Game
         var exe = FindExe(folder);
         if (exe == null) return null;
         if (!ctx.AllowedForGame(exe)) { ctx.Log.Write("not started (a test run starts only what is in its own folder): " + exe); return null; }
+        NetPlayParts.Write(folder);   // ((Triforce) NetPlay: the parts other players' puppets are dyed by)
         var si = new ProcessStartInfo(exe) { UseShellExecute = false, WorkingDirectory = folder };
         if (!ctx.IsWindows)
         {

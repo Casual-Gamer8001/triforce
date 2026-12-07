@@ -3110,7 +3110,8 @@ bool upload_inner(Texture& tex, const Ranges* dirty) {
         }
     }
     const int src_bpb = tex.bpb;
-    const int out_bpb = tex.astc ? 4 : widen_from ? (widen_from == 3 ? 4 : widen_from == 6 ? 8 : 16) : src_bpb;
+    const bool texels = tex.astc || tex.dec_bc;   // ((Triforce) blocks decoded into RGBA8 texels: ASTC, or a NetPlay puppet's BC (np_tint.h))
+    const int out_bpb = texels ? 4 : widen_from ? (widen_from == 3 ? 4 : widen_from == 6 ? 8 : 16) : src_bpb;
     const uint32_t copy_layers = tex.type == VK_IMAGE_TYPE_3D ? 1 : tex.layers;
     const VkImageAspectFlags aspect = tex.aspect;
     std::vector<VkBufferImageCopy> copies;
@@ -3130,7 +3131,7 @@ bool upload_inner(Texture& tex, const Ranges* dirty) {
             const uint64_t gobs_x = ((uint64_t)g.tw * src_bpb + 63) / 64;
             const uint64_t row_bytes = gobs_x * (512ull << (g.tile_h + g.tile_d));
             std::vector<std::pair<uint32_t, uint32_t>> runs;   // (first row, rows)
-            if (!dirty || linear || tex.astc || widen_from || g.td > 1 || g.tile_d) {
+            if (!dirty || linear || texels || widen_from || g.td > 1 || g.tile_d) {
                 runs.push_back({0, nrows});
             } else {
                 std::vector<uint8_t> mark(nrows, 0);
@@ -3153,7 +3154,7 @@ bool upload_inner(Texture& tex, const Ranges* dirty) {
                 const uint32_t th = std::min(g.th - y0, nrow * rows_per);   // (blocks)
                 const uint64_t block_bytes = (uint64_t)g.tw * th * g.td * src_bpb;
                 const uint32_t px_h = std::min(g.h - y0 * (uint32_t)tex.block_h, th * (uint32_t)tex.block_h);
-                const uint64_t out_bytes = tex.astc ? (uint64_t)g.w * px_h * g.d * 4 : (uint64_t)g.tw * th * g.td * out_bpb;
+                const uint64_t out_bytes = texels ? (uint64_t)g.w * px_h * g.d * 4 : (uint64_t)g.tw * th * g.td * out_bpb;
                 const Staging st = staging((out_bytes + 15) & ~15ull, 16);
                 // ((Triforce) no staging: the sparse binds queued by the rows before are this image's: bound now, not left in
                 // sparse_binds for the next flush, which binds them into another texture's image)
@@ -3171,7 +3172,7 @@ bool upload_inner(Texture& tex, const Ranges* dirty) {
                 }
                 buffer = st.buffer;
                 uint8_t* out = st.data;
-                uint8_t* blocks = (tex.astc || widen_from) ? (lin.resize(block_bytes), lin.data()) : out;
+                uint8_t* blocks = (texels || widen_from) ? (lin.resize(block_bytes), lin.data()) : out;
                 if (linear) {
                     const uint64_t row = (uint64_t)g.tw * src_bpb;
                     const uint64_t len = (uint64_t)stride * (g.th - 1) + row;
@@ -3264,8 +3265,10 @@ bool upload_inner(Texture& tex, const Ranges* dirty) {
                     Tegra::Texture::ASTC::DecompressSerial(std::span<const uint8_t>(blocks, block_bytes), g.w, px_h, g.d,
                                                            (u32)tex.block_w, (u32)tex.block_h,
                                                            std::span<uint8_t>(out, (size_t)g.w * px_h * g.d * 4));
-                    np_tint::Entry tint;   // ((Triforce) a NetPlay puppet's texture: tinted, np_tint.h)
-                    if (tex.np_tint && np_tint::entry(tex.np_tint, &tint)) np_tint::apply(tint, out, (size_t)g.w * px_h * g.d);
+                    if (tex.np_tint && g.d == 1) np_tint::apply(tex.np_tint, out, g.w, px_h, level == 0);   // ((Triforce) a NetPlay puppet's texture: dyed, np_tint.h)
+                } else if (tex.dec_bc) {   // ((Triforce) a NetPlay puppet's BC texture: decoded and tinted, np_tint.h)
+                    np_tint::decode_bc(tex.dec_bc, blocks, g.tw, th, out, g.w, px_h);
+                    np_tint::apply(tex.np_tint, out, g.w, px_h, level == 0);
                 } else if (widen_from) {
                     widen_rows(out, blocks, (size_t)g.tw * th * g.td, src_bpb, out_bpb, widen_alpha(src_vf));
                 }
@@ -3339,8 +3342,8 @@ bool upload_inner(Texture& tex, const Ranges* dirty) {
                 flush_mapped_range(st.allocation, st.offset, out_bytes);   // (all CPU conversion workers joined before publication)
                 VkBufferImageCopy c{};
                 c.bufferOffset = st.offset;
-                c.bufferRowLength = tex.astc ? g.w : g.tw * tex.block_w;
-                c.bufferImageHeight = tex.astc ? px_h : th * tex.block_h;
+                c.bufferRowLength = texels ? g.w : g.tw * tex.block_w;
+                c.bufferImageHeight = texels ? px_h : th * tex.block_h;
                 c.imageSubresource = {aspect, level, tex.type == VK_IMAGE_TYPE_3D ? 0 : layer, 1};
                 c.imageOffset = {0, (int32_t)(y0 * (uint32_t)tex.block_h), 0};
                 c.imageExtent = {g.w, px_h, g.d};
@@ -3733,6 +3736,20 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
             if (const uint8_t* b = guest_bytes(x.gpu + g.offset, 16, scratch)) x.np_tint = np_tint::id_of(b);
         if (x.np_tint) logf("vk: texture %#llx %ux%u: a NetPlay puppet's, tinted %u as decoded", (unsigned long long)x.gpu, x.width,
                             x.height, x.np_tint);
+    } else if (x.levels >= 1 && x.type == VK_IMAGE_TYPE_2D && x.layers == 1) {   // ((Triforce) and a BC1 or BC3 one: decoded on the CPU
+        const VkFormat f = x.format;
+        const int kind = f >= VK_FORMAT_BC1_RGB_UNORM_BLOCK && f <= VK_FORMAT_BC1_RGBA_SRGB_BLOCK ? 1
+                       : f == VK_FORMAT_BC3_UNORM_BLOCK || f == VK_FORMAT_BC3_SRGB_BLOCK ? 3 : 0;
+        const LevelGeo g = kind ? level_geo(x, x.levels - 1) : LevelGeo{};
+        std::vector<uint8_t> scratch;
+        if (kind && g.offset + 16 <= x.guest_size)
+            if (const uint8_t* b = guest_bytes(x.gpu + g.offset, 16, scratch)) x.np_tint = np_tint::id_of_bc(b + (kind == 3 ? 8 : 0));
+        if (x.np_tint) {
+            const bool srgb = f == VK_FORMAT_BC1_RGB_SRGB_BLOCK || f == VK_FORMAT_BC1_RGBA_SRGB_BLOCK || f == VK_FORMAT_BC3_SRGB_BLOCK;
+            x.dec_bc = (uint8_t)kind, x.format = srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
+            logf("vk: texture %#llx %ux%u BC%d: a NetPlay puppet's, decoded and tinted %u", (unsigned long long)x.gpu, x.width, x.height,
+                 kind, x.np_tint);
+        }
     }
     {   // (decoded ASTC as BC3: 2D, at most the scratch's size; from blocks of 6 x 6 texels up (2.25 bits a texel or
         // less: BC3's 8 keep what they have) from 2 MB as RGBA8 (RX_VK_ASTC_BC_MB), the finer ones (UI, characters)
@@ -4003,7 +4020,7 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
     uint64_t px = 0;
     for (uint32_t l = 0; l < x.levels; l++)
         px += (uint64_t)std::max(1u, x.width >> l) * std::max(1u, x.height >> l) * std::max(1u, x.depth >> l);
-    const uint32_t texel = x.bc || is_bc(x.format) ? 1 : astc ? 4 : std::max(1, from ? (from == 3 ? 4 : from == 6 ? 8 : 16) : bpb);
+    const uint32_t texel = x.bc || is_bc(x.format) ? 1 : astc || x.dec_bc ? 4 : std::max(1, from ? (from == 3 ? 4 : from == 6 ? 8 : 16) : bpb);
     x.bytes = x.sparse ? 0 : px * x.layers * texel * x.samples;   // (a sparse image's: as its layers are bound)
     // ((Triforce, 11-22, TEX-86) the game's own BC or ASTC blocks: whole blocks (tex_count.h), not a byte or 16 a texel. The pad
     // below still lifts the count to what the allocator gave)
@@ -6385,6 +6402,9 @@ VkImageView texture_view(Texture* tex, const nvn_tex* t, const nvn_view* v, VkIm
     if (!tex) return VK_NULL_HANDLE;
     const int nf = view_nvn_format(t, v);
     VkFormat f = view_format_of(tex->format, tex->astc, nf);
+    if (tex->dec_bc)   // ((Triforce) a NetPlay puppet's BC texture, its image RGBA8 texels (np_tint.h): viewed as such, its sRGB the view's
+        f = f == VK_FORMAT_BC1_RGB_SRGB_BLOCK || f == VK_FORMAT_BC1_RGBA_SRGB_BLOCK || f == VK_FORMAT_BC3_SRGB_BLOCK
+                ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
     const bool depth = is_depth_format(tex->format);
     if (tex->bc) {
         if (use != ViewUse::Sample) return VK_NULL_HANDLE;

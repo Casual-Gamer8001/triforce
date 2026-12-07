@@ -72,6 +72,8 @@ typedef struct {
     char gear[GEAR_KINDS][64];   /* (what they wear, by the game's equip slot kind; "" nothing said) */
     uint8_t hands[NP_HANDS_MAX];   /* (what they hold: their appearance's NP_APPEAR_HANDS section; hands_n 0 none, a build without it) */
     char hero[NP_LOOK_ID_MAX];     /* (the character they play: NP_APPEAR_LOOK; "" Link) */
+    NpColor colors[NP_LOOK_COLORS_MAX];   /* (and their colours of the age they play: NP_APPEAR_LOOK) */
+    int ncolors;
     size_t hands_n;
     uint32_t appears;   /* (their appearances so far) */
     uint32_t poses;
@@ -318,7 +320,7 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
             AcquireSRWLockExclusive(&peers_lock);
             Peer *e = &peers[p[0]];
             e->age = p[2] ? 1 : 0, e->appeared = 1, e->appears++;
-            memset(e->gear, 0, sizeof e->gear), e->hands_n = 0, e->hero[0] = 0;
+            memset(e->gear, 0, sizeof e->gear), e->hands_n = 0, e->hero[0] = 0, e->ncolors = 0;
             size_t at = 1 + sizeof(NpAppear);
             for (int k = 0; k < p[4] && at + 3 <= n; k++) {   /* (its sections: kind, length, data) */
                 const uint8_t kind = p[at];
@@ -338,6 +340,15 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
                 if (kind == NP_APPEAR_HANDS && len >= 1 && len <= NP_HANDS_MAX) memcpy(e->hands, p + at, len), e->hands_n = len;
                 if (kind == NP_APPEAR_LOOK && len >= 1 && p[at] < NP_LOOK_ID_MAX && 1 + (size_t)p[at] <= len) {
                     memcpy(e->hero, p + at + 1, p[at]), e->hero[p[at]] = 0;
+                    size_t c = at + 1 + p[at];   /* (the colours after it) */
+                    const int count = c < at + len ? p[c++] : 0;
+                    for (int j = 0; j < count && e->ncolors < NP_LOOK_COLORS_MAX && c < at + len; j++) {
+                        const size_t pl = p[c];
+                        if (pl == 0 || pl >= NP_LOOK_PART_MAX || c + 1 + pl + 3 > at + len) break;
+                        NpColor *col = &e->colors[e->ncolors++];
+                        memcpy(col->part, p + c + 1, pl), col->part[pl] = 0, memcpy(col->rgb, p + c + 1 + pl, 3);
+                        c += 1 + pl + 3;
+                    }
                     for (char *h = e->hero; *h; h++) if (!((*h >= 'a' && *h <= 'z') || (*h >= '0' && *h <= '9') || *h == '_')) { e->hero[0] = 0; break; }
                 }
                 at += len;
@@ -576,14 +587,27 @@ static DWORD WINAPI net_main(void *arg) {
                     memcpy(ap + len, hands, hn), len += hn;
                 }
                 const char *hos_netplay_char_local(void);   /* (host/netplay_chars.c: the character we play, "" Link) */
+                int hos_netplay_colors_local(int child, NpColor *out, int cap);   /* (and our colours of an age) */
                 const char *hero = hos_netplay_char_local();
+                NpColor cols[NP_LOOK_COLORS_MAX];
+                const int ncols = hos_netplay_colors_local(oot_childhood() ? 1 : 0, cols, NP_LOOK_COLORS_MAX);
                 const size_t hl = strlen(hero);
-                const int with_look = hl && hl < NP_LOOK_ID_MAX && len + 4 + hl <= sizeof ap;
+                size_t look = 1 + hl + (ncols ? 1 : 0);
+                for (int k = 0; k < ncols; k++) look += 1 + strlen(cols[k].part) + 3;
+                const int with_look = (hl || ncols) && hl < NP_LOOK_ID_MAX && len + 3 + look <= sizeof ap;
                 if (with_look) {
-                    ap[len++] = NP_APPEAR_LOOK, ap[len++] = (uint8_t)(hl + 1), ap[len++] = 0;
+                    ap[len++] = NP_APPEAR_LOOK, ap[len++] = (uint8_t)look, ap[len++] = (uint8_t)(look >> 8);
                     ap[len++] = (uint8_t)hl, memcpy(ap + len, hero, hl), len += hl;
+                    if (ncols) {
+                        ap[len++] = (uint8_t)ncols;
+                        for (int k = 0; k < ncols; k++) {
+                            const size_t pl = strlen(cols[k].part);
+                            ap[len++] = (uint8_t)pl, memcpy(ap + len, cols[k].part, pl), len += pl;
+                            memcpy(ap + len, cols[k].rgb, 3), len += 3;
+                        }
+                    }
                 }
-                const NpAppear a = {1, (uint8_t)(oot_childhood() ? 1 : 0), (uint8_t)(with_look ? 1 : 0), (uint8_t)(1 + with_hands + with_look)};
+                const NpAppear a = {1, (uint8_t)(oot_childhood() ? 1 : 0), (uint8_t)(with_look && hl ? 1 : 0), (uint8_t)(1 + with_hands + with_look)};
                 memcpy(ap, &a, sizeof a);
                 if (!appear_told || len != appear_len || memcmp(ap, appear_sent, len)) {
                     alive = send_frame(conn.fd, NP_APPEAR, ap, len);
@@ -780,6 +804,15 @@ int hos_netplay_peer_gear(int id, char out[][64], int kinds) {   /* (what a play
     if (has) memcpy(out, peers[id].gear, sizeof(peers[id].gear[0]) * (size_t)kinds);
     ReleaseSRWLockShared(&peers_lock);
     return has;
+}
+/* a player's colours of the age they play (NP_APPEAR_LOOK), how many */
+int hos_netplay_peer_colors(int id, NpColor *out, int cap) {
+    if (id < 1 || id > NP_MAX_PLAYERS) return 0;
+    AcquireSRWLockShared(&peers_lock);
+    const int n = peers[id].in && peers[id].appeared ? (peers[id].ncolors < cap ? peers[id].ncolors : cap) : 0;
+    memcpy(out, peers[id].colors, sizeof *out * (size_t)n);
+    ReleaseSRWLockShared(&peers_lock);
+    return n;
 }
 /* a player's name, "" not known */
 void hos_netplay_peer_name(int id, char *out, size_t cap) {

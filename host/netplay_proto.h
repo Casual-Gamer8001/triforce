@@ -106,9 +106,14 @@ typedef struct {
    what is in hand: u8 count, then {u8 EquipmentUser slot, u8 flags (1 a placement follows, 2 a name), u16 the bone its piece
    hangs from, [12 s16: the piece's 3x4 placement from the bone in 1/4096; none, unturned at it], [u8 length, the piece's row
    name]} each, for each awake piece of the hand slots (what is put away sleeps). NP_APPEAR_LOOK u8 length, the character's id
-   (host/netplay_chars.c: "linkle"; none, Link). A reader skips a kind it does not know) */
+   (host/netplay_chars.c: "linkle"; 0 long, Link), then (when the section goes on) u8 count and the colours of the age played,
+   {u8 length, the launcher's part id ("kokiri", "boots": launcher LinkColors.cs, Linkle.cs), u8 r, g, b} each. A reader skips
+   a kind it does not know, and what a section has past what it reads) */
 enum { NP_APPEAR_GEAR = 1, NP_APPEAR_HANDS = 2, NP_APPEAR_LOOK = 3 };
 #define NP_LOOK_ID_MAX 24
+#define NP_LOOK_COLORS_MAX 24
+#define NP_LOOK_PART_MAX 24
+typedef struct { char part[NP_LOOK_PART_MAX]; uint8_t rgb[3]; } NpColor;
 #define NP_HANDS_MAX 320
 
 /* a rotation's rows as a quaternion, and back */

@@ -56,6 +56,7 @@ struct Texture {
     bool bc_resized = false;  // (hookshot-amd: its BC3 image is a resized copy, uneven block levels on AMD; vk_texture.cpp)
     bool bc1 = false;         // (Triforce) and that kept image is BC1, not BC3: every block of it decodes opaque (tex_bc1.h)
     uint32_t np_tint = 0;     // ((Triforce) a NetPlay puppet's texture to tint as it is decoded: its mark's id, np_tint.h; 0 none)
+    uint8_t dec_bc = 0;       // ((Triforce) and a BC1 (1) or BC3 (3) one, decoded on the CPU into its RGBA8 image to be tinted)
     bool bc1_no = false;      // (Triforce) it was BC1 and had to become BC3 (content with alpha, a copy on the GPU): it stays BC3
     int block_w = 1, block_h = 1, bpb = 0;   // the storage's blocks
     // the game's texture
