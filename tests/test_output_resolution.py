@@ -381,6 +381,7 @@ int main(int argc, char **argv) {
         if mode in (7, 8): mode += 1
         if res in ("7", "8"): res = str(int(res) + 1)
         if handheld: now, custom = "1536x864 (handheld)", "2560x1440"
+        if "vr=" not in ini: ini += ("" if not ini or ini.endswith("\n") else "\n") + "vr=0\n"   # (the flat window's: VR is on by default)
         used = [(s[2] if len(s) > 2 else s[0].lstrip("*"), s[1]) for s in screens]
         return (saved, handheld, res, ";".join(s[0] + ("=" + s[1] if s[1] else "") for s in screens), ini, env_size, mode, frame, now,
                 pool, shape, row_labels(used, custom, env_size is not None, legacy,

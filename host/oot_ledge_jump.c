@@ -19,7 +19,7 @@ int oot_game_rd(uint64_t a, void *out, size_t n);
 
 static int setting(void) {
     static int file = -1;
-    if (file < 0) file = hos_ini_option("ledge_jump", 0);
+    if (file < 0) file = hos_ini_option("ledge_jump", 1);
     return rx_option(HOS_OPT_LEDGE_JUMP, file) == 1;
 }
 

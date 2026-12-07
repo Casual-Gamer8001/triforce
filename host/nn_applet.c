@@ -220,7 +220,7 @@ static int output_mode(void) {
         /* ((Triforce VR) with VR on, the frame the VR tab's Render resolution asks for (vr_output_height, 16:9 at that height:
            gpu/vk/vk_menu.cpp), as the sizes a picture can have take it; the game's own 2048 x 1152 for its Game's native (0) or
            before a headset has told it; not over HOS_OUTPUT_RES */
-        if (ini_option("vr", 0) && !getenv("HOS_OUTPUT_RES")) {
+        if (ini_option("vr", 1) && !getenv("HOS_OUTPUT_RES")) {
             const long vh = ini_option("vr_resolution", 0) > 0 ? ini_option("vr_output_height", 0) : 0;
             unsigned uw = 0, uh = 0;
             if (vh > 0 && output_size_used((vh * 16 / 9) & ~1L, vh, &uw, &uh)) {

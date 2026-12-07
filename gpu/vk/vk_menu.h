@@ -230,7 +230,7 @@ struct Options {
     int wide_hud = 0;        // (Triforce) with Ultrawide: 0 the HUD in the middle 16:9, 1 its corner pieces at the screen's edges (host/oot_wide_hud.c)
     int sprint_button = 0;   // (Triforce) the sprint button: 0 off, 1 the left stick's click, 2 B (host/oot_sprint.h)
     int right_handed = 0;    // (Triforce) Link right-handed: his animation mirrored, what he holds in the other hand (host/vr_body.c)
-    int ledge_jump = 0;      // (Triforce) 0 Off (the game's own), 1 Auto: running off a ledge jumps (host/oot_ledge_jump.c)
+    int ledge_jump = 1;      // (Triforce) 0 Off (the game's own), 1 Auto: running off a ledge jumps (host/oot_ledge_jump.c)
     int sprint_mode = 0;     // 0 toggle (a press starts it, the next ends it), 1 hold
     int sword_button = 0;    // (Triforce) the sword's button: 0 Y, the game's; 1 B (host/oot_sword_button.c)
     int shield_button = 0;   // (Triforce) the shield's button: 0 none, 1 ZR (host/oot_shield_button.c)
@@ -250,7 +250,7 @@ struct Options {
     int debug_tools = 0;   // (hookshot) the Debug tab's tools (#785: flight, free camera, teleport, inventory): 0 off; HOS_OOT_CHEATS=1 also turns them on
     int mic = 1;          // (hookshot) the ocarina's microphone: 0 Off, 1 the system's default, 2.. a device as host->mic_name lists it (host/nn_audio_in.c)
     // (Triforce VR) the VR tab (vk_xr.cpp and host/vr_game.c read them through vk_xr_cfg; vr is read at the start)
-    int vr = 0;                 // 0 off, 1 VR through OpenXR
+    int vr = 1;                 // 0 off, 1 VR through OpenXR (Triforce VR: on unless the player turns it off)
     int vr_view = 1;            // 0 Theater (the game on a floating screen), 1 Immersive (the game's camera follows the head)
     int vr_screen_size = 65;    // the floating screen's width, degrees of the view (45 to 125)
     int vr_screen_curve = 1;    // the floating screen curved around the head
@@ -277,7 +277,7 @@ struct Options {
     int vr_swing_speed = 230;   // a sword swing's hand speed, cm a second (100 to 500)
     int vr_charge_reach = 35;   // how far out from the head a swing must leave the hand to hold the charge, cm (25 to 70)
     int vr_hud_size = 100;      // the HUD panel's width, cm a metre away (40 to 200)
-    int vr_scheme = 0;          // the VR hand controllers' control scheme: 0 Standard, 1 Full Gesture (vk_xr.cpp)
+    int vr_scheme = 1;          // the VR hand controllers' control scheme: 0 Standard, 1 Full Gesture (vk_xr.cpp)
     int vr_dpad_gestures = 0;   // (Triforce VR) Standard's D-pad gestures (ocarina, Navi, boots, masks, Lens): 0 Enabled, 1 Disabled
     int vr_body = 1;            // first person: 0 Link hidden, 1 his arms on the controllers and his head hidden (host/vr_body.c)
     int vr_arm_reach = 135;     // the arms' stretch to reach the controllers, percent of their length (100 to 160)
