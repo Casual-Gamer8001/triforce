@@ -30,6 +30,22 @@ static Entry *table;
 static size_t table_cap, table_n;
 static char mods_root[MAX_PATH];   /* ((Triforce) the mods folder, as mods_scan found it: hos_mods_from_mod) */
 
+/* ((Triforce, 12-07) A host path of ours opened with fopen: the table's paths and the ones made here are joined with Windows'
+   backslashes, which CreateFileA's Linux side turns into slashes and fopen takes as part of a name. Every mod file's unpacked
+   size read as 0 on Linux, so no mod file got its room (hos_mods_table_size), and NetPlay's larger actor tables aborted the
+   game at its start on the Steam Deck */
+static FILE *host_fopen(const char *path, const char *mode) {
+#ifdef _WIN32
+    return fopen(path, mode);
+#else
+    char p[MAX_PATH];
+    size_t i = 0;
+    for (; path[i] && i + 1 < sizeof p; i++) p[i] = path[i] == '\\' ? '/' : path[i];
+    p[i] = 0;
+    return fopen(p, mode);
+#endif
+}
+
 static uint64_t hash_str(const char *s) {
     uint64_t h = 0xcbf29ce484222325ull;
     for (; *s; s++) h = (h ^ (uint8_t)*s) * 0x100000001b3ull;
@@ -182,7 +198,7 @@ static int mod_cmp(const void *a, const void *b) { return _stricmp(((const Mod *
 
 /* (Triforce) a file's bytes, at most `most` of them (a larger file: NULL), with a 0 after them; freed by the caller */
 static char *read_whole(const char *path, size_t most, size_t *len) {
-    FILE *f = fopen(path, "rb");
+    FILE *f = host_fopen(path, "rb");
     if (!f) return NULL;
     char *data = NULL;
     size_t n = 0, cap = 0;
@@ -547,7 +563,7 @@ int hos_mods_romfs(const char *rel, char *out, size_t cap) {
 /* ((Triforce) 11-17) The size a zstd file holds once unpacked: its frame header's content size (0: not a zstd frame, or
    the size not written) */
 static uint64_t zs_content_size(const char *host_path) {
-    FILE *f = fopen(host_path, "rb");
+    FILE *f = host_fopen(host_path, "rb");
     if (!f) return 0;
     uint8_t h[18] = {0};
     const size_t n = fread(h, 1, sizeof h, f);
