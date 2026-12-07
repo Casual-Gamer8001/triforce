@@ -11581,7 +11581,7 @@ void fill_replay_table(MkwVkRenderer& t) {
         if (id == HOS_OPT_CHEAT_SPEED) return menu_link_speed();   // ((Triforce) the Debug tab's Movement speed tool, host/hos_main.c)
         if (id == HOS_OPT_AUDIO_OUTPUT) return opts.audio_output;   // ((Triforce) the Audio output row now: its Mono, host/nn_audio.c audio_mono)
         if (id == HOS_OPT_MUTE_BACKGROUND) return opts.mute_background != 0;   // ((Triforce) the Mute in background row, host/nn_audio.c)
-        if (id == HOS_OPT_OCARINA_STICK) return opts.ocarina_stick != 0;   // ((Triforce) the Ocarina style row, host/vr_game.c)
+        if (id == HOS_OPT_OCARINA_STICK) return opts.ocarina_stick != 0;   // ((Triforce) the Ocarina style row, host/oot_pad.c)
         if (id == HOS_OPT_MIC_GAIN) return std::clamp(opts.mic_gain, 25, 400);   // ((Triforce) the Microphone gain row, host/nn_audio_in.c)
         if (id == HOS_OPT_AMIIBO_UNLIMITED) return opts.amiibo_unlimited != 0;   // ((Triforce) the Unlimited amiibo uses row, host/oot_amiibo_uses.c)
         if (id == HOS_OPT_COMPARE_PLAY) return menu_compare_play();   // ((Triforce, 11-30) the ReShade comparison's way to play: host/nn_hid.c

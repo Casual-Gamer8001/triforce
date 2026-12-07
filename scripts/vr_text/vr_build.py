@@ -23,10 +23,13 @@ import zlib
 import zstandard
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+TOOLS = os.path.join(os.path.dirname(HERE), "text_tweak")   # (the text tools, and every mode's texts: scripts/text_tweak)
 BLOCK = re.compile(r"(?m)^(?==== .+ ===$)")
 ADDED_TO = {"ActorMsg/PouchContent.msbt"}   # (these files' texts go under the game's own, not in its place)
 sys.path.insert(0, HERE)
+sys.path.insert(0, TOOLS)
 import mals_dump  # noqa: E402
+import text_tweak  # noqa: E402
 from mals_edit import encode  # noqa: E402
 
 
@@ -167,48 +170,9 @@ def main():
     ap.add_argument("--with-pouch", action="store_true", help="(kept for old commands: PouchContent is built anyway)")
     a = ap.parse_args()
     GAME_ROMFS[0] = a.romfs
-    build_all(a)
     originals = game_texts(a.game, a.lang)
     for scheme in [a.scheme] if a.scheme else ["gesture", "simplified"]:
         build(a, scheme, originals)
-
-
-ALL = os.path.join(HERE, "all")
-
-
-def all_edits(lang, originals):
-    """all/'s texts for one language: [(msbt, label, text)], a [New] label's as "+label" (mals_edit.py makes it)"""
-    out = []
-    for path, msbt in text_files(ALL, True):
-        for b in BLOCK.split(open(path, encoding="utf-8").read())[1:]:
-            label = re.match(r"=== (.+?) ===", b).group(1).strip()
-            new, add = section(b, "New").strip("\n"), section(b, "Add").strip("\n")
-            if new:
-                out.append((msbt, "+" + label, join_lines(new.split("\n"))))
-            elif add:
-                out.append((msbt, label, originals(msbt, label) + "\\n" + join_lines(add.split("\n"))))
-    return out
-
-
-def build_all(a):
-    """((Triforce) the ocarina's N64 controls) all/'s texts in every language's archive into <game>/vr_text/all/romfs, with
-    its size table (host/mods.c: always, VR's scheme over it)"""
-    if not os.path.isdir(ALL) or a.dry:
-        return
-    romfs = os.path.join(a.game, "vr_text", "all", "romfs")
-    mals = os.path.join(game_romfs(a.game), "Mals")
-    langs = sorted(n.split(".")[0] for n in os.listdir(mals) if n.endswith(".sarc.zs"))
-    for lang in langs:
-        e = all_edits(lang, game_texts(a.game, lang))
-        tsv = os.path.join(HERE, "all_edits.tsv")
-        with open(tsv, "w", encoding="utf-8") as f:
-            f.write("# made by vr_build.py from all/: MSBT, label, text\n")
-            f.writelines("%s\t%s\t%s\n" % x for x in e)
-        name = next(n for n in os.listdir(mals) if n.lower().startswith(lang.lower() + "."))
-        subprocess.run([sys.executable, "-I", os.path.join(HERE, "mals_edit.py"), "--game", a.game, "--romfs", game_romfs(a.game),
-                        "--lang", lang, "--edits", tsv, "--out", os.path.join(romfs, "Mals", name)], check=True)
-    size_table(a.game, romfs, langs)
-    print("vr_build: all: %d language(s) -> %s" % (len(langs), romfs))
 
 
 SOURCE = [os.path.join(HERE, "edits")]
@@ -224,9 +188,9 @@ def build(a, scheme, originals):
     """one scheme's texts, HUD hint table and size table into <game>/vr_text/<scheme>/romfs (host/mods.c: with VR on, that
     Control Scheme's, over the mods)"""
     e = edits(source(a), scheme, originals, a.with_pouch)
-    if os.path.isdir(ALL):   # ((Triforce) all/'s texts too: this archive is served over all/'s)
+    if os.path.isdir(text_tweak.TEXTS):   # ((Triforce) every mode's texts too: this archive is served over text_tweak's
         mine = {(m, l) for m, l, _ in e}
-        e += [x for x in all_edits(a.lang, originals) if (x[0], x[1].lstrip("+")) not in mine]
+        e += [x for x in text_tweak.edits(originals) if (x[0], x[1].lstrip("+")) not in mine]
     tsv = os.path.join(HERE, "vr_edits.tsv")
     with open(tsv, "w", encoding="utf-8") as f:
         f.write("# made by vr_build.py from vr_text/: MSBT, label, text\n")
@@ -237,10 +201,10 @@ def build(a, scheme, originals):
         return
     romfs = os.path.join(a.game, "vr_text", scheme, "romfs")
     name = next(n for n in os.listdir(os.path.join(game_romfs(a.game), "Mals")) if n.lower().startswith(a.lang.lower() + "."))
-    subprocess.run([sys.executable, "-I", os.path.join(HERE, "mals_edit.py"), "--game", a.game, "--romfs", game_romfs(a.game),
+    subprocess.run([sys.executable, "-I", os.path.join(TOOLS, "mals_edit.py"), "--game", a.game, "--romfs", game_romfs(a.game),
                     "--lang", a.lang,
                     "--edits", tsv, "--out", os.path.join(romfs, "Mals", name)], check=True)
-    size_table(a.game, romfs, [a.lang], os.path.join(a.game, "vr_text", "all", "romfs"))
+    size_table(a.game, romfs, [a.lang], os.path.join(a.game, "text_tweak", "romfs"))
     hint_keys(a.game, romfs, scheme)
 
 
@@ -358,7 +322,6 @@ def guide_key_offsets(b, field="GuideKey"):
 
 def hint_keys(game, romfs, scheme):
     """the hint table with each step's key as its [VR icon] ([VR2 icon]) asks, into the mod"""
-    sys.path.insert(0, HERE)
     import ctrlguide
     d = os.path.join(SOURCE[0], "prompts", "hud_hints")
     b = bytearray(open(os.path.join(game_romfs(game), HINT_TABLE), "rb").read())

@@ -1,5 +1,5 @@
 /* (Triforce) The Sword button row (0 Y, the game's own; 1 B; HOS_SWORD_BUTTON=y|b over it). B: in free play
-   (vr_game_free_play: not paused, no conversation or cutscene, Link in no scripted state) a press of B is the game's Y,
+   (oot_game_free_play: not paused, no conversation or cutscene, Link in no scripted state) a press of B is the game's Y,
    the sword's button: its draw, its swings, its charge; Y's own press does nothing there. B's own put-away goes to A,
    when A has nothing else to do: no action of A's (talk, check, open, pick up...), Link standing (Wait: his combat
    stance over, not moving) with something out (CommonUpper). Where Link cannot swing, B stays the game's: hanging,
@@ -24,11 +24,11 @@
 
 int rx_option(int id, int otherwise);
 int hos_ini_option(const char *key, int otherwise);
-uint64_t oot_link_c107(void);   /* host/vr_game.c */
-int vr_game_free_play(void);
+uint64_t oot_link_c107(void);   /* host/oot_game.c */
+int oot_game_free_play(void);
 int vr_session_on(void);
-int vr_game_rd(uint64_t a, void *out, size_t n);
-int vr_game_poke(uint64_t a, const void *from, size_t n);
+int oot_game_rd(uint64_t a, void *out, size_t n);
+int oot_game_poke(uint64_t a, const void *from, size_t n);
 
 #define PAD_A (1ull << 0)   /* HidNpadButton */
 #define PAD_B (1ull << 1)
@@ -115,7 +115,7 @@ int hos_oot_put_away_action(Ctx *c) {
     fn(c);
     inside = 0;
     g_prompt = 0;
-    const int ready = vr_game_free_play() && put_away_ready_at(c107);
+    const int ready = oot_game_free_play() && put_away_ready_at(c107);
     if (ready) {
         const uint32_t put_in = ACT_PUT_IN;
         memcpy(GP(c107 + 0x1850), &put_in, 4);
@@ -127,7 +127,7 @@ int hos_oot_put_away_action(Ctx *c) {
 static int str_is(uint64_t a, const char *s) {
     char b[32];
     const size_t n = strlen(s) + 1;
-    return a && n <= sizeof b && vr_game_rd(a, b, n) && !memcmp(b, s, n);
+    return a && n <= sizeof b && oot_game_rd(a, b, n) && !memcmp(b, s, n);
 }
 /* f_80a8b060, a text looked up: DoCommand_00's PutIn while it is the put-away's, CtrlGuide_00's PutAway */
 int hos_oot_put_away_text(Ctx *c) {
@@ -135,18 +135,18 @@ int hos_oot_put_away_text(Ctx *c) {
     if (inside || !setting()) return 0;
     const uint64_t file_at = c->x[2], label_at = c->x[3];
     uint64_t file = 0, label = 0;
-    if (!vr_game_rd(file_at, &file, 8) || !vr_game_rd(label_at, &label, 8)) return 0;
+    if (!oot_game_rd(file_at, &file, 8) || !oot_game_rd(label_at, &label, 8)) return 0;
     if (log_on() && str_is(file, "LayoutMsg/DoCommand_00")) {   /* (the A prompt's texts as asked, the first few) */
         static int told;
         char l[24] = "";
-        vr_game_rd(label, l, sizeof l - 1);
+        oot_game_rd(label, l, sizeof l - 1);
         if (told < 12) told++, hos_log("sword button: the A prompt asks DoCommand_00's %s", l);
     }
     if (str_is(file, "LayoutMsg/CtrlGuide_00") && str_is(label, "PutAway")) {   /* (a hint set's step, as it is made) */
         uint64_t up[2] = {0, 0};   /* (the text wrapper's frame: who called it) */
         char st[48];
         link_state(st);
-        if (!vr_game_rd(c->x[29], up, 16) || up[1] != HINT_STEP_RET || no_swing(st)) return 0;
+        if (!oot_game_rd(c->x[29], up, 16) || up[1] != HINT_STEP_RET || no_swing(st)) return 0;
         const A64Fn fn = a64_lookup(0x80a8b060ULL);
         if (!fn) return 0;
         inside = 1;
@@ -162,16 +162,16 @@ int hos_oot_put_away_text(Ctx *c) {
     if (!str_is(file, "LayoutMsg/DoCommand_00") || !str_is(label, "PutIn")) return 0;
     const A64Fn fn = a64_lookup(0x80a8b060ULL);
     const uint64_t new_file = TEXT_PUT_AWAY_FILE, new_label = TEXT_PUT_AWAY_LABEL;
-    if (!fn || !vr_game_poke(file_at, &new_file, 8) || !vr_game_poke(label_at, &new_label, 8)) return 0;
+    if (!fn || !oot_game_poke(file_at, &new_file, 8) || !oot_game_poke(label_at, &new_label, 8)) return 0;
     inside = 1;
     fn(c);
     inside = 0;
-    vr_game_poke(file_at, &file, 8), vr_game_poke(label_at, &label, 8);
+    oot_game_poke(file_at, &file, 8), oot_game_poke(label_at, &label, 8);
     if (log_on()) hos_log("sword button: the A prompt says Put Away");
     return 1;
 }
 
-/* ((Triforce) Right handed Link (his animations mirrored, host/vr_body.c): a side slash's kind, as the game picks it from the
+/* ((Triforce) Right handed Link (his animations mirrored, host/oot_right_handed.c): a side slash's kind, as the game picks it from the
    stick in the wind-up (component 107 +0x1780: 3 the slash to the left, 4 to the right), turned about, so the mirrored animation
    slashes the way the stick is; each pick of the game's once (a pick changed in the wind-up, the stick moved: that one too),
    never the kind put here. Through his attack (the wind-up, ChargeWait, and the slashes, Cut...) */
@@ -207,15 +207,15 @@ void hos_oot_sword_pad(uint64_t *buttons) {
     if (now & ~last & PAD_B) {
         char st[48];
         link_state(st);
-        b_mine = vr_game_free_play() && !no_swing(st) && !vr_game_b_raw();
+        b_mine = oot_game_free_play() && !no_swing(st) && !vr_game_b_raw();
         if (log_on()) hos_log("sword button: B %s (Link's state %s)", b_mine ? "as Y" : "left to the game", st[0] ? st : "-");
     }
     if (now & ~last & PAD_A) {
         int vr_game_a_raw(void);
-        a_mine = !(now & PAD_B) && vr_game_free_play() && put_away_ready() && !vr_game_a_raw();
+        a_mine = !(now & PAD_B) && oot_game_free_play() && put_away_ready() && !vr_game_a_raw();
         if (log_on() && a_mine) hos_log("sword button: A puts away (B)");
     }
-    if (now & ~last & PAD_Y) y_kept = !vr_session_on() && vr_game_free_play();
+    if (now & ~last & PAD_Y) y_kept = !vr_session_on() && oot_game_free_play();
     if (!(now & PAD_B)) b_mine = 0;
     if (!(now & PAD_Y)) y_kept = 0;
     if (!(now & PAD_A)) a_mine = 0;

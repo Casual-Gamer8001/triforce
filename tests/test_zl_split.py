@@ -1,12 +1,12 @@
-"""(Triforce VR) The ZL split: ZL is Link's Z stance and shield alone, the lock-on button the lock-on alone (on with the Shield
+"""(Triforce) The ZL split: ZL is Link's Z stance and shield alone, the lock-on button the lock-on alone (on with the Shield
 button ZR, host/oot_shield_button.c: ZR the shield, ZL the lock-on; and Full Gesture's hands, vr_pad_read). The game takes
 ZL twice: Link's pad reading puts it in his held buttons (bit 2 of [component 107 +0x50], which the stance follows) and in
 his lock-on component's flags (component 43, +0x1bc bit 3, the lock-on's button), from which that component's update
-f_80608d00 locks on. A hook at that update's head (nx2/oot_patches.py patch_lock_button, host/vr_game.c hos_oot_lock_button)
+f_80608d00 locks on. A hook at that update's head (nx2/oot_patches.py patch_lock_button, host/oot_pad.c hos_oot_lock_button)
 makes bit 3 the lock-on button's while the split is on. No game here: the patch runs on a made-up lifted file, and the
 hook's choice and the button's way from the pad are checked in the sources.
 
-python -I -B tests/test_vr_zl_split.py
+python -I -B tests/test_zl_split.py
 """
 import ast
 import re
@@ -83,50 +83,48 @@ def main():
     untouched, n = ns["patch_lock_button"](other)
     if n != 0 or untouched != other:
         raise SystemExit("patch_lock_button changed a file without f_80608d00")
-    vr_hooks = py_block(patches, "        if protect_hearts:   # ((Triforce VR) the arms' hook")
-    in_order(vr_hooks, ["out, n = patch_strafe(out)", "out, n = patch_lock_button(out)", "lock_sites += n"], "the VR hooks")
+    hooks = py_block(patches, "        if protect_hearts:   # ((Triforce) the gameplay features' hooks")
+    in_order(hooks, ["out, n = patch_strafe(out)", "out, n = patch_lock_button(out)", "lock_sites += n"], "the gameplay hooks")
     if "if protect_hearts and lock_sites != 1:" not in patches:
         raise SystemExit("a build without the hook is no longer warned about")
 
-    vr = (ROOT / "host" / "vr_game.c").read_text(encoding="utf-8")
-    if "static int zl_split(void) { return __atomic_load_n(&g_zl_split, __ATOMIC_RELAXED); }" not in vr:
-        raise SystemExit("the split is no longer turned on by vr_game_zl_split alone")
-    hook = block(vr, "int hos_oot_lock_button(Ctx *c) {")
-    in_order(hook, ["if (inside || !zl_split() || !c->x[0]) return 0;",
-                    "if (!comps || rd_ptr(comps + 0x158) != c->x[0]) return 0;",
-                    "rd_ptr(comps + 107 * 8)", "rd_ptr(c107 + 0x50)",
-                    "rd(c->x[0] + 0x1bc, &flags, 2)", "rd(c107 + 0x28, state, 8)",
-                    "const uint64_t mgr = rd_ptr(0x84eb4840ULL);",
-                    "const int open = !(mgr && rd_ptr(mgr + 0x68)) && !(state[1] & 0x1800) && !(state[0] & 0x40000);",
+    pad_c = (ROOT / "host" / "oot_pad.c").read_text(encoding="utf-8")
+    if "if (inside || !__atomic_load_n(&g_zl_split, __ATOMIC_RELAXED) || !c->x[0]) return 0;" not in pad_c:
+        raise SystemExit("the split is no longer turned on by oot_zl_split alone")
+    hook = block(pad_c, "int hos_oot_lock_button(Ctx *c) {")
+    in_order(hook, ["if (!comps || oot_game_ptr(comps + 0x158) != c->x[0]) return 0;",
+                    "oot_game_ptr(comps + 107 * 8)", "oot_game_ptr(c107 + 0x50)",
+                    "oot_game_rd(c->x[0] + 0x1bc, &flags, 2)", "oot_game_rd(c107 + 0x28, state, 8)",
+                    "const uint64_t mgr = oot_game_ptr(0x84eb4840ULL);",
+                    "const int open = !(mgr && oot_game_ptr(mgr + 0x68)) && !(state[1] & 0x1800) && !(state[0] & 0x40000);",
                     "const int lock = open && __atomic_load_n(&g_lock_button, __ATOMIC_RELAXED) && !g_ocarina_stick;",
                     "if (lock) want |= 8;",
                     "else if (buttons & 4 && !(state[1] >> 28 & 1)) want &= (uint16_t)~8;",
-                    "if (want != flags) poke(c->x[0] + 0x1bc, &want, 2);"], "hos_oot_lock_button")
+                    "if (want != flags) oot_game_poke(c->x[0] + 0x1bc, &want, 2);"], "hos_oot_lock_button")
     returns = [r.strip() for r in re.findall(r"\breturn\b([^;]*);", hook)]
     if not returns or any(r not in ("0", "1") for r in returns) or returns.count("1") != 1:
         raise SystemExit("hos_oot_lock_button lets the game's update go on (0), or runs it itself once (1): %r" % returns)
-    in_order(hook, ["const A64Fn update = a64_lookup(0x80608d00ULL);", "update(c);", "poke(comp + 0x38, none, sizeof none)",
+    in_order(hook, ["const A64Fn update = a64_lookup(0x80608d00ULL);", "update(c);", "oot_game_poke(comp + 0x38, none, sizeof none)",
                     "return 1;"], "the shield alone's targets cleared after the game's update")
-    in_order(hook, ["update(c);", "rd(comp + 0x78, &count, 4)", "poke(entry, &head, 8)", "poke(comp + 0x88, &head, 8);",
-                    "poke(comp + 0x78, &zero, 4)"], "the shield alone's target entries given back before their count is cleared")
+    in_order(hook, ["update(c);", "oot_game_rd(comp + 0x78, &count, 4)", "oot_game_poke(entry, &head, 8)",
+                    "oot_game_poke(comp + 0x88, &head, 8);", "oot_game_poke(comp + 0x78, &zero, 4)"],
+             "the shield alone's target entries given back before their count is cleared")
 
     hid = (ROOT / "host" / "nn_hid.c").read_text(encoding="utf-8")
-    if "vr_game_lock_button" in hid:
+    if "oot_lock_button" in hid:
         raise SystemExit("nn_hid.c gives the lock-on button a pad's own button: L stays the game's")
-    in_order(hid, ["vr_pad_read(c, &buttons, stick);", "hos_oot_shield_pad(&buttons, stick);",
-                   "radial_menu_pad_read(c, &buttons, stick);"], "nn_hid.c's pad read")
     shield = (ROOT / "host" / "oot_shield_button.c").read_text(encoding="utf-8")
-    in_order(shield, ["const int vr_own = vr_session_on() && !vr_simplified_sprint();", "if (vr_own || !setting()) {",
-                      "vr_game_zl_split(0), vr_game_lock_button(0);",
-                      "vr_game_zl_split(1);", "vr_game_lock_button((now & PAD_ZL) != 0);",
+    in_order(shield, ["oot_zl_split(0), oot_lock_button(0);", "oot_zl_split(1);", "oot_lock_button((now & PAD_ZL) != 0);",
                       "*buttons = (now & ~PAD_ZR) | PAD_ZL;"], "the Shield button's split")
-    pad = block(vr, "void vr_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {")
-    in_order(pad, ["vr_game_zl_split((*buttons & split) && !pad_last());", "vr_game_lock_button((*buttons & lock) != 0);",
-                   "*buttons &= ~(lock | split | jump);"], "Full Gesture's split")
-    head = (ROOT / "host" / "vr_game.h").read_text(encoding="utf-8")
-    for decl in ("void vr_game_zl_split(int on);", "void vr_game_lock_button(int held);"):
+    head = (ROOT / "host" / "oot_pad.h").read_text(encoding="utf-8")
+    for decl in ("void oot_zl_split(int on);", "void oot_lock_button(int held);"):
         if decl not in head:
-            raise SystemExit("host/vr_game.h no longer declares " + decl)
+            raise SystemExit("host/oot_pad.h no longer declares " + decl)
+    vr = ROOT / "host" / "vr_game.c"
+    if vr.exists():   # (the VR branch: Full Gesture's hands turn it on too)
+        pad = block(vr.read_text(encoding="utf-8"), "void vr_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {")
+        in_order(pad, ["oot_zl_split((*buttons & split) && !pad_last());", "oot_lock_button((*buttons & lock) != 0);",
+                       "*buttons &= ~(lock | split | jump"], "Full Gesture's split")
     print("the lock-on button's hook goes in once at f_80608d00; with the split on the lock-on button sets the lock-on's bit, "
           "ZL alone clears it; only the Shield button ZR and Full Gesture's hands turn it on")
 
