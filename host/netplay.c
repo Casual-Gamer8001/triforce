@@ -45,6 +45,9 @@ typedef int NpSock;
 #include "netplay_proto.h"
 #include "netplay_crypto.h"
 #include "netplay_anim.h"
+#define SK_TAG 0x80   /* (host/netplay_skel.c: NP_MOTION's tail a skeleton's pose, not an animation's change) */
+int hos_netplay_skel_on(void);
+size_t hos_netplay_skel_encode(uint8_t *out, size_t cap);
 
 void hos_log(const char *fmt, ...);
 int64_t hos_now_ns(void);
@@ -74,6 +77,9 @@ typedef struct {
     uint32_t poses;
     int64_t pose_at;   /* (when the last pose came, hos_now_ns) */
     NetAnim anim;      /* (what drives their animation, as their motions keep it) */
+    uint8_t skel[2048];   /* (their skeleton's pose, as their last motion's tail: host/netplay_skel.c) */
+    size_t skel_n;
+    uint32_t skel_seq;
 } Peer;
 static Peer peers[NP_MAX_PLAYERS + 1];
 static SRWLOCK peers_lock = SRWLOCK_INIT;   /* (the poses, read by the game's thread: hos_netplay_peer_pose) */
@@ -347,7 +353,13 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
             Peer *e = &peers[p[0]];
             memcpy(e->pos, m.pos, sizeof e->pos), np_rows_of(m.rot, e->rot);
             e->poses++, e->pose_at = hos_now_ns();
-            const int good = n == 1 + sizeof m || na_decode(&e->anim, p + 1 + sizeof m, n - 1 - sizeof m);
+            const uint8_t *tail = p + 1 + sizeof m;
+            const size_t tn = n - 1 - sizeof m;
+            int good = 1;
+            if (tn && tail[0] == SK_TAG) {
+                if ((good = tn <= sizeof e->skel)) memcpy(e->skel, tail, tn), e->skel_n = tn, e->skel_seq++;
+            } else if (tn)
+                good = na_decode(&e->anim, tail, tn);
             ReleaseSRWLockExclusive(&peers_lock);
             static int said;
             if (!good && said++ < 5) hos_log("netplay: an animation from %s did not read", e->name);
@@ -588,7 +600,8 @@ static DWORD WINAPI net_main(void *arg) {
                 AcquireSRWLockShared(&peers_lock);
                 now_anim = anim_local;
                 ReleaseSRWLockShared(&peers_lock);
-                if (now_anim.valid) {   /* (all of it for someone new in the scene, and every 3 s) */
+                if (hos_netplay_skel_on()) len += hos_netplay_skel_encode(buf + len, sizeof buf - len);   /* (the whole pose) */
+                else if (now_anim.valid) {   /* (all of it for someone new in the scene, and every 3 s) */
                     const int whole = !sent.valid || (audience & ~told_all) || now - whole_at > 3000000000LL;
                     const size_t alen = na_encode(&now_anim, &sent, whole, buf + len, sizeof buf - len);
                     if (alen && (whole || alen > 13)) len += alen;   /* (13: the header, five zero counts, no vector: nothing new) */
@@ -792,6 +805,14 @@ size_t hos_netplay_peer_hands(int id, uint8_t *out, size_t cap, uint32_t *seq) {
     const Peer *e = &peers[id];
     const size_t n = e->in && e->appeared && e->hands_n <= cap ? e->hands_n : 0;
     memcpy(out, e->hands, n), *seq = e->appears;
+    ReleaseSRWLockShared(&peers_lock);
+    return n;
+}
+size_t hos_netplay_peer_skel(int id, uint8_t *out, size_t cap, uint32_t *seq) {
+    if (id < 1 || id > NP_MAX_PLAYERS) return 0;
+    AcquireSRWLockShared(&peers_lock);
+    size_t n = peers[id].in && peers[id].skel_n <= cap ? peers[id].skel_n : 0;
+    if (n) memcpy(out, peers[id].skel, n), *seq = peers[id].skel_seq;
     ReleaseSRWLockShared(&peers_lock);
     return n;
 }

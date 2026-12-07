@@ -582,7 +582,8 @@ static int gear_pack(const char *mod, const char *row, uint8_t **pack, size_t *p
    by their own names, none loaded twice. Linkle's adult ones are 267 MB, each file the game's with her face's tracks changed
    throughout) */
 const char *hos_netplay_char_local(void);
-static int anims_shared(int c) { return c != LINK && !strcmp(hos_netplay_char_local(), characters[c].id); }
+int hos_netplay_skel_on(void);   /* (host/netplay_skel.c: posed by the skeleton, a puppet's animations are ours, whatever its character) */
+static int anims_shared(int c) { return hos_netplay_skel_on() || (c != LINK && !strcmp(hos_netplay_char_local(), characters[c].id)); }
 static int anim_differs(int c, const char *project) {   /* (its file not Link's own: its puppets load it) */
     for (int i = 0; i < baked[c].ndiff; i++) if (!_stricmp(baked[c].diff[i], project)) return 1;
     return 0;

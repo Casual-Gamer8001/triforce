@@ -48,6 +48,7 @@ int hos_netplay_room_other_age(int child);   /* host/netplay_chars.c */
 void hos_save_share_say(int row, const char *text);   /* host/save_share.c: HOS_SHARE_NOTICE, the line at the foot of the screen */
 const char *hos_netplay_char_local(void);   /* host/netplay_chars.c */
 int hos_netplay_anim_wanted(void);
+int hos_netplay_skel_on(void);   /* (host/netplay_skel.c: puppets posed by their players' skeletons, not animations) */
 void hos_netplay_anim_local(const NetAnim *a);
 int hos_netplay_peer_anim(int id, NetAnim *out);
 int hos_netplay_peer_gear(int id, char out[][64], int kinds);
@@ -133,6 +134,9 @@ static unsigned variant_now;   /* (and its variant of the place, np_place: a one
 static volatile uint64_t placed[SLOTS][8];   /* (by player and hand slot, the sword and shield their hands put: in_table) */
 static volatile int held_any;
 static volatile uint64_t live_actor[SLOTS];   /* (by player, its puppet while it is LIVE: in_table, no_player, any thread) */
+uint64_t hos_netplay_live_actor(int slot) {   /* (host/netplay_skel.c) */
+    return slot >= 0 && slot < SLOTS ? __atomic_load_n(&live_actor[slot], __ATOMIC_RELAXED) : 0;
+}
 static void let_go(int i) {   /* (a puppet's pieces left to the game again: it went, or another is made) */
     for (int k = 0; k < 8; k++) __atomic_store_n(&placed[i][k], 0, __ATOMIC_RELAXED);
 }
@@ -762,7 +766,7 @@ void hos_netplay_frame(Ctx *c) {
         }
     }
     hos_netplay_save_frame(c, event, map_since, scene_now, variant_now);
-    if (hos_netplay_anim_wanted()) {   /* (our Link's animation, for the network's tick) */
+    if (!hos_netplay_skel_on() && hos_netplay_anim_wanted()) {   /* (our Link's animation, for the network's tick) */
         NetAnim mine;
         const uint64_t me = oot_link_actor();
         if (me && read_anim(me, child ? 1 : 0, &mine)) hos_netplay_anim_local(&mine);
@@ -817,7 +821,7 @@ void hos_netplay_frame(Ctx *c) {
                 if (loop) {   /* (beside him wherever he goes, as he faces, and wearing and holding what he does) */
                     memcpy(s->pos, link, sizeof s->pos), s->pos[0] += ghost_x[gk], memcpy(s->rot, link_rot, sizeof s->rot);
                     s->age = child;
-                    loopback(c, s, child);
+                    if (!hos_netplay_skel_on()) loopback(c, s, child);   /* (else posed by our skeleton: host/netplay_skel.c) */
                     apply_gear(c, s, i, g);
                     if (s->phase != LIVE) continue;   /* (made again without a piece) */
                     put_hands(c, s, i, hands, hands_n, hands_seq);
@@ -876,7 +880,7 @@ void hos_netplay_frame(Ctx *c) {
             ease(s, p.pos, p.rot);
             put_pose(s->actor, s->pos, s->rot);
             NetAnim an;
-            if (hos_netplay_peer_anim(i, &an)) apply_anim(c, s, &an);
+            if (!hos_netplay_skel_on() && hos_netplay_peer_anim(i, &an)) apply_anim(c, s, &an);
             apply_gear(c, s, i, NULL);
             if (s->phase != LIVE) continue;
             uint8_t hb[NP_HANDS_MAX];

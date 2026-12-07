@@ -327,11 +327,19 @@ SLING_CALL = "    if (hos_netplay_sling_skip(c)) { f_82df1720(c); return; }   /*
 HOOKSHOT_HEADS = tuple("void f_%x(Ctx *__restrict A64_NOESC c) {\n" % a for a in (0x82e57c30, 0x82e57cb0, 0x82e57eb0, 0x82e58080,
                                                                                     0x82e58600))
 HOOKSHOT_CALL = "    if (hos_netplay_hookshot_skip(c)) { c->x[0] = 0; return; }   /* (nx2/oot_patches.py: NetPlay's puppets) */\n"
+# ((Triforce) NetPlay's skeleton: a puppet's bones posed from its player's at its world pass, after the mirror's hook (patch_world_pass
+# goes in later, at the head, so it ends up first): host/netplay_skel.c)
+WORLD_NP_CALL = "    hos_netplay_world_pass(c);   /* (nx2/oot_patches.py: NetPlay's skeleton) */\n"
+# (the world pass's other forms, the skeleton x0, reached by pointer: an actor's not taken by Link's (f_81501400) goes through one)
+WORLD_FORM_HEADS = tuple("void f_%x(Ctx *__restrict A64_NOESC c) {\n" % a for a in (0x81500560, 0x81500720, 0x81500960, 0x81500a80,
+                                                                                      0x81500d00, 0x81500ff0, 0x81501180))
 NETPLAY_HOOKS = ((FRAME_HEAD, FRAME_CALL, "extern void hos_netplay_frame(Ctx *c);"),
                  (EQUIP_HEAD, EQUIP_CALL, "extern int hos_netplay_equip_skip(Ctx *c);"),
                  (PLACE_HEAD, PLACE_CALL, "extern int hos_netplay_place_skip(Ctx *c);"),
                  (HANDLE_HEAD, HANDLE_CALL, "extern void hos_netplay_value_handle(Ctx *c);"),
-                 (SLING_HEAD, SLING_CALL, "extern int hos_netplay_sling_skip(Ctx *c);")) + tuple(
+                 (SLING_HEAD, SLING_CALL, "extern int hos_netplay_sling_skip(Ctx *c);"),
+                 (WORLD_HEAD, WORLD_NP_CALL, "extern void hos_netplay_world_pass(Ctx *c);")) + tuple(
+                 (head, WORLD_NP_CALL, "extern void hos_netplay_world_pass(Ctx *c);") for head in WORLD_FORM_HEADS) + tuple(
                  (head, HOOKSHOT_CALL, "extern int hos_netplay_hookshot_skip(Ctx *c);") for head in HOOKSHOT_HEADS)
 
 
