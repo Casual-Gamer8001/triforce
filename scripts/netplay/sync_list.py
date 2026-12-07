@@ -47,6 +47,9 @@ AMMO = ("Item_Arrow_Normal", "Item_Bomb", "Item_Bombchu", "Item_DekuNut", "Item_
 COUNTS = ("Obj_Heart_Piece",)
 MOSTS = ("Item_Token_Gold",)   # (counts that only ever grow: a drop is the game's own reload, never told)
 STATUS_COUNTS = ("MaxLife", "MPMax")
+# (the most each kind of ammo and the wallet hold: a struct of these members, the bags' and wallets' MaxNumGameData (RSDB
+# PouchActorInfo), raised to the bag's AfterExpansionMaxNum when it is got; grown only)
+MAX_NUMS = ("Arrow", "Bomb", "DekuNut", "DekuSeed", "DekuStick", "Rupee")
 BOTTLES = ("BottleA", "BottleB", "BottleC", "BottleD", "BottleE")
 PERSONAL = (
     "Navi_Ban", "Sequence_IsChildhood", "Sequence_IsChildEnteringDreamWorld", "Sequence_IsDisablePouchSyncEquipment",
@@ -136,6 +139,11 @@ def values(data, structs):
                else VALUE_TRADE if item in TRADE else VALUE_OWNED)
         out.append((h("PouchData.%s.StockNum" % item), 0, cls))
     out += [(h("PlayerStatus." + n), 0, VALUE_MOST) for n in STATUS_COUNTS] + [(h("PlayerStatus.CurrentRupee"), 0, VALUE_RUPEES)]
+    want = {h(n) for n in MAX_NUMS}
+    maxes = [e for e in structs.values() if {int(m["Hash"]) for m in e.get("DefaultValue", ())} == want]
+    if len(maxes) != 1:
+        raise SystemExit("sync_list: the ammo and wallet sizes' struct not found once (%d)" % len(maxes))
+    out += [(int(m["Value"]), 0, VALUE_MOST) for m in maxes[0]["DefaultValue"]]
     out += [(int(e["Hash"]), 1, VALUE_BOTTLE) for e in data["Enum"]
             if e.get("SaveFileIndex") == 0 and list(e.get("RawValues", ()))[:2] == ["Empty", "RedPotion"]]
     ints = {int(e["Hash"]) for e in data["Int"]}
