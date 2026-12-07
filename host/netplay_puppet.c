@@ -58,6 +58,8 @@ size_t hos_netplay_peer_hands(int id, uint8_t *out, size_t cap, uint32_t *seq);
 void hos_netplay_hands_local(const uint8_t *body, size_t n);
 void hos_netplay_save_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsigned variant);   /* host/netplay_save.c */
 void hos_netplay_mobs_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsigned variant);   /* host/netplay_mobs.c */
+void hos_netplay_shots_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsigned variant);  /* host/netplay_shots.c */
+void hos_netplay_shots_forget(void);
 void hos_netplay_mobs_beat(void);   /* host/netplay_mobs_hooks.c: the frame's head, for the brain hold's table */
 void hos_netplay_mobs_hold_set(const uint64_t *components, size_t n, uint32_t and_mask, uint32_t or_mask);
 void hos_netplay_autoconnect(void);   /* host/netplay.c: connected again at the start when left connected */
@@ -781,6 +783,7 @@ void hos_netplay_frame(Ctx *c) {
     if (!in_map || strcmp(map, map_now)) {   /* (a new map, or none: its actors went with the old one) */
         for (int i = 0; i < SLOTS; i++) slots[i].phase = FREE, slots[i].actor = 0, went(i);
         hos_netplay_mobs_hold_set(NULL, 0, ~0u, 0);   /* (no enemy held: their components went too) */
+        hos_netplay_shots_forget();   /* (no copy's blast nor enemy's Life known: the same) */
         snprintf(map_now, sizeof map_now, "%s", in_map ? map : "");
         char place[96];
         variant_now = np_place(map_now, place, sizeof place), scene_now = in_map ? np_scene_id(place) : 0;
@@ -804,6 +807,7 @@ void hos_netplay_frame(Ctx *c) {
     }
     hos_netplay_save_frame(c, event, map_since, scene_now, variant_now);
     hos_netplay_mobs_frame(c, event, map_since, scene_now, variant_now);
+    hos_netplay_shots_frame(c, event, map_since, scene_now, variant_now);
     if (!hos_netplay_skel_on() && hos_netplay_anim_wanted()) {   /* (our Link's animation, for the network's tick) */
         NetAnim mine;
         const uint64_t me = oot_link_actor();
