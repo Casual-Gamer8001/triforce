@@ -507,7 +507,7 @@ static void live_input(void) {
                         rx_option_set(HOS_OPT_TEXT_CHAR, t[0] == '\\' && t[1] == 'b' ? (t++, 8) : (unsigned char)*t);
                 void hos_oot_live_crawl(const char *line);   /* host/hos_main.c: "!banc", "!pos", "!hold", "!where" (the pipeline crawl) */
                 if (!strncmp(line, "!banc ", 6) || !strncmp(line, "!give ", 6) || !strncmp(line, "!items", 6) || !strncmp(line, "!pos ", 5) || !strncmp(line, "!hold ", 6) ||
-                    !strncmp(line, "!where", 6))
+                    !strncmp(line, "!where", 6) || !strncmp(line, "!assign ", 8))
                     hos_oot_live_crawl(line);
                 hos_log("hid: live command at %.1f s: %.*s", at / 1000.0, (int)(n > 1 ? n - 1 : 0), line);
                 continue;

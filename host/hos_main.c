@@ -1146,6 +1146,8 @@ static struct {
     int64_t retry_at;
     char give[96];   /* ("!give <pouch content name> <delta>": the Inventory page's edit by name, for the lab) */
     int give_delta, give_pending;
+    char assign[96];   /* ("!assign <item>": the item ZR uses, as the radial menus put one there; for the lab) */
+    int assign_pending;
 } crawl = {SRWLOCK_INIT};
 static const char *crawl_banc, *crawl_start, *crawl_boot, *crawl_go;   /* (set while oot_teleport serves a "!banc") */
 void hos_oot_live_crawl(const char *line) {
@@ -1169,6 +1171,8 @@ void hos_oot_live_crawl(const char *line) {
         if (sscanf(line + 6, "%95s %d", crawl.give, &crawl.give_delta) == 2) crawl.give_pending = 1;
     } else if (!strncmp(line, "!items", 6)) {
         crawl.give_pending = 2;
+    } else if (!strncmp(line, "!assign ", 8)) {
+        if (sscanf(line + 8, "%95s", crawl.assign) == 1) crawl.assign_pending = 1;
     }
     ReleaseSRWLockExclusive(&crawl.lock);
 }
@@ -2220,7 +2224,15 @@ static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components
         int give_delta = 0;
 const int give_pending = crawl.give_pending;
         if (give_pending) crawl.give_pending = 0, memcpy(give, crawl.give, sizeof give), give_delta = crawl.give_delta;
+        char assign[96] = "";
+        if (crawl.assign_pending) crawl.assign_pending = 0, memcpy(assign, crawl.assign, sizeof assign);
         ReleaseSRWLockExclusive(&crawl.lock);
+        if (assign[0]) {
+            void oot_enum_set(Ctx *c, const char *name, const char *value);   /* host/radial_menu_game.c */
+            int oot_childhood(void);
+            oot_enum_set(c, oot_childhood() ? "PlayerStatus.AssignableItem.Child" : "PlayerStatus.AssignableItem.Adult", assign);
+            hos_log("cheats: crawl: assign %s to ZR (%s)", assign, oot_childhood() ? "child" : "adult");
+        }
         if (give_pending == 1 && give[0]) {
             const int had = oot_item_get(c, give);
             const int done = had >= 0 && oot_item_give(c, give, had + give_delta);
