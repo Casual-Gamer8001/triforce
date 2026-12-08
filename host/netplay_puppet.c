@@ -161,6 +161,11 @@ static unsigned variant_now;   /* (and its variant of the place, np_place: a one
 static volatile uint64_t placed[SLOTS][24];   /* (by player and EquipmentUser slot, the pieces their hands put (the sword, the
                                                  shield, the Ocarina): in_table) */
 static volatile int held_any;
+static float oc_m[SLOTS][12];   /* (and the placement and bone their player's hangs from, as they sent it: the game puts its
+                                  worn placement back over a puppet's bind) */
+static volatile int oc_bone[SLOTS];
+static volatile uint64_t oc_skel[SLOTS][4];   /* (by player, their puppet's Ocarina's parts' skeletons while they play it:
+                                                 hos_netplay_piece_place) */
 static volatile uint64_t live_actor[SLOTS];   /* (by player, its puppet while it is LIVE: in_table, no_player, any thread) */
 void hos_netplay_slot_hero(int slot, char *out, size_t cap) {   /* (host/netplay_skel.c: the character its player plays, "" Link) */
     snprintf(out, cap, "%s", slot >= 0 && slot < SLOTS ? slots[slot].hero : "");
@@ -538,8 +543,58 @@ static uint64_t bind_of(uint64_t a) {   /* (a piece's first component's bind: +0
     return c0 && ok(c0 + 0x138, 0x38) ? c0 + 0x138 : 0;
 }
 
+/* a placing's start (host/netplay_skel.c, the world pass's forms, before the mirror's: x0 the thing's skeleton, x1 its base), any
+   thread: a puppet's Ocarina while its player plays it placed from its bind (its bone's place, its placement), as our Link's is.
+   Its own placing keeps it as put away whatever bone it hangs from (it has no player's action of playing): the worn placement at
+   the hand's bone. Not in the mirror's own placing of it (its reflection of this base, host/oot_right_handed.c) */
+static uint64_t first_skeleton(Ctx *c, uint64_t actor, float origin[3]);
+static int bone_world(uint64_t skel, int bone, const float origin[3], double w[3][4]);
+int *oot_rh_placing(void);   /* host/oot_right_handed.c: this thread's own run of a placing under way */
+void hos_netplay_piece_place(Ctx *c) {
+    const uint64_t sk = c->x[0], base = c->x[1];
+    if (!sk || !base) return;
+    int i = 0, hit = 0;
+    for (; i < SLOTS && !hit; i++)
+        for (int q = 0; q < 4 && !hit; q++) hit = __atomic_load_n(&oc_skel[i][q], __ATOMIC_RELAXED) == sk;
+    if (hit) i--;
+    else i = SLOTS;
+    if (i == SLOTS || *oot_rh_placing()) return;
+    const uint64_t p = __atomic_load_n(&live_actor[i], __ATOMIC_RELAXED), a = __atomic_load_n(&placed[i][OCARINA_SLOT], __ATOMIC_RELAXED);
+    const uint64_t bind = a ? bind_of(a) : 0;
+    float o1[3], o2[3];
+    double H[3][4];
+    const uint64_t psk = p && bind ? first_skeleton(c, p, o1) : 0;
+    if (!psk || oc_bone[i] < 0 || !first_skeleton(c, a, o2) || !bone_world(psk, oc_bone[i], o1, H) || !ok(base, 64)) return;
+    const float *m = oc_m[i];   /* (rows of its 3x4, as its player sent it) */
+    float *b = (float *)GP(base);   /* (columns of 4, the place last; relative to the thing's own origin) */
+    for (int r = 0; r < 3; r++)
+        for (int k = 0; k < 4; k++) {
+            double v = k == 3 ? H[r][3] - o2[r] : 0;
+            for (int q = 0; q < 3; q++) v += H[r][q] * m[q * 4 + k];
+            b[k * 4 + r] = (float)v;
+        }
+}
+
 /* our Link's hands as the appearance's section: u8 count, then {u8 slot, u8 flags (1 a placement follows, 2 a name), u16 the bone,
    [12 s16: the placement, in 1/4096], [u8 length, the name]} each */
+/* (a model's first part's skeleton and its instance's origin, for its bones' places in the world: 0 none) */
+static uint64_t first_skeleton(Ctx *c, uint64_t actor, float origin[3]) {
+    const uint64_t model = actor ? call5(c, 0x80994de0ULL, actor, 0, 0, 0, 0) : 0;
+    if (!model || !ok(model + 0x28, 8) || ld32(model + 0x20) < 1) return 0;
+    const uint64_t parts = ld64(model + 0x28), pk = parts ? ld64(parts) : 0, inst = pk ? ld64(pk) : 0;
+    if (!inst || !ok(inst + 0x2d0, 12) || !ok(inst + 0xf8, 8)) return 0;
+    memcpy(origin, GP(inst + 0x2d0), 12);
+    return ld64(inst + 0xf8);
+}
+/* (a bone's place in the world: its world entry's columns (16 bytes apart), its instance's origin added; rows of a 3x4) */
+static int bone_world(uint64_t skel, int bone, const float origin[3], double w[3][4]) {
+    const uint64_t worlds = skel && ok(skel + 0x20, 8) ? ld64(skel + 0x20) : 0;
+    if (!worlds || !ok(worlds + (uint64_t)bone * 64, 64)) return 0;
+    const float *e = (const float *)GP(worlds + (uint64_t)bone * 64);
+    for (int r = 0; r < 3; r++)
+        for (int k = 0; k < 4; k++) w[r][k] = e[k * 4 + r] + (k == 3 ? origin[r] : 0);
+    return 1;
+}
 static size_t read_hands(uint64_t actor, uint8_t *out, size_t cap) {
     const uint64_t comps = ld64(actor + 0x270), eu = comps ? ld64(comps + 0x200) : 0;
     size_t n = 1;
@@ -759,11 +814,22 @@ static void apply_hands(Ctx *c, Slot *s, int id, const uint8_t *b, size_t n) {
         const uint64_t a = slot_actor(eu, OCARINA_SLOT), bind = a ? bind_of(a) : 0;
         if (h->on) s->oc_sent = 1;
         __atomic_store_n(&placed[id][OCARINA_SLOT], h->on && bind ? a : 0, __ATOMIC_RELAXED);
+        if (h->on && bind) memcpy(oc_m[id], h->m, sizeof oc_m[id]);
+        {
+            const uint64_t model = h->on && bind ? call5(c, 0x80994de0ULL, a, 0, 0, 0, 0) : 0;
+            const uint64_t parts = model && ok(model + 0x28, 8) ? ld64(model + 0x28) : 0;
+            const int np = parts ? (int)ld32(model + 0x20) : 0;
+            for (int q = 0; q < 4; q++) {
+                const uint64_t pk = q < np && ok(parts + (uint64_t)q * 8, 8) ? ld64(parts + (uint64_t)q * 8) : 0, inst = pk ? ld64(pk) : 0;
+                __atomic_store_n(&oc_skel[id][q], inst && ok(inst + 0xf8, 8) ? ld64(inst + 0xf8) : 0, __ATOMIC_RELAXED);
+            }
+        }
         if (h->on && bind) {
             __atomic_store_n(&held_any, 1, __ATOMIC_RELAXED);
             const uint32_t why = ld32(a + 0x30) & 0x3ff;
             if ((why || ld32(a + 0x2c) == 6) && now - s->hand_at[OCARINA_SLOT] >= 250000000LL) s->hand_at[OCARINA_SLOT] = now, wake(c, s, a, why);
             const int bone = hos_netplay_skel_bone(id, h->bone);   /* (their bone in its own rig, by name) */
+            oc_bone[id] = bone;   /* (hos_netplay_piece_place) */
             if (bone >= 0) {
                 const uint32_t was = ld32(bind), to = (uint32_t)bone << 16 | (was & 0xffff);
                 if (was != to) memcpy(GP(bind), &to, 4);

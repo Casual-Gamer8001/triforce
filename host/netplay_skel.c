@@ -417,7 +417,9 @@ static int mirrored_puppets(Ctx *c, OotRhOther *out, int cap) {
 }
 
 /* the world pass's start (x0 the skeleton), after the mirror's hook: our Link's pose taken; a puppet's put on it */
+void hos_netplay_piece_place(Ctx *c);   /* host/netplay_puppet.c: a puppet's Ocarina in its hands */
 void hos_netplay_world_pass(Ctx *c) {
+    hos_netplay_piece_place(c);
     if (!hos_netplay_skel_on()) return;
     static volatile LONG told_mirror;
     if (!InterlockedCompareExchange(&told_mirror, 1, 0)) oot_rh_others(mirrored_puppets);
