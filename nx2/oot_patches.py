@@ -327,6 +327,10 @@ SLING_CALL = "    if (hos_netplay_sling_skip(c)) { f_82df1720(c); return; }   /*
 HOOKSHOT_HEADS = tuple("void f_%x(Ctx *__restrict A64_NOESC c) {\n" % a for a in (0x82e57c30, 0x82e57cb0, 0x82e57eb0, 0x82e58080,
                                                                                     0x82e58600))
 HOOKSHOT_CALL = "    if (hos_netplay_hookshot_skip(c)) { c->x[0] = 0; return; }   /* (nx2/oot_patches.py: NetPlay's puppets) */\n"
+# ((Triforce) NetPlay, host/netplay_sound.c) xlink2's searchAndEmit, f_80460630 (x0 the user, x1 &asset, x2 &handle): every named
+# sound and effect the game starts, from any of its threads; our Link's own sounds are kept by their asset's name for the others
+EMIT_HEAD = "void f_80460630(Ctx *__restrict A64_NOESC c) {\n"
+EMIT_CALL = "    hos_netplay_sound_emit(c);   /* (nx2/oot_patches.py: NetPlay's sounds, host/netplay_sound.c) */\n"
 # ((Triforce) NetPlay's skeleton: a puppet's bones posed from its player's at its world pass, after the mirror's hook (patch_world_pass
 # goes in later, at the head, so it ends up first): host/netplay_skel.c)
 WORLD_NP_CALL = "    hos_netplay_world_pass(c);   /* (nx2/oot_patches.py: NetPlay's skeleton) */\n"
@@ -338,6 +342,7 @@ NETPLAY_HOOKS = ((FRAME_HEAD, FRAME_CALL, "extern void hos_netplay_frame(Ctx *c)
                  (PLACE_HEAD, PLACE_CALL, "extern int hos_netplay_place_skip(Ctx *c);"),
                  (HANDLE_HEAD, HANDLE_CALL, "extern void hos_netplay_value_handle(Ctx *c);"),
                  (SLING_HEAD, SLING_CALL, "extern int hos_netplay_sling_skip(Ctx *c);"),
+                 (EMIT_HEAD, EMIT_CALL, "extern void hos_netplay_sound_emit(Ctx *c);"),
                  (WORLD_HEAD, WORLD_NP_CALL, "extern void hos_netplay_world_pass(Ctx *c);")) + tuple(
                  (head, WORLD_NP_CALL, "extern void hos_netplay_world_pass(Ctx *c);") for head in WORLD_FORM_HEADS) + tuple(
                  (head, HOOKSHOT_CALL, "extern int hos_netplay_hookshot_skip(Ctx *c);") for head in HOOKSHOT_HEADS)
