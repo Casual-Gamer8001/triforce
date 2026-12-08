@@ -74,6 +74,7 @@
 #include "grass_distance.h"   // ((Triforce) the Grass distance row: grass_words, grass_patch)
 #include "vk_shader.h"
 #include "vk_texture.h"
+#include "np_tint.h"   // ((Triforce) NetPlay's puppets' colours: np_swap)
 #include "movie_upscale_policy.h"
 #include "upscale_off.h"      // ((Triforce, 11-22, GPUWORK-20) which network dispatches the plain stretch stands in for)
 #include "vk_n64.h"           // ((Triforce, 11-22, N64 Classic) its 3D pass in the gameplay upscale's place: n64_upscale)
@@ -6914,6 +6915,37 @@ VkDescriptorBufferInfo kept_uniform(desc_keep::Prog* kp, size_t j, const NvnStat
 /// A sampled texture's view (as texture_view_of gives it: null, the dummy is drawn) and Texture, and its sampler, through the
 /// per-binding reuse: descriptor j of kp (null: resolved, as before). A draw's (not compute's) new ASTC textures may wait a frame.
 /// scene: the draw renders the jittered scene (draw_in_scene), its sampler the one with the upscaler's texture LOD bias
+// ((Triforce) NetPlay's puppets' colours, np_tint.h) the puppet whose skinning palette the draw being built reads (its vertex
+// stage's uniform buffers 3 and 4: build_descriptors), -1 none; its part textures' views given that puppet's dyed copies
+// (np_swap), after the per-binding reuse keeps the texture's own: another draw of the same handles (our Link's, another
+// puppet's) never takes a copy. The whole-draw skip cannot cross puppets: its signature holds the palette's place
+thread_local int np_cur_slot = -1;
+// (the puppet of a draw: its vertex stage's uniform buffers 3 and 4 that its shader reads; the other stays bound from the draw before,
+// often another puppet's)
+int np_puppet_of(const NvnState& s, const Program& p) {
+    if (!np_tint::palettes_any.load(std::memory_order_relaxed)) return -1;
+    bool used[2] = {false, false};
+    for (const Stage& st : p.stages)
+        if (st.nvn_stage == 0)
+            for (const auto& d : st.info.constant_buffer_descriptors)
+                for (uint32_t k = 0; k < d.count; k++)
+                    if (d.index + k == 6 || d.index + k == 7) used[d.index + k - 6] = true;
+    return np_tint::puppet_of(used[0] ? s.ubo[0][3].addr : 0, s.ubo[0][3].size, used[1] ? s.ubo[0][4].addr : 0, s.ubo[0][4].size);
+}
+void np_swap(uint32_t handle, VkImageViewType vt, VkImageView* view, Texture** tex) {
+    if (np_cur_slot < 0 || !*tex || !(*tex)->np_part || !handle) return;
+    const uint32_t entry = np_tint::entry_for(np_cur_slot, (*tex)->np_part);
+    if (!entry) return;
+    nvn_tex t;
+    nvn_view v;
+    bool has_view = false;
+    if (!texture_of((int)(handle & 0xFFFFF), &t, &v, &has_view)) return;
+    ParLock lk;
+    Texture* dyed = texture_variant(&t, entry);
+    VkFormat fmt = VK_FORMAT_UNDEFINED;
+    const VkImageView dv = dyed ? texture_view(dyed, &t, has_view ? &v : nullptr, vt, ViewUse::Sample, &fmt, VK_FORMAT_UNDEFINED) : VK_NULL_HANDLE;
+    if (dv) *view = dv, *tex = dyed;
+}
 VkSampler kept_texture(desc_keep::Prog* kp, size_t j, uint32_t handle, VkImageViewType vt, bool compare, bool compute, bool scene,
                        VkImageView* view, Texture** tex) {
     using namespace desc_keep;
@@ -6935,6 +6967,7 @@ VkSampler kept_texture(desc_keep::Prog* kp, size_t j, uint32_t handle, VkImageVi
             count_add(st_dk_taken, 1);
             *view = (VkImageView)(uintptr_t)e->out[1], *tex = (Texture*)(uintptr_t)e->out[2];
             view_slot_known = (e->flags & 1) != 0;
+            np_swap(handle, vt, view, tex);
             return (VkSampler)(uintptr_t)e->out[0];
         }
     }
@@ -6953,6 +6986,7 @@ VkSampler kept_texture(desc_keep::Prog* kp, size_t j, uint32_t handle, VkImageVi
         else drop(*e), desc_drops++;   // (no sampler: the draw is left out, and the next one makes it again)
     }
     view_slot_known = known;
+    np_swap(handle, vt, view, tex);
     return smp;
 }
 
@@ -6961,6 +6995,7 @@ VkSampler kept_texture(desc_keep::Prog* kp, size_t j, uint32_t handle, VkImageVi
 void build_descriptors(const NvnState& s, const Program& p, bool keep = false, bool scene = false) {
     auto& dwr = dw();   // ((Triforce, 11-22, DESC-20) once a call: the thread's one DescWriter, reset in place, never swapped (TLS_OBJECT(dw))
     dwr.reset();
+    np_cur_slot = np_puppet_of(s, p);   // ((Triforce) a NetPlay puppet's draw: np_swap
     dwr.prog = &p;
     ub_prog_key = p.key;   // ((Triforce) the Grass distance row: uniform_range)
     desc_fp().clear(), desc_fp_dummy = false;   // (RX_VK_DESC_SLOTGEN: the samplers' generation is read before the first handle,
@@ -8251,6 +8286,10 @@ bool desc_sig_walk(const NvnState& s, const Program& p, desc_sig::Sig& out) {
     now.dummy = texture_dummy_generation(), now.epoch = texture_epoch();
     std::vector<uint64_t>& w = out.w;
     desc_sig::put_head(w, &p, sh.kinds, now);
+    // ((Triforce) NetPlay's puppets' colours: the puppet a draw is of (np_swap's). Its skinning palette is not read as a user uniform
+    // buffer, so without it a puppet's draw kept another's descriptors: their dyed copies)
+    if (np_tint::palettes_any.load(std::memory_order_relaxed))
+        w.push_back((uint64_t)(int64_t)np_puppet_of(s, p) + 2);
     static const bool stage_gen_off = getenv("RX_VK_BANK_GEN_OFF") != nullptr;   // (uniform_range's bank cache: its generation)
     for (const Stage& st : p.stages) {
         const Shader::Info& info = st.info;
@@ -12800,6 +12839,12 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
     const bool depth_writes = depth_layouts_on() && depth_target_writes(s, at);
     if (depth_layouts_on() && (last_desc_depth_fb || (depth_writes && depth_sampled_has(gfx_depth_sampled(), at.depth))))
         last_desc_valid = false;
+    // ((Triforce) NetPlay's puppets' colours: another puppet's draw of the program builds its own (np_swap's dyed copies))
+    static thread_local int np_built_slot = -1;
+    const int np_slot = np_tint::palettes_any.load(std::memory_order_relaxed)
+                            ? np_puppet_of(s, p)
+                            : -1;
+    if (np_slot != np_built_slot) last_desc_valid = false;
     const bool same_gens = !no_reuse && !strict && last_desc_valid && last_desc_prog == &p && last_desc_bind == s.bind_gen &&
                            last_desc_ub == ub_gen && last_desc_dgen == dgen &&
                            (slotgen ? last_desc_fp_on && desc_slots_kept(reg_gen) : last_desc_reg == reg_gen) &&
@@ -12836,6 +12881,7 @@ void draw(VkCommandBuffer cmd, NvnState& s, const DrawArgs& d) {
         if (!uo_fast) {
             const desc_keep::Stamps uo_at = uo ? ubo_only_stamps() : desc_keep::Stamps{};   // (read before the build: uboonly.h)
             build_descriptors(s, p, true, scene);   // (textures first used here are uploaded by the recording's upload command buffer)
+            np_built_slot = np_cur_slot;
             ubo_only_built(s, p, uo, uo_at, desc_dummies - dummies0, desc_dummies_known - known0);
         }
         FINE_N(FC_WRITES, (int64_t)dw().writes.size());

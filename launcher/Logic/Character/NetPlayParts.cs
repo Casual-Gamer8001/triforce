@@ -17,7 +17,7 @@ public static class NetPlayParts
     /// <summary>Link's parts, each the whole textures that are that part.</summary>
     static readonly (string Age, string Part, string[] Textures)[] LinkWhole =
     {
-        ("adult", "kokiri", new[] { "Mt_Vest_Player_Adult_Alb", "Angin_Tile_A_Alb" }),
+        ("adult", "kokiri", new[] { "Mt_Vest_Player_Adult_Alb", "Angin_Tile_A_Alb", "Mt_Angin_Acs_Player_Adult_Alb" }),
         ("adult", "kokiri_shirt", new[] { "Mt_Inner_Player_Adult_Alb" }),
         ("adult", "feathers", new[] { "Mt_Feather_Player_Adult_Alb" }),
         ("adult", "kokiri_belt", new[] { "Mt_Leater_Upper_Player_Adult_Alb" }),

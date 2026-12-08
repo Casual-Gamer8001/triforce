@@ -9,9 +9,11 @@
 // its player's own Link does.
 #pragma once
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -31,6 +33,12 @@ struct Part {
 };
 struct Entry { std::vector<Part> parts; bool measured = false; };
 constexpr size_t kBytes = 512;   // (host/netplay_chars.c NP_TINT_BYTES)
+constexpr uint32_t kPartMin = 1000;   // (a mark from here up: a character's part texture, drawn as it is; a puppet's draws dye a copy)
+constexpr uint32_t kPalette = 0x40000000u;   // (an id with this bit: a puppet's skinning palette's place, its slot in the low byte)
+constexpr int kSlots = 32, kPalettes = 8;   // (a model's parts' palettes, two each)
+inline uint64_t palettes[kSlots][kPalettes];   // (each puppet's last palettes seen: they take turns a frame, and the renderer runs
+inline int palette_at[kSlots];                 //  frames behind the game)
+inline std::atomic<int> palettes_any{0};
 inline std::mutex mu;
 inline std::string in;
 inline std::unordered_map<uint32_t, Entry> entries;
@@ -74,6 +82,26 @@ inline void option(int id, int value, int byte_id, int said_id) {
     std::lock_guard lk(mu);
     if (id == byte_id) {
         if (in.size() < kBytes) in += (char)(value & 0xff);
+    } else if (id == said_id && ((uint32_t)value & kPalette)) {   // (a puppet's palette: its place's 8 bytes; 0 its puppet gone)
+        const int slot = value & 0xff;
+        if (slot < kSlots && in.size() >= 8) {
+            uint64_t a = 0;
+            for (int i = 0; i < 8; i++) a |= (uint64_t)(uint8_t)in[i] << (8 * i);
+            bool seen = false;
+            for (int i = 0; i < kPalettes; i++) seen |= palettes[slot][i] == a;
+            if (!a) std::memset(palettes[slot], 0, sizeof palettes[slot]);
+            else if (!seen) {   // (a place another puppet had before is this one's now)
+                for (int k = 0; k < kSlots; k++)
+                    for (int i = 0; k != slot && i < kPalettes; i++)
+                        if (palettes[k][i] == a) palettes[k][i] = 0;
+                palettes[slot][palette_at[slot]++ % kPalettes] = a;
+            }
+            int any = 0;
+            for (int k = 0; k < kSlots; k++)
+                for (int i = 0; i < kPalettes; i++) any |= palettes[k][i] != 0;
+            palettes_any.store(any, std::memory_order_relaxed);
+        }
+        in.clear();
     } else if (id == said_id) {
         Entry e;
         if (parse(in, e) && !e.parts.empty()) entries[(uint32_t)value] = std::move(e);
@@ -145,6 +173,30 @@ inline void decode_bc(int kind, const uint8_t* blocks, uint32_t tw, uint32_t th,
                 if (kind == 3) p[3] = alpha[i];
             }
         }
+}
+
+/// the puppet whose skinning palette a draw reads (its vertex stage's uniform buffers a and b, their sizes), -1 none. The game keeps
+/// two palettes an instance, side by side, and draws from each in turn: the one told, or its neighbour (its size, to 256 bytes)
+inline int puppet_of(uint64_t a, uint32_t sa, uint64_t b, uint32_t sb) {
+    if (!palettes_any.load(std::memory_order_relaxed) || (!a && !b)) return -1;
+    const uint64_t na = ((uint64_t)sa + 255) & ~255ull, nb = ((uint64_t)sb + 255) & ~255ull;
+    std::lock_guard lk(mu);
+    for (int k = 0; k < kSlots; k++)   // (its own first: two puppets' palettes can lie side by side)
+        for (int i = 0; i < kPalettes; i++)
+            if (const uint64_t p = palettes[k][i]; p && ((a && a == p) || (b && b == p))) return k;
+    for (int k = 0; k < kSlots; k++)
+        for (int i = 0; i < kPalettes; i++) {
+            const uint64_t p = palettes[k][i];
+            if (p && ((a && na && (a == p + na || a + na == p)) || (b && nb && (b == p + nb || b + nb == p)))) return k;
+        }
+    return -1;
+}
+/// a puppet's dye of a part texture: its entry's id (the slot in the high half), 0 none
+inline uint32_t entry_for(int slot, uint32_t part) {
+    if (slot < 0 || part < kPartMin) return 0;
+    const uint32_t id = (uint32_t)slot << 16 | part;
+    std::lock_guard lk(mu);
+    return entries.count(id) ? id : 0;
 }
 
 /// how much a texel (RGBA8 at p, place x, y of w x h) belongs to a part's band, 0-1 (launcher TextureRecolor.Weight)

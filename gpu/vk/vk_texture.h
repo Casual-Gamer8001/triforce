@@ -57,6 +57,8 @@ struct Texture {
     bool bc1 = false;         // (Triforce) and that kept image is BC1, not BC3: every block of it decodes opaque (tex_bc1.h)
     uint32_t np_tint = 0;     // ((Triforce) a NetPlay puppet's texture to tint as it is decoded: its mark's id, np_tint.h; 0 none)
     uint8_t dec_bc = 0;       // ((Triforce) and a BC1 (1) or BC3 (3) one, decoded on the CPU into its RGBA8 image to be tinted)
+    uint32_t np_part = 0;     // ((Triforce) a NetPlay character's part texture (its mark's id, np_tint.h kPartMin up): drawn as it is, a
+                              // puppet's draws given its dyed copy (texture_variant)
     bool bc1_no = false;      // (Triforce) it was BC1 and had to become BC3 (content with alpha, a copy on the GPU): it stays BC3
     int block_w = 1, block_h = 1, bpb = 0;   // the storage's blocks
     // the game's texture
@@ -250,6 +252,9 @@ bool texture_views_gone_since(uint64_t since, std::vector<uint32_t>& out, uint64
 /// The texture an NVN texture's storage is (made and uploaded at first use, uploaded again when the CPU wrote its
 /// storage since). null for formats and targets that have no image (buffers, unknown formats).
 Texture* texture_get(const nvn_tex* t, bool for_sampling);
+/// ((Triforce) NetPlay) a puppet's dyed copy of a part texture: the same storage, made apart under the variant's key (its dye entry,
+/// np_tint.h), decoded and dyed as it uploads
+Texture* texture_variant(const nvn_tex* t, uint32_t variant);
 /// A view of it: the view's levels and layers (all when v is null), as view_type, in the view's format
 /// (attachment: one level, one layer; storage: one level, every layer, in a storage-capable format)
 enum class ViewUse { Sample, Attachment, Storage };

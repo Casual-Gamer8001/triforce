@@ -179,18 +179,27 @@ static uint8_t *read_zs(const char *path, size_t *n) {
     free(p);
     return d;
 }
-static void load_dicts(void) {
-    if (ndicts || !hos_romfs_dir) return;
-    char path[MAX_PATH];
-    snprintf(path, sizeof path, "%s/Pack/ZsDic.pack.zs", hos_romfs_dir);
-    size_t n = 0;
-    uint8_t *pack = read_zs(path, &n);
-    static const char *const names[] = {"zs.zsdic", "pack.zsdic", "bcett.byml.zsdic"};
-    for (int i = 0; pack && i < 3; i++) {
-        size_t s = 0, len = sarc_find(pack, n, names[i], &s);
-        if (len && (dicts[ndicts] = ZSTD_createDDict(pack + s, len))) ndicts++;
+static void load_dicts(void) {   /* (once, under a lock: two characters' bakes at once filled the table twice, past its end) */
+    static SRWLOCK lock = SRWLOCK_INIT;
+    static int done;
+    if (!hos_romfs_dir) return;
+    AcquireSRWLockExclusive(&lock);
+    if (!done) {
+        done = 1;
+        char path[MAX_PATH];
+        snprintf(path, sizeof path, "%s/Pack/ZsDic.pack.zs", hos_romfs_dir);
+        size_t n = 0;
+        uint8_t *pack = read_zs(path, &n);
+        static const char *const names[] = {"zs.zsdic", "pack.zsdic", "bcett.byml.zsdic"};
+        int got = 0;
+        for (int i = 0; pack && i < 3; i++) {
+            size_t s = 0, len = sarc_find(pack, n, names[i], &s);
+            if (len && (dicts[got] = ZSTD_createDDict(pack + s, len))) got++;
+        }
+        free(pack);
+        InterlockedExchange((volatile LONG *)&ndicts, got);
     }
-    free(pack);
+    ReleaseSRWLockExclusive(&lock);
 }
 
 /* ---- SARC (little-endian, as the game's packs and scripts/netplay/sarc.py) */
@@ -475,9 +484,9 @@ static int pack_model(const uint8_t *pack, size_t n, const char *age, char *fmdb
 }
 
 /* (the models being made, and the texture names they share) */
-/* ---- colours (TEST: HOS_NETPLAY_TINT_TEST=RRGGBB, the adult tunic of every character's puppet): a texture of a puppet's own
-   is marked for the renderer (gpu/vk/np_tint.h) in its last level's first block, an ASTC void-extent block of the colour 'NP'
-   'TI' <id>; the renderer tints it as it decodes it, by the tint the host named for that id (HOS_OPT_NP_TINT_*) */
+/* ---- colours: a character's part texture is marked for the renderer (gpu/vk/np_tint.h) in its last level's first block ('NP' 'TI'
+   <id>: an ASTC void-extent block, a BC1/BC3 colour block, a BC7 block of the reserved mode); the renderer dyes each puppet's copy
+   by the tint the host named for its slot and that id (HOS_OPT_NP_TINT_*) */
 static int tint_mark(uint8_t *bntx, size_t n, const char *name, unsigned id) {
     uint8_t *brti = NULL;
     for (size_t i = 0; !brti && i + 4 <= n && i < 0x10000; i++) if (!memcmp(bntx + i, "BRTI", 4)) brti = bntx + i;   /* (no memmem on Windows) */
@@ -1217,35 +1226,95 @@ static int alias_host(const char *rel, char *out, size_t cap) {   /* (an alias's
 }
 static void say16(uint8_t *o, int *k, unsigned v) { o[(*k)++] = (uint8_t)v, o[(*k)++] = (uint8_t)(v >> 8); }
 static uint8_t unit8(float v) { return (uint8_t)(v <= 0 ? 0 : v * 250 >= 255 ? 255 : (int)(v * 250 + 0.5f)); }
-static void slot_tint(int c, int child, int slot, int g, const char *project, const NpColor *cols, int ncols) {
-    if (!ncols) return;
+
+/* ---- ((Triforce) the renderer's dye: no copy of a character's model or textures a puppet; its part textures
+   marked once, in place (each its own id, NP_PART_MIN up: gpu/vk/np_tint.h kPartMin), as its model names them, and each puppet's
+   colours named to the renderer as dyes of those ids for its slot (hos_netplay_char_tints); the renderer gives that puppet's draws
+   (by its skinning palette: host/netplay_puppet.c) dyed copies. A puppet costs the game no memory of its colours */
+#define NP_PART_MIN 1000
+typedef struct { char tex[96]; unsigned id; } PartTexture;
+static PartTexture part_texs[NCHARS][32];
+static PartTexture part_ids[NCHARS * 32];   /* (the game's texture names marked, each one id whatever character has it: a texture
+                                               the characters share, their boots, is one in the game) */
+static int nids;
+static int nparts_of[NCHARS] = {0}, parts_marked[NCHARS];
+static void mark_parts(int c) {   /* (the game's thread, once a character, its editions made) */
+    if (parts_marked[c]) return;
+    parts_marked[c] = 1;
     parts_load();
     Baked *b = &baked[c];
-    char dir[MAX_PATH], dst[MAX_PATH], rel[260];
-    size_t mn = 0;
-    uint8_t *model = game_dir(dir, sizeof dir) ? read_zs(b->age[child].model, &mn) : NULL;
-    if (!model) return;
-    const int idx = slot * GENS + g;
-    static const char digits[] = "0123456789abcdefghijklmnopqrstuvwxyz";
-    const char *age = child ? "child" : "adult";
-    const char *texs[32];
-    int ntex = 0, tinted = 0;
-    for (int j = 0; j < ncols; j++)   /* (the textures the colours touch, each once, in the colours' order) */
-        for (int i = 0; i < nparts; i++) {
-            const PartRow *r = &part_rows[i];
-            if (strcmp(r->hero, characters[c].id) || strcmp(r->age, age) || strcmp(r->part, cols[j].part)) continue;
-            int t = 0;
-            while (t < ntex && strcmp(texs[t], r->tex)) t++;
-            if (t == ntex && ntex < 32) texs[ntex++] = r->tex;
+    char dir[MAX_PATH];
+    if (!game_dir(dir, sizeof dir)) return;
+    int marked = 0;
+    Loaded m[2] = {{0}};   /* (its models: a part texture still of the game's name is renamed for it, as OOTRR does Link's cloth tile:
+                              the game's own, shared (our own character's, Mido's), is loaded already, unmarked) */
+    int m_changed[2] = {0, 0};
+    for (int a = 0; a < 2; a++) if (b->age[a].model[0]) m[a].d = read_zs(b->age[a].model, &m[a].n);
+    for (int i = 0; i < nparts && nparts_of[c] < 32; i++) {
+        const PartRow *r = &part_rows[i];
+        if (strcmp(r->hero, characters[c].id)) continue;
+        int t = 0;
+        while (t < nparts_of[c] && strcmp(part_texs[c][t].tex, r->tex)) t++;
+        if (t < nparts_of[c]) continue;
+        PartTexture *pt = &part_texs[c][nparts_of[c]];
+        snprintf(pt->tex, sizeof pt->tex, "%s", r->tex);
+        char ed[160], rel[260], src[MAX_PATH], dst[MAX_PATH];
+        renamed(r->tex, characters[c].tag, ed, sizeof ed);   /* (the edition's own copy, when it made one) */
+        snprintf(rel, sizeof rel, "Tex/%s.bntx.zs", ed);
+        int own = alias_host(rel, src, sizeof src);
+        if (!own) {   /* (the game's name: the models pointed at a copy named for the character) */
+            char grel[260];
+            snprintf(grel, sizeof grel, "Tex/%s.bntx.zs", r->tex);
+            int used = 0;
+            for (int a = 0; a < 2; a++)
+                if (m[a].d) {
+                    const int k = rename_in(m[a].d, m[a].n, r->tex, ed);
+                    m_changed[a] |= k > 0, used += k + rename_in(m[a].d, m[a].n, ed, ed);
+                }
+            if (!used || !mod_or_game(b->mod, grel, src, sizeof src)) continue;
         }
-    for (int t = 0; t < ntex; t++) {
+        int k = 0;
+        while (k < nids && strcmp(part_ids[k].tex, ed)) k++;
+        if (k < nids) { pt->id = part_ids[k].id, nparts_of[c]++; continue; }   /* (marked already, for another character) */
+        if (nids == (int)(sizeof part_ids / sizeof part_ids[0])) continue;
+        pt->id = NP_PART_MIN + (unsigned)nids;
+        snprintf(part_ids[nids].tex, sizeof part_ids[nids].tex, "%s", ed), part_ids[nids].id = pt->id, nids++;
+        nparts_of[c]++;
+        size_t tn = 0;
+        uint8_t *tex = read_zs(src, &tn);
+        if (tex && !own) rename_in(tex, tn, r->tex, ed);
+        if (tex && tint_mark(tex, tn, ed, pt->id)) {
+            snprintf(dst, sizeof dst, "%snetplay_chars/%s/marked/Tex/%s.bntx.zs", dir, characters[c].id, ed);
+            make_dirs(dst);
+            if (write_zs(dst, tex, tn)) alias(rel, dst), marked++;
+        }
+        free(tex);
+    }
+    for (int a = 0; a < 2; a++) {
+        if (m[a].d && m_changed[a] && !write_zs(b->age[a].model, m[a].d, m[a].n))
+            hos_log("netplay: %s: its %s model not written with its renamed part textures", characters[c].id, a ? "child" : "adult");
+        free(m[a].d);
+    }
+    hos_log("netplay: %s's part textures marked for the renderer's dye: %d of %d", characters[c].id, marked, nparts_of[c]);
+}
+/* host/netplay_puppet.c, the game's thread: a puppet's colours as the renderer's dyes of its character's part textures for its slot;
+   how many */
+int hos_netplay_char_tints(int slot, const char *hero, int child, const NpColor *cols, int ncols) {
+    if ((!hero || !*hero) && ncols) hero = "link";
+    int c = 0;
+    while (c < NCHARS && (!hero || strcmp(characters[c].id, hero))) c++;
+    if (c == NCHARS || InterlockedCompareExchange(&baked[c].state, 2, 2) != 2) return 0;
+    mark_parts(c);
+    const char *age = child ? "child" : "adult";
+    int sent = 0;
+    for (int t = 0; t < nparts_of[c]; t++) {
         uint8_t say[NP_TINT_BYTES];
         int k = 1, np = 0;
-        for (int j = 0; j < ncols; j++)   /* (each part on it: its colour and band; a texel in two takes the first, as the launcher's) */
+        for (int j = 0; j < ncols; j++)
             for (int i = 0; i < nparts; i++) {
                 const PartRow *r = &part_rows[i];
-                if (strcmp(r->hero, characters[c].id) || strcmp(r->age, age) || strcmp(r->part, cols[j].part) || strcmp(r->tex, texs[t]) ||
-                    k + 11 + 8 * r->nrects > (int)sizeof say) continue;
+                if (strcmp(r->hero, characters[c].id) || strcmp(r->age, age) || strcmp(r->part, cols[j].part) ||
+                    strcmp(r->tex, part_texs[c][t].tex) || k + 11 + 8 * r->nrects > (int)sizeof say) continue;
                 say[k++] = cols[j].rgb[0], say[k++] = cols[j].rgb[1], say[k++] = cols[j].rgb[2];
                 say16(say, &k, (unsigned)(r->hue_lo * 10 + 0.5f)), say16(say, &k, (unsigned)(r->hue_hi * 10 + 0.5f));
                 say[k++] = unit8(r->min_sat), say[k++] = unit8(r->min_val), say[k++] = unit8(r->max_val), say[k++] = (uint8_t)r->nrects;
@@ -1253,33 +1322,17 @@ static void slot_tint(int c, int child, int slot, int g, const char *project, co
                     for (int e = 0; e < 4; e++) say16(say, &k, (unsigned)(r->rects[q][e] * 10000 + 0.5f));
                 np++;
             }
+        if (!np) continue;
         say[0] = (uint8_t)np;
-        char ed[160], src[MAX_PATH], name[160];
-        renamed(texs[t], characters[c].tag, ed, sizeof ed);   /* (the edition's own copy, when it made one) */
-        snprintf(rel, sizeof rel, "Tex/%s.bntx.zs", ed);
-        if (!alias_host(rel, src, sizeof src)) {   /* (else the texture as the game or the mod has it, its own name) */
-            snprintf(ed, sizeof ed, "%s", texs[t]), snprintf(rel, sizeof rel, "Tex/%s.bntx.zs", ed);
-            if (!mod_or_game(b->mod, rel, src, sizeof src)) continue;
-        }
-        if (strlen(ed) < 4 || !np) continue;
-        snprintf(name, sizeof name, "%c%c%s", idx < 36 ? '~' : '^', digits[idx % 36], ed + 2);
-        size_t tn = 0;
-        uint8_t *tex = read_zs(src, &tn);
-        const unsigned id = 100 + (unsigned)idx * 32 + (unsigned)t;
-        if (tex && rename_in(tex, tn, ed, name) && tint_mark(tex, tn, name, id) && rename_in(model, mn, ed, name)) {   /* (the model last: a texture the renderer cannot dye (BC7) is left as it is) */
-            snprintf(dst, sizeof dst, "%snetplay_chars/slots/Tex/%s.bntx.zs", dir, name);
-            make_dirs(dst);
-            if (write_zs(dst, tex, tn)) snprintf(rel, sizeof rel, "Tex/%s.bntx.zs", name), alias(rel, dst), tinted++;
-            tint_say(id, say, k, np);
-        }
-        free(tex);
+        tint_say((unsigned)slot << 16 | part_texs[c][t].id, say, k, np);
+        sent++;
     }
-    if (tinted) {
-        snprintf(dst, sizeof dst, "%snetplay_chars/slots/%s.bfres.zs", dir, project);
-        if (write_zs(dst, model, mn)) snprintf(rel, sizeof rel, "Model/%s.%s.bfres.zs", project, b->age[child].fmdb), alias(rel, dst);
-        hos_log("netplay: puppet %d: %d of %s's textures in its player's colours", slot, tinted, characters[c].id);
-    }
-    free(model);
+    return sent;
+}
+/* host/netplay_puppet.c: a puppet's skinning palette's place to the renderer (0: its puppet gone) */
+void hos_netplay_palette_say(int slot, uint64_t at) {
+    for (int i = 0; i < 8; i++) rx_option_set(HOS_OPT_NP_TINT_BYTE, (int)(at >> (8 * i) & 0xff));
+    rx_option_set(HOS_OPT_NP_TINT_SAID, (int)(0x40000000u | (unsigned)slot));
 }
 
 /* host/netplay_skel.c: a character's model of an age, unpacked, for its skeleton's bones (a player's pose on a puppet of another
@@ -1365,14 +1418,8 @@ int hos_netplay_colors_local(int child, NpColor *out, int cap) {
 
 /* host/netplay_puppet.c, the game's thread: the actor to make for slot's puppet of that age playing hero ("link", "" or an
    unknown one: NULL, the plain NetPuppet_<Age>). NULL too while the character's puppet is being made (asked again later) */
-const char *hos_netplay_char_actor(int slot, int child, const char *hero, const NpColor *cols, int ncols) {
+const char *hos_netplay_char_actor(int slot, int child, const char *hero, int ncols) {
     static char names[2][SLOTS][GENS][40];
-    static uint32_t bound_cols[2][SLOTS][GENS];   /* (the colours each slot actor shows, by their hash: another set, another actor) */
-    uint32_t hash = 2166136261u;
-    for (int k = 0; k < ncols; k++) {   /* (the part's name and its colour: not what lies past the name's end) */
-        for (const char *q = cols[k].part; *q; q++) hash = (hash ^ (uint8_t)*q) * 16777619u;
-        for (int x = 0; x < 3; x++) hash = (hash ^ cols[k].rgb[x]) * 16777619u;
-    }
     if ((!hero || !*hero) && ncols) hero = "link";   /* (Link in colours of his own: his own puppet's model, from the game's files) */
     int c = 0;
     while (c < NCHARS && (!hero || strcmp(characters[c].id, hero))) c++;
@@ -1385,9 +1432,10 @@ const char *hos_netplay_char_actor(int slot, int child, const char *hero, const 
         return NULL;
     }
     if (b->state != 2) return NULL;
+    mark_parts(c);   /* (before its model loads its textures) */
     child = child ? 1 : 0;
     int g = 0;
-    while (g < GENS && !(bound[child][slot][g] == c + 1 && bound_cols[child][slot][g] == hash)) g++;
+    while (g < GENS && bound[child][slot][g] != c + 1) g++;
     if (g == GENS) {
         if (!room_for(c, child)) return NULL;
         g = 0;
@@ -1409,8 +1457,7 @@ const char *hos_netplay_char_actor(int slot, int child, const char *hero, const 
         char own[200], host[MAX_PATH];   /* (the model's own animations, <project>.anim, under the slot's name) */
         snprintf(own, sizeof own, "Model/%s.anim.bfres.zs", b->age[child].project);
         if (mod_or_game(b->mod, own, host, sizeof host)) snprintf(rel, sizeof rel, "Model/%s.anim.bfres.zs", project), alias(rel, host);
-        slot_tint(c, child, slot, g, project, cols, ncols);
-        bound[child][slot][g] = c + 1, bound_cols[child][slot][g] = hash;
+        bound[child][slot][g] = c + 1;
         hos_log("netplay: puppet %d shows %s as %s", slot, characters[c].id, names[child][slot][g]);
     }
     return names[child][slot][g];

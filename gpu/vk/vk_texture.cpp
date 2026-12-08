@@ -260,9 +260,10 @@ VkComponentSwizzle component(unsigned s) {
 struct Key {
     uint64_t gpu;
     uint32_t target, width, height, depth, levels, samples, layout, cls;
+    uint32_t variant = 0;   // ((Triforce) a NetPlay puppet's dyed copy: its dye entry (texture_variant); 0 the texture itself
     bool operator==(const Key& o) const {
         return gpu == o.gpu && target == o.target && width == o.width && height == o.height && depth == o.depth &&
-               levels == o.levels && samples == o.samples && layout == o.layout && cls == o.cls;
+               levels == o.levels && samples == o.samples && layout == o.layout && cls == o.cls && variant == o.variant;
     }
 };
 struct KeyHash {
@@ -271,6 +272,7 @@ struct KeyHash {
         h = mix(h, (uint64_t)k.width << 32 | k.height);
         h = mix(h, (uint64_t)k.depth << 32 | k.levels);
         h = mix(h, (uint64_t)k.samples << 40 | (uint64_t)k.layout << 20 | k.cls);
+        if (k.variant) h = mix(h, k.variant);
         return (size_t)h;
     }
 };
@@ -3608,6 +3610,13 @@ bool count_by_blocks() {
     }();
     return on;
 }
+/// ((Triforce) NetPlay) a part texture's mark (np_tint.h kPartMin up): the texture itself drawn as it is (no dye, its usual path),
+/// a puppet's copy of it (texture_variant: its key's variant) dyed by that puppet's entry
+static void np_part_rule(Texture& x, const Key& key) {
+    if (x.np_tint < np_tint::kPartMin) { x.np_tint = 0; return; }
+    x.np_part = x.np_tint;
+    x.np_tint = key.variant;
+}
 Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw, int bh, int bpb, bool as_target) {
     PROF_EXACT();   // (texture_get's slow path: PROF_TEXGET samples the rest)
     auto tex = std::make_unique<Texture>();
@@ -3734,6 +3743,7 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
         std::vector<uint8_t> scratch;
         if (g.offset + 16 <= x.guest_size)
             if (const uint8_t* b = guest_bytes(x.gpu + g.offset, 16, scratch)) x.np_tint = np_tint::id_of(b);
+        np_part_rule(x, key);
         if (x.np_tint) logf("vk: texture %#llx %ux%u: a NetPlay puppet's, tinted %u as decoded", (unsigned long long)x.gpu, x.width,
                             x.height, x.np_tint);
     } else if (x.levels >= 1 && x.type == VK_IMAGE_TYPE_2D && x.layers == 1) {   // ((Triforce) and a BC1 or BC3 one: decoded on the CPU
@@ -3746,6 +3756,7 @@ Texture* create(const Key& key, const nvn_tex* t, VkFormat vf, bool astc, int bw
         if (kind && g.offset + 16 <= x.guest_size)
             if (const uint8_t* b = guest_bytes(x.gpu + g.offset, 16, scratch))
                 x.np_tint = kind == 7 ? np_tint::id_of_bc7(b) : np_tint::id_of_bc(b + (kind == 3 ? 8 : 0));
+        np_part_rule(x, key);
         if (x.np_tint) {
             const bool srgb = f == VK_FORMAT_BC1_RGB_SRGB_BLOCK || f == VK_FORMAT_BC1_RGBA_SRGB_BLOCK || f == VK_FORMAT_BC3_SRGB_BLOCK ||
                               f == VK_FORMAT_BC7_SRGB_BLOCK;
@@ -4458,6 +4469,7 @@ static Key key_of(const nvn_tex* t, const VkFormatInfo& fi, int bpb) {
 }
 
 bool create_later(bool for_sampling);   // ((Triforce) below, with the new textures' budget)
+Texture* texture_touch(Texture* tex, bool for_sampling);
 void create_timed(int64_t ns);
 Texture* texture_get(const nvn_tex* t, bool for_sampling) {
     PROF_HOT(PROF_TEXGET);
@@ -4497,6 +4509,27 @@ Texture* texture_get(const nvn_tex* t, bool for_sampling) {
         if (tex->warmed && for_sampling && !warm_looking) tex->warmed = false, warm_learn(*tex);
     }
     return texture_touch(tex, for_sampling);
+}
+
+Texture* texture_variant(const nvn_tex* t, uint32_t variant) {
+    if (!t || !t->gpu || !variant || t->d.target == NVN_TEXTURE_TARGET_BUFFER) return nullptr;
+    const VkFormatInfo fi = vk_format(t->d.format);
+    if (fi.format == VK_FORMAT_UNDEFINED) return nullptr;
+    int bw = 1, bh = 1;
+    const int bpb = nvn_block_size(t->d.format, &bw, &bh);
+    if (bpb <= 0) return nullptr;
+    Key k = key_of(t, fi, bpb);
+    k.variant = variant;
+    Texture* tex;
+    auto it = textures.find(k);
+    if (it == textures.end()) {
+        if (create_later(true)) return nullptr;
+        tex = create(k, t, fi.format, fi.astc, bw, bh, bpb, false);
+        if (!tex) return nullptr;
+        if (!tex->np_part) logf("vk: a NetPlay puppet's copy of texture %#llx has no part's mark: drawn undyed", (unsigned long long)t->gpu);
+    } else
+        tex = it->second.get();
+    return texture_touch(tex, true);
 }
 
 // ---- ((Triforce, 12-05) depth and stencil images' layouts (depth_layouts.h, docs/depth-layouts.md) ----

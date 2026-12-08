@@ -66,7 +66,7 @@ void hos_netplay_mobs_beat(void);   /* host/netplay_mobs_hooks.c: the frame's he
 void hos_netplay_mobs_hold_set(const uint64_t *components, size_t n, uint32_t and_mask, uint32_t or_mask);
 void hos_netplay_autoconnect(void);   /* host/netplay.c: connected again at the start when left connected */
 int oot_paused(void);   /* host/radial_menu_game.c: the pause menu open (or the game's own pause before or after it) */
-const char *hos_netplay_char_actor(int slot, int child, const char *hero, const NpColor *cols, int ncols);   /* host/netplay_chars.c */
+const char *hos_netplay_char_actor(int slot, int child, const char *hero, int ncols);   /* host/netplay_chars.c */
 const char *hos_netplay_char_gear(const char *hero, const char *row);
 int hos_netplay_colors_local(int child, NpColor *out, int cap);
 int hos_netplay_peer_colors(int id, NpColor *out, int cap);   /* host/netplay.c */
@@ -80,6 +80,19 @@ static int slot_colors(int slot, int child, int loop_puppet, NpColor *cols) {
     const int k = slot == 0 ? 0 : NP_MAX_PLAYERS + 1 - slot;   /* (SLOTS - slot: the loopback puppets' order) */
     unsigned rgb = 0;
     for (int j = 0; t && j < k && t; j++) t = strchr(t, ',') ? strchr(t, ',') + 1 : NULL;
+    if (loop_puppet) {   /* (TEST: HOS_NETPLAY_COLORS_<n>=<part>=RRGGBB[,...], loopback puppet n's own colours over ours) */
+        char key[32];
+        snprintf(key, sizeof key, "HOS_NETPLAY_COLORS_%d", k);
+        for (const char *q = getenv(key); q && *q; q = strchr(q, ',') ? strchr(q, ',') + 1 : NULL) {
+            const char *eq = strchr(q, '=');
+            unsigned v = 0;
+            if (!eq || eq - q >= NP_LOOK_PART_MAX || sscanf(eq + 1, "%6x", &v) != 1) continue;
+            int j = 0;
+            while (j < n && (strncmp(cols[j].part, q, (size_t)(eq - q)) || cols[j].part[eq - q])) j++;
+            if (j == n && n < NP_LOOK_COLORS_MAX) memcpy(cols[j].part, q, (size_t)(eq - q)), cols[j].part[eq - q] = 0, n++;
+            if (j < n) cols[j].rgb[0] = (uint8_t)(v >> 16), cols[j].rgb[1] = (uint8_t)(v >> 8), cols[j].rgb[2] = (uint8_t)v;
+        }
+    }
     if (t && sscanf(t, "%6x", &rgb) == 1) {
         int j = 0;
         while (j < n && strcmp(cols[j].part, "kokiri")) j++;
@@ -92,7 +105,7 @@ static const char *puppet_actor(int slot, int child, const char *hero, int loop_
     if ((!hero || !*hero) && hos_netplay_link_changed()) hero = "link";   /* (our mods change Link: his own, from the game's files) */
     NpColor cols[NP_LOOK_COLORS_MAX];
     const int n = slot_colors(slot, child, loop_puppet, cols);
-    const char *a = hos_netplay_char_actor(slot, child, hero, cols, n);
+    const char *a = hos_netplay_char_actor(slot, child, hero, n);
     return a ? a : child ? "NetPuppet_Child" : "NetPuppet_Adult";
 }
 
@@ -149,6 +162,8 @@ typedef struct {
     float pos[3], rot[9];   /* (where it is shown now) */
     char made_as[40];       /* (the actor asked for: NetPuppet_<Age>, or a character's slot actor) */
     char hero[NP_LOOK_ID_MAX];   /* (the character its player plays: its gear, host/netplay_chars.c) */
+    uint64_t pal_sent[4], tint_actor;   /* (the renderer's dye: the palette's place it was last told, the actor and colours its dyes are) */
+    uint32_t tint_hash;
 } Slot;
 static Slot slots[SLOTS];
 /* (the actor a puppet wears for a gear row: its character's own, else the row) */
@@ -191,6 +206,33 @@ uint64_t hos_netplay_puppet_actor(int id) {
 static int ok(uint64_t a, uint64_t n) { return a >= 0x10000 && hos_guest_range(a, n); }   /* (the image's data as well as the heap) */
 static uint64_t ld64(uint64_t a) { return ok(a, 8) ? *(const uint64_t *)GP(a) : 0; }
 static uint32_t ld32(uint64_t a) { return ok(a, 4) ? *(const uint32_t *)GP(a) : 0; }
+static uint64_t call5(Ctx *c, uint64_t fn, uint64_t x0, uint64_t x1, uint64_t x2, uint64_t x3, uint64_t x4);
+/* ((Triforce) the renderer's dye: host/netplay_chars.c) a live puppet's skinning palette's place, told when it
+   moves (each of its model's parts' instance +0x1a8, a buffer whose +8 is the palette the frame's draws read; it takes turns with
+   another), and its colours as dyes, told when they, its character, its age or its actor change */
+int hos_netplay_char_tints(int slot, const char *hero, int child, const NpColor *cols, int ncols);
+void hos_netplay_palette_say(int slot, uint64_t at);
+static void recolor_frame(Ctx *c, Slot *s, int i, int loop_puppet) {
+    if (!s->actor) return;
+    const uint64_t model = call5(c, 0x80994de0ULL, s->actor, 0, 0, 0, 0), parts = model && ok(model + 0x28, 8) ? ld64(model + 0x28) : 0;
+    const int np = parts ? (int)ld32(model + 0x20) : 0;
+    for (int q = 0; q < 4 && q < np; q++) {   /* (each of its model's parts) */
+        const uint64_t pk = ok(parts + (uint64_t)q * 8, 8) ? ld64(parts + (uint64_t)q * 8) : 0, inst = pk ? ld64(pk) : 0;
+        const uint64_t w = inst && ok(inst + 0x1a8, 8) ? ld64(inst + 0x1a8) : 0, pal = w && ok(w + 8, 8) ? ld64(w + 8) : 0;
+        if (pal && pal != s->pal_sent[q]) hos_netplay_palette_say(i, pal), s->pal_sent[q] = pal;
+    }
+    NpColor cols[NP_LOOK_COLORS_MAX];
+    const int n = slot_colors(i, s->age, loop_puppet, cols);
+    uint32_t h = 2166136261u;
+    for (const char *q = s->hero; *q; q++) h = (h ^ (uint8_t)*q) * 16777619u;
+    h = (h ^ (uint32_t)s->age) * 16777619u;
+    for (int k = 0; k < n; k++) {
+        for (const char *q = cols[k].part; *q; q++) h = (h ^ (uint8_t)*q) * 16777619u;
+        for (int x = 0; x < 3; x++) h = (h ^ cols[k].rgb[x]) * 16777619u;
+    }
+    if (h == s->tint_hash && s->actor == s->tint_actor) return;
+    if (!n || hos_netplay_char_tints(i, s->hero, s->age, cols, n) > 0) s->tint_hash = h, s->tint_actor = s->actor;
+}
 
 /* a game function called with x0..x6 (x7 0) and three zero stack arguments, from a frame of its own below ours */
 static uint64_t call7(Ctx *c, uint64_t fn, uint64_t x0, uint64_t x1, uint64_t x2, uint64_t x3, uint64_t x4, uint64_t x5, uint64_t x6) {
@@ -971,6 +1013,7 @@ void hos_netplay_frame(Ctx *c) {
         Slot *s = &slots[i];
         if (s->phase == ASKED) poll_asked(c, s, i);
         if (s->phase == LIVE && !alive(s)) s->phase = FREE, s->actor = 0, went(i);   /* (the game deleted it: made again) */
+        if (s->phase != LIVE && s->pal_sent[0]) hos_netplay_palette_say(i, 0), memset(s->pal_sent, 0, sizeof s->pal_sent), s->tint_hash = 0, s->tint_actor = 0;
         struct { float pos[3], rot[9]; } p;
         int64_t at = 0;
         int want, age = 0;
@@ -983,7 +1026,9 @@ void hos_netplay_frame(Ctx *c) {
         if (gk >= 0) {   /* (the test actor, or a loopback's puppet) */
             int child = 1, ev = 0, ld = 0;
             hos_oot_discord_state(&ev, &ld, &child);
-            const char *hero0 = ghost ? ghost : hos_netplay_char_local();
+            char gv[40];
+            snprintf(gv, sizeof gv, "HOS_NETPLAY_GHOST_%d", gk);   /* (a loopback puppet's own character, over HOS_NETPLAY_GHOST) */
+            const char *hero0 = loop && getenv(gv) ? getenv(gv) : ghost ? ghost : hos_netplay_char_local();
             const char *name = loop ? puppet_actor(i, child, hero0, 1) : test_name;
             snprintf(s->hero, sizeof s->hero, "%s", loop ? hero0 : "");
             if (loop && s->phase == LIVE && strcmp(s->made_as, name)) drop(c, s, i, "its character is ready");
@@ -1007,6 +1052,7 @@ void hos_netplay_frame(Ctx *c) {
                     if (hands_probe && i == 0) probe_ocarina(1, s->actor);
                 }
                 put_pose(s->actor, s->pos, s->rot);
+                recolor_frame(c, s, i, loop);
             }
             continue;
         }
@@ -1059,6 +1105,7 @@ void hos_netplay_frame(Ctx *c) {
         if (s->phase == LIVE) {
             ease(s, p.pos, p.rot);
             put_pose(s->actor, s->pos, s->rot);
+            recolor_frame(c, s, i, 0);
             NetAnim an;
             if (!hos_netplay_skel_on() && hos_netplay_peer_anim(i, &an)) apply_anim(c, s, &an);
             apply_gear(c, s, i, NULL);
