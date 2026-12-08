@@ -7,7 +7,11 @@
    The lobby's save is the first save to reach it, and every other is made the same (a vanilla lobby, as the modloader's):
    once our save is loaded we ask for it (NP_SAVE_ASK). A lobby with none takes ours whole (SEED: everything told, then
    SEEDED). Else its whole save comes (then ALL) and ours is made to match it, progress past it taken back too (MIRROR), and
-   again after every load of a map (a save loaded, a death's reload: nothing of another save's slips in). Then (LIVE) every
+   again after every load of a map (a save loaded, a death's reload: nothing of another save's slips in). A mirror runs a
+   pass each frame it can (an event or a map's load costs it nothing: in the lab, 12-08, a 5 s clock ran out during a load
+   with 4777 differences left), until nothing is left or MIRROR_STALL passes in a row take nothing more back; what it could
+   not take back is then held: never told as ours while it stays as it is, so a joiner's save past the lobby's never reaches
+   it, and let go once a later mirror takes it back or play changes it. Then (LIVE) every
    frame our changes are told: a flag up, a key, a down flag lowered, a quest further, a value's change (a count's as the
    difference, the server summing everyone's; a value's as itself), and the lobby's are set: a flag up, a quest further, a
    value as the lobby has it. Never written in place: through the game's own setters, which queue the change for the
@@ -63,7 +67,7 @@ int hos_netplay_flag_in(NpFlagEvent *e);
 #endif
 #define PAGE 32   /* (bytes: 256 flags) */
 #define MAX_PAGES 511
-#define MIRROR_MOST 5000000000LL   /* (a mirror not done by then: left, what did not take logged) */
+#define MIRROR_STALL 120   /* (a mirror's passes in a row that took nothing more back: done, what is left held back) */
 #define PENDING_MOST 2000000000LL  /* (a value set and not read back by then: taken as it reads) */
 
 enum { V_OWNED = 1, V_COUNT, V_AMMO, V_MASK, V_RUPEES, V_BOTTLE, V_TRADE, V_MOST };   /* (sync_list.py's VALUE_*; V_MOST a count that
@@ -90,8 +94,11 @@ static uint64_t gdm_was, bents_was, kents_was, eents_was, ients_was;
 static uint8_t local[MAX_PAGES][PAGE], lobby[MAX_PAGES][PAGE];   /* (the flags and keys: ours; the lobby's, heard or told) */
 static uint8_t prev[MAX_PAGES][PAGE], own[MAX_PAGES][PAGE];   /* (the last frame's; the flags not shared: not class 0) */
 static uint8_t told[MAX_PAGES][PAGE];
-static int32_t *elevel, *estep, *etold;   /* (each quest's step: ours, -1 not known; the lobby's, -1 none; told) */
-static int32_t *vlocal, *vlobby, *vlast, *vtarget;   /* (each value: ours; the lobby's; ours as last told or set; being set to) */
+/* (what a mirror that gave up left of ours: never told to the lobby as progress, as long as it stays as it was) */
+static uint8_t held[MAX_PAGES][PAGE];
+static int32_t *elevel, *estep, *etold, *ehold;   /* (each quest's step: ours, -1 not known; the lobby's, -1 none; told; held, -1 none) */
+static int32_t *vlocal, *vlobby, *vlast, *vtarget, *vhold;   /* (each value: ours; the lobby's; ours as last told or set; being set to;
+                                                                 an Enum's held, INT32_MIN none) */
 static uint8_t *vread, *vhas, *vpend;   /* (ours read; the lobby's heard; a set not read back yet) */
 static int64_t *vpend_at;
 /* the game's own handle of a value, where it has one (a GameData-bound Int: +8 the value it keeps, +0xc its name's hash,
@@ -102,7 +109,8 @@ static volatile int64_t *vhandle_at;
 #define HANDLE_FRESH 1000000000LL
 static NpRules rules;
 static int phase, session, prev_ok, started, applied;
-static int64_t prev_map, phase_at;
+static int64_t prev_map;
+static int mirror_best, mirror_stall;   /* (the fewest differences a mirror has had, -1 none yet; its passes since) */
 
 static int ok(uint64_t a, uint64_t n) { return a >= 0x10000 && hos_guest_range(a, n); }
 static uint64_t ld64(uint64_t a) { return ok(a, 8) ? *(const uint64_t *)GP(a) : 0; }
@@ -218,14 +226,15 @@ static void load(void) {
     list.bools = take(4ULL * list.nb), list.keys = take(8ULL * list.nk), list.at = take(4ULL * total), list.cls = take(total);
     list.once = take(4ULL * total), list.down = take(4ULL * total), list.start = take(4ULL * n_start);
     list.ename = take(4ULL * ne), list.en = take(4ULL * ne), list.efirst = take(4ULL * ne), list.evals = take(4ULL * nvals);
-    list.eat = take(4ULL * ne), elevel = take(4ULL * ne), estep = take(4ULL * ne), etold = take(4ULL * ne);
+    list.eat = take(4ULL * ne), elevel = take(4ULL * ne), estep = take(4ULL * ne), etold = take(4ULL * ne), ehold = take(4ULL * ne);
     list.vname = take(4ULL * nv), list.vtype = take(nv), list.vcls = take(nv), list.vat = take(4ULL * nv);
-    vlocal = take(4ULL * nv), vlobby = take(4ULL * nv), vlast = take(4ULL * nv), vtarget = take(4ULL * nv);
+    vlocal = take(4ULL * nv), vlobby = take(4ULL * nv), vlast = take(4ULL * nv), vtarget = take(4ULL * nv), vhold = take(4ULL * nv);
     vread = take(nv), vhas = take(nv), vpend = take(nv), vpend_at = take(8ULL * nv);
     vhandle = take(8ULL * nv), vhandle_at = take(8ULL * nv);
     if (!list.bools || !list.keys || !list.at || !list.cls || !list.once || !list.down || !list.start || !list.ename || !list.en ||
-        !list.efirst || !list.evals || !list.eat || !elevel || !estep || !etold || !list.vname || !list.vtype || !list.vcls ||
-        !list.vat || !vlocal || !vlobby || !vlast || !vtarget || !vread || !vhas || !vpend || !vpend_at || !vhandle || !vhandle_at) {
+        !list.efirst || !list.evals || !list.eat || !elevel || !estep || !etold || !ehold || !list.vname || !list.vtype || !list.vcls ||
+        !list.vat || !vlocal || !vlobby || !vlast || !vtarget || !vhold || !vread || !vhas || !vpend || !vpend_at || !vhandle ||
+        !vhandle_at) {
         free(d);
         return;
     }
@@ -389,7 +398,7 @@ static int tell_lobby(const uint8_t offer[MAX_PAGES][PAGE], int all) {
     uint32_t np = 0;
     for (uint32_t g = 0; g <= list.nb + list.nk; g++) {
         const int end = g == list.nb + list.nk;
-        if (!end && !(BIT(offer, g) && !BIT(told, g) && !BIT(lobby, g))) continue;
+        if (!end && !(BIT(offer, g) && !BIT(told, g) && !BIT(lobby, g) && !BIT(held, g))) continue;
         if (end || n + 9 > sizeof out || np == sizeof pending / sizeof *pending) {
             if (n && !hos_netplay_save_out(session, out, n)) return 0;
             for (uint32_t i = 0; i < np; i++) SET(told, pending[i]), SET(lobby, pending[i]);
@@ -400,8 +409,8 @@ static int tell_lobby(const uint8_t offer[MAX_PAGES][PAGE], int all) {
         else out[n] = NP_SV_KEY, memcpy(out + n + 1, &list.keys[g - list.nb], 8), n += 9;
         pending[np++] = g;
     }
-    for (uint32_t k = 0; k < list.ne; k++)   /* (a quest's step further than told or heard) */
-        if (elevel[k] > 0 && elevel[k] < 256 && elevel[k] > etold[k] && elevel[k] > estep[k]) {
+    for (uint32_t k = 0; k < list.ne; k++)   /* (a quest's step further than told or heard, and not one a mirror left held) */
+        if (elevel[k] > 0 && elevel[k] < 256 && elevel[k] > etold[k] && elevel[k] > estep[k] && elevel[k] != ehold[k]) {
             if (n + 6 > sizeof out) {
                 if (!hos_netplay_save_out(session, out, n)) return 0;
                 n = 0;
@@ -417,7 +426,7 @@ static int tell_lobby(const uint8_t offer[MAX_PAGES][PAGE], int all) {
             vlast[i] = vlocal[i];
             continue;
         }
-        if (enm ? (vhas[i] && vlocal[i] == vlobby[i] && !all) : !d) continue;
+        if (enm ? (vhas[i] && vlocal[i] == vlobby[i] && !all) || vlocal[i] == vhold[i] : !d) continue;
         if (n + 9 > sizeof out) {
             if (!hos_netplay_save_out(session, out, n)) return 0;
             n = 0;
@@ -495,6 +504,37 @@ static int apply(Ctx *c, uint64_t gdm, int mirror, int64_t now) {
     return left;
 }
 
+/* a mirror that gave up: what it left of ours that the lobby has not, held back (never told to the lobby as progress) while it
+   stays as it is, so a joiner's save past the lobby's does not reach it through a cut-short mirror (the lab, 12-08: a mirror
+   timed out during a map's load with 4777 differences left, all told as progress then). The next mirror takes it back. The
+   count held */
+static int hold_back(const uint8_t offer[MAX_PAGES][PAGE]) {
+    int n = 0;
+    for (uint32_t g = 0; g < list.nb + list.nk; g++)
+        if (BIT(offer, g) && !BIT(lobby, g) && !BIT(held, g)) SET(held, g), n++;
+    for (uint32_t k = 0; k < list.ne; k++)
+        if (elevel[k] > estep[k] && elevel[k] > etold[k]) ehold[k] = elevel[k], n++;
+    for (uint32_t i = 0; i < list.nv; i++)
+        if (list.vtype[i] && vread[i] && vhas[i] && vlocal[i] != vlobby[i]) vhold[i] = vlocal[i], n++;
+    return n;
+}
+
+/* each frame: a hold let go once its flag, quest or value is no longer as the mirror left it (taken back, or changed in play) */
+static void holds_release(const uint8_t offer[MAX_PAGES][PAGE]) {
+    for (int p = 0; p < list.pages; p++)
+        for (int i = 0; i < PAGE; i++) held[p][i] &= offer[p][i];
+    for (uint32_t k = 0; k < list.ne; k++)
+        if (ehold[k] >= 0 && elevel[k] != ehold[k]) ehold[k] = -1;
+    for (uint32_t i = 0; i < list.nv; i++)
+        if (vhold[i] != INT32_MIN && vlocal[i] != vhold[i]) vhold[i] = INT32_MIN;
+}
+
+static void holds_clear(void) {
+    memset(held, 0, sizeof held);
+    for (uint32_t k = 0; k < list.ne; k++) ehold[k] = -1;
+    for (uint32_t i = 0; i < list.nv; i++) vhold[i] = INT32_MIN;
+}
+
 /* host/netplay_puppet.c: once a frame while Link is in a steady map (event: one plays; map: when that map began; scene: its
    place's np_scene_id; variant: the map's of its place, np_place) */
 void hos_netplay_save_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsigned variant) {
@@ -561,6 +601,7 @@ void hos_netplay_save_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsi
         memset(told, 0, sizeof told), memset(lobby, 0, sizeof lobby);
         for (uint32_t k = 0; k < list.ne; k++) estep[k] = etold[k] = -1;
         for (uint32_t i = 0; i < list.nv; i++) vlast[i] = vlobby[i] = 0, vhas[i] = vpend[i] = 0;
+        holds_clear();
         memset(&rules, 0, sizeof rules);
     }
     const int new_map = !(prev_map == map);
@@ -575,7 +616,7 @@ void hos_netplay_save_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsi
         if (!BIT(local, list.down[k]) && list.at[list.down[k]] >= 0) SET(offer, list.down[k]);
     switch (phase) {
     case P_IDLE:   /* (our save loaded: the lobby's asked for) */
-        hos_netplay_save_ask(session), phase = P_WAIT, phase_at = now;
+        hos_netplay_save_ask(session), phase = P_WAIT;
         hos_log("netplay: our save is loaded: the lobby's asked for");
         return;
     case P_WAIT: {
@@ -583,7 +624,7 @@ void hos_netplay_save_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsi
         if (st == NP_SAVE_SEED) phase = P_SEED, hos_log("netplay: the lobby has no save yet: ours seeds it");
         else if (st == NP_SAVE_ALL) {
             heard();   /* (every item before ALL) */
-            phase = P_MIRROR, phase_at = now;
+            phase = P_MIRROR, mirror_best = -1, mirror_stall = 0;
             hos_log("netplay: the lobby's save came: ours is made the same");
         }
         return;
@@ -592,10 +633,18 @@ void hos_netplay_save_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsi
         if (tell_lobby((const uint8_t (*)[PAGE])offer, 1)) hos_netplay_save_seeded(session), phase = P_LIVE;
         return;
     case P_MIRROR: {
+        /* (done when nothing is left, or when MIRROR_STALL passes in a row took nothing more back: only the passes it runs
+           count, so an event or a map's load while it runs costs it nothing, and another map's load counts afresh) */
+        if (new_map) mirror_best = -1, mirror_stall = 0;
         if (event) return;
         const int left = apply(c, gdm, 1, now);
-        if (!left || now - phase_at > MIRROR_MOST) {
-            if (left) hos_log("netplay: %d of our save's values did not take the lobby's", left);
+        if (mirror_best < 0 || left < mirror_best) mirror_best = left, mirror_stall = 0;
+        else mirror_stall++;
+        if (!left || mirror_stall >= MIRROR_STALL) {
+            if (left) {
+                const int h = hold_back((const uint8_t (*)[PAGE])offer);
+                hos_log("netplay: %d of our save's values did not take the lobby's: %d held back, not told", left, h);
+            }
             hos_log("netplay: our save is the lobby's (%d set)", applied), applied = 0;
             for (uint32_t i = 0; i < list.nv; i++) vlast[i] = vlocal[i], vpend[i] = 0;
             phase = P_LIVE;
@@ -605,9 +654,10 @@ void hos_netplay_save_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsi
     default: break;
     }
     if (new_map) {   /* (a map loaded: a save's or a reload's, nothing of it the lobby has not) */
-        phase = P_MIRROR, phase_at = now;
+        phase = P_MIRROR, mirror_best = -1, mirror_stall = 0;
         return;
     }
+    holds_release((const uint8_t (*)[PAGE])offer);
     tell_lobby((const uint8_t (*)[PAGE])offer, 0);
     static int64_t next_apply;
     if (!event && now >= next_apply) next_apply = now + 250000000LL, apply(c, gdm, 0, now);   /* (4 times a second) */
