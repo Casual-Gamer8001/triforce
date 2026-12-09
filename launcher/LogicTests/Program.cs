@@ -8,6 +8,8 @@ if (Path.GetFileNameWithoutExtension(Environment.ProcessPath ?? "") == "ootrr") 
 if (args.Length >= 2 && args[0] == "-I" && args[1].EndsWith("make_game.py", StringComparison.Ordinal)) return Fakes.MakeGame(args.Skip(2).ToArray());
 if (args.Contains("--romfs") && args.Contains("--user")) return Fakes.FakeGame(args);
 if (Environment.GetEnvironmentVariable("LOGICTESTS_CHILD") is { Length: > 0 } mode && args.Contains("--relaunched")) return Fakes.NewSetup(mode, args);
+// ((NetPlay) copied in as the game's program and started as Play starts it (Tests.Randomizer.cs RandoNetPlayStart)
+if (string.Equals(Path.GetFileNameWithoutExtension(Environment.ProcessPath ?? ""), "Triforce", StringComparison.OrdinalIgnoreCase) && args.Length == 0) return Fakes.PlayedGame();
 
 var only = args.Length > 0 ? args[0] : null;
 var tests = Tests.All().Concat(Tests.GameOptionsTests()).Where(t => only == null || t.Name.Contains(only, StringComparison.OrdinalIgnoreCase)).ToList();

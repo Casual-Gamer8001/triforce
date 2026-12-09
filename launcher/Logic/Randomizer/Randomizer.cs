@@ -25,8 +25,8 @@ public sealed record RandoCosmetics(string Music = "off", string Sfx = "off", st
     public RandoCosmetics Clean() => new(Shuffles.Contains(Music) ? Music : "off", Shuffles.Contains(Sfx) ? Sfx : "off", ColorModes.Contains(Colors) ? Colors : "off", Title);
 }
 
-/// <summary>A seed in the mods folder.</summary>
-public sealed record RandoSeed(Mod Mod, string Seed, string Settings, string Version, DateTime? Made, RandoCosmetics Cosmetics, string Preset = "")
+/// <summary>A seed in the mods folder. NetPlay: a randomizer lobby's seed, built here from its seed file alone (ApplyAsync).</summary>
+public sealed record RandoSeed(Mod Mod, string Seed, string Settings, string Version, DateTime? Made, RandoCosmetics Cosmetics, string Preset = "", bool NetPlay = false)
 {
     public string Files => Path.Combine(Mod.Path, Randomizer.FilesFolder);
     public string Spoiler => Path.Combine(Files, "spoiler.txt");
@@ -36,6 +36,10 @@ public sealed record RandoSeed(Mod Mod, string Seed, string Settings, string Ver
 /// <summary>A seed just made: it, and the mods that are on and carry some of its files (Wins: that mod sorts after it, so the game
 /// takes that mod's copy).</summary>
 public sealed record RandoMade(RandoSeed Seed, IReadOnlyList<(string Name, int Files, bool Wins)> Shared);
+
+/// <summary>((NetPlay) What ApplyAsync did with a randomizer lobby's seed file: Ok, the seed on (Seed: its text), or Why not, in
+/// one line. GameRuns: the game still ran when the wait for it ended, so nothing is started over it.</summary>
+public sealed record RandoApplied(bool Ok, string Seed, string Why, bool GameRuns);
 
 /// <summary>What the page keeps between runs: the settings, the seed text and the cosmetics (randomizer\choices.json in the launcher's folder).</summary>
 public sealed class RandoChoices
@@ -250,7 +254,8 @@ public sealed class Randomizer
             string S(string k, int max = 400) => r[k] is JsonValue v && v.TryGetValue<string>(out var s) ? (s.Length <= max ? s : s.Substring(0, max)) : "";
             DateTime? made = DateTime.TryParse(S("made"), null, System.Globalization.DateTimeStyles.RoundtripKind, out var d) ? d : null;
             return new RandoSeed(m, S("seed", MaxSeed), S("settings", 8000), S("ootrr", 40), made,
-                new RandoCosmetics(S("music"), S("sfx"), S("colors"), !(r["title"] is JsonValue t && t.TryGetValue<bool>(out var on) && !on)).Clean(), S("preset", 80));
+                new RandoCosmetics(S("music"), S("sfx"), S("colors"), !(r["title"] is JsonValue t && t.TryGetValue<bool>(out var on) && !on)).Clean(), S("preset", 80),
+                r["netplay"] is JsonValue n && n.TryGetValue<bool>(out var lobby) && lobby);
         }
         catch (Exception e) when (e is IOException || e is JsonException || e is UnauthorizedAccessException || e is InvalidOperationException) { return null; }
     }
@@ -273,17 +278,32 @@ public sealed class Randomizer
         if (seed.Length == 0) seed = RandomSeed();
         if (seed.Length > MaxSeed) throw new OotrrException("That seed is too long: " + MaxSeed + " letters at most.");
         if (seed.Any(char.IsControl)) throw new OotrrException("A seed cannot hold line breaks or other control characters.");
+        // ((NetPlay) one seed at a time: a lobby's seed is made by a launcher without a window, into the same mods folder)
+        using var busy = TryBusy() ?? throw new OotrrException(Busy);
+        return await BuildAsync(game, seed, cos, preset ?? "", false, async (work, seedFile) =>
+        {
+            var settingsFile = Path.Combine(work, "settings.json");
+            await File.WriteAllTextAsync(settingsFile, schema.ForOotrr(values).ToJsonString(new JsonSerializerOptions { WriteIndented = true }), token).ConfigureAwait(false);
+            progress?.Invoke("Placing the items");
+            await Tool.RunAsync(new[] { "generate", settingsFile, seed, seedFile, "--spoiler", Path.Combine(work, "spoiler.txt") }, null, token).ConfigureAwait(false);
+        }, progress, token).ConfigureAwait(false);
+    }
+
+    /// <summary>Builds a seed into the game's mods folder and switches it on, every other seed off: what Make and ApplyAsync share.
+    /// place(work, seedFile) puts the seed file the build reads into the work folder (Make: OOTRR generates it, with settings.json
+    /// and spoiler.txt beside it, which the seed keeps when they are there). The caller holds the lock (TryBusy). netPlay: a
+    /// lobby's seed, said so in its marker.</summary>
+    async Task<RandoMade> BuildAsync(string game, string seed, RandoCosmetics cos, string preset, bool netPlay, Func<string, string, Task> place, Action<string>? progress, CancellationToken token)
+    {
         cos = cos.Clean();
-        var romfs = Path.Combine(game, "romfs");
-        if (!RomfsNeeds.All(d => Directory.Exists(Path.Combine(romfs, d))))
-            throw new OotrrException("The game folder has no complete romfs folder, which the randomizer reads. Build the game again first.");
+        var romfs = NeedRomfs(game);
         if (Manager.GameRuns(game)) throw new OotrrException("Close the game first: it reads its mods when it starts.");
         if (!Tool.Have) throw new OotrrException("The randomizer is not installed yet.");
         var mods = Mods.FolderOf(game);
         ctx.Require(mods);
         Directory.CreateDirectory(mods);
         if (ctx.SpaceProblem("The seed", Room, mods) is { } room) throw new OotrrException(room);
-        LeftOvers(mods);
+        Sweep(mods);
         MarkSeeds(game);
         var staging = Making + Guid.NewGuid().ToString("N").Substring(0, 10);
         var building = Path.Combine(mods, staging);
@@ -296,9 +316,7 @@ public sealed class Randomizer
             var settingsFile = Path.Combine(work, "settings.json");
             var seedFile = Path.Combine(work, "seed.ootrr");
             var spoiler = Path.Combine(work, "spoiler.txt");
-            await File.WriteAllTextAsync(settingsFile, schema.ForOotrr(values).ToJsonString(new JsonSerializerOptions { WriteIndented = true }), token).ConfigureAwait(false);
-            progress?.Invoke("Placing the items");
-            await Tool.RunAsync(new[] { "generate", settingsFile, seed, seedFile, "--spoiler", spoiler }, null, token).ConfigureAwait(false);
+            await place(work, seedFile).ConfigureAwait(false);
             if (!File.Exists(seedFile)) throw new OotrrException("The randomizer made no seed file.");
             string settingsString = "", generator = "";
             try
@@ -324,14 +342,16 @@ public sealed class Randomizer
             var files = Path.Combine(building, FilesFolder);
             Directory.CreateDirectory(files);
             File.Copy(seedFile, Path.Combine(files, "seed.ootrr"), true);
-            File.Copy(settingsFile, Path.Combine(files, "settings.json"), true);
+            if (File.Exists(settingsFile)) File.Copy(settingsFile, Path.Combine(files, "settings.json"), true);
             if (File.Exists(spoiler)) File.Copy(spoiler, Path.Combine(files, "spoiler.txt"), true);
             var opts = new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
-            await File.WriteAllTextAsync(Path.Combine(building, Marker), new JsonObject
+            var marker = new JsonObject
             {
-                ["seed"] = seed, ["settings"] = settingsString, ["ootrr"] = Tool.Version, ["generator"] = generator, ["preset"] = preset ?? "",
+                ["seed"] = seed, ["settings"] = settingsString, ["ootrr"] = Tool.Version, ["generator"] = generator, ["preset"] = preset,
                 ["made"] = DateTime.UtcNow.ToString("o"), ["music"] = cos.Music, ["sfx"] = cos.Sfx, ["colors"] = cos.Colors, ["title"] = cos.Title,
-            }.ToJsonString(opts), token).ConfigureAwait(false);
+            };
+            if (netPlay) marker["netplay"] = true;
+            await File.WriteAllTextAsync(Path.Combine(building, Marker), marker.ToJsonString(opts), token).ConfigureAwait(false);
             await File.WriteAllTextAsync(Path.Combine(building, "triforce_mod.json"), new JsonObject
             {
                 ["name"] = "Randomizer · " + seed, ["author"] = "OOTRR " + Tool.Version, ["page"] = Ootrr.Repo,
@@ -350,6 +370,7 @@ public sealed class Randomizer
             try { Directory.Delete(work, true); } catch (Exception) { }
         }
 
+        var what = (netPlay ? "netplay seed " : "seed ") + seed;
         var mine = Manager.ListGame(game, false).FirstOrDefault(m => SamePlace(m.Path, folder))
                    ?? throw new OotrrException("The seed's folder is not where it was written: " + folder);
         var s = Read(mine) ?? throw new OotrrException("The seed's folder has no " + Marker + ".");
@@ -357,10 +378,10 @@ public sealed class Randomizer
         try { on = Use(game, s); }
         catch (Exception e) when (e is ModsException || e is IOException || e is UnauthorizedAccessException)
         {
-            ctx.Log.Write("randomizer: seed " + seed + " made in " + folder + ", left off: " + e.Message);
+            ctx.Log.Write("randomizer: " + what + " made in " + folder + ", left off: " + e.Message);
             throw new OotrrException("Seed " + seed + " is made, but it stays off: " + e.Message + " Turn it on in Your seeds once that is fixed.");
         }
-        ctx.Log.Write("randomizer: seed " + seed + " made in " + on);
+        ctx.Log.Write("randomizer: " + what + " made in " + on);
         var now = Seeds(game).FirstOrDefault(x => SamePlace(x.Mod.Path, on)) ?? throw new OotrrException("The seed's folder is not where it was switched on: " + on);
         return new RandoMade(now, Shared(game, now.Mod.Rel));
     }
@@ -368,9 +389,27 @@ public sealed class Randomizer
     static bool SamePlace(string a, string b) =>
         string.Equals(Path.GetFullPath(a).TrimEnd('\\', '/'), Path.GetFullPath(b).TrimEnd('\\', '/'), OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 
+    /// <summary>The game folder's romfs, which OOTRR builds a seed from: OotrrException when it is not all there.</summary>
+    static string NeedRomfs(string game)
+    {
+        var romfs = Path.Combine(game, "romfs");
+        if (!RomfsNeeds.All(d => Directory.Exists(Path.Combine(romfs, d))))
+            throw new OotrrException("The game folder has no complete romfs folder, which the randomizer reads. Build the game again first.");
+        return romfs;
+    }
+
     /// <summary>Takes away what a stopped build left in the mods folder (.making-*): never a folder the game reads. The page calls
-    /// it when it opens (while no seed is made), Make before each seed.</summary>
+    /// it when it opens (while no seed is made), Make before each seed. ((NetPlay) Not while another launcher makes a seed
+    /// (TryBusy): those folders are its build's.)</summary>
     public void LeftOvers(string mods)
+    {
+        if (!ctx.Allowed(mods) || !Directory.Exists(mods)) return;
+        using var busy = TryBusy();
+        if (busy == null) { ctx.Log.Write("randomizer: another launcher is making a seed: the build folders in " + mods + " stay"); return; }
+        Sweep(mods);
+    }
+
+    void Sweep(string mods)
     {
         if (!ctx.Allowed(mods) || !Directory.Exists(mods)) return;
         try
@@ -384,6 +423,34 @@ public sealed class Randomizer
                 catch (Exception e) { ctx.Log.Write("randomizer: " + f + " could not be taken away: " + e.Message); }
         }
         catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { }
+    }
+
+    /// <summary>((NetPlay) The file a launcher holds, shared with nobody, while it makes a seed (in the randomizer's folder: one for
+    /// the install, whichever game folder).</summary>
+    const string BusyFile = "making.lock";
+    /// <summary>What Make says while another launcher holds it.</summary>
+    const string Busy = "A NetPlay lobby's seed is being made for the game right now. Make yours once it is done (a minute or two).";
+
+    /// <summary>((NetPlay) The lock of making a seed, held until it is disposed: the page's Make and a lobby's seed applied by a
+    /// launcher without a window (ApplyAsync, Startup.ApplySeed) can run at the same time, and both build into the mods folder
+    /// (a build first takes every .making-* folder away). Null while another launcher holds it. One that cannot be made at all
+    /// refuses nobody (as SaveLock).</summary>
+    public IDisposable? TryBusy()
+    {
+        var file = Path.Combine(ctx.Home, WorkFolder, BusyFile);
+        try
+        {
+            ctx.Require(file);
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            return new FileStream(file, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        }
+        // (ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION; EWOULDBLOCK from flock)
+        catch (IOException e) when ((e.HResult & 0xFFFF) == 32 || (e.HResult & 0xFFFF) == 33 || !OperatingSystem.IsWindows() && (e.HResult & 0xFFFF) == 11) { return null; }
+        catch (Exception e)
+        {
+            ctx.Log.Write("randomizer: " + file + " could not be made (" + e.Message + "): seeds are made without the lock");
+            return Stream.Null;
+        }
     }
 
     /// <summary>((Triforce, 12-05) Takes away the zip OOTRR 0.9's build writes beside a mod it builds (&lt;mod&gt;.zip, and its .zip.part
@@ -454,4 +521,213 @@ public sealed class Randomizer
 
     /// <summary>Takes a seed out: its folder goes to mods\.removed, as the Mods page's Remove does.</summary>
     public void Remove(string game, RandoSeed seed) => Manager.Remove(Mods.FolderOf(game), seed.Mod);
+
+    // ---------------- (NetPlay) a lobby's seed ----------------
+
+    /// <summary>((NetPlay) What ApplyAsync leaves beside the game for its next start: "ok &lt;seed&gt;" or "failed &lt;why&gt;", one line
+    /// (UTF-8, LF).</summary>
+    public const string NetPlayResult = "netplay_seed_result.txt";
+    /// <summary>The most a lobby's seed file may be (OOTRR 0.9's is 14 KB with the default settings).</summary>
+    public const int MaxSeedFile = 128 << 10;
+    /// <summary>How long ApplyAsync waits for the game that handed the seed over to close (it closes itself), and for a seed another
+    /// launcher makes to be done.</summary>
+    public TimeSpan GameWait { get; init; } = TimeSpan.FromSeconds(60);
+    public TimeSpan BusyWait { get; init; } = TimeSpan.FromMinutes(5);
+
+    /// <summary>A lobby's seed file as the game saved it: its bytes (built from as they are) and what it says.</summary>
+    sealed record LobbySeed(byte[] Bytes, string Seed, string Settings, string Generator);
+
+    void Note(string text) => ctx.Log.Write("randomizer: netplay seed " + text);
+
+    /// <summary>((NetPlay) A randomizer lobby's seed on this PC. Only the seed file travels (its seed.ootrr; a built seed is 88 MB): the
+    /// game saves it beside itself, hands it to the launcher and closes, and here it is built as Make builds a seed, with this PC's
+    /// OOTRR and the player's own cosmetics (the page's kept choices), and switched on, every other seed off. In order: the file
+    /// checked (Lobby); the game closed (it may still be closing: up to GameWait); one seed at a time (TryBusy); a seed whose
+    /// ootrr\seed.ootrr is the same file, on or off, switched on as it is; else OOTRR installed when it is not (as the page's Get
+    /// the randomizer) and the seed built, marked "netplay", with no preset and no spoiler. Whatever happens,
+    /// &lt;game&gt;\netplay_seed_result.txt says so for the game's next start. Never throws: what went wrong is in the result.</summary>
+    public async Task<RandoApplied> ApplyAsync(string game, string seedFile, Action<string>? progress, CancellationToken token)
+    {
+        Note("file " + seedFile + " for " + game);
+        var result = Path.Combine(game, NetPlayResult);
+        try { if (File.Exists(result) && ctx.Allowed(result)) File.Delete(result); }
+        catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { Note("result " + result + " not taken away: " + e.Message); }
+        LobbySeed? lobby = null;
+        string? why = null;
+        var runs = false;
+        try
+        {
+            try
+            {
+                lobby = Lobby(seedFile);
+                Note(lobby.Seed + ": " + lobby.Bytes.Length + " bytes, made by " + (lobby.Generator.Length > 0 ? lobby.Generator : "an OOTRR it does not name") + ", settings " + lobby.Settings);
+            }
+            catch (OotrrException e) { why = e.Message; Note("file refused: " + why); }
+            // (waited for even when the file is refused: the game is started again only once it is gone)
+            runs = !await GameClosedAsync(game, token).ConfigureAwait(false);
+            if (runs) why ??= "Close the game first: it still ran " + Took(GameWait) + " after it handed the seed over.";
+            if (why == null) await UseOrBuildAsync(game, lobby!, progress, token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) { why = "Making the seed took too long, and it was stopped."; }
+        catch (Exception e) when (e is OotrrException || e is ModsException || e is IOException || e is UnauthorizedAccessException || e is InvalidOperationException
+                                  || e is HttpRequestException || e is NoRoomException || e is InvalidDataException || e is JsonException)
+        {
+            why = e.Message;
+        }
+        // (anything else too: with no window, the result file is all the game hears of it)
+        catch (Exception e) { ctx.Log.Write("randomizer: netplay seed: " + e); why = e.Message; }
+        var line = why == null ? "ok " + lobby!.Seed : "failed " + OneLine(why);
+        WriteResult(result, line);
+        return new RandoApplied(why == null, lobby?.Seed ?? "", why == null ? "" : OneLine(why), runs);
+    }
+
+    /// <summary>((NetPlay) A lobby's seed file read and checked: at most MaxSeedFile, JSON in OOTRR's seed format ("format":
+    /// "ootrr-seed"), a seed text a seed may have and a settings string. OotrrException: why not, in one line.</summary>
+    static LobbySeed Lobby(string file)
+    {
+        byte[] bytes;
+        try
+        {
+            var info = new FileInfo(file);
+            if (!info.Exists) throw new OotrrException("The lobby's seed file is not there: " + file);
+            if (info.Length > MaxSeedFile) throw new OotrrException("The lobby's seed file is " + ((info.Length + 1023) >> 10) + " KB, more than a seed file can be (" + (MaxSeedFile >> 10) + " KB).");
+            bytes = File.ReadAllBytes(file);
+        }
+        catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is ArgumentException || e is NotSupportedException)
+        {
+            throw new OotrrException("The lobby's seed file could not be read: " + e.Message);
+        }
+        if (bytes.Length > MaxSeedFile) throw new OotrrException("The lobby's seed file is more than a seed file can be (" + (MaxSeedFile >> 10) + " KB).");
+        const string notJson = "The lobby's seed file is not a seed: it does not read as JSON.";
+        try
+        {
+            // (a BOM in front is taken; the bytes are built from as they are)
+            var bom = bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF ? 3 : 0;
+            using var doc = JsonDocument.Parse(bytes.AsMemory(bom));
+            var r = doc.RootElement;
+            if (r.ValueKind != JsonValueKind.Object) throw new OotrrException(notJson);
+            string? S(string k) => r.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+            var format = S("format");
+            if (format != "ootrr-seed")
+                throw new OotrrException("The lobby's seed file is not an OOTRR seed: " + (format == null ? "it names no format." : "its format is \"" + OneLine(format.Length <= 40 ? format : format.Substring(0, 40)) + "\", not ootrr-seed."));
+            var seed = S("seed") ?? "";
+            if (seed.Trim().Length == 0) throw new OotrrException("The lobby's seed file names no seed.");
+            if (seed.Length > MaxSeed || seed.Any(char.IsControl)) throw new OotrrException("The lobby's seed text is not one a seed can have (" + MaxSeed + " letters at most, no line breaks).");
+            var settings = S("settings") ?? throw new OotrrException("The lobby's seed file has no settings string.");
+            return new LobbySeed(bytes, seed, settings, S("generator") ?? "");
+        }
+        catch (Exception e) when (e is JsonException || e is InvalidOperationException || e is ArgumentException) { throw new OotrrException(notJson); }
+    }
+
+    /// <summary>((NetPlay) Waits up to GameWait for the game of a folder to end: false when it still runs.</summary>
+    async Task<bool> GameClosedAsync(string game, CancellationToken token)
+    {
+        if (!Manager.GameRuns(game)) return true;
+        Note("waits for the game to close");
+        var since = DateTime.UtcNow;
+        while (Manager.GameRuns(game))
+        {
+            if (DateTime.UtcNow - since >= GameWait) { Note("waited " + Took(GameWait) + ": the game still runs"); return false; }
+            await Task.Delay(250, token).ConfigureAwait(false);
+        }
+        Note("the game closed after " + (int)(DateTime.UtcNow - since).TotalSeconds + " s");
+        return true;
+    }
+
+    /// <summary>((NetPlay) The lobby's seed on, under the lock: the same seed found here, or built.</summary>
+    async Task UseOrBuildAsync(string game, LobbySeed lobby, Action<string>? progress, CancellationToken token)
+    {
+        var busy = TryBusy();
+        if (busy == null)
+        {
+            Note(lobby.Seed + ": waits for the seed another launcher is making");
+            for (var since = DateTime.UtcNow; (busy = TryBusy()) == null;)
+            {
+                if (DateTime.UtcNow - since >= BusyWait)
+                    throw new OotrrException("Another seed was being made on this PC (the Randomizer page), and it was not done after " + Took(BusyWait) + ".");
+                await Task.Delay(500, token).ConfigureAwait(false);
+            }
+        }
+        using (busy)
+        {
+            // (made here before, for this lobby or another, on or off: the same file is the same seed, switched on as it is)
+            var same = Seeds(game).OrderByDescending(x => x.Mod.On).FirstOrDefault(x => SameFile(x.SeedFile, lobby.Bytes));
+            if (same != null)
+            {
+                Note(lobby.Seed + ": the same seed is here already, switched on without a build: " + Use(game, same));
+                return;
+            }
+            if (!Tool.Have)
+            {
+                // (a game folder OOTRR cannot build in is said before a download for nothing)
+                NeedRomfs(game);
+                Note(lobby.Seed + ": OOTRR " + Tool.Version + " is not installed: downloading " + Tool.File.Name);
+                try
+                {
+                    using var http = Downloader.CreateHttp();
+                    await Tool.InstallAsync(http, null, token).ConfigureAwait(false);
+                }
+                catch (Exception e) when (e is HttpRequestException || e is IOException || e is UnauthorizedAccessException || e is InvalidDataException || e is NoRoomException
+                                          || e is InvalidOperationException || e is TaskCanceledException && !token.IsCancellationRequested)
+                {
+                    throw new OotrrException("The randomizer (OOTRR " + Tool.Version + ") could not be installed: " + e.Message);
+                }
+                new OotrrUpdates(ctx).Tidy(Tool.Version);
+            }
+            var cos = LoadChoices().Cosmetics;
+            // (a seed from another OOTRR version may still build: tried, and said when it does not)
+            var from = GeneratorVersion(lobby.Generator);
+            var other = from != null && Ootrr.CompareVersions(from, Tool.Version) != 0;
+            Note(lobby.Seed + ": built with OOTRR " + Tool.Version + (other ? " (the lobby's seed is from OOTRR " + from + ")" : "") + ", music " + cos.Music +
+                 ", sounds " + cos.Sfx + ", colors " + cos.Colors + (cos.Title ? "" : ", no title logo"));
+            RandoMade made;
+            try { made = await BuildAsync(game, lobby.Seed, cos, "", true, (_, file) => File.WriteAllBytesAsync(file, lobby.Bytes, token), progress, token).ConfigureAwait(false); }
+            catch (OotrrException e) when (other && e.Exit != null)
+            {
+                throw new OotrrException(e.Message.TrimEnd() + " (The lobby's seed is from OOTRR " + from + "; this PC has OOTRR " + Tool.Version + ".)", e.Exit);
+            }
+            foreach (var (name, files, wins) in made.Shared)
+                Note(lobby.Seed + ": " + name + " is on and carries " + files + " of its files" + (wins ? ", and the game takes that mod's" : ""));
+        }
+    }
+
+    /// <summary>The version in a seed file's generator ("ootrr-core 0.9.0"), or null.</summary>
+    static string? GeneratorVersion(string generator)
+    {
+        var last = generator.Split(' ', StringSplitOptions.RemoveEmptyEntries).LastOrDefault();
+        return Ootrr.ParseVersion(last) != null ? last!.TrimStart('v') : null;
+    }
+
+    static bool SameFile(string path, byte[] bytes)
+    {
+        try { return new FileInfo(path) is { Exists: true } f && f.Length == bytes.Length && File.ReadAllBytes(path).AsSpan().SequenceEqual(bytes); }
+        catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { return false; }
+    }
+
+    static string Took(TimeSpan t) => t.TotalSeconds >= 120 ? (int)t.TotalMinutes + " minutes" : (int)t.TotalSeconds + " s";
+
+    /// <summary>A reason as the result's one line: line breaks and other control characters as spaces, 500 letters at most.</summary>
+    static string OneLine(string text)
+    {
+        var t = string.Join(" ", new string(text.Select(c => char.IsControl(c) || c == '\u2028' || c == '\u2029' ? ' ' : c).ToArray()).Split(' ', StringSplitOptions.RemoveEmptyEntries));
+        if (t.Length == 0) return "The seed could not be made.";
+        return t.Length <= 500 ? t : t.Substring(0, 500).TrimEnd();
+    }
+
+    /// <summary>The result line for the game: UTF-8 without a BOM, LF, written whole (a .new file moved over it).</summary>
+    void WriteResult(string file, string line)
+    {
+        try
+        {
+            ctx.Require(file);
+            var part = file + ".new";
+            File.WriteAllText(part, line + "\n", new System.Text.UTF8Encoding(false));
+            File.Move(part, file, true);
+            Note("result in " + file + ": " + line);
+        }
+        catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is InvalidOperationException || e is ArgumentException || e is NotSupportedException)
+        {
+            Note("result not written in " + file + " (" + e.Message + "): " + line);
+        }
+    }
 }
