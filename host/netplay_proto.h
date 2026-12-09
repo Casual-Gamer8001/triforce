@@ -17,7 +17,7 @@
 #include <stdint.h>
 #include <string.h>
 
-#define NP_PROTO_VERSION 8
+#define NP_PROTO_VERSION 9
 #define NP_DEFAULT_PORT 27620
 #define NP_MAX_PAYLOAD 8192   /* (a reliable frame's size at most) */
 #define NP_HEADER 3
@@ -64,6 +64,13 @@ enum {
     NP_SAVE_STATE = 23,   /* s->c: u8 NP_SAVE_SEED (send your whole save, then NP_SAVE_SEEDED) or NP_SAVE_ALL (the lobby's whole
                          save is sent: make yours the same, the progress past the lobby's taken back too, then send changes) */
     NP_SAVE_SEEDED = 24,  /* c->s: no payload: the seeder's whole save is sent */
+    NP_SEED = 25,     /* either way: a randomizer lobby's seed, the file OOTRR made (seed.ootrr: where the items are), so every
+                         game in it plays the same one (host/netplay_rando.c): NpSeedHead (its op: NP_SEED_*), then a PUT's or a
+                         PART's bytes. The lobby's seed is its first seed's, as its save is its first save's: the first player in
+                         it with a seed on sends it (PUT), and the server keeps it while the lobby lives. Everyone in a randomizer
+                         lobby is told the lobby's seed (HAVE: when they join, size 0 while it has none, and when it is set); a
+                         game whose own seed differs fetches it (GET, answered with PART, one part at a time) and offers the
+                         player to restart with it. Such a game asks for the lobby's save only once its seed is the lobby's */
     NP_APPEAR = 20,   /* c->s: NpAppear, then its sections; s->c: u8 sender, the same. How the player looks (body, hero, gear,
                          colours): sent when it changes and on joining; the server keeps each player's last and gives every
                          one to whoever joins, and relays it to the whole lobby (not by scene: everyone keeps it) */
@@ -303,5 +310,25 @@ typedef struct {
 } NpRules;
 enum { NP_LOBBY_VANILLA = 0, NP_LOBBY_RANDOMIZER = 1 };
 enum { NP_SYNC_AMMO = 1, NP_SYNC_BOTTLES = 2, NP_SYNC_MASKS = 4, NP_SYNC_RUPEES = 8 };
+
+/* a randomizer lobby's seed (NP_SEED): the head of each frame, then a PUT's or a PART's bytes (NP_SEED_PART_MOST at most) */
+typedef struct {
+    uint8_t op;          /* NP_SEED_* */
+    uint8_t pad[3];
+    uint32_t size;       /* (the seed file's bytes, 1 to NP_SEED_MOST; HAVE: 0 while the lobby has none) */
+    uint32_t at;         /* (PUT, GET, PART: where the part starts in the file; HAVE: 0) */
+    uint8_t hash[32];    /* (BLAKE2b-256 of the whole file: which seed it is) */
+    char name[NP_NAME];  /* (the seed's name as its file says ("seed"), printable, NUL-padded: shown to the players only) */
+} NpSeedHead;
+_Static_assert(sizeof(NpSeedHead) == 76, "NpSeedHead is sent as it is: no padding");
+enum {
+    NP_SEED_HAVE = 1,    /* s->c: the lobby's seed (size 0: none yet) */
+    NP_SEED_PUT = 2,     /* c->s: a part of our seed, in order from 0; the server keeps it once whole and its hash matches, and
+                            tells the lobby (HAVE). Taken only while the lobby has no seed, from one sender at a time */
+    NP_SEED_GET = 3,     /* c->s: the part of the lobby's seed from `at` (size and hash: the lobby's, as HAVE said) */
+    NP_SEED_PART = 4,    /* s->c: that part */
+};
+#define NP_SEED_MOST (128u << 10)   /* (a seed file's bytes at most: OOTRR 0.9.0's with its default settings has 14 KB) */
+#define NP_SEED_PART_MOST 2048      /* (a part's bytes at most: a PUT a network tick stays well under the server's rate) */
 
 #endif
