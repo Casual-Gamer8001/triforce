@@ -4,7 +4,8 @@ GameData/GameDataList: python sync_list.py <out> --romfs <romfs>
 Shared: the Bools saved in progress.sav (SaveFileIndex 0) that live past a scene and a minigame (ResetTypeValue without bits
 1 and 2), and the Bool64bitKeys of things opened for good (ResetTypeValue 24: chests and the like; 88 and 280 come back, 25
 goes with the scene). Not shared, as the player's own: PlayerStatus' members (age, what he wears) and the flags named in
-PERSONAL (Navi's hints, the menus' first-time guides), but each bottle's owned flag and the Stone of Agony's got
+PERSONAL (Navi's hints, the menus' first-time guides) and PER_PLAYER (where one player is in a dungeon or a boss fight), but
+each bottle's owned flag and the Stone of Agony's got
 (progress_in_status). IsGet's (what has been had once) are progress.
 The flags the game lowers again itself (lowered_flags.txt) keep their place with a class: 1 once (a one-off, sent to the
 same map), 2 own (never shared), 3 down (progress that goes down: the lowering shared); 0 is shared progress. Its start
@@ -82,6 +83,37 @@ HINTS_MORE = ("NaviHint_DungeonBoss_Ganon_SecondHalfBattle_EvilEye_HasRead", "Na
               "NaviHint_DungeonBoss_Ganon_SecondHalfBattle_FirstTime_HasRead",
               "NaviHint_DungeonBoss_Ganon_SecondHalfBattle_Invincible_HasRead",
               "NaviHint_Enemy_ScrubBrothers_FirstTime_HasRead_02", "NaviHint_Enemy_ScrubBrothers_FirstTime_HasRead_03")
+# (flags that say where ONE player is, or what ONE player's try did, not what the lobby has done: each player's own, found by
+# Squadala's co-op mod for this game (github.com/daurosk/oot-remake-multiplayer, lichii/hook/coop_dungeon.cpp, GPL-3.0). The
+# boss rooms' (its issue 148): shared, they shut the boss door on a player still outside it, and its player test had both
+# players locked out of the Deku Tree's. One player's failed or reset try (issue 149): shared, it reached another in the middle
+# of their own. Where this player's Link stands: each set true and false by its room graph's areas and read by that player's
+# own events (its sweep of the room graphs). The Water Temple's Dark Link rooms, hidden and shown as one player passes. The
+# Shadow Temple's lift that crushed one player, which sinks or resets the boat ride. The boss beaten, the heart container and a
+# boss door's lock opened stay shared. Each name here is in this game's GameDataList: tests/test_netplay_sync_own.py)
+PER_PLAYER = (
+    # (the boss rooms)
+    "InsideTheDekuTree_BossArea_ShutIn", "InsideTheDekuTree_BossArea_ChangeENVForBoss", "ShadowTemple_Level_StartBossBattle",
+    "InsideGanonCastle_IsEnterBossRoom", "DodongoCavern_BossGroundChange", "FireTemple_BossGroundChange",
+    # (a failed or reset try)
+    "InsideTheDekuTree_RoomK_Failure", "FireTemple_Room08_SwitchWasReset", "FireTemple_Room10_SwitchWasReset",
+    "FireTemple_Room13_SwitchWasReset", "InsideGanonCastle_Dungeon_Room08_CandleWasReset",
+    # (where this player's Link, or this player's Ruto, is)
+    "ForestTemple_IsLeftOfTimeBLock", "ForestTemple_IsInFallingCeilingRoom", "ForestTemple_Room08_ClimbIvy_Near",
+    "BottomOfTheWell_Level_Room_09_NearRock", "DodongoCavern_Room10_PlayerOutOfRoom", "FireTemple_Room04_IsAtCorrectArea",
+    "FireTemple_Room12_IsAtCorrectArea", "GerudoTrainingGround_Dungeon_Room03_InSecretRoom",
+    "GerudoTrainingGround_Dungeon_Room08_InSecretRoom", "InsideJabuJabuBelly_Room09_TBoxNearRuto",
+    "InsideJabuJabuBelly_Room12_TBoxNearRuto", "InsideJabuJabuBelly_Room14_IsNearGimmick", "InsideJabuJabuBelly_Room14_PlayerIsUnder",
+    "InsideJabuJabuBelly_Room18_IsInHiddenArea", "InsideTheDekuTree_RoomA_NearScaffold", "ShadowTemple_Level_Room_09_Away",
+    "ShadowTemple_Level_Room_13_PlayerPosCheck", "SpiritTemple_Level_Room_02_PlayerPosChange1", "SpiritTemple_LevelRoom_02_PlayerPosChange1_2",
+    "SpiritTemple_LevelRoom_02_PlayerPosChange2", "SpiritTemple_LevelRoom_02_PlayerPosChange2_2", "SpiritTemple_Room16_PlayerPosCheck",
+    "WaterTemple_Room00_Switch_NearThePlatform", "WaterTemple_Room00_Switch_NearTheShutter", "IceCavern_Room01Demo_Far",
+    # (the Water Temple's Dark Link rooms)
+    "WaterTemple_Room23_DeleteBackRoom", "WaterTemple_Room23_DeleteFrontRoom", "WaterTemple_Room23_ResetDeletedRoom",
+    "WaterTemple_SwitchDarkLinkDome", "WaterTemple_Room22_CreateDome",
+    # (the Shadow Temple's boat lift)
+    "ShadowTemple_Level_PaddelShip_Elevator_AbyssTriggered",
+)
 
 
 def lowered(path):
@@ -103,7 +135,7 @@ def h(name):
 
 
 def personal():
-    names = list(PERSONAL) + list(HINTS_MORE)
+    names = list(PERSONAL) + list(HINTS_MORE) + list(PER_PLAYER)
     for kind, list_ in HINTS.items():
         names += ["NaviHint_%s_%s_FirstTime_HasRead" % (kind, n) for n in list_.split()]
     return {h(n) for n in names}
