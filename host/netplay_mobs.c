@@ -35,6 +35,11 @@
      order and sales are counted by each game's own hits and talks), Gohma's eggs and larvae, the Floormasters (life 0 splits
      them: no death), and the enemies with parts or a brood of their own (an _Attention part, the Anubis' field, the Guay
      flock, the Peahat's larvae, the Big Leever): groups come later.
+   - a boss (HOS_NETPLAY_BOSSES=1, host/netplay_bosses.h npb_kind): a boss and the parts its game makes as it loads are enemies
+     too, with no life as well (followed by their poses alone); a part with no placement hash is keyed by npb_spawn_key, its
+     name and its order among that name's parts in the map, those first met in one walk taken by name, then x, then z
+     (Squadala's fresh, coop_objects_sync.cpp 3109-3112, 3319). A boss's minions (Gohma's eggs and larvae, King Dodongo's
+     babies, Big Octo's bubbles, Meg's decoys) and Dead Hand's hands (no part of him, row 232) stay each game's own.
    - a hit replayed (another player's on our enemy, or the owner's life on our copy): the template hit with the hitter's kind
      and strength, its attacker (by the game's own handle, actor +0x1b0 and its id +0x18) our Link for a killing hit (the
      game's death runs as for its own kills: one naming no one was refused eight times running in the lab, 12-07), else the
@@ -54,10 +59,14 @@
    put back over their own (that they drifted 0 to 7 mm a frame, and a few plays a 10 s were put back, the probe says).
    HOS_NETPLAY_MOB_PROBE=1 logs the map's enemies as they are read (seen, changed, gone), in a lobby or not, and with sharing
    every change of owner and a count every 10 s (samples, hits, replays, deletes, the hold's hook and the copies' drift).
+   HOS_NETPLAY_BOSSES=1 (off unless set) shares the bosses and their parts too (above; host/netplay_mobs_sync.c's rules for
+   them, GROUP sent with HERE): every game in the map needs it on, and a part keyed by its order is the same one only where
+   the games made it alike.
    A killing replay its game refuses (a Deku Baba still in the ground, its Life step not running while no Link is near:
    Squadala's lane NEXT5b) leaves the copy to the delete 3 s on, with no death of its own.
-   Not yet: see host/netplay_mobs_sync.c (made enemies, the rolled Stalchild, groups, bosses, drops, shots, the kill gate,
-   difficulty, the brain path, stuns, the Life step's hooks: nx2/oot_enemies.py has the hold and the delete alone). */
+   Not yet: see host/netplay_mobs_sync.c (made enemies, the rolled Stalchild, packs, the bosses' minions, verbs, cutscenes and
+   heart, drops, shots, the kill gate, difficulty, the brain path, stuns, the Life step's hooks: nx2/oot_enemies.py has the
+   hold and the delete alone). */
 #include "hos.h"
 #include "netplay_proto.h"
 #include "netplay_mobs_sync.h"
@@ -71,6 +80,7 @@ uint64_t oot_link_actor(void);     /* host/vr_game.c */
 int hos_netplay_save_session(void);   /* host/netplay.c */
 int hos_netplay_objs_self(void);
 int hos_netplay_objs_here(int session, uint32_t scene, unsigned variant, uint8_t status, const NpObj *e, size_t n);
+int hos_netplay_objs_group(int session, uint32_t scene, unsigned variant, const NpObjGroup *e, size_t n);
 int hos_netplay_objs_out(int session, unsigned kind, uint32_t scene, unsigned variant, const void *entries, size_t n);
 size_t hos_netplay_objs_in(int session, uint32_t scene, unsigned variant, uint8_t *sender, unsigned *kind, void *entries, size_t cap);
 unsigned hos_netplay_objs_lost(void);
@@ -136,6 +146,27 @@ static NpmFrame shown;
 static uint64_t block;
 static char cells[CELLS][CELL];
 static int n_cells, cells_full_said;
+static int bosses;   /* (HOS_NETPLAY_BOSSES=1: the bosses and their parts shared too; read once with the others) */
+
+/* the parts of ours with no placement hash (HOS_NETPLAY_BOSSES=1), keyed by npb_spawn_key: by actor and name while the walk
+   meets them; each name's next order in this map */
+typedef struct {
+    uint64_t actor, key;
+    char name[NPM_NAME];
+    int seen, missed;
+} Made;
+typedef struct {
+    uint64_t actor;
+    char name[NPM_NAME];
+    float x, z;
+} Fresh;
+static Made made[NPB_MOST];
+static int n_made;
+static struct {
+    char name[NPM_NAME];
+    unsigned next;
+} made_order[NPB_MOST];
+static int n_made_order;
 
 static int ok(uint64_t a, uint64_t n) { return a >= 0x10000 && hos_guest_range(a, n); }
 static uint64_t ld64(uint64_t a) { return ok(a, 8) ? *(const uint64_t *)GP(a) : 0; }
@@ -184,8 +215,14 @@ static int walk(uint64_t *out_actors, int cap, int *n) {
     return node == head && walked == count;
 }
 
-/* an enemy's name into out (1); 0 not an enemy shared (no name, another kind of actor, a boss or its part, one the game rolls,
-   each game's own) */
+static void name_of(uint64_t actor, char *out_name, size_t cap) {   /* (its name, +0x260) */
+    const uint64_t p = ld64(actor + 0x260);
+    size_t i = 0;
+    for (; p && i + 1 < cap && ok(p + i, 1) && ld8(p + i); i++) out_name[i] = (char)ld8(p + i);
+    out_name[i] = 0;
+}
+/* an enemy's name into out (1); 0 not an enemy shared (no name, another kind of actor, a boss or its part unless
+   HOS_NETPLAY_BOSSES=1 (npb_kind: its minions and Dead Hand's hands still not), one the game rolls, each game's own) */
 static int enemy(uint64_t actor, char *out_name, size_t cap) {
     static const char *const starts[] = {   /* (by their names' start: a boss, its parts, each game's own) */
         "Enemy_DungeonBoss_", "Enemy_MiddleBoss_", "Enemy_DeadHand", "Enemy_KotakeKoumeBattleManager", "Enemy_PhantomGanonHorse",
@@ -193,11 +230,10 @@ static int enemy(uint64_t actor, char *out_name, size_t cap) {
         "Enemy_Scrub_Business", "Enemy_Gohma_", "Enemy_Floormaster", "Enemy_Anubis_MagicField", "Enemy_FlockGuayManager",
         "Enemy_Guay_Flock", "Enemy_Peahat_Larva", "Enemy_Leever_Big"};
     static const char *const not_shared[] = {"Enemy_Stalchild", "Enemy_Stalchild_Big", "Enemy_Poe"};   /* (rolled) */
-    const uint64_t p = ld64(actor + 0x260);
-    size_t i = 0;
-    for (; p && i + 1 < cap && ok(p + i, 1) && ld8(p + i); i++) out_name[i] = (char)ld8(p + i);
-    out_name[i] = 0;
-    if (strncmp(out_name, "Enemy_", 6) || strstr(out_name, "_Dictionary") || strstr(out_name, "_Attention")) return 0;
+    name_of(actor, out_name, cap);
+    if (strncmp(out_name, "Enemy_", 6) || strstr(out_name, "_Dictionary")) return 0;
+    if (bosses && npb_kind(out_name) != NPB_NONE) return 1;   /* (a boss, or a part its game made as it loaded: HOS_NETPLAY_BOSSES=1) */
+    if (strstr(out_name, "_Attention")) return 0;
     for (size_t k = 0; k < sizeof starts / sizeof *starts; k++)
         if (!strncmp(out_name, starts[k], strlen(starts[k]))) return 0;
     for (size_t k = 0; k < sizeof not_shared / sizeof *not_shared; k++)
@@ -221,8 +257,23 @@ static int alive(uint64_t a, int asleep) {
     const uint32_t st = ld32(a + 0x2c);
     return a && (st == 4 || (asleep && st == 6)) && ld64(a + ACTOR_NODE + NODE_OWNER) == a && ld64(a) == ACTOR_VTABLE;
 }
-/* (still that enemy: alive and its placement's: an address the walk saw may be another actor's by now) */
-static int is_enemy(uint64_t a, uint64_t key, int asleep) { return alive(a, asleep) && hash_of(a) == key; }
+/* (a part of ours keyed by its order (HOS_NETPLAY_BOSSES=1): that actor, still under that name) */
+static int made_is(uint64_t a, uint64_t key) {
+    for (int i = 0; i < n_made; i++) {
+        if (made[i].actor != a || made[i].key != key) continue;
+        char name[NPM_NAME];
+        name_of(a, name, sizeof name);
+        return !strcmp(name, made[i].name);
+    }
+    return 0;
+}
+/* (still that enemy: alive and its placement's (or, with no placement, the part of ours its key was given): an address the
+   walk saw may be another actor's by now) */
+static int is_enemy(uint64_t a, uint64_t key, int asleep) {
+    if (!alive(a, asleep)) return 0;
+    const uint64_t h = hash_of(a);
+    return h == key || (n_made && (!h || h == ~0ULL) && made_is(a, key));
+}
 static uint64_t as_ctl(uint64_t actor) {
     const uint64_t as = component(actor, 0x40), inner = as ? ld64(as + 0x18) : 0, ctl = inner ? ld64(inner + 0x18) : 0;
     return ctl && (int32_t)ld32(ctl + 0x18) >= 1 ? ctl : 0;
@@ -246,7 +297,7 @@ static uint64_t fingerprint(const uint32_t *w) {
     return h;
 }
 
-/* what is read of an enemy (has_life 0: no Life to read, not followed) */
+/* what is read of an enemy (has_life 0: no Life to read, not followed unless a boss's: HOS_NETPLAY_BOSSES=1) */
 static void read_enemy(uint64_t a, NpmRead *r) {
     memset(r, 0, sizeof *r);
     if (ok(a + 0x31c, 48)) memcpy(r->pos, GP(a + 0x31c), 12), memcpy(r->rows, GP(a + 0x328), 36);
@@ -445,6 +496,43 @@ static void probe_seen(uint64_t a, const char *name, uint64_t key, const NpmRead
     m->seen = 1, m->missed = 0;
 }
 
+/* ---- the parts of ours with no placement hash (HOS_NETPLAY_BOSSES=1): keyed by npb_spawn_key ---- */
+static uint64_t made_key(uint64_t a, const char *name) {   /* (the key that actor was given under that name; 0 none yet) */
+    for (int i = 0; i < n_made; i++)
+        if (made[i].actor == a && !strcmp(made[i].name, name)) {
+            made[i].seen = 1;
+            return made[i].key;
+        }
+    return 0;
+}
+static int fresh_order(const void *pa, const void *pb) {   /* (by name, then x, then z: Squadala's fresh, coop_objects_sync.cpp 3109-3112) */
+    const Fresh *a = pa, *b = pb;
+    const int c = strcmp(a->name, b->name);
+    return c ? c : a->x != b->x ? (a->x < b->x ? -1 : 1) : a->z != b->z ? (a->z < b->z ? -1 : 1) : 0;
+}
+static uint64_t made_new(const Fresh *f, uint32_t scene) {   /* (a new one's key: its name's next order in this map; 0 no room) */
+    int k = 0;
+    while (k < n_made_order && strcmp(made_order[k].name, f->name)) k++;
+    if (n_made == NPB_MOST || k == NPB_MOST) return 0;
+    if (k == n_made_order) snprintf(made_order[k].name, sizeof made_order[k].name, "%s", f->name), made_order[k].next = 0, n_made_order++;
+    Made *m = &made[n_made++];
+    memset(m, 0, sizeof *m);
+    m->actor = f->actor, m->key = npb_spawn_key(scene, f->name, made_order[k].next++), m->seen = 1;
+    snprintf(m->name, sizeof m->name, "%s", f->name);
+    return m->key;
+}
+static void made_walked(void) {   /* (a whole walk's end: one missed NPM_MISSED walks running forgotten, its order not given again) */
+    for (int i = 0; i < n_made;) {
+        if (!made[i].seen && ++made[i].missed >= NPM_MISSED) {
+            made[i] = made[--n_made];
+            continue;
+        }
+        if (made[i].seen) made[i].missed = 0;
+        made[i].seen = 0;
+        i++;
+    }
+}
+
 /* host/netplay_puppet.c, the game's thread, once a frame while Link is in a steady map (event: one plays; map: when that map
    began; scene and variant: its place's np_scene_id, the map's np_place) */
 void hos_netplay_mobs_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsigned variant) {
@@ -453,11 +541,13 @@ void hos_netplay_mobs_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsi
         checked = 1;
         share = getenv("HOS_NETPLAY_MOBS") && atoi(getenv("HOS_NETPLAY_MOBS")) == 1;
         probe = getenv("HOS_NETPLAY_MOB_PROBE") && atoi(getenv("HOS_NETPLAY_MOB_PROBE")) == 1;
+        bosses = getenv("HOS_NETPLAY_BOSSES") && atoi(getenv("HOS_NETPLAY_BOSSES")) == 1;
         if (getenv("HOS_NETPLAY_MOB_HOLD")) hold_mode = atoi(getenv("HOS_NETPLAY_MOB_HOLD"));
         hos_netplay_mobs_watch(share);
         if (share || probe)
-            hos_log("netplay: enemies: %s%s; the brain hold %s", share ? "shared (HOS_NETPLAY_MOBS=1)" : "not shared",
-                    probe ? ", probed (HOS_NETPLAY_MOB_PROBE=1)" : "", hold_mode == 1 ? "sets the brain skip bit" : hold_mode == 2 ? "clears the brain skip bit" : "off");
+            hos_log("netplay: enemies: %s%s%s; the brain hold %s", share ? "shared (HOS_NETPLAY_MOBS=1)" : "not shared",
+                    probe ? ", probed (HOS_NETPLAY_MOB_PROBE=1)" : "", bosses ? ", the bosses too (HOS_NETPLAY_BOSSES=1)" : "",
+                    hold_mode == 1 ? "sets the brain skip bit" : hold_mode == 2 ? "clears the brain skip bit" : "off");
     }
     if (!share && !probe) return;
     const int64_t now = hos_now_ns();
@@ -474,7 +564,8 @@ void hos_netplay_mobs_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsi
         if (map == map_was) release(let, n);   /* (the same map: its copies let go; another map's actors went with it) */
         hos_netplay_mobs_hold_set(NULL, 0, ~0u, 0);
         npm_reset(&sync, scene, variant, (uint8_t)self), sync.verbose = probe;
-        if (map != map_was) n_probed = 0, walks = dropped = 0;
+        sync.bosses = bosses;
+        if (map != map_was) n_probed = 0, walks = dropped = 0, n_made = n_made_order = 0;
         if (probe) {
             static uint32_t hook_was;
             uint64_t last[8];
@@ -515,20 +606,43 @@ void hos_netplay_mobs_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsi
             walks++;
             if (!walk(actors, WALK_MOST, &n)) dropped++;
             else {
+                static Fresh fresh[NPB_MOST];
+                int n_fresh = 0;
                 if (session) npm_walk_begin(&sync);
                 for (int i = 0; i < n_probed; i++) probed[i].seen = 0;
                 for (int k = 0; k < n; k++) {
                     const uint64_t a = actors[k];
                     char name[NPM_NAME];
                     if (!enemy(a, name, sizeof name)) continue;
-                    const uint64_t key = hash_of(a);
+                    const int boss = bosses ? npb_kind(name) : NPB_NONE;
+                    uint64_t key = hash_of(a);
                     NpmRead r;
+                    if (boss == NPB_PART && (!key || key == ~0ULL) && !(key = made_key(a, name))) {   /* (a new part with no placement: keyed below) */
+                        if (n_fresh < NPB_MOST) {
+                            Fresh *f = &fresh[n_fresh++];
+                            f->actor = a, f->x = ldf(a + 0x31c), f->z = ldf(a + 0x324);
+                            if (!isfinite(f->x)) f->x = 0.0f;
+                            if (!isfinite(f->z)) f->z = 0.0f;
+                            snprintf(f->name, sizeof f->name, "%s", name);
+                        }
+                        continue;
+                    }
                     if (!key || key == ~0ULL) continue;
                     read_enemy(a, &r);
-                    if (!r.has_life) continue;
+                    if (!r.has_life && !boss) continue;
                     if (session) npm_walk_seen(&sync, key, a, name, &r, now);
                     if (probe) probe_seen(a, name, key, &r);
                 }
+                qsort(fresh, (size_t)n_fresh, sizeof *fresh, fresh_order);
+                for (int f = 0; f < n_fresh; f++) {   /* (keyed in that order: every game that made them alike gives the same keys) */
+                    const uint64_t key = made_new(&fresh[f], scene);
+                    NpmRead r;
+                    if (!key) continue;
+                    read_enemy(fresh[f].actor, &r);
+                    if (session) npm_walk_seen(&sync, key, fresh[f].actor, fresh[f].name, &r, now);
+                    if (probe) probe_seen(fresh[f].actor, fresh[f].name, key, &r);
+                }
+                if (bosses) made_walked();
                 if (session) npm_walk_end(&sync, now);
                 for (int i = 0; i < n_probed;) {   /* (gone: two walks in a row missed it) */
                     if (!probed[i].seen && ++probed[i].missed >= NPM_MISSED) {
@@ -553,7 +667,7 @@ void hos_netplay_mobs_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsi
                         if (isfinite(d)) off_sum += d, off_n++, off_max = d > off_max ? d : off_max;
                         break;
                     }
-                if (r.has_life) npm_read(&sync, i, &r, now);
+                if (r.has_life || o->boss) npm_read(&sync, i, &r, now);   /* (a boss's with no life: its pose alone) */
             }
         if (session) {
             uint8_t status = (uint8_t)((paused ? NP_PLAYER_PAUSED : 0) | (event ? NP_PLAYER_EVENT : 0));
@@ -561,6 +675,7 @@ void hos_netplay_mobs_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsi
             if (lv && (int32_t)ld32(lv) <= 0) status |= NP_PLAYER_DEAD;
             npm_tick(&sync, now, status, act, &out);
             if (out.here) hos_netplay_objs_here(session, scene, variant, out.status, out.here_e, (size_t)out.n_here);
+            if (out.n_group) hos_netplay_objs_group(session, scene, variant, out.group_e, (size_t)out.n_group);   /* (after its HERE) */
             if (out.n_samples) hos_netplay_objs_out(session, NP_EV_OBJ_SAMPLE, scene, variant, out.samples, (size_t)out.n_samples);
             if (out.n_states) hos_netplay_objs_out(session, NP_EV_OBJ_STATE, scene, variant, out.states, (size_t)out.n_states);
             if (out.n_removes) hos_netplay_objs_out(session, NP_EV_OBJ_REMOVE, scene, variant, out.removes, (size_t)out.n_removes);

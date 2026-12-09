@@ -3,6 +3,7 @@
    memory and no system call: host/netplay_mobs.c reads the game and does what they say, host/netplay.c carries the events
    (netplay_proto.h NP_EV_OBJ_*), tests/test_netplay_mobs.py drives them alone (time is given, in ns). Ported from
    Squadala's co-op mod (github.com/daurosk/oot-remake-multiplayer, lichii/hook/coop_objects_sync.{h,cpp}; GPL-3.0-or-later).
+   The bosses (HOS_NETPLAY_BOSSES=1: NpmSync.bosses) by host/netplay_bosses.h, tests/test_netplay_bosses.py.
 
    Indexes into o[] hold until the next npm_walk_end or npm_event (an enemy forgotten takes the last one's place). */
 #ifndef NETPLAY_MOBS_SYNC_H
@@ -11,6 +12,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "netplay_proto.h"
+#include "netplay_bosses.h"
 
 #define NPM_MOST 512        /* (a map's enemies followed at most) */
 #define NPM_HELD_MOST 64    /* (copies held at most: the hold table's room) */
@@ -131,6 +133,11 @@ typedef struct {
     /* deaths */
     int64_t dead_at;                     /* (its owner said it died: killed here, deleted NPM_DEAD_NS on) */
     int dead_said, dead_due, delete_asked;
+    /* a boss's (NpmSync.bosses: host/netplay_bosses.h) */
+    int boss;                            /* (npb_kind: NPB_ROOT a boss, NPB_PART a part its game made as it loaded; NPB_NONE) */
+    uint64_t root, root_sent;            /* (the root it follows, as the last walk grouped it, and as GROUP said it last: 0 none) */
+    uint8_t group_flags;                 /* (NP_GROUP_* with that root) */
+    int kill_given, held_said;           /* (its owner's death given through its game once; its delete held, noted once) */
 } NpmObj;
 
 typedef struct {
@@ -138,6 +145,7 @@ typedef struct {
     unsigned variant;
     uint8_t self;
     int verbose;                         /* (every change of owner noted too: HOS_NETPLAY_MOB_PROBE) */
+    int bosses;                          /* (HOS_NETPLAY_BOSSES=1: the bosses and their parts followed and grouped, GROUP sent) */
     int n;
     NpmObj o[NPM_MOST];
     int walked;                          /* (a walk ended since the last step: HERE looked at) */
@@ -172,6 +180,8 @@ typedef struct {
     uint8_t status;
     int n_here;
     NpObj here_e[NPM_HERE_MOST];
+    int n_group;                   /* (GROUP, right after that HERE: each listed boss part's root; 0 none) */
+    NpObjGroup group_e[NPB_MOST];
     int n_samples, n_states, n_removes, n_damages, n_life, n_deletes;
     uint8_t samples[NPM_MOST][NPM_SAMPLE_SIZE];
     uint8_t states[NPM_OUT_MOST][NPM_SAMPLE_SIZE];
