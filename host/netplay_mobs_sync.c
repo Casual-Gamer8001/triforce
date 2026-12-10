@@ -33,11 +33,19 @@
    - ASK: our STATE at once (its life with every hit given to us in it). A new owner takes over from the STATE it was given:
      the lower life of the two (our hit not sent yet taken off), its own place, its own brain; a hit of ours that crossed the
      hand-over (DAMAGE back from the server) is taken within 2 s when its old owner's life was the one taken.
+   - The bosses (HOS_NETPLAY_BOSSES=1: NpmSync.bosses; host/netplay_bosses.h, Squadala's boss rules): a boss and the parts its
+     game made as it loaded are followed as the placed enemies are (with no life too), a boss flagged NP_OBJ_BOSS in HERE.
+     Each walk groups them (npb_group: a part's root); GROUP goes right after HERE, with every HERE and when a part's root
+     changed (one linked before and on its own now: once, itself its root). Never for a boss or a part: a kill of ours sent
+     again, a life written up, a delete from outside while its boss is here and alive (Squadala's Barinade crash:
+     HeldByItsBoss, coop_objects_sync.cpp 1759-1774, 3363-3377; a boss itself is never deleted so: its own death ends it);
+     its owner's death is given through its game once. A boss's minions stay each game's own.
 
-   Not yet (Squadala has them): made enemies (OBJECT_SPAWN, made ids), the rolled Stalchild, groups and packs, bosses, drops
-   kept once, enemy shots, the kill count's gate, difficulty's scaling, the brain path (its verb wraps 4 and 5), stuns (a
-   DAMAGE of 0), REMOVE gone (an enemy the owner's game deleted with no death), the Life step's hooks (a hit given there when
-   its replay is refused, a copy held at 1 until its owner says it died), the chase flag (TARGETING), kill credit. */
+   Not yet (Squadala has them): made enemies (OBJECT_SPAWN, made ids), the rolled Stalchild, packs, the bosses' minions,
+   verbs, cutscenes, heart and scaling, drops kept once, enemy shots, the kill count's gate, difficulty's scaling, the brain
+   path (its verb wraps 4 and 5), stuns (a DAMAGE of 0), REMOVE gone (an enemy the owner's game deleted with no death), the
+   Life step's hooks (S, P and R: a hit given there when its replay is refused, a copy held at 1 until its owner says it died,
+   a boss's sum and its phase stops), the chase flag (TARGETING), kill credit. */
 #include "netplay_mobs_sync.h"
 
 #include <math.h>
@@ -157,6 +165,9 @@ static void take_read(NpmSync *s, NpmObj *o, const NpmRead *r, int64_t now) {
             const int32_t rep = drop < o->hurt_left ? drop : o->hurt_left;
             o->hurt_left -= rep, drop -= rep;
         }
+        /* (TODO, boss sync, hook S: our hit on a boss's copy (o->boss) is to be held at a life of 1 or more by the Life step's
+           hook S (main+0x49dcb0, 0x804bdcb0) and the frame's sum sent, so the copy never dies here before its owner's; until
+           then our game takes the hit whole and its fall is sent as below) */
         if (drop > 0 && o->role == NPM_COPY) {   /* (the rest: our game's own hit on another's enemy) */
             if (!o->hit_sum) o->hit_since = now, o->hit_has_record = 0;
             o->hit_sum += drop;
@@ -193,9 +204,38 @@ int npm_walk_seen(NpmSync *s, uint64_t key, uint64_t actor, const char *name, co
         o->our_print = 0, o->has_our_copy = 0, o->hurt_left = 0, o->hurt_until = 0, o->deleted_at = 0;
     }
     snprintf(o->name, sizeof o->name, "%s", name ? name : "");
+    o->boss = s->bosses ? npb_kind(o->name) : NPB_NONE;
     o->seen = 1, o->missed = 0, o->away_until = 0;
     take_read(s, o, r, now);
     return i;
+}
+
+/* (the bosses' groups, from this walk: each boss and part listed (here, or away and still listed; not dead) given to
+   host/netplay_bosses.h npb_group with the root it had, its root now back; the dead and those past the table's room on their
+   own) */
+static void group_walk(NpmSync *s, int64_t now) {
+    NpbMember m[NPB_MOST];
+    int at[NPB_MOST], n = 0;
+    for (int i = 0; i < s->n; i++) {
+        NpmObj *o = &s->o[i];
+        if (!o->boss) continue;
+        if (n == NPB_MOST || dead(o) || (o->away_until && now >= o->away_until)) {
+            o->root = 0, o->group_flags = 0;
+            continue;
+        }
+        memset(&m[n], 0, sizeof m[n]);
+        m[n].key = o->key, m[n].name = o->name, m[n].root = o->root;
+        memcpy(m[n].pos, o->r.pos, sizeof m[n].pos);
+        at[n++] = i;
+    }
+    npb_group(m, n);
+    for (int k = 0; k < n; k++) {
+        NpmObj *o = &s->o[at[k]];
+        if (s->verbose && m[k].root != o->root)
+            note(s, "%s %016llx: %s %016llx", o->name, hex(o->key), m[k].root ? "follows its boss" : "on its own again, was",
+                 hex(m[k].root ? m[k].root : o->root));
+        o->root = m[k].root, o->group_flags = m[k].flags;
+    }
 }
 
 void npm_walk_end(NpmSync *s, int64_t now) {
@@ -218,6 +258,7 @@ void npm_walk_end(NpmSync *s, int64_t now) {
         if (s->verbose) note(s, "%s %016llx gone (%s)", o->name, hex(o->key), deleted ? "its game deleted it" : dead(o) ? "dead" : "nobody's");
         forget(s, i);
     }
+    if (s->bosses) group_walk(s, now);
     s->walked = 1;
 }
 
@@ -308,7 +349,7 @@ static void take_sample(NpmSync *s, NpmObj *o, const NpObjPose *in, int64_t now)
 
 void npm_event(NpmSync *s, uint8_t sender, unsigned kind, unsigned count, const void *entries, int64_t now) {
     const size_t es = np_obj_entry(kind);
-    if (!es || kind == NP_EV_OBJ_HERE) return;   /* (HERE is the server's alone: an old server relays it) */
+    if (!es || kind == NP_EV_OBJ_HERE || kind == NP_EV_OBJ_GROUP) return;   /* (HERE and GROUP are the server's alone: an old server relays them) */
     for (unsigned k = 0; k < count; k++) {
         const uint8_t *at = (const uint8_t *)entries + k * es;
         NpObj e;
@@ -470,14 +511,18 @@ static void copy_step(NpmSync *s, NpmObj *o, int64_t now, int act, NpmOut *out) 
         o->ours_until = now + NPM_OURS_NS;
         o->hit_sum = 0, o->hit_has_record = 0;
     }
-    if (o->killed_at && now - o->killed_at < NPM_KILLED_NS && o->r.has_life && o->r.life <= 0 && o->has_owner_life &&
+    /* (a boss's never: Squadala sends none for a boss or a part, whose kill its own Life step is to end: hook S, a later step) */
+    if (!o->boss && o->killed_at && now - o->killed_at < NPM_KILLED_NS && o->r.has_life && o->r.life <= 0 && o->has_owner_life &&
         o->owner_life > 0 && !o->hit_sum && now >= o->ours_until && o->resent < NPM_RESEND_MOST && !o->dead_at) {
         o->resent++;   /* (killed here, its owner's still lives: the DAMAGE lost or crossing a hand-over: sent again) */
         o->hit_sum = o->owner_life, o->hit_since = now - NPM_DAMAGE_NS, o->hit_has_record = 0;
         note(s, "%s %016llx: killed here, its owner's still shows life %d: our kill sent again (%d)", o->name, hex(o->key),
              (int)o->owner_life, o->resent);
     }
-    /* (its life follows its owner's: lower at once, higher only with no hit of ours in flight) */
+    /* (its life follows its owner's: lower at once, higher only with no hit of ours in flight. TODO, boss sync, hook S: a boss's
+       copy is to take its owner's fall as a sum through the Life step's hook S (main+0x49dcb0, 0x804bdcb0), its death past
+       the phase stops by hook P (main+0x49dcbc), and to be raised by a negative sum there; until then the fall is a replayed
+       hit, which a phase stop may refuse, and it is never written up) */
     if (!act || o->hurt_until || o->dead_at || !o->has_owner_life || o->owner_life < 0 || !o->r.has_life || o->r.life <= 0 ||
         now - o->rx_at > NPM_STALE_NS || out->n_life >= NPM_OUT_MOST)
         return;
@@ -487,18 +532,48 @@ static void copy_step(NpmSync *s, NpmObj *o, int64_t now, int act, NpmOut *out) 
         start_hurt(o, amount, now);
         o->react_until = now + NPM_REACT_NS;   /* (its own reaction shows: the owner's animation of now waits) */
         snprintf(o->react_anim, sizeof o->react_anim, "%.*s", o->rx_last.anim_n < NPM_NAME ? (int)o->rx_last.anim_n : 0, o->rx_last.anim);
-    } else if (o->owner_life > o->r.life && !o->hit_sum && now >= o->ours_until && now - o->raised_at >= NPM_RAISE_NS && !o->hurt_left) {
+    } else if (!o->boss && o->owner_life > o->r.life && !o->hit_sum && now >= o->ours_until && now - o->raised_at >= NPM_RAISE_NS && !o->hurt_left) {
+        /* (a boss's life is never written: Gohma holds hers at 1 against a write, a phase refills it) */
         const int32_t to = o->r.most > 0 && o->owner_life > o->r.most ? o->r.most : o->owner_life;
         if (to > o->r.life) add_life(out, o, 1, to, 0, 0, NULL), o->raised_at = now, s->counts.raises++;
     }
 }
 
+/* (what holds a boss's object off a delete from outside, or NULL: a part, any boss its rule names (here, not dead by its life,
+   no death said or seen for it: Squadala deleted Barinade's parts under her and her game crashed; HeldByItsBoss,
+   coop_objects_sync.cpp 1759-1774, 3363-3377, rows 257/258); a boss, itself (Triforce): alive here its kill is not taken,
+   dead here its own death runs, its room's end with it, which a delete would cut) */
+static const NpmObj *held_by(const NpmSync *s, const NpmObj *o) {
+    if (o->boss == NPB_ROOT) return o;
+    const NpbRule *rule = npb_root_rule(o->name);
+    for (int i = 0; rule && i < s->n; i++) {
+        const NpmObj *b = &s->o[i];
+        if (b == o || !b->boss || b->away_until || b->dead_at || b->dead_said || (b->r.has_life && b->r.life <= 0) ||
+            (b->has_owner_life && b->owner_life == 0))
+            continue;
+        if ((rule->roots[0] && !strcmp(b->name, rule->roots[0])) || (rule->roots[1] && !strcmp(b->name, rule->roots[1]))) return b;
+    }
+    return NULL;
+}
+
 static void dead_step(NpmSync *s, NpmObj *o, int64_t now, int act, NpmOut *out) {
     if (!o->dead_at || !act || o->away_until) return;
-    if (o->r.has_life && o->r.life > 0 && !o->hurt_until && out->n_life < NPM_OUT_MOST) {   /* (the kill, through its game) */
+    if (o->r.has_life && o->r.life > 0 && !o->hurt_until && !o->kill_given && out->n_life < NPM_OUT_MOST) {   /* (the kill, through its game) */
         add_life(out, o, 0, o->r.life, 1, 0, NULL);
         start_hurt(o, o->r.life, now);
         s->counts.kills++;
+        o->kill_given = o->boss != NPB_NONE;   /* (a boss's once: one its phase stops refuse is not given again and again) */
+    }
+    const NpmObj *b = o->boss ? held_by(s, o) : NULL;
+    if (b && !o->delete_asked && now - o->dead_at >= NPM_DEAD_NS) {   /* (held: not deleted, noted once) */
+        if (!o->held_said && b == o)
+            note(s, "%s %016llx dead in its owner's game and still here %d s on: a boss, not deleted (its own death ends it; life %d)",
+                 o->name, hex(o->key), (int)(NPM_DEAD_NS / 1000000000LL), o->r.has_life ? (int)o->r.life : -1);
+        else if (!o->held_said)
+            note(s, "%s %016llx dead in its owner's game and still here %d s on: held by its boss %s %016llx, not deleted (life %d)",
+                 o->name, hex(o->key), (int)(NPM_DEAD_NS / 1000000000LL), b->name, hex(b->key), o->r.has_life ? (int)o->r.life : -1);
+        o->held_said = 1;
+        return;
     }
     if (!o->delete_asked && now - o->dead_at >= NPM_DEAD_NS && out->n_deletes < NPM_OUT_MOST) {   /* (still here after the grace) */
         out->deletes[out->n_deletes].key = o->key, out->deletes[out->n_deletes].actor = o->actor, out->n_deletes++;
@@ -512,7 +587,34 @@ static int key_order(const void *a, const void *b) {
     const uint64_t x = ((const NpObj *)a)->key, y = ((const NpObj *)b)->key;
     return x < y ? -1 : x > y;
 }
+static int member_order(const void *a, const void *b) {
+    const uint64_t x = ((const NpObjGroup *)a)->member.key, y = ((const NpObjGroup *)b)->member.key;
+    return x < y ? -1 : x > y;
+}
+/* (GROUP, with the HERE just made: each listed boss object with a root, and one linked before and on its own now, once:
+   itself its root (Squadala's GroupsOf, coop_objects_sync.cpp 854-865: a part never linked sends nothing, so it cannot undo
+   another game's link). Its NP_GROUP_BOSS (and NP_GROUP_MANAGER) with a root; on its own, a boss's alone) */
+static void group_out(NpmSync *s, int64_t now, NpmOut *out) {
+    int n = 0;
+    for (int i = 0; i < s->n; i++) {
+        NpmObj *o = &s->o[i];
+        if (!o->boss || (!o->root && !o->root_sent)) continue;
+        if ((o->away_until && now >= o->away_until) || dead(o) || n == NPB_MOST) {   /* (not listed: nothing to link) */
+            o->root_sent = 0;
+            continue;
+        }
+        NpObjGroup *g = &out->group_e[n++];
+        memset(g, 0, sizeof *g);
+        g->member.key = o->key, g->root.key = o->root ? o->root : o->key;
+        g->flags = o->root ? o->group_flags : (uint8_t)(o->boss == NPB_ROOT ? NP_GROUP_BOSS : 0);
+        o->root_sent = o->root;
+    }
+    qsort(out->group_e, (size_t)n, sizeof *out->group_e, member_order);
+    out->n_group = n;
+}
 static void here_step(NpmSync *s, int64_t now, uint8_t status, NpmOut *out) {
+    int regroup = 0;   /* (a boss's part whose root changed: HERE and GROUP now) */
+    for (int i = 0; s->bosses && i < s->n; i++) regroup |= s->o[i].boss && s->o[i].root != s->o[i].root_sent;
     if (s->here_once && !s->walked && status == s->status_sent && now - s->here_at < NPM_HERE_NS) return;
     if (s->here_once && status == s->status_sent && now - s->here_at < NPM_HERE_GAP_NS) return;   /* (looked at again next step) */
     s->walked = 0;
@@ -520,19 +622,21 @@ static void here_step(NpmSync *s, int64_t now, uint8_t status, NpmOut *out) {
     for (int i = 0; i < s->n && n < (int)NPM_HERE_MOST; i++) {   /* (all we follow: one missed once is listed, an away one 2 s) */
         const NpmObj *o = &s->o[i];
         if ((o->away_until && now >= o->away_until) || dead(o)) continue;
-        out->here_e[n++] = entry(o, (uint8_t)((o->r.state == 4 ? NP_OBJ_AWAKE : 0) | (now < o->fight_until ? NP_OBJ_IN_FIGHT : 0)));
+        out->here_e[n++] = entry(o, (uint8_t)((o->r.state == 4 ? NP_OBJ_AWAKE : 0) | (now < o->fight_until ? NP_OBJ_IN_FIGHT : 0) |
+                                              (o->boss == NPB_ROOT ? NP_OBJ_BOSS : 0)));
     }
     qsort(out->here_e, (size_t)n, sizeof *out->here_e, key_order);
-    if (s->here_once && n == s->n_here_sent && !memcmp(out->here_e, s->here_sent, (size_t)n * sizeof(NpObj)) &&
+    if (s->here_once && !regroup && n == s->n_here_sent && !memcmp(out->here_e, s->here_sent, (size_t)n * sizeof(NpObj)) &&
         status == s->status_sent && now - s->here_at < NPM_HERE_NS)
         return;
     out->here = 1, out->n_here = n, out->status = status;
     memcpy(s->here_sent, out->here_e, (size_t)n * sizeof(NpObj));
     s->n_here_sent = n, s->status_sent = status, s->here_at = now, s->here_once = 1, s->counts.heres++;
+    if (s->bosses) group_out(s, now, out);
 }
 
 void npm_tick(NpmSync *s, int64_t now, uint8_t status, int act, NpmOut *out) {
-    out->here = 0, out->n_here = 0, out->n_samples = out->n_states = out->n_removes = out->n_damages = out->n_life = out->n_deletes = 0;
+    out->here = 0, out->n_here = 0, out->n_group = 0, out->n_samples = out->n_states = out->n_removes = out->n_damages = out->n_life = out->n_deletes = 0;
     for (int i = 0; i < s->n; i++) {
         NpmObj *o = &s->o[i];
         if (o->hurt_until && now >= o->hurt_until) o->hurt_until = 0;   /* (not taken in time: asked again if still wanted) */

@@ -744,7 +744,12 @@ def check_source():
                  # (12-07: each game's own, as Squadala keeps them: IsOwnPuzzle, IsHatchingEgg, SplitsAtZero, PartRules)
                  "Enemy_Scrub_Deku_Brothers", "Enemy_Scrub_ForestStage", "Enemy_Scrub_Business", "Enemy_Gohma_", "Enemy_Floormaster",
                  "Enemy_KotakeKoumeBattleManager", "Enemy_Leever_Big", "Enemy_Peahat_Larva"):
-        check('"%s"' % name in en, "netplay_mobs.c: %s is shared" % name)
+        check('"%s"' % name in en, "netplay_mobs.c: %s is shared (with HOS_NETPLAY_BOSSES off)" % name)
+    # (the bosses and their parts only with HOS_NETPLAY_BOSSES=1, taken after the Enemy_ and _Dictionary test and before the
+    # _Attention and boss names' refusals; their minions and Dead Hand's hands stay refused: tests/test_netplay_bosses.py)
+    boss_in = "if (bosses && npb_kind(out_name) != NPB_NONE) return 1;"
+    check(boss_in in en and en.index('strncmp(out_name, "Enemy_", 6)') < en.index(boss_in) < en.index('"_Attention"') and
+          en.index(boss_in) < en.index("for (size_t k = 0; k < sizeof starts"), "netplay_mobs.c: a boss is shared without HOS_NETPLAY_BOSSES=1")
     alive = block(mobs, "static int alive(uint64_t a, int asleep) {")
     check("st == 4 || (asleep && st == 6)" in alive and "ACTOR_NODE + NODE_OWNER) == a" in alive and "ACTOR_VTABLE" in alive and
           "#define ACTOR_VTABLE 0x84b45e18ULL" in mobs, "netplay_mobs.c: an actor is written without Squadala's Alive")
@@ -796,7 +801,8 @@ def check_source():
           "netplay_mobs.c: the pause menu does more than keep the copies held")
     check("is_enemy(w->actor, w->key, 0)" in frame and "if (!event) {" in frame, "netplay_mobs.c: a copy is written unchecked, or during an event")
     check("npm_walk_seen(&sync, key, a, name, &r, now)" in frame and "if (!key || key == ~0ULL) continue;" in frame and
-          "if (!r.has_life) continue;" in frame, "netplay_mobs.c: an enemy the game made, or one with no life, is followed")
+          "if (!r.has_life && !boss) continue;" in frame and "const int boss = bosses ? npb_kind(name) : NPB_NONE;" in frame,
+          "netplay_mobs.c: an enemy the game made, or one with no life, is followed (a boss's alone with HOS_NETPLAY_BOSSES=1)")
     check("NPM_MISSED" in frame and "#define NPM_MISSED 2" in (HOST / "netplay_mobs_sync.h").read_text(encoding="utf-8"),
           "an enemy is gone after one walk missed it")
     check("hos_netplay_mobs_watch(share);" in frame and "hos_netplay_mobs_deletes(gone, 64)" in frame,
