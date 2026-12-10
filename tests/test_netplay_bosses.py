@@ -562,7 +562,7 @@ def check_source():
     check(re.search(r"NP_EV_OBJ_GROUP = 12,", proto) and "NP_OBJ_BOSS = 8 }" in proto and
           "_Static_assert(sizeof(NpObjGroup) == 40" in proto and "enum { NP_GROUP_BOSS = 1, NP_GROUP_MANAGER = 2 };" in proto and
           "kind == NP_EV_OBJ_GROUP ? sizeof(NpObjGroup) : 0;" in proto, "netplay_proto.h: GROUP, NP_OBJ_BOSS or NpObjGroup is not as tested")
-    check("#define NP_PROTO_VERSION 8" in proto, "netplay_proto.h: NP_PROTO_VERSION changed: a server before still works with GROUP")
+    check("#define NP_PROTO_VERSION 9" in proto, "netplay_proto.h: NP_PROTO_VERSION changed: a server before still works with GROUP")
 
     # (the table: Squadala's, credited; no game memory, no host: it builds alone)
     check(bosses.startswith("/* SPDX-License-Identifier: GPL-3.0-or-later") and "github.com/daurosk/oot-remake-multiplayer" in bosses,
