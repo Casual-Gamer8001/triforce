@@ -4,7 +4,8 @@ GameData/GameDataList: python sync_list.py <out> --romfs <romfs>
 Shared: the Bools saved in progress.sav (SaveFileIndex 0) that live past a scene and a minigame (ResetTypeValue without bits
 1 and 2), and the Bool64bitKeys of things opened for good (ResetTypeValue 24: chests and the like; 88 and 280 come back, 25
 goes with the scene). Not shared, as the player's own: PlayerStatus' members (age, what he wears) and the flags named in
-PERSONAL (Navi's hints, the menus' first-time guides) and PER_PLAYER (where one player is in a dungeon or a boss fight), but
+PERSONAL (Navi's hints, the menus' first-time guides) and PER_PLAYER (where one player is in a dungeon or a boss fight, or the
+side he came into a map from), but
 each bottle's owned flag and the Stone of Agony's got
 (progress_in_status). IsGet's (what has been had once) are progress.
 The flags the game lowers again itself (lowered_flags.txt) keep their place with a class: 1 once (a one-off, sent to the
@@ -113,6 +114,12 @@ PER_PLAYER = (
     "WaterTemple_SwitchDarkLinkDome", "WaterTemple_Room22_CreateDome",
     # (the Shadow Temple's boat lift)
     "ShadowTemple_Level_PaddelShip_Elevator_AbyssTriggered",
+    # (where this player came into a map from: the map's logic makes its enemies by it (Death Mountain Trail's
+    # DeathMountainTrail_Child_Prefab_84f0 makes one of two groups of its Tektites; Zora River's Banc shows its Blue Tektites by
+    # it). Shared, a joiner's was taken back to the lobby's after every map load and its logic deleted its Tektites (the lab,
+    # 12-10). MountainTrail_ArriveFromKakarikoVillage is own already (lowered_flags.txt))
+    "MountainTrail_ArriveFromGoronCity", "MountainTrail_ArriveFromDodongoCavern", "MountainTrail_ArriveFromMountainCrater",
+    "ZoraRiver_ArriveFromZoraDomain",
 )
 
 
