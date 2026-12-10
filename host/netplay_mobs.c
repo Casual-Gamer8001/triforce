@@ -681,8 +681,9 @@ void hos_netplay_mobs_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsi
             if (out.n_removes) hos_netplay_objs_out(session, NP_EV_OBJ_REMOVE, scene, variant, out.removes, (size_t)out.n_removes);
             if (out.n_damages) hos_netplay_objs_out(session, NP_EV_OBJ_DAMAGE, scene, variant, out.damages, (size_t)out.n_damages);
             for (int i = 0; i < out.n_life; i++) life_change(&out.life[i], link, now, probe);
-            for (int i = 0; i < out.n_deletes; i++)   /* (copies their owner saw die, still here after the grace) */
-                if (is_enemy(out.deletes[i].actor, out.deletes[i].key, 0)) call(c, DELETE_FN, out.deletes[i].actor, 0);
+            for (int i = 0; i < out.n_deletes; i++)   /* (copies their owner saw die, still here after the grace; one killed before we
+                                                         came at once: present or asleep, as a break is taken away) */
+                if (is_enemy(out.deletes[i].actor, out.deletes[i].key, 1)) call(c, DELETE_FN, out.deletes[i].actor, 0);
         }
     }
     if (session && !paused) {   /* (each frame: the copies placed, played and held; those let go) */
