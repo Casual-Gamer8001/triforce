@@ -52,14 +52,14 @@
    hits), the rules' step 20 times a second; the copies placed, played and held each frame (they are transforms). The frame's
    head fires twice in some frames (main+0x6e6dd8 besides main+0x6e70f8): once a frame here.
 
-   HOS_NETPLAY_MOBS=1 shares them (off unless set). HOS_NETPLAY_MOB_HOLD: 0 (as set) no hold, as Squadala has it (theirs is off
+   HOS_NETPLAY_MOBS=0 keeps them each game's own (shared unless so). HOS_NETPLAY_MOB_HOLD: 0 (as set) no hold, as Squadala has it (theirs is off
    and unproven too); 1 holds a copy's brain with the brain skip bit, 2 clears that bit instead. In the lab (12-07) the hook
    ran for other BSA components (some 300 a second in the Deku Tree and the villages, none in Death Mountain Trail or Hyrule
    Field), never once for a copy's, with 1 or 2 alike: the copies are kept by their pose each frame and the owner's animation
    put back over their own (that they drifted 0 to 7 mm a frame, and a few plays a 10 s were put back, the probe says).
    HOS_NETPLAY_MOB_PROBE=1 logs the map's enemies as they are read (seen, changed, gone), in a lobby or not, and with sharing
    every change of owner and a count every 10 s (samples, hits, replays, deletes, the hold's hook and the copies' drift).
-   HOS_NETPLAY_BOSSES=1 (off unless set) shares the bosses and their parts too (above; host/netplay_mobs_sync.c's rules for
+   HOS_NETPLAY_BOSSES=0 leaves out the bosses (shared unless so): it shares the bosses and their parts too (above; host/netplay_mobs_sync.c's rules for
    them, GROUP sent with HERE): every game in the map needs it on, and a part keyed by its order is the same one only where
    the games made it alike.
    A killing replay its game refuses (a Deku Baba still in the ground, its Life step not running while no Link is near:
@@ -539,14 +539,14 @@ void hos_netplay_mobs_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsi
     static int checked, share, probe, hold_mode = 0;
     if (!checked) {
         checked = 1;
-        share = getenv("HOS_NETPLAY_MOBS") && atoi(getenv("HOS_NETPLAY_MOBS")) == 1;
+        share = !getenv("HOS_NETPLAY_MOBS") || atoi(getenv("HOS_NETPLAY_MOBS")) != 0;   /* (on unless =0) */
         probe = getenv("HOS_NETPLAY_MOB_PROBE") && atoi(getenv("HOS_NETPLAY_MOB_PROBE")) == 1;
-        bosses = getenv("HOS_NETPLAY_BOSSES") && atoi(getenv("HOS_NETPLAY_BOSSES")) == 1;
+        bosses = !getenv("HOS_NETPLAY_BOSSES") || atoi(getenv("HOS_NETPLAY_BOSSES")) != 0;   /* (on unless =0) */
         if (getenv("HOS_NETPLAY_MOB_HOLD")) hold_mode = atoi(getenv("HOS_NETPLAY_MOB_HOLD"));
         hos_netplay_mobs_watch(share);
         if (share || probe)
-            hos_log("netplay: enemies: %s%s%s; the brain hold %s", share ? "shared (HOS_NETPLAY_MOBS=1)" : "not shared",
-                    probe ? ", probed (HOS_NETPLAY_MOB_PROBE=1)" : "", bosses ? ", the bosses too (HOS_NETPLAY_BOSSES=1)" : "",
+            hos_log("netplay: enemies: %s%s%s; the brain hold %s", share ? "shared (HOS_NETPLAY_MOBS=0: not)" : "not shared",
+                    probe ? ", probed (HOS_NETPLAY_MOB_PROBE=1)" : "", bosses ? ", the bosses too (HOS_NETPLAY_BOSSES=0: not)" : "",
                     hold_mode == 1 ? "sets the brain skip bit" : hold_mode == 2 ? "clears the brain skip bit" : "off");
     }
     if (!share && !probe) return;

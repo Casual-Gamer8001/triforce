@@ -349,7 +349,7 @@ def check_source():
           "netplay.c: our sounds are sent while their map is not the network's")
     check("sounds_out_r = sounds_out_w, sounds_in_r = sounds_in_w;" in net and "sounds_in_r = sounds_in_w;" in net,
           "netplay.c: a join's or a map's sounds are kept past it")
-    check('atoi(getenv("HOS_NETPLAY_SOUNDS")) == 1' in snd and "if (!share) return;" in snd, "netplay_sound.c: on without HOS_NETPLAY_SOUNDS=1")
+    check('share = !getenv("HOS_NETPLAY_SOUNDS") || atoi(getenv("HOS_NETPLAY_SOUNDS")) != 0;' in snd and "if (!share) return;" in snd, "netplay_sound.c: not on unless HOS_NETPLAY_SOUNDS=0")
     check("c->x[30] == FRAME_RARE_RETURN" in snd, "netplay_sound.c: twice in a frame when the frame's head fires twice")
     check('EMIT_HEAD = "void f_80460630(Ctx *__restrict A64_NOESC c) {\\n"' in pat and
           '(EMIT_HEAD, EMIT_CALL, "extern void hos_netplay_sound_emit(Ctx *c);")' in pat, "oot_patches.py: searchAndEmit is not hooked")

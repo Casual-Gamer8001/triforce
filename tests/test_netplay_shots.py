@@ -12,7 +12,7 @@ nx2/oot_patches.py patch_shot_guard the life step's guard; no game).
 - The patch: the guard's call goes right before the life step's first write, after the Damage taken row's, once (a second
   run finds it), and leaves other code as it is.
 - The sources: the network keeps the others' of our map alone and sends ours at its tick while their map is the network's;
-  the game side is off unless HOS_NETPLAY_SHOTS=1, runs once a frame, after the enemies, and its tables are emptied with
+  the game side is on unless HOS_NETPLAY_SHOTS=0, runs once a frame, after the enemies, and its tables are emptied with
   the map.
 """
 import argparse
@@ -266,8 +266,8 @@ def check_source():
           "netplay.c: ours are sent while their map is not the network's")
     check("shots_out_r = shots_out_w, shots_in_r = shots_in_w" in net and "objs_in_r = objs_in_w, shots_in_r = shots_in_w" in net,
           "netplay.c: a join's or a map's shots are kept past it")
-    check('getenv("HOS_NETPLAY_SHOTS")' in shots and 'atoi(getenv("HOS_NETPLAY_SHOTS")) == 1' in shots and "if (!share && !probe) return;" in shots,
-          "netplay_shots.c: on without HOS_NETPLAY_SHOTS=1")
+    check('share = !getenv("HOS_NETPLAY_SHOTS") || atoi(getenv("HOS_NETPLAY_SHOTS")) != 0;' in shots and "if (!share && !probe) return;" in shots,
+          "netplay_shots.c: not on unless HOS_NETPLAY_SHOTS=0")
     check("c->x[30] == FRAME_RARE_RETURN" in shots, "netplay_shots.c: twice in a frame when the frame's head fires twice")
     check("const int paused = oot_paused(), acting = !paused && !event;" in shots and "if (acting && self) act(c, now, probe);" in shots,
           "netplay_shots.c: copies made or placed in the pause menu or an event")

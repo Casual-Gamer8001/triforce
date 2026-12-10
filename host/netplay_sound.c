@@ -18,7 +18,7 @@
      starts), nor one its user plays already. A name a user has not is not looked for again. Each sound started is stopped
      after 3 s (main+0x7cc120, &handle: a held loop's end is not sent), or sooner when its slot is wanted; a stale handle is
      left alone by the game. Received sounds wait for the frame's head (the game's thread); none while paused.
-   HOS_NETPLAY_SOUNDS=1 shares them (off unless set); HOS_NETPLAY_SOUND_PROBE=1 logs each name's first catch and play, each
+   HOS_NETPLAY_SOUNDS=0 keeps them (shared unless so); HOS_NETPLAY_SOUND_PROBE=1 logs each name's first catch and play, each
    name a puppet's user has not, what the puppets' own users emit (their animations' sounds), and a count every 10 s; =2 also
    every user and asset name pair the game starts, each once (where a sound is started), and the Ocarina modules the lookup
    finds. */
@@ -533,10 +533,10 @@ void hos_netplay_sound_frame(Ctx *c, int event, int64_t map, uint32_t scene, uns
     static int checked, share, probe;
     if (!checked) {
         checked = 1;
-        share = getenv("HOS_NETPLAY_SOUNDS") && atoi(getenv("HOS_NETPLAY_SOUNDS")) == 1;
+        share = !getenv("HOS_NETPLAY_SOUNDS") || atoi(getenv("HOS_NETPLAY_SOUNDS")) != 0;   /* (on unless =0) */
         probe = getenv("HOS_NETPLAY_SOUND_PROBE") ? atoi(getenv("HOS_NETPLAY_SOUND_PROBE")) : 0;
         if (share && !(block = hos_region_alloc(B_SIZE, 0x1000))) share = 0, hos_log("netplay: sounds: no room for the game's calls: not shared");
-        if (share) hos_log("netplay: sounds: our Link's sounds shared (HOS_NETPLAY_SOUNDS=1)%s", probe ? ", probed" : "");
+        if (share) hos_log("netplay: sounds: our Link's sounds shared (HOS_NETPLAY_SOUNDS=0: not)%s", probe ? ", probed" : "");
         __atomic_store_n(&probe_on, probe, __ATOMIC_RELAXED), __atomic_store_n(&share_on, share, __ATOMIC_RELEASE);
     }
     if (!share) return;

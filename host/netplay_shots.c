@@ -27,8 +27,8 @@
    thrower's is, or after 6 s with no word of it; forgotten with the map.
 
    On the game's thread from the frame's head (host/netplay_puppet.c hos_netplay_frame, after the enemies), never in the
-   pause menu (the words are kept), no copy made or placed while an event plays. HOS_NETPLAY_SHOTS=1 shares them (off unless
-   set); HOS_NETPLAY_SHOT_PROBE=1 logs ours and the copies as they go (how each was made, its blast, how far from our Link),
+   pause menu (the words are kept), no copy made or placed while an event plays. HOS_NETPLAY_SHOTS=0 keeps them (shared unless
+   so); HOS_NETPLAY_SHOT_PROBE=1 logs ours and the copies as they go (how each was made, its blast, how far from our Link),
    the guard's counts every 10 s, whether each map's enemies' Lives name them (the guard's first test), and the map's rocks
    and cracked walls as they break. */
 #include "hos.h"
@@ -561,10 +561,10 @@ void hos_netplay_shots_frame(Ctx *c, int event, int64_t map, uint32_t scene, uns
     static int checked, share, probe;
     if (!checked) {
         checked = 1;
-        share = getenv("HOS_NETPLAY_SHOTS") && atoi(getenv("HOS_NETPLAY_SHOTS")) == 1;
+        share = !getenv("HOS_NETPLAY_SHOTS") || atoi(getenv("HOS_NETPLAY_SHOTS")) != 0;   /* (on unless =0) */
         probe = getenv("HOS_NETPLAY_SHOT_PROBE") && atoi(getenv("HOS_NETPLAY_SHOT_PROBE")) == 1;
         if (share || probe)
-            hos_log("netplay: shots: %s%s", share ? "bombs and bombchus shared (HOS_NETPLAY_SHOTS=1)" : "not shared",
+            hos_log("netplay: shots: %s%s", share ? "bombs and bombchus shared (HOS_NETPLAY_SHOTS=0: not)" : "not shared",
                     probe ? ", probed (HOS_NETPLAY_SHOT_PROBE=1)" : "");
         next_id = (uint32_t)(hos_now_ns() / 1000000);   /* (a new run's ids are not an old run's, which the others may keep) */
     }

@@ -229,7 +229,7 @@ def check_source():
     check("breaks_out_r = breaks_out_w, breaks_in_r = breaks_in_w;" in net and "shots_in_r = shots_in_w, breaks_in_r = breaks_in_w;" in net,
           "netplay.c: a join's or a map's breaks are kept past it")
     check("uint32_t hos_netplay_audience(void)" in net, "netplay.c: the game side cannot see who is in its scene")
-    check('atoi(getenv("HOS_NETPLAY_BREAKS")) == 1' in brk and "if (!share) return;" in brk, "netplay_breaks.c: on without HOS_NETPLAY_BREAKS=1")
+    check('share = !getenv("HOS_NETPLAY_BREAKS") || atoi(getenv("HOS_NETPLAY_BREAKS")) != 0;' in brk and "if (!share) return;" in brk, "netplay_breaks.c: not on unless HOS_NETPLAY_BREAKS=0")
     check("c->x[30] == FRAME_RARE_RETURN" in brk, "netplay_breaks.c: twice in a frame when the frame's head fires twice")
     check("if (!oot_paused()) {\n        poll(now);\n        if (!event && now >= next_scan) {" in brk,
           "netplay_breaks.c: the lives not read each frame out of the pause menu, or the walk run in an event")

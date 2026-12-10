@@ -21,7 +21,7 @@
    come back as the game brings them back (the permanent ones are the save's flags, host/netplay_save.c).
    On the game's thread from the frame's head (host/netplay_puppet.c hos_netplay_frame, after the shots): the lives read each
    frame, the walk 4 times a second by the clock; nothing in the pause menu, no walk nor break put while an event plays (the
-   words are kept). HOS_NETPLAY_BREAKS=1 shares them (off unless set); HOS_NETPLAY_BREAK_PROBE=1 logs the map's breakables,
+   words are kept). HOS_NETPLAY_BREAKS=0 keeps them (shared unless so); HOS_NETPLAY_BREAK_PROBE=1 logs the map's breakables,
    each break seen, told or not, heard, put, the lists given, and each breakable gone with its life above 0. */
 #include "hos.h"
 #include "netplay_proto.h"
@@ -253,9 +253,9 @@ void hos_netplay_breaks_frame(Ctx *c, int event, int64_t map, uint32_t scene, un
     static int checked, share, probe;
     if (!checked) {
         checked = 1;
-        share = getenv("HOS_NETPLAY_BREAKS") && atoi(getenv("HOS_NETPLAY_BREAKS")) == 1;
+        share = !getenv("HOS_NETPLAY_BREAKS") || atoi(getenv("HOS_NETPLAY_BREAKS")) != 0;   /* (on unless =0) */
         probe = getenv("HOS_NETPLAY_BREAK_PROBE") && atoi(getenv("HOS_NETPLAY_BREAK_PROBE")) == 1;
-        if (share) hos_log("netplay: breaks: a map's broken rocks and walls shared (HOS_NETPLAY_BREAKS=1)%s", probe ? ", probed" : "");
+        if (share) hos_log("netplay: breaks: a map's broken rocks and walls shared (HOS_NETPLAY_BREAKS=0: not)%s", probe ? ", probed" : "");
     }
     if (!share) return;
     const int64_t now = hos_now_ns();

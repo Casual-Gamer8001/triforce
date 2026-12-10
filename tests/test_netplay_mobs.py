@@ -699,7 +699,7 @@ def check_source():
           "netplay_mobs_sync.c reaches the game or the host: its rules are to build alone")
 
     # the network: queues, filters, rate
-    tick = net[net.index("(the network tick: our scene when it changed"):net.index("alive = send_frame(conn.fd, NP_SCENE, m, 4);")]
+    tick = net[net.index("(the network tick: our scene when it changed"):net.index("alive = send_frame(conn.fd, NP_SCENE, m, sizeof m);")]
     check("objs_in_scene = sc, objs_in_variant = (uint8_t)variant, objs_in_r = objs_in_w" in tick,
           "netplay.c: the enemies' map is not set before our scene goes")
     joined = block(net, "    case NP_JOINED: {")
@@ -789,8 +789,8 @@ def check_source():
     check("hos_region_alloc(B_SIZE" in mobs and "0x814e6c90" not in mobs and "malloc" not in mobs.lower().replace("never the game's malloc", ""),
           "netplay_mobs.c: guest memory not from hos_region_alloc")
     frame = block(mobs, "void hos_netplay_mobs_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsigned variant) {")
-    check('getenv("HOS_NETPLAY_MOBS") && atoi(getenv("HOS_NETPLAY_MOBS")) == 1' in frame and "if (!share && !probe) return;" in frame and
-          'getenv("HOS_NETPLAY_MOB_PROBE")' in frame, "netplay_mobs.c: on without HOS_NETPLAY_MOBS=1 (or the probe)")
+    check('share = !getenv("HOS_NETPLAY_MOBS") || atoi(getenv("HOS_NETPLAY_MOBS")) != 0;' in frame and "if (!share && !probe) return;" in frame and
+          'getenv("HOS_NETPLAY_MOB_PROBE")' in frame, "netplay_mobs.c: not on unless HOS_NETPLAY_MOBS=0 (or the probe)")
     # (12-07, the lab: the hold's hook ran for other BSA components, never a copy's: off unless asked, as Squadala has it)
     check("static int checked, share, probe, hold_mode = 0;" in frame, "netplay_mobs.c: the brain hold is on without HOS_NETPLAY_MOB_HOLD")
     check("c->x[30] == FRAME_RARE_RETURN" in frame, "netplay_mobs.c: twice in a frame when the frame's head fires twice")
