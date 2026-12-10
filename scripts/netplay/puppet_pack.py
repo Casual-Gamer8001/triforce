@@ -2,11 +2,11 @@
 puppet_pack.py <out> --romfs <romfs>
 
 Each age's puppet (NetPuppet_Adult, NetPuppet_Child) is an actor pack of its own: an ActorParam that is Link's (Player_<Age>
-over Player_Base) with only what draws, animates, wears and sounds him (his model, AS, animations, bone binds, equipment,
-sound), none of what makes him the player (input, camera, physics, life, AI, the Player name); with the shared defaults a
-simple actor has. Beside it, the component files it names that Link's pack holds. Link's pack is add_anims' when it made one,
-so the puppets have the added animations too. Each puppet gets its rows in RSDB/ActorInfo (Link's, as an unnamed actor drawn
-at any distance) and RSDB/GameActorInfo, and room in the size table. Output: <out>/netplay/romfs (host/mods.c serves it over
+over Player_Base) with only what draws, wears and sounds him (his model, bone binds, equipment, sound; no AS nor animations:
+a puppet is posed by its player's skeleton, host/netplay_skel.c), none of what makes him the player (input, camera, physics,
+life, AI, the Player name); with the shared defaults a simple actor has. Beside it, the component files it names that Link's
+pack holds (add_anims' when it made one). Each puppet gets its rows in RSDB/ActorInfo (Link's, as an unnamed actor drawn at
+any distance) and RSDB/GameActorInfo, and room in the size table. Output: <out>/netplay/romfs (host/mods.c serves it over
 add_anims' and under the texts; host/netplay_puppet.c makes the actors)."""
 import argparse
 import os
@@ -23,7 +23,7 @@ import byml  # noqa: E402
 import sarc  # noqa: E402
 
 PUPPET = "NetPuppet_%s"
-KEEP = ("ASRef", "ASInfoRef", "ASOptimize", "AnimationRef", "ModelInfoRef", "ModelBindRef", "BoneBindRef", "LODRef",
+KEEP = ("ModelInfoRef", "ModelBindRef", "BoneBindRef", "LODRef",
         "LocalDepthShadowRef", "EquipmentUserRef", "SLinkRef", "SoundFootStepRef")
 DEFAULTS = {
     "ActorLogicNodeRef": "Work/Logic/NodeDefinition/Node/ActorLogicSimpleActor.aidefn",
@@ -34,7 +34,6 @@ DEFAULTS = {
 }
 ACTOR_PARAM = "Actor/%s.engine__actor__ActorParam.bgyml"
 MODEL_INFO = "Component/ModelInfo/%s.engine__component__ModelInfo.bgyml"
-ANIM_PARAM = "Component/AnimationParam/%s.engine__component__AnimationParam.bgyml"
 GENS = "abc"   # (host/netplay_chars.c GENS: the characters a slot can show in one run)
 GEAR_VARIANTS = 4   # (host/netplay_chars.c GEAR_VARIANTS: the characters whose own gear one run shows)
 GEAR_PREFIXES = ("Weapon_", "Armor_")
@@ -270,14 +269,11 @@ def main():
         tables[ACTOR_INFO] = table_rows(age, tables[ACTOR_INFO], name, "actor")
         tables[GAME_ACTOR_INFO] = table_rows(age, tables[GAME_ACTOR_INFO], name, "game")
         mi = max(add_anims.restbl_entry(size_t, MODEL_INFO % "Player"), 4 << 10)
-        # (a character's own animations: its project names longer by 4, NP<tag>_; add_anims' grown entry and room)
-        an = max(add_anims.restbl_entry(size_t, ANIM_PARAM % "Player"), 4 << 10) + (4 << 10)
         for slot_name in slot_actors(name):   # (rows and room alone: host/netplay_chars.c makes their packs while the game runs)
             tables[ACTOR_INFO] = table_rows(age, tables[ACTOR_INFO], slot_name, "actor")
             tables[GAME_ACTOR_INFO] = table_rows(age, tables[GAME_ACTOR_INFO], slot_name, "game")
             sizes[ACTOR_PARAM % slot_name] = sizes[ACTOR_PARAM % name]
             sizes[MODEL_INFO % slot_name] = mi
-            sizes[ANIM_PARAM % slot_name] = an
         print("puppet_pack: %s: %d files, %d slot actors" % (name, len(files), len(slot_actors(name))), flush=True)
     gear_rows(tables, size_t, sizes)
     for source, name, extra in STAND_INS:   # (host/netplay_shots.c's stand-ins; a romfs without the source has none)

@@ -50,7 +50,6 @@ typedef int NpSock;
 #include "oot_area_names.h"
 int rx_option(int id, int otherwise);            /* rx_backend.c */
 int hos_ini_option(const char *key, int otherwise);   /* host/nn_applet.c */
-#include "netplay_anim.h"
 /* (host/netplay_rando.c: a randomizer lobby's seed, NP_SEED) */
 void hos_np_rando_joined(void);
 void hos_np_rando_rules(int rando);
@@ -59,8 +58,7 @@ size_t hos_np_rando_next(uint8_t *out, size_t cap);
 int hos_np_rando_save_ok(int rules_heard);
 int hos_np_rando_status(int in_lobby, char *text, int cap);
 int hos_np_rando_restart(char *text, int cap);
-#define SK_TAG 0x82   /* (host/netplay_skel.c: NP_MOTION's tail a skeleton's pose, not an animation's change) */
-int hos_netplay_skel_on(void);
+#define SK_TAG 0x82   /* (host/netplay_skel.c: NP_MOTION's tail, a skeleton's pose) */
 size_t hos_netplay_skel_encode(uint8_t *out, size_t cap);
 
 void hos_log(const char *fmt, ...);
@@ -93,7 +91,6 @@ typedef struct {
     uint32_t appears;   /* (their appearances so far) */
     uint32_t poses;
     int64_t pose_at;   /* (when the last pose came, hos_now_ns) */
-    NetAnim anim;      /* (what drives their animation, as their motions keep it) */
     uint8_t skel[2048];   /* (their skeleton's pose, as their last motion's tail: host/netplay_skel.c) */
     size_t skel_n;
     uint32_t skel_seq;
@@ -107,7 +104,6 @@ static int my_id, ping_ms = -1;
 static char my_name[NP_NAME + 1], my_map[NP_MAP_NAME + 1];
 static int my_event;   /* (as our NP_SCENE said it) */   /* (ours, for the status: as we said HELLO, as our NP_SCENE said) */
 static uint32_t audience;   /* (the players in our scene, bit 1 << id: none, no poses sent) */
-static NetAnim anim_local;   /* (our Link's, from the game's thread: hos_netplay_anim_local, under peers_lock) */
 static char gear_local[GEAR_KINDS][64];   /* (what our Link wears, by equip slot kind: hos_netplay_gear_local, under peers_lock) */
 static uint8_t hands_local[NP_HANDS_MAX];   /* (and what he holds, as the appearance's section: hos_netplay_hands_local) */
 static size_t hands_local_n;
@@ -526,13 +522,11 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
             const uint8_t *tail = p + 1 + sizeof m;
             const size_t tn = n - 1 - sizeof m;
             int good = 1;
-            if (tn && tail[0] == SK_TAG) {
-                if ((good = tn <= sizeof e->skel)) memcpy(e->skel, tail, tn), e->skel_n = tn, e->skel_seq++;
-            } else if (tn)
-                good = na_decode(&e->anim, tail, tn);
+            if (tn) good = tail[0] == SK_TAG && tn <= sizeof e->skel;
+            if (tn && good) memcpy(e->skel, tail, tn), e->skel_n = tn, e->skel_seq++;
             ReleaseSRWLockExclusive(&peers_lock);
             static int said;
-            if (!good && said++ < 5) hos_log("netplay: an animation from %s did not read", e->name);
+            if (!good && said++ < 5) hos_log("netplay: a pose from %s did not read", e->name);
         }
         return 1;
     case NP_CREATE_ASK: {   /* (no such lobby yet: made, with the password's verifier and our rules) */
@@ -697,13 +691,10 @@ static DWORD WINAPI net_main(void *arg) {
     my_id = 0, ping_ms = -1, chunks_in = 0, lobby_now[0] = 0, audience = 0, my_map[0] = 0, my_event = 0;
     uint32_t scene_sent = 0;
     int scene_told = 0;
-    static NetAnim sent, now_anim;   /* (the animation last sent, and now; this connection's alone) */
-    uint32_t told_all = 0;
     int appear_told = 0;
     static uint8_t appear_sent[NP_APPEAR_MAX];   /* (the appearance last sent: a new one only when it differs) */
     size_t appear_len = 0;
-    int64_t whole_at = 0, appear_at = 0;   /* (appear_at: when the last went) */
-    memset(&sent, 0, sizeof sent);
+    int64_t appear_at = 0;   /* (appear_at: when the last went) */
     AcquireSRWLockExclusive(&peers_lock), memset(peers, 0, sizeof peers), ReleaseSRWLockExclusive(&peers_lock);
     memset(&conn, 0, sizeof conn);
     char where[160];
@@ -861,22 +852,12 @@ static DWORD WINAPI net_main(void *arg) {
             }
             NpMotion m;
             float rows[9];
-            if (alive && audience && sc && oot_link_pose(m.pos, rows)) {   /* (where we are, and what changed in the animation) */
+            if (alive && audience && sc && oot_link_pose(m.pos, rows)) {   /* (where we are, and the skeleton's pose) */
                 uint8_t buf[NP_MAX_PAYLOAD];
                 np_quat_of(rows, m.rot), m.tick = tick++;
                 memcpy(buf, &m, sizeof m);
                 size_t len = sizeof m;
-                AcquireSRWLockShared(&peers_lock);
-                now_anim = anim_local;
-                ReleaseSRWLockShared(&peers_lock);
-                if (hos_netplay_skel_on()) len += hos_netplay_skel_encode(buf + len, sizeof buf - len);   /* (the whole pose) */
-                else if (now_anim.valid) {   /* (all of it for someone new in the scene, and every 3 s) */
-                    const int whole = !sent.valid || (audience & ~told_all) || now - whole_at > 3000000000LL;
-                    const size_t alen = na_encode(&now_anim, &sent, whole, buf + len, sizeof buf - len);
-                    if (alen && (whole || alen > 13)) len += alen;   /* (13: the header, five zero counts, no vector: nothing new) */
-                    sent = now_anim;
-                    if (whole) told_all = audience, whole_at = now;
-                }
+                len += hos_netplay_skel_encode(buf + len, sizeof buf - len);   /* (the whole pose) */
                 alive = send_frame(conn.fd, NP_MOTION, buf, len);
             }
         }
@@ -1290,14 +1271,6 @@ size_t hos_netplay_sounds_in(int session, uint32_t scene, unsigned variant, uint
    newcomer the map's breaks) */
 uint32_t hos_netplay_audience(void) { return InterlockedCompareExchange(&state, 0, 0) == HOS_NETPLAY_IN_LOBBY ? __atomic_load_n(&audience, __ATOMIC_RELAXED) : 0; }
 
-/* host/netplay_puppet.c, the game's thread: whether our Link's animation is wanted (in a lobby, someone in our scene); our
-   Link's animation now; a player's animation (1), 0 none yet */
-int hos_netplay_anim_wanted(void) { return InterlockedCompareExchange(&state, 0, 0) == HOS_NETPLAY_IN_LOBBY && audience; }
-void hos_netplay_anim_local(const NetAnim *a) {
-    AcquireSRWLockExclusive(&peers_lock);
-    anim_local = *a;
-    ReleaseSRWLockExclusive(&peers_lock);
-}
 void hos_netplay_gear_local(const char g[][64], int kinds) {   /* (host/netplay_puppet.c: what our Link wears now) */
     if (kinds > GEAR_KINDS) return;
     char now[GEAR_KINDS][64] = {{0}};
@@ -1363,14 +1336,6 @@ size_t hos_netplay_peer_skel(int id, uint8_t *out, size_t cap, uint32_t *seq) {
     if (n) memcpy(out, peers[id].skel, n), *seq = peers[id].skel_seq;
     ReleaseSRWLockShared(&peers_lock);
     return n;
-}
-int hos_netplay_peer_anim(int id, NetAnim *out) {
-    if (id < 1 || id > NP_MAX_PLAYERS) return 0;
-    AcquireSRWLockShared(&peers_lock);
-    const int has = peers[id].in && peers[id].anim.valid;
-    if (has) *out = peers[id].anim;
-    ReleaseSRWLockShared(&peers_lock);
-    return has;
 }
 
 /* host/netplay_puppet.c, the game's thread: a player's newest place, their age, and when the place came (1); 0 none yet (no

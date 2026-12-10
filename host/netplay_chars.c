@@ -6,8 +6,8 @@
    same length: "~" and the character's tag over the first two letters, so a puppet never takes our own Link's, nor a mod
    that is off its own), and those textures under their new names. A texture of its own name is served from its mod as it is
    (renamed, Linkle's iris was not drawn: her eyes showed the back of her head). Link himself is such a character while our own
-   mods change his model or animations (Playable Linkle on: a plain Link puppet would be her): made from the game's files, the
-   textures and animations our mods have in place of his under names of his own.
+   mods change his model (Playable Linkle on: a plain Link puppet would be her): made from the game's files, the textures our
+   mods have in place of his under names of his own. A puppet has no animations: its player's skeleton poses it.
 
    The game keeps a model and its textures by name for the whole run, so each puppet slot has actors of its own
    (scripts/netplay/puppet_pack.py: NetPuppet_<Age>_<slot><gen>, gen a to c, rows in the actor tables), each bound to one
@@ -67,7 +67,7 @@ static void alias(const char *rel, const char *host) {
 /* host/mods.c, any thread: the host file for a RomFS key (lower case, '/'), 0 none */
 int hos_netplay_romfs(const char *key, char *out, size_t cap) {
     if (strncmp(key, "pack/actor/netpuppet_", 21) && strncmp(key, "pack/actor/netgear", 18) && strncmp(key, "model/np", 8) &&
-        strncmp(key, "model/ng", 8) && strncmp(key, "tex/", 4) && strncmp(key, "animationevent/animation/np", 27)) return 0;
+        strncmp(key, "model/ng", 8) && strncmp(key, "tex/", 4)) return 0;
     int got = 0;
     AcquireSRWLockShared(&alias_lock);
     for (int i = 0; i < naliases && !got; i++)
@@ -409,12 +409,8 @@ typedef struct { char fmdb[96], project[96]; char model[MAX_PATH]; } Edition;
 typedef struct { char file[160]; char path[MAX_PATH]; } GearModel;   /* (a gear model the character has: Model/<file>, baked to path) */
 #define GEAR_MODELS 64
 /* (state: 0 not asked, 1 making, 2 ready, 3 none) */
-#define DIFF_ANIMS 64
-typedef struct { volatile LONG state; Edition age[2]; char mod[MAX_PATH]; GearModel gear[GEAR_MODELS]; int ngear; uint64_t need[2];
-                 char diff[DIFF_ANIMS][96]; int ndiff; } Baked;
-/* (diff: the animation projects whose file the mod has unlike Link's own: only those are loaded for its puppets, the others are
-   Link's, already loaded, and shared) */
-/* (need: by age, the bytes its puppet loads that our own Link has not: its body, textures, gear and animations, unpacked) */
+typedef struct { volatile LONG state; Edition age[2]; char mod[MAX_PATH]; GearModel gear[GEAR_MODELS]; int ngear; uint64_t need[2]; } Baked;
+/* (need: by age, the bytes its puppet loads that our own Link has not: its body, textures and gear, unpacked) */
 static Baked baked[NCHARS];
 
 static int find_mod(const char *dir, const char *sig, int depth, char *out, size_t cap) {
@@ -599,61 +595,12 @@ static uint8_t *body_model(int c, const char *mod, int child, Edition *ed, size_
 
 static int gear_pack(const char *mod, const char *row, uint8_t **pack, size_t *pn, SFile **files, int *nf, char *mi_path, size_t mcap,
                      char *project, char *fmdb, size_t cap);
-/* (1: the character's animations are the ones the game has loaded already, its mod on as our own character: its puppets use them
-   by their own names, none loaded twice. Linkle's adult ones are 267 MB, each file the game's with her face's tracks changed
-   throughout) */
-const char *hos_netplay_char_local(void);
-int hos_netplay_skel_on(void);   /* (host/netplay_skel.c: posed by the skeleton, a puppet's animations are ours, whatever its character) */
-static int anims_shared(int c) { return hos_netplay_skel_on() || (c != LINK && !strcmp(hos_netplay_char_local(), characters[c].id)); }
-static int anim_differs(int c, const char *project) {   /* (its file not Link's own: its puppets load it) */
-    for (int i = 0; i < baked[c].ndiff; i++) if (!_stricmp(baked[c].diff[i], project)) return 1;
-    return 0;
-}
-static int link_source(const char *rel, char *out, size_t cap);
-/* (in the bake: the mod's animation files of Link's projects (Player_*: a cut scene's are not a puppet's, and Linkle's mod has
-   dozens: they filled the list first) unlike Link's own (as Triforce serves them, add_anims' or the game's), by unpacked
-   bytes; for Link, those our mods have in place of his) */
-static void diff_anims(int c, Baked *b) {
-    char pat[MAX_PATH];
-    snprintf(pat, sizeof pat, "%s/romfs/Model/Player_*.anim.bfres.zs", b->mod);   /* (a puppet's: Link's projects, not the cut scenes') */
-    WIN32_FIND_DATAA fd;
-    HANDLE f = FindFirstFileA(pat, &fd);
-    b->ndiff = 0;
-    if (f == INVALID_HANDLE_VALUE) return;
-    int same = 0;
-    do {
-        const size_t len = strlen(fd.cFileName);
-        if (len <= 14 || len - 14 >= sizeof b->diff[0] || b->ndiff == DIFF_ANIMS) continue;
-        char rel[260], key[260], mine[MAX_PATH], link[MAX_PATH];
-        snprintf(rel, sizeof rel, "Model/%s", fd.cFileName);
-        if (c == LINK) {
-            key_of(rel, key, sizeof key);
-            if (!hos_mods_from_mod(key)) continue;
-            char hos_mods_host[MAX_PATH];
-            int hos_mods_romfs(const char *rel, char *out, size_t cap);
-            if (!hos_mods_romfs(rel, hos_mods_host, sizeof hos_mods_host)) continue;
-            snprintf(mine, sizeof mine, "%s", hos_mods_host);
-        } else snprintf(mine, sizeof mine, "%s/romfs/%s", b->mod, rel);
-        if (!link_source(rel, link, sizeof link)) {   /* (an animation of its own: not Link's, its own name) */
-            continue;
-        }
-        size_t an = 0, bn = 0;
-        uint8_t *a = read_zs(mine, &an), *l = a ? read_zs(link, &bn) : NULL;
-        const int differs = !a || !l || an != bn || memcmp(a, l, an);
-        free(a), free(l);
-        if (differs) memcpy(b->diff[b->ndiff], fd.cFileName, len - 14), b->diff[b->ndiff][len - 14] = 0, b->ndiff++;
-        else same++;
-    } while (FindNextFileA(f, &fd));
-    FindClose(f);
-    hos_log("netplay: %s's animations: %d unlike Link's (loaded for its puppets), %d the same (shared)", characters[c].id, b->ndiff, same);
-}
 /* (the character's edition: its body for each age and its gear, the textures they name renamed together) */
 static int bake_char(int c, Baked *b, const char *out_dir) {
     const char *mod = b->mod;
     Loaded m[2 + GEAR_MODELS] = {{0}};
     int ok = (m[0].d = body_model(c, mod, 0, &b->age[0], &m[0].n)) && (m[1].d = body_model(c, mod, 1, &b->age[1], &m[1].n));
     b->ngear = 0;
-    if (ok) diff_anims(c, b);
     if (ok && c == LINK) hos_mods_each("model/", link_gear, b);
     else if (ok) {
         char pat[MAX_PATH];
@@ -728,34 +675,13 @@ static int bake_char(int c, Baked *b, const char *out_dir) {
             make_dirs(b->gear[i].path);
             ok = write_zs(b->gear[i].path, m[2 + i].d, m[2 + i].n);
         }
-        /* (what its puppet loads that our Link has not, by age: the body, every texture and gear model, the animations its mod has) */
+        /* (what its puppet loads that our Link has not, by age: the body, every texture and gear model) */
         uint64_t shared = 0;
         for (int i = 0; i < ng; i++) shared += m[2 + i].n;
         for (int i = 0; i < naliases; i++)
             if (!strncmp(aliases[i].key, "tex/", 4)) shared += zs_size(aliases[i].host);
         for (int a = 0; a < 2; a++) {
             b->need[a] = shared + m[a].n;
-            if (anims_shared(c)) continue;   /* (its animations ours: none loaded for it) */
-            char pat[MAX_PATH];
-            snprintf(pat, sizeof pat, "%s/romfs/Model/Player_%s*.anim.bfres.zs", mod, a ? "Child" : "Adult");
-            WIN32_FIND_DATAA fd;
-            HANDLE f = FindFirstFileA(pat, &fd);
-            if (f != INVALID_HANDLE_VALUE) {
-                do {
-                    char rel[260], path[MAX_PATH], key[260];
-                    snprintf(rel, sizeof rel, "Model/%s", fd.cFileName);
-                    key_of(rel, key, sizeof key);
-                    if (c == LINK && !hos_mods_from_mod(key)) continue;   /* (Link's own: loaded already) */
-                    if (strlen(fd.cFileName) > 14) {   /* (the same as Link's: shared) */
-                        char project[96];
-                        snprintf(project, sizeof project, "%.*s", (int)(strlen(fd.cFileName) - 14), fd.cFileName);
-                        if (!anim_differs(c, project)) continue;
-                    }
-                    snprintf(path, sizeof path, "%s/romfs/%s", mod, rel);
-                    b->need[a] += zs_size(path);
-                } while (FindNextFileA(f, &fd));
-                FindClose(f);
-            }
         }
         hos_log("netplay: %s's puppet: models %s.%s and %s.%s, %d gear models, %d of the game's textures renamed, %d of its own%s",
                 characters[c].id, b->age[0].project, b->age[0].fmdb, b->age[1].project, b->age[1].fmdb, ng, w.textures, w.unique,
@@ -837,10 +763,7 @@ static int mod_or_game(const char *mod, const char *rel, char *out, size_t cap) 
     return GetFileAttributesA(out) != INVALID_FILE_ATTRIBUTES;
 }
 
-/* the slot actor's pack: NetPuppet_<Age>'s, its ModelInfo naming the slot's model and (a character) its AnimationParam naming
-   the character's own animations where its mod has them: NP<tag>_<project>, its clips, skeleton and events from the mod (the
-   game's where the mod has none). Linkle's eyes are drawn by her animations: Link's left holes, and on Link hers pushed his
-   eyes out */
+/* the slot actor's pack: NetPuppet_<Age>'s, its ModelInfo naming the slot's model */
 static int make_pack(int child, const char *actor, const char *project, const char *fmdb, int c, const char *mod) {
     const char *age = child ? "Child" : "Adult";
     if (tmpl_n[child] < 0) {
@@ -871,52 +794,15 @@ static int make_pack(int child, const char *actor, const char *project, const ch
     BNode *r = byml_get(byml_get(ap, "Components"), "ModelInfoRef");
     if (!r || !r->s) { byml_free(ap); hos_log("netplay: NetPuppet_%s's ActorParam has no ModelInfoRef", age); return 0; }
     r->s = mi_ref;
-    /* (the animations) */
-    BNode *ar = byml_get(byml_get(ap, "Components"), "AnimationRef"), *anim = NULL;
-    char an_old[192] = "", an_new[160], an_ref[200], names[64][112];
-    int renamed_n = 0;
-    if (mod && ar && ar->s) {
-        ref_path(ar->s, an_old, sizeof an_old);
-        for (int i = 0; i < tmpl_n[child] && !anim; i++)
-            if (!strcmp(tmpl_files[child][i].name, an_old)) anim = byml_read(tmpl_files[child][i].d, tmpl_files[child][i].n);
-        BNode *list = byml_get(anim, "AnimationResources");
-        for (int i = 0; list && list->arr && i < list->n && i < 64; i++) {
-            BNode *pn_ = byml_get(list->vals[i], "ModelProjectName");
-            char rel[260], host[MAX_PATH];
-            if (!pn_ || !pn_->s) continue;
-            if (!char_has(c, mod, "Model/", pn_->s, ".anim.bfres.zs")) continue;   /* (not the mod's: Link's own) */
-            if (anims_shared(c) || !anim_differs(c, pn_->s)) continue;   /* (ours already, or Link's own: shared) */
-            snprintf(names[i], sizeof names[i], "NP%c_%s", characters[c].tag, pn_->s);
-            char src0[200];
-            snprintf(src0, sizeof src0, "Model/%s.anim.bfres.zs", pn_->s);
-            if (!mod_or_game(mod, src0, host, sizeof host)) continue;
-            snprintf(rel, sizeof rel, "Model/%s.anim.bfres.zs", names[i]);
-            alias(rel, host);
-            char src[200];
-            snprintf(src, sizeof src, "Model/%s.Skeleton.bfres.zs", pn_->s);
-            if (mod_or_game(mod, src, host, sizeof host)) snprintf(rel, sizeof rel, "Model/%s.Skeleton.bfres.zs", names[i]), alias(rel, host);
-            snprintf(src, sizeof src, "AnimationEvent/Animation/%s.anim.baev.zs", pn_->s);
-            if (mod_or_game(mod, src, host, sizeof host)) snprintf(rel, sizeof rel, "AnimationEvent/Animation/%s.anim.baev.zs", names[i]), alias(rel, host);
-            pn_->s = names[i], renamed_n++;
-        }
-        if (renamed_n) {
-            snprintf(an_new, sizeof an_new, "Component/AnimationParam/%s.engine__component__AnimationParam.bgyml", actor);
-            snprintf(an_ref, sizeof an_ref, "?%s", an_new);
-            ar->s = an_ref;
-            for (int i = 0; i < k; i++)
-                if (!strcmp(f[i].name, an_old)) f[i] = f[--k];
-        }
-    }
     BNode mi = {.dict = 1, .n = 2, .keys = {"FmdbName", "ModelProjectName"}}, fm = {.s = fmdb}, pr = {.s = project};
     mi.vals[0] = &fm, mi.vals[1] = &pr;
-    size_t apn = 0, min = 0, pn = 0, ann = 0;
-    uint8_t *apb = byml_write(ap, &apn), *mib = byml_write(&mi, &min), *anb = renamed_n ? byml_write(anim, &ann) : NULL;
-    byml_free(ap), byml_free(anim);
+    size_t apn = 0, min = 0, pn = 0;
+    uint8_t *apb = byml_write(ap, &apn), *mib = byml_write(&mi, &min);
+    byml_free(ap);
     int ok = 0;
-    if (apb && mib && (!renamed_n || anb)) {
+    if (apb && mib) {
         snprintf(f[k].name, sizeof f[k].name, "%s", ap_new), f[k].d = apb, f[k].n = apn, k++;
         snprintf(f[k].name, sizeof f[k].name, "%s", mi_new), f[k].d = mib, f[k].n = min, k++;
-        if (renamed_n) snprintf(f[k].name, sizeof f[k].name, "%s", an_new), f[k].d = anb, f[k].n = ann, k++;
         uint8_t *pack = sarc_build(f, k, &pn);
         char dir[MAX_PATH], path[MAX_PATH], rel[160];
         if (pack && game_dir(dir, sizeof dir)) {
@@ -927,8 +813,7 @@ static int make_pack(int child, const char *actor, const char *project, const ch
         }
         free(pack);
     }
-    free(apb), free(mib), free(anb);
-    if (ok && renamed_n) hos_log("netplay: %s plays %s's own animations (%d)", actor, characters[c].id, renamed_n);
+    free(apb), free(mib);
     return ok;
 }
 
@@ -1078,7 +963,7 @@ const char *hos_netplay_char_local(void) {
     return mine;
 }
 
-/* host/netplay_puppet.c: 1 while our mods change Link's models or animations (a Link puppet is then made from the game's files) */
+/* host/netplay_puppet.c: 1 while our mods change Link's models (a Link puppet is then made from the game's files) */
 int hos_netplay_link_changed(void) {
     static volatile LONG looked;
     static int changed;
@@ -1090,13 +975,13 @@ int hos_netplay_link_changed(void) {
     return changed;
 }
 
-/* ---- room for a character's puppet: it loads models, textures and animations of its own (Linkle's adult: some 310 MB, 267 of
-   them her animations), where a plain puppet shares our own Link's. Made only while this PC keeps a gigabyte of RAM free after
-   it and the game's own memory (its root heap, NinVirtualAddressHeap) keeps 384 MB free after it, so the game can still make
+/* ---- room for a character's puppet: it loads models and textures of its own (Linkle's: some 40 MB), where a plain puppet shares
+   our own Link's. Made only while this PC keeps a gigabyte of RAM free after
+   it and the game's own memory (its root heap, NinVirtualAddressHeap) keeps 100 MB free after it, so the game can still make
    what it makes; else that puppet is a plain one (our own Link's model), its gear the game's. A puppet that has its character
    keeps it */
 #define ROOM_RAM_SPARE (1024ull << 20)
-#define ROOM_GAME_SPARE (384ull << 20)
+#define ROOM_GAME_SPARE (100ull << 20)
 static volatile uint64_t game_free = ~0ull;   /* (the game's root heap's free bytes, hos_netplay_game_free; ~0 not known) */
 void hos_netplay_game_free(uint64_t bytes) { game_free = bytes; }   /* (host/netplay_puppet.c, once a second) */
 static uint64_t ram_free(void) {   /* (this PC's memory free for more, bytes; ~0 not known) */
@@ -1134,8 +1019,8 @@ static int room_for(int c, int child) {
     return ok;
 }
 
-/* host/netplay_puppet.c: 1 when there is room for a puppet of the age our Link is not, whose Link's body and animations our game
-   has not loaded (adult 263 MB, child 159 MB). Asked once a frame while one waits; its free memory as room_for's */
+/* host/netplay_puppet.c: 1 when there is room for a puppet of the age our Link is not, whose Link's body our game has not
+   loaded. Asked once a frame while one waits; its free memory as room_for's */
 int hos_netplay_room_other_age(int child) {
     static uint64_t base[2];
     static int64_t at;
@@ -1143,17 +1028,9 @@ int hos_netplay_room_other_age(int child) {
     child = child ? 1 : 0;
     if (!base[child] && hos_romfs_dir) {
         const char *age = child ? "Child" : "Adult";
-        char pat[MAX_PATH], path[MAX_PATH];
+        char path[MAX_PATH];
         snprintf(path, sizeof path, "%s/Model/Player_%s.Player_%s.bfres.zs", hos_romfs_dir, age, age);
         base[child] = zs_size(path);
-        snprintf(pat, sizeof pat, "%s/Model/Player_%s*.anim.bfres.zs", hos_romfs_dir, age);
-        WIN32_FIND_DATAA fd;
-        HANDLE f = FindFirstFileA(pat, &fd);
-        if (f != INVALID_HANDLE_VALUE) {
-            do snprintf(path, sizeof path, "%s/Model/%s", hos_romfs_dir, fd.cFileName), base[child] += zs_size(path);
-            while (FindNextFileA(f, &fd));
-            FindClose(f);
-        }
         if (!base[child]) base[child] = 1;
     }
     const int64_t now = hos_now_ns();
@@ -1265,13 +1142,14 @@ static void mark_parts(int c) {   /* (the game's thread, once a character, its e
         if (!own) {   /* (the game's name: the models pointed at a copy named for the character) */
             char grel[260];
             snprintf(grel, sizeof grel, "Tex/%s.bntx.zs", r->tex);
+            if (!mod_or_game(b->mod, grel, src, sizeof src)) continue;   /* (no file of it: the models left naming it, else they name a copy never made) */
             int used = 0;
             for (int a = 0; a < 2; a++)
                 if (m[a].d) {
                     const int k = rename_in(m[a].d, m[a].n, r->tex, ed);
                     m_changed[a] |= k > 0, used += k + rename_in(m[a].d, m[a].n, ed, ed);
                 }
-            if (!used || !mod_or_game(b->mod, grel, src, sizeof src)) continue;
+            if (!used) continue;
         }
         int k = 0;
         while (k < nids && strcmp(part_ids[k].tex, ed)) k++;
@@ -1283,10 +1161,11 @@ static void mark_parts(int c) {   /* (the game's thread, once a character, its e
         size_t tn = 0;
         uint8_t *tex = read_zs(src, &tn);
         if (tex && !own) rename_in(tex, tn, r->tex, ed);
-        if (tex && tint_mark(tex, tn, ed, pt->id)) {
+        const int ok_mark = tex && tint_mark(tex, tn, ed, pt->id);
+        if (ok_mark || (tex && !own)) {   /* (a renamed one written even unmarked: the models name it) */
             snprintf(dst, sizeof dst, "%snetplay_chars/%s/marked/Tex/%s.bntx.zs", dir, characters[c].id, ed);
             make_dirs(dst);
-            if (write_zs(dst, tex, tn)) alias(rel, dst), marked++;
+            if (write_zs(dst, tex, tn)) alias(rel, dst), marked += ok_mark;
         }
         free(tex);
     }
@@ -1454,9 +1333,6 @@ const char *hos_netplay_char_actor(int slot, int child, const char *hero, int nc
         }
         snprintf(rel, sizeof rel, "Model/%s.%s.bfres.zs", project, b->age[child].fmdb);
         alias(rel, b->age[child].model);
-        char own[200], host[MAX_PATH];   /* (the model's own animations, <project>.anim, under the slot's name) */
-        snprintf(own, sizeof own, "Model/%s.anim.bfres.zs", b->age[child].project);
-        if (mod_or_game(b->mod, own, host, sizeof host)) snprintf(rel, sizeof rel, "Model/%s.anim.bfres.zs", project), alias(rel, host);
         bound[child][slot][g] = c + 1;
         hos_log("netplay: puppet %d shows %s as %s", slot, characters[c].id, names[child][slot][g]);
     }

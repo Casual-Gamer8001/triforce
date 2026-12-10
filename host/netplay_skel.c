@@ -1,7 +1,7 @@
 /* ((Triforce) NetPlay, the skeleton) A puppet posed by its player's skeleton, not by playing Link's animations: each bone's local
    pose (the world pass's input, after the animation, the late bone pass and Right handed Link's mirror) taken from the player's
    Link, sent, and put on the puppet's own skeleton at its world pass, so the puppet stands exactly as he does, his face too,
-   whatever the animation; a puppet loads no animations of its own (host/netplay_chars.c anims_shared). The physics bones (Ph_*:
+   whatever the animation; a puppet has no animations of its own (scripts/netplay/puppet_pack.py). The physics bones (Ph_*:
    hair, cloth, straps, the skirt) are not sent: the puppet's own simulation moves them.
 
    Each bone goes as its turn as the animation leaves it and its place's change from its rest, put on the puppet's own rest: a
@@ -41,12 +41,6 @@
 
 uint64_t hos_netplay_live_actor(int slot);   /* host/netplay_puppet.c: a puppet while it is LIVE, 0 none */
 size_t hos_netplay_peer_skel(int id, uint8_t *out, size_t cap, uint32_t *seq);   /* host/netplay.c: a player's last pose */
-
-int hos_netplay_skel_on(void) {   /* (1: puppets posed by their players' skeletons; HOS_NETPLAY_SKEL=0 by their animations) */
-    static int on = -1;
-    if (on < 0) on = !getenv("HOS_NETPLAY_SKEL") || atoi(getenv("HOS_NETPLAY_SKEL")) != 0;
-    return on;
-}
 
 static int loopback_on(void) {
     static int on = -1;
@@ -420,7 +414,6 @@ static int mirrored_puppets(Ctx *c, OotRhOther *out, int cap) {
 void hos_netplay_piece_place(Ctx *c);   /* host/netplay_puppet.c: a puppet's Ocarina in its hands */
 void hos_netplay_world_pass(Ctx *c) {
     hos_netplay_piece_place(c);
-    if (!hos_netplay_skel_on()) return;
     static volatile LONG told_mirror;
     if (!InterlockedCompareExchange(&told_mirror, 1, 0)) oot_rh_others(mirrored_puppets);
     const uint64_t bones = c->x[0];

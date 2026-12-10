@@ -49,8 +49,7 @@ enum {
                          0 none: the title, a load), then the map's name (NP_MAP_NAME bytes, NUL-padded) and u8 NP_WHERE_*, when
                          any of them changes (a build of the first protocol 10 sent the name alone; 10's first, the scene alone) */
     NP_AUDIENCE = 15, /* s->c: u32 bits of the player ids in your scene (bit 1 << id), when it changes. None: send no poses */
-    NP_MOTION = 16,   /* c->s: NpMotion, then the skeleton's whole pose (the game's host/netplay_skel.c, its first byte 0x82)
-                         or, without it, what changed in the animation (the game's netplay_anim.h), nothing when nothing did;
+    NP_MOTION = 16,   /* c->s: NpMotion, then the skeleton's whole pose (the game's host/netplay_skel.c, its first byte 0x82);
                          s->c: u8 sender, the same. Every network tick while the audience is not empty; relayed
                          only within the sender's scene. Where the player is and how they move: nothing else */
     NP_EVENT = 17,    /* c->s: u16 kind (NP_EV_*), data; s->c: u8 sender, u16 kind, data. Relayed to the lobby's others, or

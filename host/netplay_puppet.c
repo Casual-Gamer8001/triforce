@@ -18,17 +18,11 @@
    takes every puppet with it (the game deletes them) and they are made again in the new one.
    HOS_NETPLAY_TEST_ACTOR=<an actor's name>: one more, of that actor, 2 m beside Link, kept there (a test of the create).
 
-   The animation (minimal data): a puppet runs Link's own AS (AS/Player_<Age>.root.asb), so what it needs is what drives it:
-   each slot's command and the AS blackboard its commands read. AS controller ctl = [[[[actor+0x270]+0x40]+0x18]+0x18]:
-   slot count at +0x18, slots at +0x20 (0x48 each, the slot's pointer first; its command's name at slot +0x10). Its blackboard
-   [ctl+0x40]: the live values by type at +0x10 (7 string pointers), +0x18 (37 ints), +0x28 (100 floats), +0x30 (94 bools),
-   +0x38 (a vector), in the same order in every game (the same ASB). A command is played with f_802222a0(request): +0 the
-   actor, +8 its name, +0x10 the slot, +0x14 the rate, +0x18 and +0x1c -1, +0x20 skip if the slot plays it already.
-   HOS_NETPLAY_LOOPBACK=1: a puppet of Link's age 1.5 m beside him, given his commands and blackboard each frame, and wearing and
+   Posed by its player's skeleton (host/netplay_skel.c); a puppet has no animations of its own, its rest pose until a pose comes.
+   HOS_NETPLAY_LOOPBACK=1: a puppet of Link's age 1.5 m beside him, posed by his skeleton, and wearing and
    holding what he does (his gear and his hands as they are sent) */
 #include "hos.h"
 #include "netplay_proto.h"
-#include "netplay_anim.h"
 #include "../gpu/vk/vk_api.h"   /* (HOS_SHARE_NOTICE) */
 #include <math.h>
 #include <stdio.h>
@@ -47,11 +41,7 @@ void hos_netplay_game_free(uint64_t bytes);
 int hos_netplay_room_other_age(int child);   /* host/netplay_chars.c */
 void hos_save_share_say(int row, const char *text);   /* host/save_share.c: HOS_SHARE_NOTICE, the line at the foot of the screen */
 const char *hos_netplay_char_local(void);   /* host/netplay_chars.c */
-int hos_netplay_anim_wanted(void);
-int hos_netplay_skel_on(void);   /* (host/netplay_skel.c: puppets posed by their players' skeletons, not animations) */
 int hos_netplay_skel_bone(int slot, int bone);
-void hos_netplay_anim_local(const NetAnim *a);
-int hos_netplay_peer_anim(int id, NetAnim *out);
 int hos_netplay_peer_gear(int id, char out[][64], int kinds);
 void hos_netplay_gear_local(const char g[][64], int kinds);
 size_t hos_netplay_peer_hands(int id, uint8_t *out, size_t cap, uint32_t *seq);
@@ -114,8 +104,6 @@ static const char *puppet_actor(int slot, int child, const char *hero, int loop_
 #define TAKE_FN 0x8038fbd0ULL
 #define DROP_FN 0x8038fde0ULL
 #define DELETE_FN 0x800c6490ULL
-#define PLAY_FN 0x802222a0ULL
-#define SYNC_FN 0x83adec10ULL   /* (ExecuteASSyncPartialAnimation's: actor, from slot, to slot, 0, 0) */
 #define EQUIP_FN 0x82e17b20ULL  /* (wear a named piece: EquipmentUser, slot kind, &char *, 2, -1, 1, 0) */
 /* (take a piece off: EquipmentUser, its slot less 8 (the slots 8 to 20), 0; 0 refused. The head's (0) first puts the hair back
    as it is without a head piece (f_804d8240), which reads a component of Link's a puppet has not (+0x270, +0x50) and faults
@@ -138,17 +126,14 @@ static const char *puppet_actor(int slot, int child, const char *hero, int loop_
 #define GEAR_PERIOD_NS 250000000LL   /* (the gear read, our Link's and put on each puppet: 4 times a second by the clock, at any frame rate) */
 
 /* (a slot's block of guest memory: the argument, the name and its text, the handle slot) */
-enum { B_ARG = 0x0, B_NAME = 0x100, B_HANDLE = 0x110, B_TEXT = 0x120, B_PLAY = 0x200, B_CMDS = 0x300, CMD_CAP = 0x40, CMD_SLOTS = 16,
-       GEAR_KINDS = 18, B_GEAR = B_CMDS + CMD_CAP * CMD_SLOTS * 2, B_GEAR_PTRS = B_GEAR + 0x40 * GEAR_KINDS,
-       B_WAKE = B_GEAR_PTRS + 8 * GEAR_KINDS, B_SIZE = B_WAKE + 0x60 };   /* (the commands' names, two buffers a slot in turn; the gear's
-                                                                                names and their pointers; a wake's place) */
+enum { B_ARG = 0x0, B_NAME = 0x100, B_HANDLE = 0x110, B_TEXT = 0x120,
+       GEAR_KINDS = 18, B_GEAR = 0x200, B_GEAR_PTRS = B_GEAR + 0x40 * GEAR_KINDS,
+       B_WAKE = B_GEAR_PTRS + 8 * GEAR_KINDS, B_SIZE = B_WAKE + 0x60 };   /* (the gear's names and their pointers; a wake's place) */
 enum { FREE, ASKED, LIVE, FAILED };
 
 typedef struct {
     uint64_t block, actor;
-    int phase, age, cmd_turn[CMD_SLOTS];
-    char cmd[CMD_SLOTS][CMD_CAP];   /* (the command last played on each slot) */
-    char strs[NA_STRS][NA_STR];     /* (the blackboard's strings last put on it) */
+    int phase, age;
     char worn[GEAR_KINDS][64];      /* (what it was last given to wear, by equip slot kind) */
     int64_t gear_at[GEAR_KINDS];    /* (when each kind was last asked for) */
     int gear_tries[GEAR_KINDS];     /* (asks for the piece now wanted: 3 at most, never an actor made each second for ever) */
@@ -314,119 +299,6 @@ static void ease(Slot *s, const float pos[3], const float rot[9]) {
     const float d = fabsf(pos[0] - s->pos[0]) + fabsf(pos[1] - s->pos[1]) + fabsf(pos[2] - s->pos[2]);
     if (d > 8.0f) memcpy(s->pos, pos, sizeof s->pos);   /* (a warp or a void-out: there at once) */
     memcpy(s->rot, rot, sizeof s->rot);
-}
-
-static uint64_t as_ctl(uint64_t actor) {
-    const uint64_t c = ld64(actor + 0x270), a = c ? ld64(c + 0x40) : 0, b = a ? ld64(a + 0x18) : 0;
-    return b ? ld64(b + 0x18) : 0;
-}
-static uint64_t as_slot(uint64_t ctl, int i) {
-    const uint32_t n = ld32(ctl + 0x18);
-    const uint64_t arr = ld64(ctl + 0x20);
-    return i >= 0 && (uint32_t)i < n && arr ? ld64(arr + 0x48 * (uint64_t)i) : 0;
-}
-static const char *as_command(uint64_t slot) {
-    const uint64_t p = ld64(slot + 0x10);
-    return p && ok(p, 1) ? (const char *)GP(p) : "";
-}
-
-/* an actor's ASB (its component 8, +0x78, +0x10, each checked by its vtable, then +8), 0 none */
-static uint64_t asb_of(uint64_t actor) {
-    const uint64_t comps = ld64(actor + 0x270), c8 = comps ? ld64(comps + 8 * 8) : 0;
-    const uint64_t bind = ld64(c8) == 0x84c7a9a8ULL ? ld64(c8 + 0x78) : 0, res = ld64(bind) == 0x84c49bf0ULL ? ld64(bind + 0x10) : 0;
-    const uint64_t a = ld64(res) == 0x84c49eb8ULL ? ld64(res + 8) : 0;
-    return a && ok(a, 0x64) && !memcmp(GP(a), "ASB ", 4) ? a : 0;
-}
-/* the blackboard's counts by type (strings, ints, -, floats, bools, the vector), from the ASB's blackboard section */
-static int bb_counts(uint64_t asb, int n[6]) {
-    const uint64_t sec = asb + ld32(asb + 0x38);
-    if (!asb || !ok(sec, 48)) return 0;
-    for (int k = 0; k < 6; k++) n[k] = *(const uint16_t *)GP(sec + 8 * (uint64_t)k);
-    return 1;
-}
-
-/* an actor's animation now: its slots' commands and its blackboard (0: it has none) */
-static int read_anim(uint64_t actor, int age, NetAnim *a) {
-    const uint64_t ctl = as_ctl(actor), bb = ctl ? ld64(ctl + 0x40) : 0, asb = asb_of(actor);
-    int n[6];
-    if (!bb || ld64(bb) != 0x84c49818ULL || !bb_counts(asb, n)) return 0;
-    memset(a, 0, sizeof *a);
-    a->age = age;
-    for (int i = 0; i < NA_SLOTS; i++) {
-        const uint64_t sl = as_slot(ctl, i);
-        if (sl) snprintf(a->cmd[i], NA_CMD, "%s", as_command(sl));
-    }
-    a->n_strs = n[0] < NA_STRS ? n[0] : NA_STRS, a->n_ints = n[1] < NA_INTS ? n[1] : NA_INTS;
-    a->n_floats = n[3] < NA_FLOATS ? n[3] : NA_FLOATS, a->n_bools = n[4] < NA_BOOLS ? n[4] : NA_BOOLS, a->has_vec = n[5] > 0;
-    const uint64_t ps = ld64(bb + 0x10), pi = ld64(bb + 0x18), pf = ld64(bb + 0x28), pb = ld64(bb + 0x30), pv = ld64(bb + 0x38);
-    if (pi && ok(pi, 4 * (uint64_t)a->n_ints)) memcpy(a->ints, GP(pi), 4 * (size_t)a->n_ints);
-    if (pf && ok(pf, 4 * (uint64_t)a->n_floats)) memcpy(a->floats, GP(pf), 4 * (size_t)a->n_floats);
-    if (pb && ok(pb, (uint64_t)a->n_bools)) memcpy(a->bools, GP(pb), (size_t)a->n_bools);
-    if (a->has_vec && pv && ok(pv, 12)) memcpy(a->vec, GP(pv), 12);
-    for (int i = 0; ps && i < a->n_strs; i++) {
-        const uint64_t t = ld64(ps + 8 * (uint64_t)i);
-        if (t && ok(t, 1)) snprintf(a->strs[i], NA_STR, "%s", (const char *)GP(t));
-    }
-    a->valid = 1;
-    return 1;
-}
-
-/* a blackboard string's text as a pointer into this actor's own ASB pool (the same strings in every game), 0 not there */
-static uint64_t pool_string(uint64_t actor, uint64_t bb, const char *text) {
-    const uint64_t pool = ld64(bb + 8), asb = asb_of(actor);
-    const uint32_t size = asb ? ld32(asb + 0x60) : 0;
-    const size_t n = strlen(text) + 1;
-    if (!pool || !size || !ok(pool, size)) return 0;
-    const char *p = (const char *)GP(pool);
-    for (uint32_t i = 1; i + n <= size; i++)
-        if (!p[i - 1] && !memcmp(p + i, text, n)) return pool + i;
-    return 0;
-}
-
-/* a slot's command played on a puppet when it changed (its name kept in the puppet's block while the slot may read it) */
-static void play_command(Ctx *c, Slot *s, int slot, const char *name, float rate) {
-    if (slot >= CMD_SLOTS || !name[0] || !strncmp(s->cmd[slot], name, CMD_CAP - 1) || strlen(name) >= CMD_CAP) return;
-    snprintf(s->cmd[slot], CMD_CAP, "%s", name);
-    s->cmd_turn[slot] ^= 1;
-    const uint64_t text = s->block + B_CMDS + (uint64_t)(slot * 2 + s->cmd_turn[slot]) * CMD_CAP, req = s->block + B_PLAY;
-    snprintf((char *)GP(text), CMD_CAP, "%s", name);
-    memset(GP(req), 0, 0x30);
-    const float minus1 = -1.0f;
-    memcpy(GP(req + 0x0), &s->actor, 8), memcpy(GP(req + 0x8), &text, 8);
-    *(int32_t *)GP(req + 0x10) = slot;
-    memcpy(GP(req + 0x14), &rate, 4), memcpy(GP(req + 0x18), &minus1, 4), memcpy(GP(req + 0x1c), &minus1, 4);
-    call5(c, PLAY_FN, req, 0, 0, 0, 0);
-}
-
-/* a player's animation put on their puppet: the commands that changed played, the blackboard written (as many values as the
-   puppet's own ASB has), its strings pointed at the puppet's own copies */
-static void apply_anim(Ctx *c, Slot *s, const NetAnim *a) {
-    const uint64_t ctl = as_ctl(s->actor), bb = ctl ? ld64(ctl + 0x40) : 0;
-    int n[6];
-    if (!a->valid || !bb || ld64(bb) != 0x84c49818ULL || !bb_counts(asb_of(s->actor), n)) return;
-    char was0[CMD_CAP];
-    snprintf(was0, sizeof was0, "%s", s->cmd[0]);
-    for (int i = 0; i < NA_SLOTS; i++)
-        if (a->cmd[i][0]) play_command(c, s, i, a->cmd[i], 1.0f);
-    /* (the partial slots with no command of their own follow slot 0, as Link's AI keeps them: synced when slot 0's changed) */
-    if (strcmp(was0, s->cmd[0])) {
-        const uint32_t count = ld32(ctl + 0x18);
-        for (uint32_t i = 1; i < count && i < NA_SLOTS; i++)
-            if (!a->cmd[i][0]) call5(c, SYNC_FN, s->actor, 0, i, 0, 0);
-    }
-    const uint64_t ps = ld64(bb + 0x10), pi = ld64(bb + 0x18), pf = ld64(bb + 0x28), pb = ld64(bb + 0x30), pv = ld64(bb + 0x38);
-    const int ni = a->n_ints < n[1] ? a->n_ints : n[1], nf = a->n_floats < n[3] ? a->n_floats : n[3], nb = a->n_bools < n[4] ? a->n_bools : n[4];
-    if (pi && ok(pi, 4 * (uint64_t)ni)) memcpy(GP(pi), a->ints, 4 * (size_t)ni);
-    if (pf && ok(pf, 4 * (uint64_t)nf)) memcpy(GP(pf), a->floats, 4 * (size_t)nf);
-    if (pb && ok(pb, (uint64_t)nb)) memcpy(GP(pb), a->bools, (size_t)nb);
-    if (a->has_vec && n[5] > 0 && pv && ok(pv, 12)) memcpy(GP(pv), a->vec, 12);
-    const int ns = a->n_strs < n[0] ? a->n_strs : n[0];
-    for (int i = 0; ps && i < ns && i < NA_STRS; i++)
-        if (strcmp(s->strs[i], a->strs[i])) {
-            snprintf(s->strs[i], NA_STR, "%s", a->strs[i]);
-            const uint64_t t = a->strs[i][0] ? pool_string(s->actor, bb, a->strs[i]) : 0;
-            memcpy(GP(ps + 8 * (uint64_t)i), &t, 8);
-        }
 }
 
 /* the game's equip slot kind (its 18: 0 Weapon, 1 SubWeapon, 2 ThirdWeapon, 3 Sheath, 4 Quiver, 5 Bow, 6 Shield, 7 to 10 the
@@ -916,25 +788,6 @@ static void probe_ocarina(int who, uint64_t actor) {
     }
 }
 
-/* the loopback: the puppet given Link's animation through the network's own form (encoded whole, read back), each frame
-   (HOS_NETPLAY_LOOPBACK=1) */
-static void loopback(Ctx *c, Slot *s, int age) {
-    static NetAnim mine, back, blank;
-    const uint64_t link = oot_link_actor();
-    if (!link || !read_anim(link, age, &mine)) return;
-    uint8_t buf[NP_MAX_PAYLOAD];
-    const size_t len = na_encode(&mine, &blank, 1, buf, sizeof buf);
-    const int good = len && na_decode(&back, buf, len);
-    if (good) apply_anim(c, s, &back);
-    static int64_t said;
-    if (hos_now_ns() - said > 3000000000LL) {
-        said = hos_now_ns();
-        hos_log("netplay: loopback: slot 0 '%s' on Link, '%s' on the puppet; %d ints, %d floats, %d bools, %d strings; %zu bytes whole%s",
-                mine.cmd[0], as_command(as_slot(as_ctl(s->actor), 0)), mine.n_ints, mine.n_floats, mine.n_bools, mine.n_strs, len,
-                good ? "" : ", NOT READ BACK");
-    }
-}
-
 /* f_82e16c80's head, the game's equip from the save (x0 an EquipmentUser, +0x18 its actor; w1 the slot): 1 for a puppet of
    ours, which then wears nothing of this save's (its player's gear is put on it from the network) */
 int hos_netplay_equip_skip(Ctx *c) {
@@ -988,11 +841,6 @@ void hos_netplay_frame(Ctx *c) {
     hos_netplay_breaks_frame(c, event, map_since, scene_now, variant_now);
     hos_netplay_sound_frame(c, event, map_since, scene_now, variant_now);
     hos_netplay_tp_frame(c, event, map_now, child);
-    if (!hos_netplay_skel_on() && hos_netplay_anim_wanted()) {   /* (our Link's animation, for the network's tick) */
-        NetAnim mine;
-        const uint64_t me = oot_link_actor();
-        if (me && read_anim(me, child ? 1 : 0, &mine)) hos_netplay_anim_local(&mine);
-    }
     static int64_t gear_read_at, dressing_since;
     static char g[GEAR_KINDS][64];   /* (our Link's gear as last read: the loopback's puppet wears it too) */
     static uint8_t hands[NP_HANDS_MAX];   /* (and what is in his hands; the loopback's puppet's too) */
@@ -1028,6 +876,7 @@ void hos_netplay_frame(Ctx *c) {
         if (gk >= 0) {   /* (the test actor, or a loopback's puppet) */
             int child = 1, ev = 0, ld = 0;
             hos_oot_discord_state(&ev, &ld, &child);
+            if (loop && getenv("HOS_NETPLAY_LOOPBACK_AGE")) child = !strcmp(getenv("HOS_NETPLAY_LOOPBACK_AGE"), "child");   /* (a test: the loopback's puppets of that age) */
             char gv[40];
             snprintf(gv, sizeof gv, "HOS_NETPLAY_GHOST_%d", gk);   /* (a loopback puppet's own character, over HOS_NETPLAY_GHOST) */
             const char *hero0 = loop && getenv(gv) ? getenv(gv) : ghost ? ghost : hos_netplay_char_local();
@@ -1038,7 +887,7 @@ void hos_netplay_frame(Ctx *c) {
             if (s->phase == FAILED && now - s->failed_at > 5000000000LL) s->phase = FREE;
             if (want && s->phase == FREE) {
                 memcpy(p.pos, link, sizeof p.pos), p.pos[0] += loop ? ghost_x[gk] : 2.0f, memcpy(p.rot, link_rot, sizeof p.rot);
-                memset(s->cmd, 0, sizeof s->cmd), memset(s->strs, 0, sizeof s->strs), memset(s->worn, 0, sizeof s->worn);
+                memset(s->worn, 0, sizeof s->worn);
                 memset(s->gear_at, 0, sizeof s->gear_at), memset(s->gear_tries, 0, sizeof s->gear_tries), memset(s->off_since, 0, sizeof s->off_since);
                 s->hands_seq = 0, s->hands_at = 0, memset(s->hand_at, 0, sizeof s->hand_at), memset(s->hand_tries, 0, sizeof s->hand_tries), s->oc_sent = 0;
                 ask(c, s, i, name, p.pos, p.rot);
@@ -1047,7 +896,6 @@ void hos_netplay_frame(Ctx *c) {
                 if (loop) {   /* (beside him wherever he goes, as he faces, and wearing and holding what he does) */
                     memcpy(s->pos, link, sizeof s->pos), s->pos[0] += ghost_x[gk], memcpy(s->rot, link_rot, sizeof s->rot);
                     s->age = child;
-                    if (!hos_netplay_skel_on()) loopback(c, s, child);   /* (else posed by our skeleton: host/netplay_skel.c) */
                     apply_gear(c, s, i, g);
                     if (s->phase != LIVE) continue;   /* (made again without a piece) */
                     put_hands(c, s, i, hands, hands_n, hands_seq);
@@ -1098,7 +946,7 @@ void hos_netplay_frame(Ctx *c) {
             }
             told_room[i] = 0;
             s->age = age;
-            memset(s->cmd, 0, sizeof s->cmd), memset(s->strs, 0, sizeof s->strs), memset(s->worn, 0, sizeof s->worn);
+            memset(s->worn, 0, sizeof s->worn);
             memset(s->gear_at, 0, sizeof s->gear_at), memset(s->gear_tries, 0, sizeof s->gear_tries), memset(s->off_since, 0, sizeof s->off_since);
             s->hands_seq = 0, s->hands_at = 0, memset(s->hand_at, 0, sizeof s->hand_at), memset(s->hand_tries, 0, sizeof s->hand_tries), s->oc_sent = 0;
             ask(c, s, i, as, p.pos, p.rot);
@@ -1108,8 +956,6 @@ void hos_netplay_frame(Ctx *c) {
             ease(s, p.pos, p.rot);
             put_pose(s->actor, s->pos, s->rot);
             recolor_frame(c, s, i, 0);
-            NetAnim an;
-            if (!hos_netplay_skel_on() && hos_netplay_peer_anim(i, &an)) apply_anim(c, s, &an);
             apply_gear(c, s, i, NULL);
             if (s->phase != LIVE) continue;
             uint8_t hb[NP_HANDS_MAX];
