@@ -19,7 +19,9 @@
      some 25 m or more from Link, 7 to 11 going); its place +0x31c and rotation's rows +0x328 (48 bytes), moved by the game's
      own setter 0x804e6580 (its vtable slot 0x218: (actor, 0); it marks bit 23 of +0x4a8 and hands the place to the physics; a
      plain write is undone within a frame); its placement's hash at [+0x3d8] + 0x88 (the map's Banc instance, the same in
-     every game; ~0 one the game made itself, not shared); components [+0x270]: its BSA +0xb0 (the brain skip bit 0 of its
+     every game; ~0 one the game made itself, not shared), its key, but a twin's (the same enemy placed twice or more at the
+     same spot, one made at a time by the map's own logic: host/netplay_mob_twins.h) is its group's, so two games that made
+     different twins of one enemy share it; components [+0x270]: its BSA +0xb0 (the brain skip bit 0 of its
      u16 +0xc4: nx2/oot_enemies.py's hold, host/netplay_mobs_hooks.c), its Life +0x2b8 (life [+0x1c10] + 8, s32, its most
      [+0x1c18] + 8; the hit record it is to take at +0x240, 38 words: its present word +0x24c, its attack header at +0x1f8, the
      amount at +0x224; the copy its step keeps of the record it took last at +0x1b20, 34 words), its AS +0x40 (the controller
@@ -70,6 +72,7 @@
 #include "hos.h"
 #include "netplay_proto.h"
 #include "netplay_mobs_sync.h"
+#include "netplay_mob_twins.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -240,9 +243,20 @@ static int enemy(uint64_t actor, char *out_name, size_t cap) {
         if (!strcmp(out_name, not_shared[k])) return 0;
     return 1;
 }
+/* (a twin placement's hash to its group's key, the group's smallest hash: host/netplay_mob_twins.h, ascending; else itself) */
+static uint64_t twin_key(uint64_t h) {
+    size_t lo = 0, hi = sizeof mob_twins / sizeof *mob_twins;
+    while (lo < hi) {
+        const size_t mid = lo + (hi - lo) / 2;
+        if (mob_twins[mid].hash == h) return mob_twins[mid].key;
+        if (mob_twins[mid].hash < h) lo = mid + 1;
+        else hi = mid;
+    }
+    return h;
+}
 static uint64_t hash_of(uint64_t actor) {
-    const uint64_t p = ld64(actor + 0x3d8);
-    return p ? ld64(p + 0x88) : 0;
+    const uint64_t p = ld64(actor + 0x3d8), h = p ? ld64(p + 0x88) : 0;
+    return h && h != ~0ULL ? twin_key(h) : h;
 }
 static uint64_t component(uint64_t actor, uint64_t at) {
     const uint64_t comps = ld64(actor + 0x270);
