@@ -204,6 +204,23 @@ void hos_update_check(void) {
     }
     MessageBoxW(NULL, L"Triforce Setup could not be started. The game starts as it is.", L"Triforce update", MB_OK | MB_ICONWARNING | MB_TOPMOST);
 }
+
+/* ((Triforce) NetPlay's seed, host/netplay_rando.c) the launcher that made this game folder (triforce_version.txt's builder=, UTF-8):
+   1 when it is there and is the launcher (not the old Python builder, which has builder_args= and takes no --rando-apply) */
+int hos_builder_path(char *out, size_t cap) {
+    wchar_t dir[MAX_PATH], file[MAX_PATH + 64], wbuilder[MAX_PATH];
+    DWORD n = hos_game_path_w(dir, MAX_PATH);
+    if (!n || n >= MAX_PATH) return 0;
+    while (n && dir[n - 1] != L'\\' && dir[n - 1] != L'/') n--;
+    if (!n) return 0;
+    dir[n - 1] = 0;
+    _snwprintf(file, MAX_PATH + 64, L"%ls\\triforce_version.txt", dir);
+    char builder[MAX_PATH * 3], bargs[16];
+    if (!read_value(file, "builder", builder, sizeof builder) || read_value(file, "builder_args", bargs, sizeof bargs)) return 0;
+    if (MultiByteToWideChar(CP_UTF8, 0, builder, -1, wbuilder, MAX_PATH) <= 0 || GetFileAttributesW(wbuilder) == INVALID_FILE_ATTRIBUTES)
+        return 0;
+    return snprintf(out, cap, "%s", builder) < (int)cap;
+}
 #elif defined(__linux__)
 #include "hos_paths.h"
 extern const char *hos_user_dir;   /* (host/nn_fs.c: the saves' folder, set by hos_main.c before hos_update_check) */
@@ -368,6 +385,22 @@ void hos_update_check(void) {
         _exit(0);
     }
 }
+
+/* ((Triforce) NetPlay's seed, host/netplay_rando.c) the builder that would update this folder (its AppRun, which hands
+   --rando-apply to the launcher without a window): the installed one, else triforce_version.txt's builder= */
+int hos_builder_path(char *out, size_t cap) {
+    char path[MAX_PATH + 64];
+    DWORD n = hos_game_path_a(path, MAX_PATH);
+    if (!n || n >= MAX_PATH) return 0;
+    while (n && path[n - 1] != '/') n--;
+    if (!n) return 0;
+    path[n] = 0;
+    char file[MAX_PATH + 64];
+    snprintf(file, sizeof file, "%striforce_version.txt", path);
+    if (installed_builder(out, cap)) return 1;
+    return read_value(file, "builder", out, cap) && access(out, X_OK) == 0;
+}
 #else
+int hos_builder_path(char *out, size_t cap) { (void)out, (void)cap; return 0; }
 void hos_update_check(void) {}
 #endif

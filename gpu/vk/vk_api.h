@@ -568,15 +568,20 @@ typedef struct MkwVkHost {
     uint64_t (*nvn_call_lr)(void);
     /* ((Triforce) 33) the NetPlay tab (host/netplay.c hos_netplay): HOS_NETPLAY_GET or _SET a field's text (HOS_NETPLAY_ADDRESS
        and on), _CONNECT, _DISCONNECT, _STATUS (the connection's line into text); every op answers the state, HOS_NETPLAY_OFF
-       and on */
+       and on. ((Triforce) a randomizer lobby's seed, host/netplay_rando.c) _SEED: the Lobby's seed row's line into text, and
+       its state (HOS_NETPLAY_SEED_*) answered instead; _SEED_GET: the launcher set to run at the restart with the lobby's seed,
+       1 answered (the menu then restarts the game as Restart Game does), else 0 and why into text */
     int (*netplay)(int op, int field, char *text, int capacity);
     /* ((Triforce) 34) the renderer says, each present, whether frames are being made and a world-space UI (a speech bubble) is to be
        drawn into the HUD-free picture too (RX_VK_FG_WORLD_HUD): the host then tags the draws of such a pane (host/hos_ui_tag.c) */
     void (*ui_world)(int on);
 } MkwVkHost;
-enum { HOS_NETPLAY_GET, HOS_NETPLAY_SET, HOS_NETPLAY_CONNECT, HOS_NETPLAY_DISCONNECT, HOS_NETPLAY_STATUS };
+enum { HOS_NETPLAY_GET, HOS_NETPLAY_SET, HOS_NETPLAY_CONNECT, HOS_NETPLAY_DISCONNECT, HOS_NETPLAY_STATUS, HOS_NETPLAY_SEED,
+       HOS_NETPLAY_SEED_GET };
 enum { HOS_NETPLAY_ADDRESS, HOS_NETPLAY_PORT, HOS_NETPLAY_LOBBY, HOS_NETPLAY_PASSWORD, HOS_NETPLAY_NAME, HOS_NETPLAY_FIELDS };
 enum { HOS_NETPLAY_OFF, HOS_NETPLAY_CONNECTING, HOS_NETPLAY_IN_LOBBY, HOS_NETPLAY_FAILED };
+/* (the Lobby's seed row: nothing to do, the lobby's is ours, sending or fetching, the lobby's here and offered) */
+enum { HOS_NETPLAY_SEED_NONE, HOS_NETPLAY_SEED_SAME, HOS_NETPLAY_SEED_BUSY, HOS_NETPLAY_SEED_OFFER };
 
 /* ((Triforce, version 22) one completed temporal upscale's camera jitter sample: the scene's width and height and the jitter
    sequence's length, together; all zero while no upscaler jitters (host/rx_backend.c hos_dlss_jitter_clip) */

@@ -175,6 +175,7 @@ public sealed partial class Backend
         {
             var parts = new List<string> { x.Mod.On ? "On" : "Off" };
             if (x.Preset.Length > 0) parts.Add(x.Preset);
+            if (x.NetPlay) parts.Add("from a NetPlay lobby");
             if (x.Made is { } d) parts.Add("made " + d.ToLocalTime().ToString("d MMM yyyy, HH:mm", System.Globalization.CultureInfo.InvariantCulture));
             if (x.Version.Length > 0) parts.Add("OOTRR " + x.Version);
             if (x.Mod.OffAbove != null) parts.Add("off with its folder " + x.Mod.OffAbove);

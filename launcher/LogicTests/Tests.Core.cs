@@ -40,6 +40,8 @@ static partial class Tests
         yield return ("randomizer: OOTRR downloaded, its hash checked, zip and tar.gz unpacked, nothing else", RandoInstall);
         yield return ("randomizer: seeds made into the mods folder, one on, use, off, remove, shared files, kept choices", RandoSeeds);
         yield return ("randomizer: a failed or stopped seed leaves nothing; settings strings; the game running; no romfs", RandoFailures);
+        yield return ("randomizer: a NetPlay lobby's seed: built with the player's cosmetics and on, the same seed used again, bad files refused, the game closing, OOTRR's refusal, one seed at a time, OOTRR installed first", RandoNetPlay);
+        yield return Sync("startup: a NetPlay lobby's seed from the game while the launcher that started it is open: no window, the seed on, the game started again", RandoNetPlayStart);
         yield return ("randomizer: the real OOTRR end to end (OOTRR_E2E)", RandoRealOotrr);
         yield return ("randomizer: OOTRR's updates: versions, SHA256SUMS, the file per system, GitHub's answers", RandoUpdateRules);
         yield return ("randomizer: OOTRR's update: checked, refused (hash, schema), kept after a restart, built-in again", RandoUpdate);
@@ -372,6 +374,23 @@ static partial class Tests
         Equal("--relaunched|--merge", string.Join("|", new StartArgs { Merge = true }.PassOn(true)), "self-update passes --relaunched --merge");
         Equal("--update|C:\\G|--relaunched", string.Join("|", new StartArgs { Merge = true, UpdateFolder = @"C:\G" }.PassOn(true)), "with the game's folder");
         Equal("--merge", string.Join("|", new StartArgs { Merge = true }.PassOn(false)), "install relaunch");
+
+        // ((NetPlay) the game, given a randomizer lobby's seed: the seed file and the game folder to start again)
+        a = StartArgs.Parse(new[] { "--rando-apply", @"C:\G\netplay_seed.ootrr", "--play", @"C:\G" });
+        Check(a.RandoApply == @"C:\G\netplay_seed.ootrr" && a.Play && a.PlayFolder == @"C:\G" && a.Unknown.Count == 0, "--rando-apply <file> --play <dir>");
+        a = StartArgs.Parse(new[] { "--rando-apply", "/home/a/Games/Triforce/netplay_seed.ootrr", "--play", "/home/a/Games/Triforce" });
+        Check(a.RandoApply == "/home/a/Games/Triforce/netplay_seed.ootrr" && a.PlayFolder == "/home/a/Games/Triforce", "Linux paths");
+        a = StartArgs.Parse(new[] { "--rando-apply", @"C:\G\netplay_seed.ootrr", "--play", "C:\\G\"" });
+        Equal(@"C:\G\", a.PlayFolder, "a game folder ending in a backslash, quoted: repaired");
+        a = StartArgs.Parse(new[] { "--play" });
+        Check(a.Play && a.PlayFolder == null && a.RandoApply == null, "--play alone");
+        a = StartArgs.Parse(new[] { "--rando-apply", "--play", @"C:\G" });
+        Check(a.RandoApply == null && a.PlayFolder == @"C:\G", "--rando-apply without a file: nothing to apply");
+        Equal("--rando-apply|C:\\G\\netplay_seed.ootrr|--play|C:\\G",
+            string.Join("|", new StartArgs { RandoApply = @"C:\G\netplay_seed.ootrr", Play = true, PlayFolder = @"C:\G" }.PassOn(false)), "passed on to the installed copy");
+        Equal("--relaunched|--rando-apply|f", string.Join("|", new StartArgs { RandoApply = "f" }.PassOn(true)), "and after a self-update");
+        Equal("--play", string.Join("|", new StartArgs { Play = true }.PassOn(false)), "--play without a folder");
+        Equal("--rando-apply|f|--play|d", string.Join("|", StartArgs.Parse(StartArgs.Parse(new[] { "--rando-apply", "f", "--play", "d" }).PassOn(false)).PassOn(false)), "parsed again as it was passed on");
     }
 
     static void LockName()

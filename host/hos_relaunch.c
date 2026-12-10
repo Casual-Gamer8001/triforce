@@ -19,8 +19,44 @@ static volatile LONG relaunch_asked;
 
 void hos_relaunch_ask(void) { InterlockedExchange(&relaunch_asked, 1); }
 
+/* ((Triforce) NetPlay's seed (host/netplay_rando.c hos_np_rando_restart): at the restart, this program in the game's place, with
+   these arguments: the launcher that made the folder, which builds the lobby's seed and starts the game again. It not started:
+   the game starts again as it is */
+static char handoff_exe[MAX_PATH * 3];
+static char handoff_arg[4][MAX_PATH * 2];
+static int handoff_n;
+void hos_relaunch_handoff(const char *exe, const char *const *args, int n) {
+    if (n > 4) n = 4;
+    snprintf(handoff_exe, sizeof handoff_exe, "%s", exe);
+    for (int i = 0; i < n; i++) snprintf(handoff_arg[i], sizeof handoff_arg[i], "%s", args[i]);
+    handoff_n = n;
+}
+
 #ifdef _WIN32
+#include <shellapi.h>
+static int handoff(void) {
+    if (!handoff_exe[0]) return 0;
+    wchar_t exe[MAX_PATH * 3], dir[MAX_PATH * 3], args[MAX_PATH * 9] = L"", one[MAX_PATH * 2];
+    if (MultiByteToWideChar(CP_UTF8, 0, handoff_exe, -1, exe, MAX_PATH * 3) <= 0) return 0;
+    for (int i = 0; i < handoff_n; i++) {
+        if (MultiByteToWideChar(CP_UTF8, 0, handoff_arg[i], -1, one, MAX_PATH * 2) <= 0) return 0;
+        const size_t l = wcslen(args);
+        _snwprintf(args + l, MAX_PATH * 9 - l, L"%ls\"%ls\"", l ? L" " : L"", one);
+    }
+    wcsncpy(dir, exe, MAX_PATH * 3);
+    dir[MAX_PATH * 3 - 1] = 0;
+    wchar_t *slash = wcsrchr(dir, L'\\');
+    if (slash) *slash = 0;
+    if ((INT_PTR)ShellExecuteW(NULL, L"open", exe, args, slash ? dir : NULL, SW_SHOWNORMAL) > 32) {
+        hos_log("restart: %s started in the game's place (NetPlay's seed)", handoff_exe);
+        hos_log_flush();
+        return 1;
+    }
+    hos_log("restart: %s could not be started (error %lu): the game starts again as it is", handoff_exe, (unsigned long)GetLastError());
+    return 0;
+}
 static void relaunch(void) {
+    if (handoff()) return;
     wchar_t exe[MAX_PATH * 4];
     const DWORD n = GetModuleFileNameW(NULL, exe, MAX_PATH * 4);
     if (!n || n >= MAX_PATH * 4) {
@@ -97,6 +133,15 @@ static void relaunch(void) {
         const int none = open("/dev/null", O_WRONLY | O_CLOEXEC);
         if (none >= 0 && (log_err = fcntl(STDERR_FILENO, F_DUPFD_CLOEXEC, 0)) >= 0) dup2(none, STDERR_FILENO);
         if (none >= 0) close(none);
+    }
+    if (handoff_exe[0]) {   /* (NetPlay's seed: the launcher's AppRun becomes this process, with the game's environment) */
+        char *argv[6] = {handoff_exe};
+        for (int i = 0; i < handoff_n; i++) argv[1 + i] = handoff_arg[i];
+        argv[1 + handoff_n] = NULL;
+        execv(handoff_exe, argv);
+        if (log_err >= 0) dup2(log_err, STDERR_FILENO);
+        hos_log("restart: %s could not be started: the game starts again as it is", handoff_exe);
+        hos_log_flush();
     }
     execve("/proc/self/exe", r.argv, r.envp);
     environ = r.envp;   /* (execvp searches the PATH of the environment it is given: the one the game started with) */

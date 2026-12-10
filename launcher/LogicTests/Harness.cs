@@ -326,4 +326,13 @@ static class Fakes
         Thread.Sleep(300);
         return 0;
     }
+
+    /// <summary>((NetPlay) A stand-in game started as Play starts it (copied in as Triforce.exe, or triforce on Linux; no arguments):
+    /// a line in played.txt beside it, then it runs for LOGICTESTS_GAME_MS (0 when not set) and ends.</summary>
+    public static int PlayedGame()
+    {
+        File.AppendAllText(Path.Combine(AppContext.BaseDirectory, "played.txt"), "started\n");
+        if (int.TryParse(Environment.GetEnvironmentVariable("LOGICTESTS_GAME_MS"), out var ms)) Thread.Sleep(ms);
+        return 0;
+    }
 }

@@ -48,6 +48,14 @@ typedef int NpSock;
 #include "netplay_proto.h"
 #include "netplay_crypto.h"
 #include "netplay_anim.h"
+/* (host/netplay_rando.c: a randomizer lobby's seed, NP_SEED) */
+void hos_np_rando_joined(void);
+void hos_np_rando_rules(int rando);
+void hos_np_rando_frame(const uint8_t *p, size_t n);
+size_t hos_np_rando_next(uint8_t *out, size_t cap);
+int hos_np_rando_save_ok(int rules_heard);
+int hos_np_rando_status(int in_lobby, char *text, int cap);
+int hos_np_rando_restart(char *text, int cap);
 #define SK_TAG 0x82   /* (host/netplay_skel.c: NP_MOTION's tail a skeleton's pose, not an animation's change) */
 int hos_netplay_skel_on(void);
 size_t hos_netplay_skel_encode(uint8_t *out, size_t cap);
@@ -383,6 +391,7 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
         shots_out_r = shots_out_w, shots_in_r = shots_in_w, breaks_out_r = breaks_out_w, breaks_in_r = breaks_in_w;
         sounds_out_r = sounds_out_w, sounds_in_r = sounds_in_w;
         ReleaseSRWLockExclusive(&objs_lock);
+        hos_np_rando_joined();   /* (the lobby's seed: this join's, told after its rules) */
         memcpy(lobby_now, p, NP_NAME), lobby_now[NP_NAME] = 0;
         my_id = p[NP_NAME];
         const int count = p[NP_NAME + 1];
@@ -500,7 +509,11 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
                     rules_now.type == NP_LOBBY_RANDOMIZER ? "a randomizer's" : "vanilla", rules_now.sync & NP_SYNC_AMMO ? "yes" : "no",
                     rules_now.sync & NP_SYNC_BOTTLES ? "yes" : "no", rules_now.sync & NP_SYNC_MASKS ? "yes" : "no",
                     rules_now.sync & NP_SYNC_RUPEES ? "yes" : "no");
+            hos_np_rando_rules(rules_now.type == NP_LOBBY_RANDOMIZER);   /* (ours read: the lobby says its seed next) */
         }
+        return 1;
+    case NP_SEED:   /* (a randomizer lobby's seed: host/netplay_rando.c) */
+        hos_np_rando_frame(p, n);
         return 1;
     case NP_SAVE_STATE:
         if (n == 1) AcquireSRWLockExclusive(&save_lock), save_state = p[0], ReleaseSRWLockExclusive(&save_lock);
@@ -826,13 +839,23 @@ static DWORD WINAPI net_main(void *arg) {
             AcquireSRWLockExclusive(&save_lock);
             while (mn < save_out_n && mn + np_sv_size(save_out[mn]) <= sizeof m) mn += np_sv_size(save_out[mn]);
             memcpy(m, save_out, mn), memmove(save_out, save_out + mn, save_out_n - mn), save_out_n -= mn;
-            const int ask = save_ask, seeded = save_seeded && !save_out_n;   /* (SEEDED after every item of the seed) */
+            /* ((Triforce) a randomizer lobby: its save asked for once our seed is its own, host/netplay_rando.c) */
+            const int ask = save_ask && hos_np_rando_save_ok(rules_have), seeded = save_seeded && !save_out_n;   /* (SEEDED after every item of the seed) */
             if (ask) save_ask = 0;
             if (seeded) save_seeded = 0;
             ReleaseSRWLockExclusive(&save_lock);
             if (mn) alive = send_frame(conn.fd, NP_SAVE, m, mn);
             if (alive && ask) alive = send_frame(conn.fd, NP_SAVE_ASK, NULL, 0);
             if (alive && seeded) alive = send_frame(conn.fd, NP_SAVE_SEEDED, NULL, 0), hos_log("netplay: our save seeded the lobby's");
+        }
+        if (alive && my_id) {   /* ((Triforce) a randomizer lobby's seed: a part of ours, or an ask for the lobby's next: one a network tick) */
+            static int64_t next_seed;
+            if (now >= next_seed) {
+                next_seed = now + 1000000000LL / NP_TICK_HZ;
+                uint8_t m[sizeof(NpSeedHead) + NP_SEED_PART_MOST];
+                const size_t sn = hos_np_rando_next(m, sizeof m);
+                if (sn) alive = send_frame(conn.fd, NP_SEED, m, sn);
+            }
         }
         if (alive && my_id && scene_sent && now >= next_objs) {   /* (the enemies' events of our map: a network tick's) */
             next_objs = now + 1000000000LL / NP_TICK_HZ;
@@ -1346,6 +1369,9 @@ int hos_netplay(int op, int field, char *text, int capacity) {
             ReleaseSRWLockShared(&lock);
         }
         break;
+    case HOS_NETPLAY_SEED:   /* ((Triforce) the Lobby's seed row: host/netplay_rando.c; its own state answered) */
+        return hos_np_rando_status(InterlockedCompareExchange(&state, 0, 0) == HOS_NETPLAY_IN_LOBBY, text, capacity);
+    case HOS_NETPLAY_SEED_GET: return hos_np_rando_restart(text, capacity);
     default: break;
     }
     return (int)InterlockedCompareExchange(&state, 0, 0);

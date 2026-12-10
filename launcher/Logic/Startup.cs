@@ -7,10 +7,12 @@
 //             TriforceSetup.exe --merge                              (an install relaunching the installed copy)
 //             TriforceSetup.exe --uninstall [--quiet]                (the Apps list)
 //             TriforceSetup.exe --install-to <dir> [--no-desktop] [--no-startmenu]
+//             TriforceSetup.exe --rando-apply "<file>" --play "<dir>" ((NetPlay) the game, given a randomizer lobby's seed: ApplySeed)
 //   Linux     AppRun --launch <dir>                                  (the game folder's "triforce" script)
 //             AppRun --update <dir> [--tag T] [--fetched]            (the game, host/hos_update.c execl)
+//             AppRun --rando-apply <file> --play <dir>               ((NetPlay) the same as on Windows: no window)
 //             AppRun                                                 (the menu entry)
-//   (AppRun keeps --cli, --play and "<dir>" for itself: they never start a window)
+//   (AppRun keeps --cli, --play and "<dir>" for itself when they come first: they never start a window)
 // Unknown arguments are ignored, never fatal.
 namespace Triforce.Logic;
 
@@ -33,9 +35,13 @@ public sealed record StartArgs
     public string? LaunchFolder { get; init; }
     /// <summary>Linux --fetched: the builder re-executed itself after its own update.</summary>
     public bool Fetched { get; init; }
-    /// <summary>Linux --play [dir] when it reaches the launcher at all (AppRun normally handles it): start the game, no window.</summary>
+    /// <summary>Linux --play [dir] when it reaches the launcher at all (AppRun normally handles it): start the game, no window.
+    /// ((NetPlay) After --rando-apply, on Windows too: the game started again once the seed is on.)</summary>
     public bool Play { get; init; }
     public string? PlayFolder { get; init; }
+    /// <summary>((NetPlay) --rando-apply &lt;file&gt;: a randomizer lobby's seed file, saved by the game, which closes itself: the seed
+    /// made and switched on in the game folder's mods with no window, then the game started again (Startup.ApplySeed).</summary>
+    public string? RandoApply { get; init; }
     public IReadOnlyList<string> Unknown { get; init; } = Array.Empty<string>();
 
     /// <summary>Reads the arguments. A value with a quote in it is repaired: a folder that ends in a backslash, passed as
@@ -65,6 +71,7 @@ public sealed record StartArgs
                 case "--launch": a = a with { LaunchFolder = Next(ref i) }; break;
                 case "--fetched": a = a with { Fetched = true }; break;
                 case "--play": a = a with { Play = true, PlayFolder = Next(ref i) }; break;
+                case "--rando-apply": a = a with { RandoApply = Next(ref i) }; break;
                 default: unknown.Add(args[i]); break;
             }
         }
@@ -88,7 +95,8 @@ public sealed record StartArgs
     }
 
     /// <summary>What a launcher passes on when it hands over to another copy (old Shell.cs Relaunch): --update "&lt;dir&gt;" when it had
-    /// it, --relaunched after a self-update, --merge when merging without a folder named.</summary>
+    /// it, --relaunched after a self-update, --merge when merging without a folder named; ((NetPlay) --rando-apply "&lt;file&gt;" and
+    /// --play ["&lt;dir&gt;"] as they came, so a lobby's seed is not lost on the way.</summary>
     public IReadOnlyList<string> PassOn(bool afterSelfUpdate)
     {
         var a = new List<string>();
@@ -96,6 +104,8 @@ public sealed record StartArgs
         if (Tag != null && UpdateFolder != null) { a.Add("--tag"); a.Add(Tag); }
         if (afterSelfUpdate) a.Add("--relaunched");
         if (Merge && UpdateFolder == null) a.Add("--merge");
+        if (RandoApply != null) { a.Add("--rando-apply"); a.Add(RandoApply); }
+        if (Play) { a.Add("--play"); if (PlayFolder != null) a.Add(PlayFolder); }
         return a;
     }
 }
@@ -165,6 +175,13 @@ public static class Startup
             if (ctx.Allowed(exe)) Installer.Start(exe, Array.Empty<string>())?.Dispose();
             return new StartupResult { Args = a, Screen = StartScreen.Exit, ExitCode = 0 };
         }
+
+        // ((NetPlay) a randomizer lobby's seed from the game: applied here, with no window, before the lock and never under it. The
+        // launcher that started the game usually still holds the lock, and asked to the front it would not know the seed; and a
+        // player who starts Triforce meanwhile must get a window, not be sent to this start, which has none. The Randomizer page
+        // of an open launcher can make a seed at the same time: Randomizer.TryBusy keeps the two apart. Whichever copy the game
+        // started does it (the same install's randomizer folder: TriforceContext.Home), so it is not handed over below)
+        if (a.RandoApply != null) return ApplySeed(ctx, a);
 
         // (a second start for the same install must not fetch, build, update or convert saves beside the first: it asks the first
         // one's window to the front and ends; nobody to ask yet: the first is only just starting or closing, tried 30 times)
@@ -240,6 +257,69 @@ public static class Startup
         if (was != null && TriforceContext.SamePath(was, full)) return;
         ctx.Settings.GameFolder = full;
         ctx.Log.Write("start: --launch " + full + ": the game folder now (it was " + (was ?? "none") + ")");
+    }
+
+    /// <summary>((NetPlay) The most a lobby's seed may take with no window to stop it (OOTRR's download, the waits for the game and
+    /// for a seed the page makes, the build): then it is stopped, and the game started again all the same.</summary>
+    public static readonly TimeSpan ApplyLimit = TimeSpan.FromMinutes(10);
+
+    /// <summary>((NetPlay) --rando-apply &lt;file&gt; [--play &lt;dir&gt;]: a randomizer lobby's seed, saved by the game as it closed, made
+    /// and switched on in the game folder (Randomizer.ApplyAsync, which leaves netplay_seed_result.txt beside the game whatever
+    /// happens), then the game started again as Play starts it, the seed on or not (the game reads why not), but never over a game
+    /// that still runs. The game folder is --play's; with no --play folder (none given, or not there) the seed file's, and the
+    /// seed only. Exit 0 when the seed is on, 1 when not (never 3 or 4: Program and AppRun read those as a launcher whose window
+    /// cannot open).</summary>
+    static StartupResult ApplySeed(TriforceContext ctx, StartArgs a)
+    {
+        var ok = false;
+        try
+        {
+            var file = Full(a.RandoApply!);
+            var play = a.PlayFolder is { } p ? Full(p) : null;
+            if (play != null && !Directory.Exists(play)) { ctx.Log.Write("randomizer: netplay seed: the --play folder " + play + " is not there"); play = null; }
+            var game = play ?? Full(Path.GetDirectoryName(file) ?? "");
+            if (game.Length == 0)
+            {
+                ctx.Log.Write("randomizer: netplay seed " + a.RandoApply + ": no game folder to put it in");
+                return new StartupResult { Args = a, Screen = StartScreen.Exit, ExitCode = 1 };
+            }
+            var rando = new Randomizer(ctx);
+            using var limit = new CancellationTokenSource(ApplyLimit);
+            var applied = rando.ApplyAsync(game, file, null, limit.Token).GetAwaiter().GetResult();
+            ok = applied.Ok;
+            if (play == null) ctx.Log.Write("randomizer: netplay seed: no --play folder, so the game is not started");
+            else if (applied.GameRuns) ctx.Log.Write("randomizer: netplay seed: the game still runs in " + game + ", so it is not started again");
+            else PlayAgain(ctx, rando, game);
+        }
+        // (no window to say it in, and no crash for the player to see: the log keeps it)
+        catch (Exception e) { ctx.Log.Write("randomizer: netplay seed " + a.RandoApply + ": " + e); }
+        return new StartupResult { Args = a, Screen = StartScreen.Exit, ExitCode = ok ? 0 : 1 };
+
+        // (a path that cannot be made whole stays as it came: ApplyAsync says what is wrong with it in the result)
+        static string Full(string path)
+        {
+            try { return path.Length > 0 ? Path.GetFullPath(path) : ""; }
+            catch (Exception e) when (e is ArgumentException || e is NotSupportedException || e is IOException) { return path; }
+        }
+    }
+
+    /// <summary>((NetPlay) The game started again after a lobby's seed, as the Play button starts it (Backend's PlayOne: not while it
+    /// runs, Linkle's colours follow her mod, then Game.Play), without its question about mods that wait for a build: a seed is game
+    /// files, no code. On Linux this launcher stays, with no window, until the game ends, reading what it writes (Game.Play's pipes,
+    /// which would have no reader without it); on Windows it ends at once.</summary>
+    static void PlayAgain(TriforceContext ctx, Randomizer rando, string game)
+    {
+        var g = new Game(ctx);
+        // (an open launcher's window comes to the front when the game closes: its Play may have started the game meanwhile)
+        if (g.IsRunning(game)) { ctx.Log.Write("randomizer: netplay seed: the game runs again already in " + game + ", so it is not started twice"); return; }
+        new LinkColors(ctx, rando.Tool, rando.Manager).Follow(game);
+        using var p = g.Play(game);
+        if (p == null) { ctx.Log.Write("randomizer: netplay seed: no game to start in " + game); return; }
+        ctx.Log.Write("randomizer: netplay seed: the game started again in " + game);
+        if (ctx.IsWindows) return;
+        // (WaitForExit() would also wait for the end of the game's output, which a program the game started can keep open)
+        while (!p.WaitForExit(60_000)) { }
+        ctx.Log.Write("randomizer: netplay seed: the game ended");
     }
 
     static StartupResult Same(StartupResult r, StartScreen screen) => new()
