@@ -50,6 +50,8 @@
 #define NPM_KILLED_NS 5000000000LL     /* (a copy killed here: sent again while its owner shows life, 5 s) */
 #define NPM_RESEND_MOST 2
 #define NPM_REACT_NS 700000000LL       /* (a copy's own reaction to a replayed hit: the owner's animation of then waits) */
+#define NPM_STUN_NS 2000000000LL       /* (a copy's own stun said to its owner (a DAMAGE of 0) once in this at most) */
+#define NPM_STUN_SHOW_NS 500000000LL   /* (a boss's own stun shown over its owner's animation this long: Squadala's BossStunPasses) */
 #define NPM_MISSED 2                   /* (walks in a row that miss it: off the walk) */
 #define NPM_FRAME_SLACK 3.0f           /* (frames a copy's play may be off its owner's) */
 #define NPM_START_WINDOW 20.0f         /* (a playing frame is a place in its animation only near its start) */
@@ -130,6 +132,11 @@ typedef struct {
     int hit_has_record, resent;
     uint32_t hit_record[NPM_RECORD];
     uint32_t seen_record[NPM_RECORD];
+    int64_t stun_at;                     /* (our copy's own stun last said to its owner: a DAMAGE of 0) */
+    int stun_due;
+    char own_anim[NPM_NAME];             /* (our copy's own slot 0 as last seen each frame: a stun's start told from its going on) */
+    int own_stun;                        /* (in a stun its game began on its own, since own_stun_at) */
+    int64_t own_stun_at;
     /* deaths */
     int64_t dead_at;                     /* (its owner said it died: killed here, deleted NPM_DEAD_NS on) */
     int dead_said, dead_due, delete_asked;
@@ -156,7 +163,7 @@ typedef struct {
     char notes[NPM_NOTES][NPM_NOTE];
     int n_notes;
     struct {
-        unsigned samples, states, removes, damages, damages_in, replays, raises, kills, deletes, takeovers, stale, heres;
+        unsigned samples, states, removes, damages, damages_in, replays, raises, kills, deletes, takeovers, stale, heres, stuns, cuts;
     } counts;
 } NpmSync;
 
@@ -228,6 +235,20 @@ void npm_life_copy(NpmSync *s, uint64_t key, const uint32_t copy[NPM_TAKEN]);
 void npm_frame(NpmSync *s, int64_t now, NpmFrame *f);
 /* every copy shown let go (their keys and actors into out, at most cap; how many) */
 int npm_release_all(NpmSync *s, NpmActor *out, int cap);
+/* the bosses' and their parts' copies whose Life the Life step's hooks hold (host/netplay_mobs_hooks.c S, P and R): each with
+   its actor, die[i] 1 once its owner's died (its death given through its own step, past its stops and its revive); at most cap,
+   how many */
+int npm_lives(const NpmSync *s, NpmActor *out, uint8_t *die, int cap);
+/* what the Life step's hook S cut off a held copy's sums (a hit of ours that would have killed it here): ours, for its owner */
+void npm_life_cut(NpmSync *s, uint64_t key, int32_t amount, int64_t now);
+/* a copy's own animation as read before the owner's is put back on it (each frame it is shown): 1 while the owner's is not to be
+   put over it (a boss's own stun, NPM_STUN_SHOW_NS from its start). A stun is the copy's own only when it begins while the owner's
+   enemy is in none (one it began as the owner's is not, nor while it still plays after the owner's ended: Squadala's
+   TakeOwnStuns); at its start it is said to its owner as a DAMAGE of 0 (once in NPM_STUN_NS at most) */
+int npm_own_anim(NpmSync *s, uint64_t key, const char *anim, int64_t now);
+/* an animation a stun of a boss or its part (boss 1), or of a plain enemy (boss 0): Squadala's IsStunAnimation and
+   IsPlainStunAnimation */
+int npm_stun_anim(const char *name, int boss);
 /* the notes since the last take, for the log (how many; cleared) */
 int npm_take_notes(NpmSync *s, char (*out)[NPM_NOTE], int cap);
 

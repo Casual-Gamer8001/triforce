@@ -40,12 +40,20 @@
      again, a life written up, a delete from outside while its boss is here and alive (Squadala's Barinade crash:
      HeldByItsBoss, coop_objects_sync.cpp 1759-1774, 3363-3377; a boss itself is never deleted so: its own death ends it);
      its owner's death is given through its game once. A boss's minions stay each game's own.
+     A boss's or a part's copy is held by its game's own Life step (npm_lives; host/netplay_mobs_hooks.c, the hooks S, P and R
+     of nx2/oot_enemies.py; Squadala's HeldLifeStep, PassStops and KeptDeaths): it never dies of its own hits, what the step
+     cut of a killing hit is ours (npm_life_cut) and goes to its owner with the rest of our hits, whose game judges it; the
+     owner's death (its REMOVE dead) lets it die in its next step, past its own life stops and its revive. Its owner's fall
+     to 0 in a sample is not replayed: the REMOVE dead that follows ends it.
+   - A copy's own stun (its game played a stun its owner's enemy is not in: npm_own_anim, Squadala's issue 150 and ai-stuns)
+     is shown (the owner's animation not put back over it) and said to its owner as a DAMAGE of 0, once in NPM_STUN_NS at
+     most: the server hands the enemy to us, whose enemy is the stunned one (a boss as its rules allow).
 
    Not yet (Squadala has them): made enemies (OBJECT_SPAWN, made ids), the rolled Stalchild, packs, the bosses' minions,
    verbs, cutscenes, heart and scaling, drops kept once, enemy shots, the kill count's gate, difficulty's scaling, the brain
-   path (its verb wraps 4 and 5), stuns (a DAMAGE of 0), REMOVE gone (an enemy the owner's game deleted with no death), the
-   Life step's hooks (S, P and R: a hit given there when its replay is refused, a copy held at 1 until its owner says it died,
-   a boss's sum and its phase stops), the chase flag (TARGETING), kill credit. */
+   path (its verb wraps 4 and 5), a hit with no fall said as a stun, REMOVE gone (an enemy the owner's game deleted with no
+   death), a hit given through the Life step when its replay is refused (LifeTable), a copy's life raised through the step,
+   the chase flag (TARGETING), kill credit. */
 #include "netplay_mobs_sync.h"
 
 #include <math.h>
@@ -165,9 +173,8 @@ static void take_read(NpmSync *s, NpmObj *o, const NpmRead *r, int64_t now) {
             const int32_t rep = drop < o->hurt_left ? drop : o->hurt_left;
             o->hurt_left -= rep, drop -= rep;
         }
-        /* (TODO, boss sync, hook S: our hit on a boss's copy (o->boss) is to be held at a life of 1 or more by the Life step's
-           hook S (main+0x49dcb0, 0x804bdcb0) and the frame's sum sent, so the copy never dies here before its owner's; until
-           then our game takes the hit whole and its fall is sent as below) */
+        /* (a boss's copy: held at 1 or more by its game's Life step (hook S, main+0x49dcb0, 0x804bdcb0; npm_lives), what the step
+           cut of a hit that would have killed it given back as ours (npm_life_cut); the rest of its fall is read here) */
         if (drop > 0 && o->role == NPM_COPY) {   /* (the rest: our game's own hit on another's enemy) */
             if (!o->hit_sum) o->hit_since = now, o->hit_has_record = 0;
             o->hit_sum += drop;
@@ -511,6 +518,17 @@ static void copy_step(NpmSync *s, NpmObj *o, int64_t now, int act, NpmOut *out) 
         o->ours_until = now + NPM_OURS_NS;
         o->hit_sum = 0, o->hit_has_record = 0;
     }
+    if (o->stun_due && out->n_damages < NPM_OUT_MOST) {   /* (our copy's own stun, to its owner: a DAMAGE of 0, the server's to judge) */
+        NpObj e = entry(o, 0);
+        NpObjHit h;
+        memset(&h, 0, sizeof h);
+        memcpy(h.at, o->r.pos, sizeof h.at);
+        if (o->record_at && now - o->record_at <= 300000000LL) memcpy(h.record, o->seen_record, sizeof h.record);   /* (our hit's, if one) */
+        memcpy(out->damages[out->n_damages], &e, sizeof e), memcpy(out->damages[out->n_damages] + sizeof e, &h, sizeof h);
+        out->n_damages++, s->counts.damages++, s->counts.stuns++;
+        o->stun_due = 0, o->stun_at = now ? now : 1, o->fight_until = now + NPM_FIGHT_NS;
+        note(s, "%s %016llx stunned here, said to its owner (player %u)", o->name, hex(o->key), (unsigned)o->owner);
+    }
     /* (a boss's never: Squadala sends none for a boss or a part, whose kill its own Life step is to end: hook S, a later step) */
     if (!o->boss && o->killed_at && now - o->killed_at < NPM_KILLED_NS && o->r.has_life && o->r.life <= 0 && o->has_owner_life &&
         o->owner_life > 0 && !o->hit_sum && now >= o->ours_until && o->resent < NPM_RESEND_MOST && !o->dead_at) {
@@ -519,14 +537,13 @@ static void copy_step(NpmSync *s, NpmObj *o, int64_t now, int act, NpmOut *out) 
         note(s, "%s %016llx: killed here, its owner's still shows life %d: our kill sent again (%d)", o->name, hex(o->key),
              (int)o->owner_life, o->resent);
     }
-    /* (its life follows its owner's: lower at once, higher only with no hit of ours in flight. TODO, boss sync, hook S: a boss's
-       copy is to take its owner's fall as a sum through the Life step's hook S (main+0x49dcb0, 0x804bdcb0), its death past
-       the phase stops by hook P (main+0x49dcbc), and to be raised by a negative sum there; until then the fall is a replayed
-       hit, which a phase stop may refuse, and it is never written up) */
+    /* (its life follows its owner's: lower at once, higher only with no hit of ours in flight. A boss's copy: its owner's fall
+       is a replayed hit, which its own Life step holds at 1 or more (hook S: npm_lives); its owner's fall to 0 is not replayed,
+       the REMOVE dead that follows lets it die through its own step (hooks S, P and R); never written up) */
     if (!act || o->hurt_until || o->dead_at || !o->has_owner_life || o->owner_life < 0 || !o->r.has_life || o->r.life <= 0 ||
         now - o->rx_at > NPM_STALE_NS || out->n_life >= NPM_OUT_MOST)
         return;
-    if (o->owner_life < o->r.life) {
+    if (o->owner_life < o->r.life && !(o->boss && o->owner_life <= 0)) {
         const int32_t amount = o->r.life - o->owner_life;
         add_life(out, o, 0, amount, o->owner_life <= 0, o->owner, NULL);
         start_hurt(o, amount, now);
@@ -745,4 +762,79 @@ int npm_take_notes(NpmSync *s, char (*out)[NPM_NOTE], int cap) {
     memcpy(out, s->notes, (size_t)n * NPM_NOTE);
     s->n_notes = 0;
     return n;
+}
+
+/* ---- a boss's copy held by its Life step, our copies' own stuns ---- */
+
+int npm_lives(const NpmSync *s, NpmActor *out, uint8_t *die, int cap) {
+    int n = 0;
+    for (int i = 0; i < s->n && n < cap; i++) {
+        const NpmObj *o = &s->o[i];
+        if (o->boss == NPB_NONE || !o->actor || o->away_until || !(o->role == NPM_COPY || o->dead_at)) continue;
+        out[n].key = o->key, out[n].actor = o->actor, die[n] = o->dead_at != 0, n++;
+    }
+    return n;
+}
+
+void npm_life_cut(NpmSync *s, uint64_t key, int32_t amount, int64_t now) {
+    const int i = npm_find(s, key);
+    if (i < 0 || amount <= 0) return;
+    NpmObj *o = &s->o[i];
+    if (o->role != NPM_COPY || o->dead_at) return;   /* (a copy's alone: its owner's game judges the hit) */
+    if (!o->hit_sum) o->hit_since = now, o->hit_has_record = 0;
+    o->hit_sum += amount;
+    if (o->record_at && now - o->record_at <= 300000000LL) memcpy(o->hit_record, o->seen_record, sizeof o->hit_record), o->hit_has_record = 1;
+    o->fight_until = now + NPM_FIGHT_NS;
+    s->counts.cuts++;
+    note(s, "%s %016llx: our hit would have killed it here: held at 1, %d more of it to its owner", o->name, hex(o->key), (int)amount);
+}
+
+static int starts(const char *s, const char *p) { return !strncmp(s, p, strlen(p)); }
+
+int npm_stun_anim(const char *name, int boss) {
+    if (!name || !name[0]) return 0;
+    char base[NPM_NAME], first[NPM_NAME];
+    snprintf(base, sizeof base, "%s", name);
+    static const char *const lod[] = {"_ModelOnlyLOD", "_LOD"};   /* (its LOD stand-in's: its own name) */
+    const size_t n = strlen(base);
+    for (size_t k = 0; k < sizeof lod / sizeof *lod; k++) {
+        const size_t m = strlen(lod[k]);
+        if (n > m && !strcmp(base + n - m, lod[k])) {
+            base[n - m] = 0;
+            break;
+        }
+    }
+    const char *u = strchr(base, '_');
+    const size_t fn = u ? (size_t)(u - base) : strlen(base);
+    memcpy(first, base, fn), first[fn] = 0;
+    if (!boss) return starts(first, "Stun") || !strcmp(first, "ShortStun") || !strcmp(first, "Paralysis") || !strcmp(first, "Faint");
+    /* (Squadala's rows 169 and 211: the bosses' chance times and downs, Ganondorf's and Ganon's light knockdowns, Dark Link's
+       chance, a Deku Nut's and an ice arrow's; not their own moves: Gohma's ChanceAfterAttack, Morpha's SpinChance, the Gerudo
+       Thief's BigChance, Twinrova's Tired) */
+    return starts(first, "Stun") || !strcmp(first, "ShortStun") || !strcmp(first, "Down") || !strcmp(first, "Fall") || !strcmp(first, "Faint") ||
+           !strcmp(first, "Chance") || starts(first, "ChanceTime") || starts(first, "DownTimeReaction") || !strcmp(first, "LightBallDamage") ||
+           !strcmp(first, "LightArrowDown") || !strcmp(first, "LightArrowDamage") || !strcmp(first, "Lightarrow") || starts(base, "Dark_Chance") ||
+           starts(first, "DarkChance") || !strcmp(first, "Paralysis") || starts(first, "Freeze") || starts(base, "Tail_Chance");
+}
+
+int npm_own_anim(NpmSync *s, uint64_t key, const char *anim, int64_t now) {
+    const int i = npm_find(s, key);
+    if (i < 0) return 0;
+    NpmObj *o = &s->o[i];
+    const int boss = o->boss != NPB_NONE;
+    char was[NPM_NAME];
+    snprintf(was, sizeof was, "%s", o->own_anim);
+    snprintf(o->own_anim, sizeof o->own_anim, "%s", anim ? anim : "");
+    if (o->role != NPM_COPY || o->dead_at || !npm_stun_anim(anim, boss)) {
+        o->own_stun = 0;
+        return 0;
+    }
+    if (!o->own_stun) {   /* (a stun begun now: ours only when its owner's enemy is in none, and it was in none a frame before) */
+        char theirs[NPM_NAME] = "";
+        if (o->rx_real && o->rx_last.anim_n && o->rx_last.anim_n < NPM_NAME) memcpy(theirs, o->rx_last.anim, o->rx_last.anim_n), theirs[o->rx_last.anim_n] = 0;
+        if (npm_stun_anim(was, boss) || npm_stun_anim(theirs, boss)) return 0;
+        o->own_stun = 1, o->own_stun_at = now ? now : 1, o->fight_until = now + NPM_FIGHT_NS;
+        if (!o->stun_at || now - o->stun_at >= NPM_STUN_NS) o->stun_due = 1;
+    }
+    return boss && now - o->own_stun_at <= NPM_STUN_SHOW_NS;   /* (a boss's shown a moment; a plain enemy's owner's animation at once) */
 }

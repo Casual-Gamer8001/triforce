@@ -13,16 +13,35 @@
    - D, the delete request (after main+0xa65d0, 0x800c65d0, reached once for an actor when its delete is accepted: x19 the
      actor, x20 the reason): kept in a ring (many writers, the game's thread reads it: hos_netplay_mobs_deletes), so the walk
      tells an enemy its game deleted (gone) from one only off the list a moment (away). Only while sharing is on.
+   - S, P and R, the Life component's step (main+0x49d8c0; x19 the Life, its life the hook's C reads and gives), for a boss's
+     copy (host/netplay_mobs.c publishes the Life components of the bosses' and their parts' copies once a frame, each held
+     or let die: hos_netplay_mobs_life_set, a table of slots each its component's while the component is listed, read here
+     with no lock):
+     - S (after main+0x49dcb0, the frame's damage sum): a held copy never dies of its own hits: a sum of its life or more is cut
+       to leave it 1 (Squadala's HeldLifeStep), and what was cut is kept for the game's thread (hos_netplay_mobs_life_cut:
+       our hit, sent to its owner, whose game judges it). A copy let die (its owner's died) dies in its next step: its sum
+       made its life at least, whatever the game took (the owner's death given through the game's own step, its drop and
+       counters with it, even when the replayed hit is refused);
+     - P (after main+0x49dcbc): that death goes past the copy's own life stops (Squadala's PassStops: its stops are its own
+       game's state of a fight its owner runs; Gohma's copy kept a stop at 1 for good);
+     - R (after main+0x49ed0c, life at 0 asking the revive check): no revive for a copy let die, and none for a later step
+       of that death while it reads 0 (Squadala's KeptDeaths: the check is asked at every step ending at 0, and Gohma's
+       answers 1 outside her stun); a step that reads it alive again, or a new map, forgets it.
+     A table not published in the last HOLD_BEATS frame heads holds and lets die nothing (a load: the components' memory
+     may be another actor's by then).
 
    Ported from Squadala's co-op mod (github.com/daurosk/oot-remake-multiplayer, lichii/hook/coop_hold.h HostTable, nearly as
-   it is; coop_actor_events.h's Ring; hookshot/patches/0001-coop-bridge.patch and 0007-coop-actor-events.patch;
-   GPL-3.0-or-later). */
+   it is; coop_actor_events.h's Ring, PassStops, KeptDeaths and SkipRevive; coop_boss_native.cpp HeldLifeStep;
+   hookshot/patches/0001-coop-bridge.patch and 0007-coop-actor-events.patch; GPL-3.0-or-later). */
 #include <stddef.h>
 #include <stdint.h>
 
 #define HOLD_MOST 64
 #define HOLD_BEATS 4u      /* (frame heads a published table holds: the head fires twice in some frames) */
 #define DELETE_RING 4096u
+#define LIFE_MOST 64       /* (copies' Life components held or let die at most) */
+#define KEPT_MOST 16       /* (deaths kept past their revive: the newest) */
+#define LIFE_FREED 1ULL    /* (a slot whose component was let go: no component, and not the end of a search) */
 
 static uint32_t hold_seq, hold_count, hold_and = 0xffffffffu, hold_or, hold_at;
 static uint64_t hold_list[HOLD_MOST];
@@ -122,4 +141,149 @@ size_t hos_netplay_mobs_deletes(uint64_t *out, size_t cap) {
     }
     deleted_r = r;
     return n;
+}
+
+/* ---- S, P and R: the copies' Life components (a boss's and its parts') ---- */
+
+/* (a slot: its component | 2 when let die; 0 never used, LIFE_FREED let go; what S cut off its sums since the last take) */
+static uint64_t life_key[LIFE_MOST];
+static int32_t life_cut[LIFE_MOST];
+static uint32_t life_at;   /* (the frame head's beat it was published at) */
+static uint32_t life_steps, life_held, life_killed, life_finished, stops_passed, revives_skipped, revives_kept;
+static uint64_t kept[KEPT_MOST];
+static uint32_t kept_next, kept_any;
+
+static int life_used(uint64_t k) { return k != 0 && k != LIFE_FREED; }
+
+/* the game's thread: the copies' Life components now (n of them; die[i] 1 for one whose owner's died, its death given). A slot
+   is its component's while it is listed; one no longer listed is let go (what S cut of it since the last take lost) */
+void hos_netplay_mobs_life_set(const uint64_t *lives, const uint8_t *die, size_t n) {
+    for (int i = 0; i < LIFE_MOST; i++) {
+        const uint64_t k = __atomic_load_n(&life_key[i], __ATOMIC_RELAXED);
+        if (!life_used(k)) continue;
+        int listed = 0;
+        for (size_t j = 0; j < n && !listed; j++) listed = lives[j] == (k & ~7ULL);
+        if (!listed) {   /* (the key first: no reader finds the slot while it is emptied) */
+            __atomic_store_n(&life_key[i], LIFE_FREED, __ATOMIC_RELEASE);
+            __atomic_store_n(&life_cut[i], 0, __ATOMIC_RELAXED);
+        }
+    }
+    for (size_t j = 0; j < n; j++) {
+        const uint64_t c = lives[j];
+        if (!c || (c & 7)) continue;   /* (none, or not a component's place: never held) */
+        const uint64_t want = c | (die && die[j] ? 2ULL : 0);
+        int at = -1, room = -1;
+        for (int i = 0; i < LIFE_MOST && at < 0; i++) {
+            const uint64_t k = __atomic_load_n(&life_key[i], __ATOMIC_RELAXED);
+            if (life_used(k) && (k & ~7ULL) == c) at = i;
+            else if (!life_used(k) && room < 0) room = i;
+        }
+        if (at >= 0) {
+            if (__atomic_load_n(&life_key[at], __ATOMIC_RELAXED) != want) __atomic_store_n(&life_key[at], want, __ATOMIC_RELEASE);
+        } else if (room >= 0) {   /* (its cut emptied before the key names it) */
+            __atomic_store_n(&life_cut[room], 0, __ATOMIC_RELAXED);
+            __atomic_store_n(&life_key[room], want, __ATOMIC_RELEASE);
+        }
+    }
+    __atomic_store_n(&life_at, __atomic_load_n(&beat, __ATOMIC_RELAXED), __ATOMIC_RELEASE);
+}
+
+/* (that Life component's slot as published lately, -1 none; *die: let die) */
+static int life_find(uint64_t life, int *die) {
+    *die = 0;
+    if (!life || (life & 7)) return -1;
+    if (__atomic_load_n(&beat, __ATOMIC_RELAXED) - __atomic_load_n(&life_at, __ATOMIC_ACQUIRE) > HOLD_BEATS) return -1;   /* (not lately) */
+    for (int i = 0; i < LIFE_MOST; i++) {
+        const uint64_t k = __atomic_load_n(&life_key[i], __ATOMIC_ACQUIRE);
+        if (life_used(k) && (k & ~7ULL) == life) {
+            *die = (k & 2ULL) != 0;
+            return i;
+        }
+    }
+    return -1;
+}
+
+static int kept_has(uint64_t life) {
+    for (int i = 0; i < KEPT_MOST; i++)
+        if (__atomic_load_n(&kept[i], __ATOMIC_ACQUIRE) == life) return 1;
+    return 0;
+}
+static void kept_add(uint64_t life) {   /* (the newest KEPT_MOST: a new one takes the oldest's slot) */
+    if (kept_has(life)) return;
+    __atomic_store_n(&kept[__atomic_fetch_add(&kept_next, 1, __ATOMIC_RELAXED) % KEPT_MOST], life, __ATOMIC_RELEASE);
+    __atomic_store_n(&kept_any, 1u, __ATOMIC_RELEASE);
+}
+
+/* hook S, any thread: this frame's damage sum for that Life component (now: its life before the step), changed for a copy */
+int32_t hos_netplay_mobs_life_step(uint64_t life, int32_t now, int32_t sum) {
+    __atomic_fetch_add(&life_steps, 1, __ATOMIC_RELAXED);
+    if (now > 0 && __atomic_load_n(&kept_any, __ATOMIC_ACQUIRE))   /* (alive again: a death kept before is over) */
+        for (int i = 0; i < KEPT_MOST; i++) {
+            uint64_t was = life;
+            __atomic_compare_exchange_n(&kept[i], &was, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+        }
+    int die;
+    const int at = life_find(life, &die);
+    if (at < 0 || now <= 0) return sum;
+    if (die) {   /* (its owner's died: this step ends it, whatever the game took) */
+        if (sum < now) {
+            __atomic_fetch_add(&life_finished, 1, __ATOMIC_RELAXED);
+            return now;
+        }
+        __atomic_fetch_add(&life_killed, 1, __ATOMIC_RELAXED);
+        return sum;
+    }
+    if (sum >= now) {   /* (held: never dies of its own; what is cut is our hit, for its owner's game to judge) */
+        __atomic_fetch_add(&life_cut[at], sum - (now - 1), __ATOMIC_RELAXED);
+        __atomic_fetch_add(&life_held, 1, __ATOMIC_RELAXED);
+        return now - 1;
+    }
+    return sum;
+}
+
+/* hook P, any thread: 1 when this step's sum (now: the life before it) takes a copy let die past its own life stops */
+int hos_netplay_mobs_life_stops(uint64_t life, int32_t now, int32_t sum) {
+    int die;
+    if (life_find(life, &die) < 0 || !die || now <= 0 || sum < now) return 0;
+    __atomic_fetch_add(&stops_passed, 1, __ATOMIC_RELAXED);
+    return 1;
+}
+
+/* hook R, any thread: 1 when a death at 0 is not to be revived: a copy let die (kept from then on), or a death kept before */
+int hos_netplay_mobs_life_revive(uint64_t life) {
+    int die;
+    if (life_find(life, &die) >= 0 && die) {
+        kept_add(life);
+        __atomic_fetch_add(&revives_skipped, 1, __ATOMIC_RELAXED);
+        return 1;
+    }
+    if (life && __atomic_load_n(&kept_any, __ATOMIC_ACQUIRE) && kept_has(life)) {
+        __atomic_fetch_add(&revives_kept, 1, __ATOMIC_RELAXED);
+        return 1;
+    }
+    return 0;
+}
+
+/* the game's thread: what S cut off that Life component's sums since the last take (a held copy's hits: ours) */
+int32_t hos_netplay_mobs_life_cut(uint64_t life) {
+    for (int i = 0; life && i < LIFE_MOST; i++) {
+        const uint64_t k = __atomic_load_n(&life_key[i], __ATOMIC_ACQUIRE);
+        if (life_used(k) && (k & ~7ULL) == life) return __atomic_exchange_n(&life_cut[i], 0, __ATOMIC_ACQ_REL);
+    }
+    return 0;
+}
+
+/* the game's thread, a new map or join: no component of the one before held, let die or kept */
+void hos_netplay_mobs_life_forget(void) {
+    hos_netplay_mobs_life_set(NULL, NULL, 0);
+    for (int i = 0; i < KEPT_MOST; i++) __atomic_store_n(&kept[i], 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&kept_any, 0u, __ATOMIC_RELEASE);
+}
+
+/* the probe's: the steps S saw, the copies held, killed and finished, the stops passed, the revives skipped and kept skipped */
+void hos_netplay_mobs_life_counts(uint32_t out[7]) {
+    out[0] = __atomic_load_n(&life_steps, __ATOMIC_RELAXED), out[1] = __atomic_load_n(&life_held, __ATOMIC_RELAXED);
+    out[2] = __atomic_load_n(&life_killed, __ATOMIC_RELAXED), out[3] = __atomic_load_n(&life_finished, __ATOMIC_RELAXED);
+    out[4] = __atomic_load_n(&stops_passed, __ATOMIC_RELAXED), out[5] = __atomic_load_n(&revives_skipped, __ATOMIC_RELAXED);
+    out[6] = __atomic_load_n(&revives_kept, __ATOMIC_RELAXED);
 }
