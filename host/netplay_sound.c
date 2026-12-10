@@ -18,6 +18,8 @@
      starts), nor one its user plays already. A name a user has not is not looked for again. Each sound started is stopped
      after 3 s (main+0x7cc120, &handle: a held loop's end is not sent), or sooner when its slot is wanted; a stale handle is
      left alone by the game. Received sounds wait for the frame's head (the game's thread); none while paused.
+     - Never sent nor played: the player's own system sounds (own_only: the low-health beep HeartAlert, the hearts', the Lens
+       of Truth's), which only that player hears in the solo game (Squadala's OwnOnly).
    HOS_NETPLAY_SOUNDS=0 keeps them (shared unless so); HOS_NETPLAY_SOUND_PROBE=1 logs each name's first catch and play, each
    name a puppet's user has not, what the puppets' own users emit (their animations' sounds), and a count every 10 s; =2 also
    every user and asset name pair the game starts, each once (where a sound is started), and the Ocarina modules the lookup
@@ -230,7 +232,19 @@ static void own_learn(int id, const char *name) {
     }
 }
 /* a name of ours into the ring (the hook's, any thread; the event watch's, the game's) */
+/* (the player's own system sounds, which only that player hears in the solo game: the low-health beep HeartAlert (the game's
+   heart check starts it on our Link's own sound user by name; in the lab, 12-10, another game played it on his puppet),
+   the hearts' gain and loss, the Lens of Truth's. Never sent, never played on a puppet (a build before this still sends them).
+   Squadala's list: lichii/hook/coop_link_sound.cpp OwnOnly, its tracker row 163) */
+static const char *const own_only[] = {"HeartAlert", "HeartRecover", "HeartReduce", "GlassTruth_On", "GlassTruth_Off",
+                                       "GlassTruth_MP_On", "GlassTruth_MP_Off", "GlassTruth_MP_Off_Equip", "GlassTruth_MP_Off_UnEquip"};
+static int is_own_only(const char *name) {
+    for (size_t i = 0; i < sizeof own_only / sizeof *own_only; i++)
+        if (!strcmp(name, own_only[i])) return 1;
+    return 0;
+}
 static void catch_name(const char *name, uint8_t flags) {
+    if (is_own_only(name)) return;
     const uint32_t w = __atomic_fetch_add(&caught_w, 1, __ATOMIC_ACQ_REL);
     const uint32_t at = w % CAUGHT_MOST;
     caught[at].flags = flags;
@@ -428,6 +442,7 @@ static void play(Ctx *c, uint8_t sender, const NpSound *e, int64_t now, int prob
     memcpy(name, e->name, e->len), name[e->len] = 0;
     for (size_t i = 0; i < e->len; i++)
         if (!((name[i] >= 'a' && name[i] <= 'z') || (name[i] >= 'A' && name[i] <= 'Z') || (name[i] >= '0' && name[i] <= '9') || name[i] == '_')) return;
+    if (is_own_only(name)) return;   /* (another player's own system sound: his alone) */
     heard_n++;
     const uint64_t puppet = hos_netplay_puppet_actor(sender), user = sound_user(puppet);
     if (!user) {
