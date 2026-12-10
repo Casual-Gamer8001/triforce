@@ -392,6 +392,9 @@ enum { HOS_OPT_FOV = 200, HOS_OPT_TEXT_SIZE, HOS_OPT_CAMERA_CENTERING, HOS_OPT_D
    (host/oot_pad.c ocarina_notes), on the screen and in VR alike. Its own number: it followed HOS_OPT_AMIIBO_UNLIMITED as 212,
    which upstream's HOS_OPT_CAMERA_FOLLOW took, so the row read the camera's */
 enum { HOS_OPT_OCARINA_STICK = 470 };
+/* ((Triforce) NetPlay's Settings rows, the lobby we make (host/netplay.c NP_CREATE): HOS_OPT_NP_FRIENDLY_FIRE 0 Off, 1 On;
+   HOS_OPT_NP_SCALING 0 Default (the game's own), 1 to 3 that many times a player */
+enum { HOS_OPT_NP_FRIENDLY_FIRE = 480, HOS_OPT_NP_SCALING = 481 };
 /* ((Triforce) 11-24) A bug capture's settings changed from the defaults (host/bug_capture.c, capture.txt; 286 to 289 the bug
    capture's). HOS_OPT_BUG_SETTINGS, option_set 1: the menu writes down its rows that are not at their defaults, as it shows
    them, "Name: value (default: value)" a line each, or one line that says none is; option: the next byte of that text,

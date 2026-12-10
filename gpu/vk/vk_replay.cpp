@@ -11537,6 +11537,8 @@ void fill_replay_table(MkwVkRenderer& t) {
         if (id == HOS_OPT_DPAD) return opts.radial_dpad;
         if (id == HOS_OPT_RIGHT_HANDED) return opts.right_handed != 0;
         if (id == HOS_OPT_LEDGE_JUMP) return opts.ledge_jump;
+        if (id == HOS_OPT_NP_FRIENDLY_FIRE) return opts.np_friendly_fire;
+        if (id == HOS_OPT_NP_SCALING) return opts.np_scaling;
         if (id == HOS_OPT_AIM_VIEW) return opts.aim_view;
         if (id == HOS_OPT_DISPLAY_CAP) return fps_cap::of_display(display_refresh_mhz());   // (Monitor's rate: host/nn_vi.c fps_max)
         // ((Triforce) the HUD position and Menu sides rows as they are now: host/hos_wide_ui.c, each present)

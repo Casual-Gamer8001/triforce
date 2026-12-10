@@ -47,6 +47,9 @@ typedef int NpSock;
 #include "../gpu/vk/vk_api.h"
 #include "netplay_proto.h"
 #include "netplay_crypto.h"
+#include "oot_area_names.h"
+int rx_option(int id, int otherwise);            /* rx_backend.c */
+int hos_ini_option(const char *key, int otherwise);   /* host/nn_applet.c */
 #include "netplay_anim.h"
 /* (host/netplay_rando.c: a randomizer lobby's seed, NP_SEED) */
 void hos_np_rando_joined(void);
@@ -74,7 +77,7 @@ static const int caps[HOS_NETPLAY_FIELDS] = {128, 8, NP_NAME + 1, PASSWORD_CAP, 
 static char fields[HOS_NETPLAY_FIELDS][128];
 static SRWLOCK lock = SRWLOCK_INIT;
 static volatile LONG state, want, running, loaded;
-static char status[192] = "Not connected.";
+static char status[2048] = "Not connected.";   /* (in a lobby: its line, then each player's and where they are) */
 
 typedef struct {
     int in;
@@ -94,11 +97,14 @@ typedef struct {
     uint8_t skel[2048];   /* (their skeleton's pose, as their last motion's tail: host/netplay_skel.c) */
     size_t skel_n;
     uint32_t skel_seq;
+    char map[NP_MAP_NAME + 1];   /* (their map, as NP_WHERE says; where_known 0: none said yet, a build before) */
+    int where_known;
 } Peer;
 static Peer peers[NP_MAX_PLAYERS + 1];
 static SRWLOCK peers_lock = SRWLOCK_INIT;   /* (the poses, read by the game's thread: hos_netplay_peer_pose) */
 static char lobby_now[NP_NAME + 1];
 static int my_id, ping_ms = -1;
+static char my_name[NP_NAME + 1], my_map[NP_MAP_NAME + 1];   /* (ours, for the status: as we said HELLO, as our NP_SCENE said) */
 static uint32_t audience;   /* (the players in our scene, bit 1 << id: none, no poses sent) */
 static NetAnim anim_local;   /* (our Link's, from the game's thread: hos_netplay_anim_local, under peers_lock) */
 static char gear_local[GEAR_KINDS][64];   /* (what our Link wears, by equip slot kind: hos_netplay_gear_local, under peers_lock) */
@@ -230,7 +236,10 @@ static void set_status(int st, const char *fmt, ...) {
     snprintf(status, sizeof status, "%s", line);
     ReleaseSRWLockExclusive(&lock);
     InterlockedExchange(&state, st);
-    if (!same) hos_log("netplay: %s", line);
+    if (!same) {   /* (the log's line: a player each, apart) */
+        for (char *q = line; *q; q++) if (*q == '\n') *q = '|';
+        hos_log("netplay: %s", line);
+    }
 }
 
 static void settings_path(char *out, size_t cap) {
@@ -362,17 +371,30 @@ static int key_exchange(NpSock fd, const char *where) {
     return ok;
 }
 
+int hos_np_rando_lobby_seed(char *out, size_t cap);   /* host/netplay_rando.c */
+static const char *where_of(const char *map, int known, char *out, size_t cap) {   /* (a player's place, in English) */
+    if (!known) snprintf(out, cap, "?");
+    else if (!map[0]) snprintf(out, cap, "Loading");
+    else if (!hos_oot_area_name(map, out, cap)) snprintf(out, cap, "%s", map);
+    return out;
+}
+/* the status in a lobby: its name, the round trip and what it plays; then each player, ourselves among them, and where they are */
 static void lobby_line(void) {
-    char who[160] = "";
-    for (int i = 1; i <= NP_MAX_PLAYERS; i++)
-        if (peers[i].in && i != my_id) {
-            if (who[0]) strncat(who, ", ", sizeof who - strlen(who) - 1);
-            strncat(who, peers[i].name, sizeof who - strlen(who) - 1);
-            if (audience & (1u << i)) strncat(who, " (here)", sizeof who - strlen(who) - 1);
-        }
-    char ping[24] = "";
-    if (ping_ms >= 0) snprintf(ping, sizeof ping, " (%d ms)", ping_ms);
-    set_status(HOS_NETPLAY_IN_LOBBY, "In lobby '%s'%s: %s.", lobby_now, ping, who[0] ? who : "nobody else yet");
+    char text[sizeof status], where[96];
+    AcquireSRWLockShared(&save_lock);
+    const int rando = rules_have && rules_now.type == NP_LOBBY_RANDOMIZER;
+    ReleaseSRWLockShared(&save_lock);
+    char seed[NP_NAME + 1] = "";
+    if (rando && !hos_np_rando_lobby_seed(seed, sizeof seed)) snprintf(seed, sizeof seed, "none yet");
+    int k = snprintf(text, sizeof text, "In lobby %s", lobby_now);
+    if (ping_ms >= 0) k += snprintf(text + k, sizeof text - (size_t)k, " (%d ms)", ping_ms);
+    k += rando ? snprintf(text + k, sizeof text - (size_t)k, " : Randomizer Seed %s", seed) : snprintf(text + k, sizeof text - (size_t)k, " : Vanilla");
+    for (int i = 1; i <= NP_MAX_PLAYERS && k < (int)sizeof text - 1; i++) {
+        if (i == my_id) k += snprintf(text + k, sizeof text - (size_t)k, "\n%s->%s", my_name, where_of(my_map, 1, where, sizeof where));
+        else if (peers[i].in)
+            k += snprintf(text + k, sizeof text - (size_t)k, "\n%s->%s", peers[i].name, where_of(peers[i].map, peers[i].where_known, where, sizeof where));
+    }
+    set_status(HOS_NETPLAY_IN_LOBBY, "%s", text);
 }
 
 /* an enemies' event's kind and head into m, its count entries (already at m's entries) after them: the event's size */
@@ -418,6 +440,13 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
             memset(&peers[p[0]], 0, sizeof peers[p[0]]);
             peers[p[0]].in = 1, memcpy(peers[p[0]].name, p + 1, NP_NAME);
             hos_log("netplay: %s joined", peers[p[0]].name);
+            lobby_line();
+        }
+        return 1;
+    case NP_WHERE:   /* (where a player is: the status's) */
+        if (n == 1 + NP_MAP_NAME && p[0] && p[0] <= NP_MAX_PLAYERS) {
+            memcpy(peers[p[0]].map, p + 1, NP_MAP_NAME), peers[p[0]].map[NP_MAP_NAME] = 0, peers[p[0]].where_known = 1;
+            for (char *q = peers[p[0]].map; *q; q++) if ((unsigned char)*q < 0x20 || (unsigned char)*q > 0x7e) *q = '?';
             lobby_line();
         }
         return 1;
@@ -506,8 +535,11 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
     case NP_CREATE_ASK: {   /* (no such lobby yet: made, with the password's verifier and our rules) */
         uint8_t create[NP_NAME + 32 + sizeof(NpRules)];
         AcquireSRWLockShared(&lock);
-        const NpRules r = make_rules;
+        NpRules r = make_rules;
         ReleaseSRWLockShared(&lock);
+        r.sync = (uint16_t)(r.sync & ~(NP_RULE_FRIENDLY_FIRE | NP_RULE_SCALING));   /* (the Settings rows: gpu/vk/vk_menu.cpp) */
+        if (rx_option(HOS_OPT_NP_FRIENDLY_FIRE, hos_ini_option("np_friendly_fire", 0)) == 1) r.sync |= NP_RULE_FRIENDLY_FIRE;
+        r.sync |= (uint16_t)((rx_option(HOS_OPT_NP_SCALING, hos_ini_option("np_scaling", 0)) & 3) << NP_RULE_SCALING_SHIFT);
         memcpy(create, conn.join, NP_NAME), memcpy(create + NP_NAME, conn.verifier, 32), memcpy(create + NP_NAME + 32, &r, sizeof r);
         set_status(HOS_NETPLAY_CONNECTING, "Making lobby '%.*s'...", NP_NAME, (const char *)conn.join);
         return send_frame(conn.fd, NP_CREATE, create, sizeof create);
@@ -519,11 +551,15 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
                     rules_now.type == NP_LOBBY_RANDOMIZER ? "a randomizer's" : "vanilla", rules_now.sync & NP_SYNC_AMMO ? "yes" : "no",
                     rules_now.sync & NP_SYNC_BOTTLES ? "yes" : "no", rules_now.sync & NP_SYNC_MASKS ? "yes" : "no",
                     rules_now.sync & NP_SYNC_RUPEES ? "yes" : "no");
+            hos_log("netplay: the lobby's play: friendly fire %s, enemy scaling %s", rules_now.sync & NP_RULE_FRIENDLY_FIRE ? "on" : "off",
+                    (const char *[]){"the game's own", "1x a player", "2x a player", "3x a player"}[(rules_now.sync & NP_RULE_SCALING) >> NP_RULE_SCALING_SHIFT]);
             hos_np_rando_rules(rules_now.type == NP_LOBBY_RANDOMIZER);   /* (ours read: the lobby says its seed next) */
+            lobby_line();
         }
         return 1;
     case NP_SEED:   /* (a randomizer lobby's seed: host/netplay_rando.c) */
         hos_np_rando_frame(p, n);
+        lobby_line();
         return 1;
     case NP_SAVE_STATE:
         if (n == 1) AcquireSRWLockExclusive(&save_lock), save_state = p[0], ReleaseSRWLockExclusive(&save_lock);
@@ -655,7 +691,7 @@ static DWORD WINAPI net_main(void *arg) {
     snprintf(lobby, sizeof lobby, "%s", fields[HOS_NETPLAY_LOBBY]), snprintf(pass, sizeof pass, "%s", fields[HOS_NETPLAY_PASSWORD]);
     snprintf(name, sizeof name, "%s", fields[HOS_NETPLAY_NAME]);
     ReleaseSRWLockShared(&lock);
-    my_id = 0, ping_ms = -1, chunks_in = 0, lobby_now[0] = 0, audience = 0;
+    my_id = 0, ping_ms = -1, chunks_in = 0, lobby_now[0] = 0, audience = 0, my_map[0] = 0;
     uint32_t scene_sent = 0;
     int scene_told = 0;
     static NetAnim sent, now_anim;   /* (the animation last sent, and now; this connection's alone) */
@@ -686,6 +722,7 @@ static DWORD WINAPI net_main(void *arg) {
     if (alive) {
         uint8_t hello[NP_NAME] = {0};
         memcpy(hello, name, strlen(name));
+        snprintf(my_name, sizeof my_name, "%s", name);
         memset(conn.join, 0, sizeof conn.join);
         memcpy(conn.join, lobby, strlen(lobby));
         np_proof(conn.join + NP_NAME, conn.verifier, conn.ses.transcript);
@@ -747,9 +784,14 @@ static DWORD WINAPI net_main(void *arg) {
             }
             ReleaseSRWLockExclusive(&objs_lock);
             variant_sent = variant;
-            if (!scene_told || sc != scene_sent) {
-                const uint8_t m[4] = {(uint8_t)sc, (uint8_t)(sc >> 8), (uint8_t)(sc >> 16), (uint8_t)(sc >> 24)};
-                alive = send_frame(conn.fd, NP_SCENE, m, 4);
+            const char *map_now = sc ? map : "";
+            if (!scene_told || sc != scene_sent || strncmp(map_now, my_map, NP_MAP_NAME)) {
+                uint8_t m[4 + NP_MAP_NAME] = {(uint8_t)sc, (uint8_t)(sc >> 8), (uint8_t)(sc >> 16), (uint8_t)(sc >> 24)};
+                const size_t ml = strlen(map_now);
+                memcpy(m + 4, map_now, ml < NP_MAP_NAME ? ml : NP_MAP_NAME);
+                alive = send_frame(conn.fd, NP_SCENE, m, sizeof m);
+                snprintf(my_map, sizeof my_map, "%s", map_now);
+                if (InterlockedCompareExchange(&state, 0, 0) == HOS_NETPLAY_IN_LOBBY) lobby_line();
                 scene_sent = sc, scene_told = 1;
                 if (sc) hos_log("netplay: our scene: %s (the map %s)", place, map);
                 else hos_log("netplay: our scene: none (the title or a load)");
@@ -1381,9 +1423,16 @@ int hos_netplay(int op, int field, char *text, int capacity) {
     case HOS_NETPLAY_SET:
         if (valid && text) {
             AcquireSRWLockExclusive(&lock);
+            const int moved = (field == HOS_NETPLAY_ADDRESS || field == HOS_NETPLAY_PORT) && strncmp(fields[field], text, (size_t)caps[field] - 1);
             snprintf(fields[field], (size_t)caps[field], "%s", text);
             if (keys[field]) save();
             ReleaseSRWLockExclusive(&lock);
+            if (moved && InterlockedCompareExchange(&state, 0, 0) != HOS_NETPLAY_OFF) {   /* (another server: off the one we were on) */
+                hos_log("netplay: the server's %s changed: disconnected", field == HOS_NETPLAY_PORT ? "port" : "address");
+                auto_connect_set(0);
+                if (InterlockedCompareExchange(&running, 1, 1)) InterlockedExchange(&want, 0);
+                else set_status(HOS_NETPLAY_OFF, "Not connected.");
+            }
         }
         break;
     case HOS_NETPLAY_CONNECT: auto_connect_set(1), start(); break;

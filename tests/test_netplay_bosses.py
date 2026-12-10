@@ -21,7 +21,7 @@ at once; a boss's or a part's kill of ours is never sent again and its life neve
 death is given once, a boss is never deleted from outside, a part not while a boss its rule names is here and alive
 (Squadala's Barinade crash), then it is; minions and Dead Hand's hands are plain to the rules; GROUP from the network is
 dropped.
-The rest is read from the source: the switch (read once, off unless 1), the enemy filter's order, the parts' keys and
+The rest is read from the source: the switch (read once, on unless 0), the enemy filter's order, the parts' keys and
 walk, lifeless bosses followed, the network's GROUP slot, its order after HERE and its filters, the protocol's additions.
 
     python -I -B tests/test_netplay_bosses.py [--cc gcc]
@@ -562,7 +562,7 @@ def check_source():
     check(re.search(r"NP_EV_OBJ_GROUP = 12,", proto) and "NP_OBJ_BOSS = 8 }" in proto and
           "_Static_assert(sizeof(NpObjGroup) == 40" in proto and "enum { NP_GROUP_BOSS = 1, NP_GROUP_MANAGER = 2 };" in proto and
           "kind == NP_EV_OBJ_GROUP ? sizeof(NpObjGroup) : 0;" in proto, "netplay_proto.h: GROUP, NP_OBJ_BOSS or NpObjGroup is not as tested")
-    check("#define NP_PROTO_VERSION 9" in proto, "netplay_proto.h: NP_PROTO_VERSION changed: a server before still works with GROUP")
+    check("#define NP_PROTO_VERSION 10" in proto, "netplay_proto.h: NP_PROTO_VERSION changed: a server before still works with GROUP")
 
     # (the table: Squadala's, credited; no game memory, no host: it builds alone)
     check(bosses.startswith("/* SPDX-License-Identifier: GPL-3.0-or-later") and "github.com/daurosk/oot-remake-multiplayer" in bosses,
@@ -572,11 +572,11 @@ def check_source():
     check(all(line.startswith("static inline ") for line in bosses.splitlines() if line.startswith("static ")),
           "netplay_bosses.h: a function that is not static inline")
 
-    # (the game: the switch read once with the others, off unless 1; the rules told; the filter lets bosses in only with it)
+    # (the game: the switch read once with the others, on unless 0; the rules told; the filter lets bosses in only with it)
     frame = block(mobs, "void hos_netplay_mobs_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsigned variant) {")
     once = block(frame, "if (!checked) {")
-    check('bosses = getenv("HOS_NETPLAY_BOSSES") && atoi(getenv("HOS_NETPLAY_BOSSES")) == 1;' in once,
-          "netplay_mobs.c: HOS_NETPLAY_BOSSES is not read once, off unless 1")
+    check('bosses = !getenv("HOS_NETPLAY_BOSSES") || atoi(getenv("HOS_NETPLAY_BOSSES")) != 0;' in once,
+          "netplay_mobs.c: HOS_NETPLAY_BOSSES is not read once, on unless 0")
     check("npm_reset(&sync, scene, variant, (uint8_t)self), sync.verbose = probe;\n        sync.bosses = bosses;" in frame,
           "netplay_mobs.c: the rules are not told HOS_NETPLAY_BOSSES at every reset")
     check(len(re.findall(r"(?<![\w.>])bosses = ", mobs)) == 1 and "static int bosses;" in mobs, "netplay_mobs.c: the switch is set elsewhere")

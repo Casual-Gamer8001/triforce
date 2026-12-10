@@ -144,16 +144,22 @@ inline float para(Ctx& c, ImFont* font, float px, ImVec2 p, ImU32 col, const cha
     t = i18n::tr(t);
     const char* end = t + strlen(t);
     float y = 0;
-    while (t < end) {
-        const char* cut = font->CalcWordWrapPosition(px, t, end, wrap);
-        if (cut == t) {   // (a word wider than the line: a letter at least, a whole UTF-8 one)
-            cut = t + 1;
-            while (cut < end && ((unsigned char)*cut & 0xC0) == 0x80) cut++;
+    while (t < end) {   // ((Triforce) a line at a time: ImGui's wrap does not stop at a '\n', it drew it inside the line)
+        const char* nl = static_cast<const char*>(memchr(t, '\n', (size_t)(end - t)));
+        const char* line_end = nl ? nl : end;
+        if (line_end == t) y += px * 1.3f;   // (an empty line)
+        while (t < line_end) {
+            const char* cut = font->CalcWordWrapPosition(px, t, line_end, wrap);
+            if (cut == t) {   // (a word wider than the line: a letter at least, a whole UTF-8 one)
+                cut = t + 1;
+                while (cut < line_end && ((unsigned char)*cut & 0xC0) == 0x80) cut++;
+            }
+            if (draw) c.d->AddText(font, px, ImVec2(p.x, p.y + y), col, t, cut);
+            y += px * 1.3f;
+            t = cut;
+            while (t < line_end && *t == ' ') t++;
         }
-        if (draw) c.d->AddText(font, px, ImVec2(p.x, p.y + y), col, t, cut);
-        y += px * 1.3f;
-        t = cut;
-        while (t < end && (*t == ' ' || *t == '\n')) t++;
+        t = nl ? nl + 1 : end;
     }
     return y > 0 ? y - px * 0.3f : 0;
 }

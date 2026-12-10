@@ -20,11 +20,12 @@ the game again. Until its seed is the lobby's, a game sits out the lobby's save.
   keeps a join's seed from JOINED, reads ours at a randomizer lobby's rules, takes NP_SEED, sends one seed frame a network
   tick and asks for the save only when hos_np_rando_save_ok; the launcher is found in triforce_version.txt (builder=, not the
   Python builder) and run in the game's place at the restart (ShellExecuteW, execv), the game starting again as it is when
-  it cannot be; the NetPlay tab's Lobby's seed row restarts as Restart Game does on a second press.
+  it cannot be; the NetPlay tab's Status row restarts as Restart Game does on a second press.
 
 python -I -B tests/test_netplay_rando.py [--cc gcc]
 """
 import argparse
+import re
 import os
 import shutil
 import subprocess
@@ -150,7 +151,7 @@ def source_checks():
     update = (HOST / "hos_update.c").read_text(encoding="utf-8")
     menu = (ROOT / "gpu" / "vk" / "vk_menu.cpp").read_text(encoding="utf-8")
     api = (ROOT / "gpu" / "vk" / "vk_api.h").read_text(encoding="utf-8")
-    check("#define NP_PROTO_VERSION 9" in proto and "NP_SEED = 25," in proto, "netplay_proto.h: protocol 9 with NP_SEED")
+    check(int(re.search(r"#define NP_PROTO_VERSION (\d+)", proto).group(1)) >= 9 and "NP_SEED = 25," in proto, "netplay_proto.h: protocol 9 or later with NP_SEED")
     joined = net[net.index("case NP_JOINED:"):net.index("case NP_PEER_IN:")]
     check("hos_np_rando_joined();" in joined, "netplay.c: a join's seed not reset at JOINED")
     rules = net[net.index("case NP_RULES:"):net.index("case NP_SAVE_STATE:")]
@@ -175,8 +176,8 @@ def source_checks():
           "hos_relaunch.c: Linux does not start the launcher before the game")
     check(update.count("int hos_builder_path(char *out, size_t cap)") == 3, "hos_update.c: hos_builder_path not on each system")
     check('read_value(file, "builder_args", bargs, sizeof bargs)) return 0;' in update, "hos_update.c: the Python builder taken for the launcher")
-    check('constexpr char kNetSeed[] = "Lobby\'s seed";' in menu and "{TAB_NETPLAY, kNetSeed," in menu, "vk_menu.cpp: no Lobby's seed row")
-    press = menu[menu.index("else if (press[7] && r.name == kNetSeed)"):]
+    check('constexpr char kNetStatus[] = "Status";' in menu and "{TAB_NETPLAY, kNetStatus," in menu, "vk_menu.cpp: no Status row (the lobby's seed's Get it)")
+    press = menu[menu.index("else if (press[7] && r.name == kNetStatus)"):]
     press = press[:press.index("press[7] = false, changed = true;")]
     check("else if (!net_seed_armed) net_seed_armed = true;" in press and "end_game(true);" in press and "HOS_NETPLAY_SEED_GET" in press,
           "vk_menu.cpp: Get it does not restart as Restart Game, on a second press")

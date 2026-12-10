@@ -239,6 +239,14 @@ int hos_np_rando_save_ok(int rules_heard) {
 }
 
 /* ---- the menu ---- */
+/* the status's (host/netplay.c lobby_line): the lobby's seed's name, 0 none heard yet */
+int hos_np_rando_lobby_seed(char *out, size_t cap) {
+    AcquireSRWLockShared(&nr_lock);
+    const int has = nr.rando && nr.heard && nr.lobby_name[0];
+    if (has && cap) snprintf(out, cap, "%s", nr.lobby_name);
+    ReleaseSRWLockShared(&nr_lock);
+    return has;
+}
 /* the Lobby's seed row: its state (HOS_NETPLAY_SEED_*) and its line into text */
 int hos_np_rando_status(int in_lobby, char *text, int cap) {
     char t[192];

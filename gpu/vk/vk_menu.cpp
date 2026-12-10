@@ -297,6 +297,7 @@ const char* tx_cm_signed(int v) { return tx_unit(v, "%+d cm"); }
 const char* tx_cm_s(int v) { return tx_unit(v, "%d cm/s"); }
 // ((Triforce) the Dpad row: Off none, Assignable its four directions your own, Assignable+Navi up kept Navi's with three)
 const char* tx_ledge_jump(int v) { return v ? "Auto" : "Off"; }
+const char* tx_np_scaling(int v) { return v == 1 ? "1x Player" : v == 2 ? "2x Player" : v == 3 ? "3x Player" : "Default"; }
 const char* tx_aim_view(int v) { return v ? "First person" : "Third person"; }
 const char* tx_radial_dpad(int v) { return v == 1 ? "Off" : v == 2 ? "Assignable" : v == 3 ? "Assignable+Navi" : "Default"; }
 const char* tx_dlssg(int v) { return v == 1 ? "2x" : v == 2 ? "3x" : v == 3 ? "4x" : "Off"; }
@@ -1968,16 +1969,17 @@ bool is_ach_row(const Row& r) { return r.tab == TAB_SYSTEM && !r.value && !strcm
 
 constexpr char kUseWindowSize[] = "Use current window size";
 // ((Triforce) the NetPlay tab (host/netplay.c, MkwVkHost netplay): the fields typed into as the Output width is (net_edit),
-// Connect, and the connection's line under the help of every row of the tab (net_status)
+// the lobby's Settings, the Status (the connection's lines in its help: net_status) and Connect
 constexpr char kNetAddress[] = "Server address";
 constexpr char kNetPort[] = "Port";
 constexpr char kNetLobby[] = "Lobby name";
 constexpr char kNetPassword[] = "Lobby password";
 constexpr char kNetName[] = "Player name";
 constexpr char kNetConnect[] = "Connection";
-// ((Triforce) a randomizer lobby's seed (host/netplay_rando.c): what the lobby plays, and Get it when it is not ours (pressed
-// twice: net_seed_armed), which restarts the game as Restart Game does, the launcher building the seed first
-constexpr char kNetSeed[] = "Lobby's seed";
+// ((Triforce) the Status row: the connection's state, its lines (the lobby, what it plays, each player and where) in its help;
+// and a randomizer lobby's seed (host/netplay_rando.c) when it is not ours: Get it (pressed twice: net_seed_armed), which
+// restarts the game as Restart Game does, the launcher building the seed first
+constexpr char kNetStatus[] = "Status";
 bool net_seed_armed = false;
 std::string net_seed_why;   // (why Get it did nothing, until the row is left)
 Row rows[] = {
@@ -2771,11 +2773,16 @@ Row rows[] = {
     {TAB_NETPLAY, kNetPassword, nullptr, 0, 0, 0, nullptr,
      "The lobby's password. Not saved: type it again each time the game starts."},
     {TAB_NETPLAY, kNetName, nullptr, 0, 0, 0, nullptr, "Your name, as the other players see it."},
+    MENU_HEADING(TAB_NETPLAY, "Settings"),
+    {TAB_NETPLAY, "Friendly Fire", &opts.np_friendly_fire, 0, 1, 1, tx_onoff,
+     "On: players' attacks hurt each other. The lobby's maker's choice, kept for the lobby's life.", nullptr, false, true, -1, false,
+     "np_friendly_fire"},
+    {TAB_NETPLAY, "Enemy Scaling", &opts.np_scaling, 0, 3, 1, tx_np_scaling,
+     "How strong enemies are with more players in their map: the game's own, or one, two or three times as much per player. "
+     "The lobby's maker's choice, kept for the lobby's life.", nullptr, false, true, -1, false, "np_scaling"},
     MENU_HEADING(TAB_NETPLAY, "Connection"),
+    {TAB_NETPLAY, kNetStatus, nullptr, 0, 0, 0, nullptr, ""},
     {TAB_NETPLAY, kNetConnect, nullptr, 0, 0, 0, nullptr, "Joins the lobby on the server, or leaves it."},
-    {TAB_NETPLAY, kNetSeed, nullptr, 0, 0, 0, nullptr,
-     "A randomizer lobby plays one seed: its first player's, the one on in their mods. When yours is another, or you have none, "
-     "the game fetches the lobby's: Get it (press twice) restarts the game with it, the launcher building it first."},
     // ---- Debug: the tools' switch, the tools themselves below it while they are on (cheat: menu_tick does what they do),
     // then the developer's rows ----
     {TAB_DEBUG, "Show physics shapes", &opts.vr_phys_show, 0, 1, 1, tx_onoff,
@@ -5344,12 +5351,12 @@ std::string net_get(int field) {
 }
 int net_state() { return net_usable() ? host->netplay(HOS_NETPLAY_STATUS, 0, nullptr, 0) : HOS_NETPLAY_OFF; }
 std::string net_status() {
-    char t[192] = "NetPlay is not available in this build.";
+    char t[2048] = "NetPlay is not available in this build.";
     if (net_usable()) host->netplay(HOS_NETPLAY_STATUS, 0, t, (int)sizeof t);
     return t;
 }
 size_t net_cap(int field) { return field == HOS_NETPLAY_ADDRESS ? 127 : field == HOS_NETPLAY_PORT ? 5 : field == HOS_NETPLAY_PASSWORD ? 63 : 31; }
-/// ((Triforce) the Lobby's seed row: its state (HOS_NETPLAY_SEED_*) and its line, from the host
+/// ((Triforce) the Status row's seed: its state (HOS_NETPLAY_SEED_*) and its line, from the host
 int net_seed(std::string* line) {
     char t[192] = "NetPlay is not available in this build.";
     const int st = net_usable() ? host->netplay(HOS_NETPLAY_SEED, 0, t, (int)sizeof t) : HOS_NETPLAY_SEED_NONE;
@@ -5395,10 +5402,11 @@ float row_value_cell(ui::Ctx& c, const Row& r, ImVec2 va, ImVec2 vb, bool select
             const int st = net_state();
             action_cell(c, va, vb, st == HOS_NETPLAY_IN_LOBBY ? "Leave" : st == HOS_NETPLAY_CONNECTING ? "Cancel" : "Connect", selected,
                         !net_usable());
-        } else if (r.name == kNetSeed) {   // ((Triforce) the lobby's seed: Get it when it is here and not ours)
-            const int st = net_seed(nullptr);
-            action_cell(c, va, vb, st == HOS_NETPLAY_SEED_OFFER ? (net_seed_armed ? "Press again" : "Get it") : st == HOS_NETPLAY_SEED_SAME ? "Yours"
-                                   : st == HOS_NETPLAY_SEED_BUSY ? "Wait" : "None", selected, st != HOS_NETPLAY_SEED_OFFER);
+        } else if (r.name == kNetStatus) {   // ((Triforce) the connection's state; the lobby's seed's Get it when it is not ours)
+            const int sst = net_seed(nullptr), st = net_state();
+            if (sst == HOS_NETPLAY_SEED_OFFER) action_cell(c, va, vb, net_seed_armed ? "Press again" : "Get seed", selected);
+            else choice_cell(c, va, vb, st == HOS_NETPLAY_IN_LOBBY ? "In lobby" : st == HOS_NETPLAY_CONNECTING ? "Connecting"
+                                       : st == HOS_NETPLAY_FAILED ? "Failed" : "Not connected", selected, false, false, true);
         } else if (r.name == kTestMic && mic_testing) {   // ((Triforce) 11-24: the level after the gain, both figures in words)
             char level[48];
             snprintf(level, sizeof level, "%d%% > %d%%", std::clamp(mic_levels[0], 0, 1000) / 10, std::clamp(mic_levels[1], 0, 1000) / 10);
@@ -5491,8 +5499,13 @@ void draw_options(ui::Ctx& c) {
     const Row& selr = rows[tab_row_to_global(cur_tab, sel)];
     const char* hint = selr.value && selr.hint ? selr.hint(*selr.value, -1) : nullptr;
     if (selr.name == kTestMic) hint = mic_test_line();   // ((Triforce) 11-24: what the test shows now)
-    std::string net_line = selr.tab == TAB_NETPLAY ? net_status() : std::string();   // ((Triforce) the connection, on every NetPlay row)
-    if (selr.name == kNetSeed) net_seed(&net_line);   // ((Triforce) the lobby's seed's line on its row)
+    // ((Triforce) the Status row: the connection's lines as its help; under them the lobby's seed's while it is on its way or offered)
+    const std::string net_lines = selr.name == kNetStatus ? net_status() : std::string();
+    std::string net_line;
+    if (selr.name == kNetStatus) {
+        const int sst = net_seed(&net_line);
+        if (sst != HOS_NETPLAY_SEED_OFFER && sst != HOS_NETPLAY_SEED_BUSY && net_seed_why.empty()) net_line.clear();
+    }
     if (!net_line.empty()) hint = net_line.c_str();
     const std::string share_hint = share_row(selr) ? share_line(share_row(selr)) : std::string();   // (Triforce: what the host did)
     if (!share_hint.empty()) hint = share_hint.c_str();
@@ -5514,6 +5527,10 @@ void draw_options(ui::Ctx& c) {
     if (!selr.value) prompt_list[0] = {ui::kConfirm, confirms ? (pending == &selr ? "Confirm" : selr.name) : "Open"};
     if (share_row(selr)) prompt_list[0] = {ui::kConfirm, share_label(share_row(selr))};
     if (n64_action(selr)) prompt_list[0] = {ui::kConfirm, "Apply"};   // ((Triforce, N64 Classic) Copy Faithful, Reset to defaults)
+    if (selr.name == kNetStatus) {   // ((Triforce) the Status row: a press only while the lobby's seed is offered)
+        if (net_seed(nullptr) == HOS_NETPLAY_SEED_OFFER) prompt_list[0] = {ui::kConfirm, "Get seed"};
+        else prompt_list[0] = prompt_list[1], prompt_list[1] = prompt_list[2], prompts_n = 2;
+    }
     if (sel_cheat >= 0) prompt_list[0] = {ui::kLeftRight, "Change"};   // (Triforce: a mod's cheat, On | Off)
     if (sub_page(cur_tab)) prompt_list[1] = {ui::kBack, "Back"}, prompts_n = 2;   // (Esc: to the tab it is under)
     if (is_sim_turf_reset_row(selr)) prompt_list[0] = {ui::kConfirm, "Reset"};
@@ -5534,7 +5551,8 @@ void draw_options(ui::Ctx& c) {
     }
     const float bar_top = ui::prompt_bar_top(c);   // (the strip itself drawn last, over all: below)
     const int after = restart_changed(selr) ? kNoteRestart : apply_changed(selr) ? kNoteApply : 0;
-    caption(c, hx0, hx1, nullptr, selr.help, hint, pending_line.empty() ? nullptr : pending_line.c_str(), help_tall, after);
+    caption(c, hx0, hx1, nullptr, net_lines.empty() ? selr.help : net_lines.c_str(), hint, pending_line.empty() ? nullptr : pending_line.c_str(),
+            help_tall, after);
     // (measured on the game's screen: a row's plate 1824 x 124, 170 apart, the first one's top 344 under the screen's top; the
     // value's near-black panel 804 x 108, its middle 500 right of the list's)
     const float rx = ui::at(c, kListX, 0).x, half = ui::lu(c, 912), rx0 = rx - half, rx1 = rx + half;
@@ -12235,7 +12253,7 @@ void menu_tick() {
         }
         Row& r = rows[tab_row_to_global(cur_tab, selected)];
         if (pending) pending = nullptr, changed = true;
-        if (r.name != kNetSeed && (net_seed_armed || !net_seed_why.empty())) net_seed_armed = false, net_seed_why.clear(), changed = true;
+        if (r.name != kNetStatus && (net_seed_armed || !net_seed_why.empty())) net_seed_armed = false, net_seed_why.clear(), changed = true;
         if (r.cheat >= 0) cheat_press(r.cheat, press, changed);   // (a debug tool: on the Debug tab itself)
         // (Triforce: a mod's cheat: Left On, Right Off, confirm flips; the host takes the change, menu_take_mod_cheat. Before the
         // rows that act by their name or open a page: a cheat's name is the file's)
@@ -12264,7 +12282,7 @@ void menu_tick() {
                               0, nullptr, 0);
             press[7] = false, changed = true;
         }
-        else if (press[7] && r.name == kNetSeed) {   // ((Triforce) the lobby's seed: Get it, pressed twice, restarts the game with it)
+        else if (press[7] && r.name == kNetStatus) {   // ((Triforce) the lobby's seed: Get it, pressed twice, restarts the game with it)
             if (net_seed(nullptr) != HOS_NETPLAY_SEED_OFFER) net_seed_armed = false;
             else if (!net_seed_armed) net_seed_armed = true;
             else {
