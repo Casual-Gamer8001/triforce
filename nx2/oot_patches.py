@@ -321,9 +321,14 @@ HANDLE_CALL = "    hos_netplay_value_handle(c);   /* (nx2/oot_patches.py: NetPla
 # and the Hookshot's component's frame (f_82e57c30, f_82e57cb0, f_82e57eb0, f_82e58080, f_82e58600) read the item in use and more
 # from their owner's player component (comps +0x358) with no check, and a puppet has none. A puppet's Slingshot takes the game's own
 # path for an owner with no item in use (hos_netplay_sling_skip: f_82df1720, which checks); a puppet's Hookshot's frame is not run
-# (hos_netplay_hookshot_skip), so it stays held as its player holds it
+# (hos_netplay_hookshot_skip), so it stays held as its player holds it. The Slingshot's frame (0x82c40efc) runs a second step on
+# the same component right after its update, f_82def230, which reads its owner's AS (comps +0x40, [[+0x18] + 0x18]) with no
+# check, and since 7dca4b8 a puppet has none (and a child's puppet is made): it faulted reading 0x18 in every other game of the
+# map once a child Link took out his Slingshot (the lab, 12-10). Not run for a puppet's (the same test)
 SLING_HEAD = "void f_82deee60(Ctx *__restrict A64_NOESC c) {\n"
 SLING_CALL = "    if (hos_netplay_sling_skip(c)) { f_82df1720(c); return; }   /* (nx2/oot_patches.py: NetPlay's puppets) */\n"
+SLING_STEP_HEAD = "void f_82def230(Ctx *__restrict A64_NOESC c) {\n"
+SLING_STEP_CALL = "    if (hos_netplay_sling_skip(c)) return;   /* (nx2/oot_patches.py: NetPlay's puppets) */\n"
 HOOKSHOT_HEADS = tuple("void f_%x(Ctx *__restrict A64_NOESC c) {\n" % a for a in (0x82e57c30, 0x82e57cb0, 0x82e57eb0, 0x82e58080,
                                                                                     0x82e58600))
 HOOKSHOT_CALL = "    if (hos_netplay_hookshot_skip(c)) { c->x[0] = 0; return; }   /* (nx2/oot_patches.py: NetPlay's puppets) */\n"
@@ -342,6 +347,7 @@ NETPLAY_HOOKS = ((FRAME_HEAD, FRAME_CALL, "extern void hos_netplay_frame(Ctx *c)
                  (PLACE_HEAD, PLACE_CALL, "extern int hos_netplay_place_skip(Ctx *c);"),
                  (HANDLE_HEAD, HANDLE_CALL, "extern void hos_netplay_value_handle(Ctx *c);"),
                  (SLING_HEAD, SLING_CALL, "extern int hos_netplay_sling_skip(Ctx *c);"),
+                 (SLING_STEP_HEAD, SLING_STEP_CALL, "extern int hos_netplay_sling_skip(Ctx *c);"),
                  (EMIT_HEAD, EMIT_CALL, "extern void hos_netplay_sound_emit(Ctx *c);"),
                  (WORLD_HEAD, WORLD_NP_CALL, "extern void hos_netplay_world_pass(Ctx *c);")) + tuple(
                  (head, WORLD_NP_CALL, "extern void hos_netplay_world_pass(Ctx *c);") for head in WORLD_FORM_HEADS) + tuple(
