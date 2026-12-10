@@ -2533,6 +2533,45 @@ static int oot_put_link(Ctx *c, uint64_t components, const float pos[3]) {
 }
 #endif
 
+uint64_t oot_link_actor(void);   /* host/vr_game.c */
+#include "netplay_tp_starts.h"
+/* ((Triforce) NetPlay's Teleport to (host/netplay_tp.c), the game's thread: a map change to banc through the teleport's own
+   request, its way in the debug menu's destinations' first (tried there), else the game's own entrances' (tp_starts; a map's
+   _Alternative by its plain one's); 1 sent, 0 not now (*why), -1 never: no way into that map known (a fight's room) */
+int hos_oot_netplay_teleport(Ctx *c, const char *banc, const char **why) {
+    const char *start = NULL, *boot = NULL;
+    for (unsigned i = 0; !start && i < sizeof oot_destinations / sizeof oot_destinations[0]; i++) {
+        const OotDestination *d = &oot_destinations[i];
+        if (d->child_banc && !strcmp(d->child_banc, banc)) start = d->child_start, boot = d->child_boot;
+        else if (d->adult_banc && !strcmp(d->adult_banc, banc)) start = d->adult_start, boot = d->adult_boot;
+    }
+    char base[96];
+    snprintf(base, sizeof base, "%s", banc);
+    char *alt = strstr(base, "_Alternative");
+    if (alt && !alt[12]) *alt = 0;
+    for (unsigned i = 0; !start && i < sizeof tp_starts / sizeof tp_starts[0]; i++)
+        if (!strcmp(tp_starts[i].map, base)) start = tp_starts[i].start, boot = tp_starts[i].boot;
+    if (!start) return *why = "no way into that map", -1;
+    const uint64_t actor = oot_link_actor();
+    if (!actor) return *why = "Link is not there", 0;
+    crawl_banc = banc, crawl_start = start, crawl_boot = boot, crawl_go = NULL;
+    const int ok = oot_teleport(c, actor, 0);
+    crawl_banc = crawl_start = crawl_boot = crawl_go = NULL;
+    if (!ok) *why = teleport.why ? teleport.why : "the game did not take the map change";
+    return ok;
+}
+/* ((Triforce) NetPlay's Teleport to: Link put at pos, as Mark / Return put him; 0 not there */
+int hos_oot_netplay_put_link(Ctx *c, const float pos[3]) {
+#if defined(_WIN32) || defined(__linux__)
+    const uint64_t actor = oot_link_actor();
+    const uint64_t components = actor ? recomp_load64(c, actor + 624) : 0;
+    return components && oot_put_link(c, components, pos);
+#else
+    (void)c, (void)pos;
+    return 0;
+#endif
+}
+
 void hos_oot_lift_player(Ctx *c, uint64_t actor) {
 #if defined(_WIN32) || defined(__linux__)   /* (the debug tools: host/posix has what they call) */
     flight_pose_actor = 0;

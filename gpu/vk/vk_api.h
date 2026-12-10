@@ -580,7 +580,9 @@ typedef struct MkwVkHost {
     void (*ui_world)(int on);
 } MkwVkHost;
 enum { HOS_NETPLAY_GET, HOS_NETPLAY_SET, HOS_NETPLAY_CONNECT, HOS_NETPLAY_DISCONNECT, HOS_NETPLAY_STATUS, HOS_NETPLAY_SEED,
-       HOS_NETPLAY_SEED_GET };
+       HOS_NETPLAY_SEED_GET, HOS_NETPLAY_TP_PICK, HOS_NETPLAY_TP_GO, HOS_NETPLAY_TP_LINE };
+/* ((Triforce) the Teleport to row: _TP_PICK field = player | (way + 1) << 8 (way -1, 0, 1), answers the player that way (0 none)
+   and their name into text; _TP_GO field = the player: teleport there (host/netplay_tp.c); _TP_LINE: what it came to */
 enum { HOS_NETPLAY_ADDRESS, HOS_NETPLAY_PORT, HOS_NETPLAY_LOBBY, HOS_NETPLAY_PASSWORD, HOS_NETPLAY_NAME, HOS_NETPLAY_FIELDS };
 enum { HOS_NETPLAY_OFF, HOS_NETPLAY_CONNECTING, HOS_NETPLAY_IN_LOBBY, HOS_NETPLAY_FAILED };
 /* (the Lobby's seed row: nothing to do, the lobby's is ours, sending or fetching, the lobby's here and offered) */

@@ -61,6 +61,7 @@ void hos_netplay_mobs_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsi
 void hos_netplay_shots_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsigned variant);  /* host/netplay_shots.c */
 void hos_netplay_breaks_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsigned variant); /* host/netplay_breaks.c */
 void hos_netplay_sound_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsigned variant);  /* host/netplay_sound.c */
+void hos_netplay_tp_frame(Ctx *c, int event, const char *map_now, int child);                    /* host/netplay_tp.c */
 void hos_netplay_shots_forget(void);
 void hos_netplay_mobs_beat(void);   /* host/netplay_mobs_hooks.c: the frame's head, for the brain hold's table */
 void hos_netplay_mobs_hold_set(const uint64_t *components, size_t n, uint32_t and_mask, uint32_t or_mask);
@@ -986,6 +987,7 @@ void hos_netplay_frame(Ctx *c) {
     hos_netplay_shots_frame(c, event, map_since, scene_now, variant_now);
     hos_netplay_breaks_frame(c, event, map_since, scene_now, variant_now);
     hos_netplay_sound_frame(c, event, map_since, scene_now, variant_now);
+    hos_netplay_tp_frame(c, event, map_now, child);
     if (!hos_netplay_skel_on() && hos_netplay_anim_wanted()) {   /* (our Link's animation, for the network's tick) */
         NetAnim mine;
         const uint64_t me = oot_link_actor();

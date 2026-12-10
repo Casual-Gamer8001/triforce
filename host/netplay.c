@@ -98,13 +98,14 @@ typedef struct {
     size_t skel_n;
     uint32_t skel_seq;
     char map[NP_MAP_NAME + 1];   /* (their map, as NP_WHERE says; where_known 0: none said yet, a build before) */
-    int where_known;
+    int where_known, where_event;   /* (where_event: an event plays for them, NP_WHERE_EVENT) */
 } Peer;
 static Peer peers[NP_MAX_PLAYERS + 1];
 static SRWLOCK peers_lock = SRWLOCK_INIT;   /* (the poses, read by the game's thread: hos_netplay_peer_pose) */
 static char lobby_now[NP_NAME + 1];
 static int my_id, ping_ms = -1;
-static char my_name[NP_NAME + 1], my_map[NP_MAP_NAME + 1];   /* (ours, for the status: as we said HELLO, as our NP_SCENE said) */
+static char my_name[NP_NAME + 1], my_map[NP_MAP_NAME + 1];
+static int my_event;   /* (as our NP_SCENE said it) */   /* (ours, for the status: as we said HELLO, as our NP_SCENE said) */
 static uint32_t audience;   /* (the players in our scene, bit 1 << id: none, no poses sent) */
 static NetAnim anim_local;   /* (our Link's, from the game's thread: hos_netplay_anim_local, under peers_lock) */
 static char gear_local[GEAR_KINDS][64];   /* (what our Link wears, by equip slot kind: hos_netplay_gear_local, under peers_lock) */
@@ -392,7 +393,8 @@ static void lobby_line(void) {
     for (int i = 1; i <= NP_MAX_PLAYERS && k < (int)sizeof text - 1; i++) {
         if (i == my_id) k += snprintf(text + k, sizeof text - (size_t)k, "\n%s->%s", my_name, where_of(my_map, 1, where, sizeof where));
         else if (peers[i].in)
-            k += snprintf(text + k, sizeof text - (size_t)k, "\n%s->%s", peers[i].name, where_of(peers[i].map, peers[i].where_known, where, sizeof where));
+            k += snprintf(text + k, sizeof text - (size_t)k, "\n%s->%s%s", peers[i].name, where_of(peers[i].map, peers[i].where_known, where, sizeof where),
+                          peers[i].where_event ? " (cutscene)" : "");
     }
     set_status(HOS_NETPLAY_IN_LOBBY, "%s", text);
 }
@@ -444,8 +446,9 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
         }
         return 1;
     case NP_WHERE:   /* (where a player is: the status's) */
-        if (n == 1 + NP_MAP_NAME && p[0] && p[0] <= NP_MAX_PLAYERS) {
+        if ((n == 1 + NP_MAP_NAME || n == 2 + NP_MAP_NAME) && p[0] && p[0] <= NP_MAX_PLAYERS) {
             memcpy(peers[p[0]].map, p + 1, NP_MAP_NAME), peers[p[0]].map[NP_MAP_NAME] = 0, peers[p[0]].where_known = 1;
+            peers[p[0]].where_event = n == 2 + NP_MAP_NAME && (p[1 + NP_MAP_NAME] & NP_WHERE_EVENT);
             for (char *q = peers[p[0]].map; *q; q++) if ((unsigned char)*q < 0x20 || (unsigned char)*q > 0x7e) *q = '?';
             lobby_line();
         }
@@ -691,7 +694,7 @@ static DWORD WINAPI net_main(void *arg) {
     snprintf(lobby, sizeof lobby, "%s", fields[HOS_NETPLAY_LOBBY]), snprintf(pass, sizeof pass, "%s", fields[HOS_NETPLAY_PASSWORD]);
     snprintf(name, sizeof name, "%s", fields[HOS_NETPLAY_NAME]);
     ReleaseSRWLockShared(&lock);
-    my_id = 0, ping_ms = -1, chunks_in = 0, lobby_now[0] = 0, audience = 0, my_map[0] = 0;
+    my_id = 0, ping_ms = -1, chunks_in = 0, lobby_now[0] = 0, audience = 0, my_map[0] = 0, my_event = 0;
     uint32_t scene_sent = 0;
     int scene_told = 0;
     static NetAnim sent, now_anim;   /* (the animation last sent, and now; this connection's alone) */
@@ -785,12 +788,14 @@ static DWORD WINAPI net_main(void *arg) {
             ReleaseSRWLockExclusive(&objs_lock);
             variant_sent = variant;
             const char *map_now = sc ? map : "";
-            if (!scene_told || sc != scene_sent || strncmp(map_now, my_map, NP_MAP_NAME)) {
-                uint8_t m[4 + NP_MAP_NAME] = {(uint8_t)sc, (uint8_t)(sc >> 8), (uint8_t)(sc >> 16), (uint8_t)(sc >> 24)};
+            const int event_now = known && event;
+            if (!scene_told || sc != scene_sent || strncmp(map_now, my_map, NP_MAP_NAME) || event_now != my_event) {
+                uint8_t m[5 + NP_MAP_NAME] = {(uint8_t)sc, (uint8_t)(sc >> 8), (uint8_t)(sc >> 16), (uint8_t)(sc >> 24)};
                 const size_t ml = strlen(map_now);
                 memcpy(m + 4, map_now, ml < NP_MAP_NAME ? ml : NP_MAP_NAME);
+                m[4 + NP_MAP_NAME] = event_now ? NP_WHERE_EVENT : 0;
                 alive = send_frame(conn.fd, NP_SCENE, m, sizeof m);
-                snprintf(my_map, sizeof my_map, "%s", map_now);
+                snprintf(my_map, sizeof my_map, "%s", map_now), my_event = event_now;
                 if (InterlockedCompareExchange(&state, 0, 0) == HOS_NETPLAY_IN_LOBBY) lobby_line();
                 scene_sent = sc, scene_told = 1;
                 if (sc) hos_log("netplay: our scene: %s (the map %s)", place, map);
@@ -1370,6 +1375,44 @@ int hos_netplay_peer_anim(int id, NetAnim *out) {
 
 /* host/netplay_puppet.c, the game's thread: a player's newest place, their age, and when the place came (1); 0 none yet (no
    motion, or no appearance: a puppet waits for both) */
+/* ((Triforce) the NetPlay tab's Teleport to, host/netplay_tp.c) where a player is: their map ("" the title or a load) and
+   whether an event plays for them; 0 none said (not in the lobby, a build before) */
+int hos_netplay_peer_where(int id, char *map, size_t cap, int *event, char *name, size_t ncap) {
+    if (id < 1 || id > NP_MAX_PLAYERS || id == my_id || InterlockedCompareExchange(&state, 0, 0) != HOS_NETPLAY_IN_LOBBY) return 0;
+    AcquireSRWLockShared(&peers_lock);
+    const Peer *e = &peers[id];
+    const int has = e->in && e->where_known;
+    if (e->in && name && ncap) snprintf(name, ncap, "%s", e->name);
+    if (has) snprintf(map, cap, "%s", e->map), *event = e->where_event;
+    ReleaseSRWLockShared(&peers_lock);
+    return has;
+}
+static volatile LONG tp_want;   /* (the player the menu asked to go to, for the game's thread; 0 none) */
+static char tp_line[160];       /* (what the last ask came to: the row's line; under lock) */
+int hos_netplay_tp_take(void) { return (int)InterlockedExchange(&tp_want, 0); }
+void hos_netplay_tp_say(const char *fmt, ...) {
+    char t[sizeof tp_line];
+    va_list a;
+    va_start(a, fmt);
+    vsnprintf(t, sizeof t, fmt, a);
+    va_end(a);
+    AcquireSRWLockExclusive(&lock), snprintf(tp_line, sizeof tp_line, "%s", t), ReleaseSRWLockExclusive(&lock);
+    hos_log("netplay: teleport: %s", t);
+}
+/* the Teleport to row's player: from id, the next one in the lobby that way (dir 1 on, -1 back, 0 that one if still in), 0 none */
+static int tp_pick(int id, int dir, char *name, size_t cap) {
+    if (InterlockedCompareExchange(&state, 0, 0) != HOS_NETPLAY_IN_LOBBY) return 0;
+    AcquireSRWLockShared(&peers_lock);
+    int got = 0;
+    for (int k = dir ? 1 : 0; k <= NP_MAX_PLAYERS && !got; k++) {
+        const int i = ((id - 1 + (dir < 0 ? -k : k)) % NP_MAX_PLAYERS + NP_MAX_PLAYERS) % NP_MAX_PLAYERS + 1;
+        if (i != my_id && peers[i].in) got = i;
+    }
+    if (got && name && cap) snprintf(name, cap, "%s", peers[got].name);
+    ReleaseSRWLockShared(&peers_lock);
+    return got;
+}
+
 int hos_netplay_peer_pose(int id, float pos[3], float rot[9], int *age, int64_t *at) {
     if (id < 1 || id > NP_MAX_PLAYERS) return 0;
     AcquireSRWLockShared(&peers_lock);
@@ -1411,7 +1454,7 @@ void hos_netplay_autoconnect(void) {
 /* MkwVkHost netplay: the NetPlay tab's fields, its Connect, and the line under it; the state (HOS_NETPLAY_*) */
 int hos_netplay(int op, int field, char *text, int capacity) {
     ensure_loaded();
-    const int valid = field >= 0 && field < HOS_NETPLAY_FIELDS;
+    const int valid = op != HOS_NETPLAY_TP_PICK && op != HOS_NETPLAY_TP_GO && field >= 0 && field < HOS_NETPLAY_FIELDS;
     switch (op) {
     case HOS_NETPLAY_GET:
         if (valid && text && capacity > 0) {
@@ -1451,6 +1494,14 @@ int hos_netplay(int op, int field, char *text, int capacity) {
     case HOS_NETPLAY_SEED:   /* ((Triforce) the Lobby's seed row: host/netplay_rando.c; its own state answered) */
         return hos_np_rando_status(InterlockedCompareExchange(&state, 0, 0) == HOS_NETPLAY_IN_LOBBY, text, capacity);
     case HOS_NETPLAY_SEED_GET: return hos_np_rando_restart(text, capacity);
+    case HOS_NETPLAY_TP_PICK:   /* (field: the player now, and the way, (dir + 1) << 8) */
+        return tp_pick(field & 0xff, ((field >> 8) & 3) - 1, text, capacity > 0 ? (size_t)capacity : 0);
+    case HOS_NETPLAY_TP_GO:
+        if (field >= 1 && field <= NP_MAX_PLAYERS) InterlockedExchange(&tp_want, field), hos_netplay_tp_say("asked for");
+        break;
+    case HOS_NETPLAY_TP_LINE:
+        if (text && capacity > 0) AcquireSRWLockShared(&lock), snprintf(text, (size_t)capacity, "%s", tp_line), ReleaseSRWLockShared(&lock);
+        break;
     default: break;
     }
     return (int)InterlockedCompareExchange(&state, 0, 0);
