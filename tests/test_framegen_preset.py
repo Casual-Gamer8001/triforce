@@ -65,8 +65,16 @@ int saves = 0;
 void save() { ++saves; }
 namespace fps_levels { inline int step(int v, int) { return v; } }   /* ((Triforce) the FPS counter's levels and Auto (this PC): set_row's, not reached here */
 void auto_row_set(const int*) {}
+/* ((Triforce, 12-08) the Ray tracing row's presets and its page's rows: set_row's, not reached here */
+namespace rt_preset { inline int step(int v, int) { return v; } }
+void rt_row_set(const int*) {}
 void apply_pad_layout(int) {}
+constexpr int kLayoutAuto = 4;   /* ((Triforce) the Layout preset's Auto and its order: set_row's, not reached here */
+int layout_step(int v, int) { return v; }
 bool row_fixed(const int*) { return false; }
+int dlss5_step(const int*, int v, int) { return v; }   /* ((Triforce) DLSS 5's rows: set_row's, not reached here */
+void dlss5_changed(const int*) {}
+bool dlss5_unsaved(const int*) { return false; }   /* ((Triforce) the DLSS 5 preset, not saved: none here */
 int upscaler() { return 0; }
 unsigned upscalers_available() { return 1; }
 namespace ur {
@@ -84,6 +92,7 @@ int restart_slot_of(const Row&) { return -1; }   /* (no slot here: the plain val
 void apply_values(int*) {}
 struct { void note(const int*) {} } apply_state;
 std::atomic<int> res_held{0};   /* ((Triforce, 11-26) restart_value_of's Render resolution kept back: none here */
+namespace rt { inline bool scene_capable_unasked() { return false; } }   /* ((Triforce, 12-08) restart_value_of's Ray tracing row: asked */
 bool can_mic() { return false; }
 void mic_chosen() {}
 int output_pick;   // (the Output device row: its device is told to the host, not run here)
@@ -129,7 +138,7 @@ int main() {
     Row fps_cap = /* FPS_CAP_ROW */;
     CHECK(std::strcmp(fps_cap.name, "Frame rate cap") == 0);
     CHECK(std::strcmp(ini_key(fps_cap), "frame_rate_cap") == 0);
-    CHECK(std::strstr(fps_cap.help, "made frames come on top") != nullptr);
+    CHECK(std::strstr(fps_cap.help, "60 is safest") != nullptr);   /* ((12-06) the owner's words for the row) */
     /* the two rows are merged ones (the saved values have their own, hidden), each under its key; the method asks for the restart */
     CHECK(std::strcmp(method.name, "Frame generation") == 0 && std::strcmp(mult.name, "Frame generation multiplier") == 0);
     CHECK(method.value == &merged.fg_method && method.restart && !ini_row(method));
@@ -306,7 +315,7 @@ def fixture(source):
     row = re.search(r"struct Row \{.*?\n\};", menu, re.S)
     if not options or not tabs or not row:
         raise SystemExit("the menu's options, tabs, or row definition is missing")
-    fps_cap = re.search(r'\{TAB_GRAPHICS, "Frame rate cap", &opts\.fps_cap,', menu)
+    fps_cap = re.search(r'\{TAB_PERFORMANCE, "Frame rate cap", &opts\.fps_cap,', menu)   # ((12-06) the Performance tab's)
     if not fps_cap:
         raise SystemExit("missing Frame rate cap row")
     merged = menu[menu.index("struct Merged {"):menu.index("bool is_merged(const int* v)")]
@@ -334,8 +343,8 @@ def fixture(source):
             "#ifdef _WIN32", "#if defined(_WIN32) || defined(TF_TEST_WINDOWS)", 1),
         "/* FPS_CAP_ROW */": block(menu, fps_cap.start()),
         "/* SET_ROW */": definition(menu, "void set_row"),
-        "/* METHOD_ROW */": block(menu, menu.index('{TAB_GRAPHICS, "Frame generation", &merged.fg_method,')),
-        "/* MULT_ROW */": block(menu, menu.index('{TAB_GRAPHICS, "Frame generation multiplier", &merged.fg_mult,')),
+        "/* METHOD_ROW */": block(menu, menu.index('{TAB_PERFORMANCE, "Frame generation", &merged.fg_method,')),
+        "/* MULT_ROW */": block(menu, menu.index('{TAB_PERFORMANCE, "Frame generation multiplier", &merged.fg_mult,')),
         "/* SAVED_METHOD_ROW */": block(menu, menu.index('{TAB_HIDDEN, "Frame generation method", &opts.fg_method,')),
         "/* SAVED_MULT_ROW */": block(menu, menu.index('{TAB_HIDDEN, "Frame generation multiplier", &opts.fg_mult,')),
         "@ROOT@": source.as_posix(),

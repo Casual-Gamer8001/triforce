@@ -147,6 +147,9 @@ static partial class Tests
             ["TAB_DISPLAY"] = GameOptionTab.Display, ["TAB_GRAPHICS"] = GameOptionTab.Graphics, ["TAB_AUDIO"] = GameOptionTab.Audio,
             ["TAB_CONTROLS"] = GameOptionTab.Controls, ["TAB_SYSTEM"] = GameOptionTab.System, ["TAB_MOTION"] = GameOptionTab.Controls,
             ["TAB_PAGE"] = GameOptionTab.Controls,
+            // ((Triforce, 12-06) the Performance and Gameplay tabs, and the pages a tab's row opens: under that tab)
+            ["TAB_PERFORMANCE"] = GameOptionTab.Performance, ["TAB_GAMEPLAY"] = GameOptionTab.Gameplay, ["TAB_TONE"] = GameOptionTab.Display,
+            ["TAB_HUD"] = GameOptionTab.Display, ["TAB_PADAUDIO"] = GameOptionTab.Audio, ["TAB_TOGGLES"] = GameOptionTab.Controls,
         };
         // ((Triforce, options_version 8) the saved values the merged rows stand for: the TAB_HIDDEN rows, each a part here, with
         // the hidden row's range and vk_menu.h's default; and the merged rows' own (&merged.*): their default the view of their
@@ -253,12 +256,16 @@ static partial class Tests
             }
             else Equal(0, r.Choices.Count, r.Name + ": a slider has no choice list");
         }
-        Equal("Screen,Ultrawide,HUD,HDR,RenoDX,Accessibility,Overlay", string.Join(",", GameOptionsSchema.Sections(GameOptionTab.Display)), "Display's sections");
-        Equal("Evil HD,This PC,Upscaling,Anti-aliasing,N64 Classic,Frame generation,Frame rate & latency,Textures,Post-processing,Detail,Advanced", string.Join(",", GameOptionsSchema.Sections(GameOptionTab.Graphics)), "Graphics' sections");
-        Equal("Controller,Mouse & keyboard,Rumble,Gameplay,Motion,Hold to toggle,Controls", string.Join(",", GameOptionsSchema.Sections(GameOptionTab.Controls)), "Controls' sections");
-        Equal("Sound,Microphone,Controller speaker", string.Join(",", GameOptionsSchema.Sections(GameOptionTab.Audio)), "Audio's sections");
-        // ((Triforce) NFC: its Unlimited amiibo uses row; the NFC tag row before it opens a page, not a value)
-        Equal("Achievements,Game,Saves & reports,NFC,Online", string.Join(",", GameOptionsSchema.Sections(GameOptionTab.System)), "System's sections (with rows)");
+        // ((Triforce, 12-06) the menu's groups since its rework; a page's rows (Color & tone, HUD layout, the DualSense's, Hold to
+        // toggle) under their page's own headings, in their tab)
+        Equal("Screen,HDR,Tone mapping,Adjustments,HUD layout,Hearts and magic,Buttons,Minimap,Interface,Accessibility", string.Join(",", GameOptionsSchema.Sections(GameOptionTab.Display)), "Display's sections");
+        Equal("Quality,Resolution,Detail,Looks,Advanced", string.Join(",", GameOptionsSchema.Sections(GameOptionTab.Graphics)), "Graphics' sections");
+        Equal("Frame rate,Frame generation", string.Join(",", GameOptionsSchema.Sections(GameOptionTab.Performance)), "Performance's sections");
+        Equal("Controls,Buttons,Hold to toggle,Sticks & camera,Mouse & keyboard,Vibration,Motion", string.Join(",", GameOptionsSchema.Sections(GameOptionTab.Controls)), "Controls' sections");
+        Equal("Volume,Output,Microphone,Speaker & headphones,Where each sound plays", string.Join(",", GameOptionsSchema.Sections(GameOptionTab.Audio)), "Audio's sections");
+        // ((Triforce) amiibo: its Unlimited amiibo uses row; the Scan amiibo row before it opens a page, not a value)
+        Equal("Game,Achievements,amiibo", string.Join(",", GameOptionsSchema.Sections(GameOptionTab.Gameplay)), "Gameplay's sections (with rows)");
+        Equal("Language,Online", string.Join(",", GameOptionsSchema.Sections(GameOptionTab.System)), "System's sections (with rows)");
 
         string L(string key, int v) => GameOptionsSchema.Get(key).Label(v);
         string Cs(string key) => string.Join("|", GameOptionsSchema.Get(key).Choices.Select(c => c.Value + "=" + c.Label));
@@ -275,6 +282,9 @@ static partial class Tests
         Equal("0=Off|1=Even|2=Steady, any rate|3=Steady, refresh steps", Cs(GameOptionsSchema.PacingKey), "frame pacing, steady merged in");
         Equal("0=Auto|1=Switch|2=Xbox|3=PlayStation 4|4=PlayStation 5|5=Steam Deck|6=Keyboard & mouse", Cs("button_prompts"), "prompts");
         Equal("0=Insert or F1|1=F1 only|2=Insert, F1 or Esc|3=Insert, F1 or touchpad|4=Insert, F1, Esc or touchpad", Cs("menu_shortcut"), "menu shortcut");
+        // ((Triforce, 11-24) the Scenery group: host/scenes.c reads foliage= and rain= at the game's start)
+        Equal("0=Full|1=Reduced|2=Off", Cs("foliage"), "foliage");
+        Equal("0=On|1=Off", Cs("rain"), "rain");
         // (Low latency by the card's maker: NVIDIA's Reflex where it is not known)
         var vendorBefore = GameOptionsSchema.LatencyVendorOf;
         try

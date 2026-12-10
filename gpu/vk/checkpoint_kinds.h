@@ -35,6 +35,14 @@ inline const char* name(char c) {
     case 'U': return "upscaler's input passes, for network";
     case 'E': return "upscaler's evaluate, for network";
     case 'O': return "upscaler's output pass, for network";
+    // ((Triforce, 12-08) the ray tracing's work, gpu/vk/vk_rt_*.cpp: R's key is the pass's name (vk_draw.cpp checkpoint_what))
+    case 'L': return "rt bottom levels' build, count";
+    case 'T': return "rt top level's build, instances";
+    case 'Q': return "rt micromaps' build, count";
+    case 'K': return "rt mesh capture, draw of program";
+    case 'X': return "rt mesh capture, transform feedback draw";
+    case 'A': return "rt alpha bits, mesh draw";
+    case 'R': return "rt pass";
     default: return "?";
     }
 }
@@ -72,6 +80,12 @@ inline const char* gap(char c) {
     case 'O':
         return "the upscaler's sharpening (RCAS) and its output pass (its picture into the upscale's output or the scene), then "
                "the draws after the game's upscale network";
+    case 'L': case 'T': case 'Q':
+        return "that ray tracing build itself (bottom levels, the top level or the micromaps, recorded straight into the command "
+               "buffer), then the passes that trace against it";
+    case 'K': case 'X': return "that ray tracing capture of a draw's triangles (its compute or its transform feedback draw)";
+    case 'A': return "the baking of a mesh draw's cut-out bits for the rays";
+    case 'R': return "that ray tracing pass's dispatch, then the next marker's work";
     default: return "not known (a marker of no named kind)";
     }
 }

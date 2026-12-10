@@ -95,7 +95,7 @@ def check_rows(menu, header):
     order = re.findall(r'\{(TAB_\w+), "([^"]+)", &opts\.(\w+),', table)
     names = [name for _, name, _ in order]
     # (the tonemapper row has RenoDRT)
-    row = re.search(r'\{TAB_DISPLAY, "Tonemapper", &opts\.rdx_tonemap, 0, 2, 1, tx_rdx_tonemap,(.*?)\},\n', table, re.S)
+    row = re.search(r'\{TAB_TONE, "Tonemapper", &opts\.rdx_tonemap, 0, 2, 1, tx_rdx_tonemap,(.*?)\},\n', table, re.S)
     check(row and "RenoDRT" in row.group(1) and row.group(1).rstrip().endswith("nullptr, false, true"),
           "the RenoDX tonemapper row is not Vanilla, PsychoV35, RenoDRT, changing at once")
     check(re.search(r'const char\* tx_rdx_tonemap\(int v\) \{ return v == 2 \? "RenoDRT" : v \? "PsychoV35" : "Vanilla"; \}', menu),
@@ -105,8 +105,9 @@ def check_rows(menu, header):
     check(re.search(r"int rdx_tonemap = 1;", header), "the tonemapper's default is no longer PsychoV35: an options file from before would change")
     first, last = names.index("Tonemapper"), names.index("Bloom")
     for name, field, lo, hi, step, text, default, _ in NEW_ROWS:
-        row = re.search(r'\{TAB_DISPLAY, "%s", &opts\.%s, (-?\d+), (-?\d+), (\d+), (\w+),(.*?)\},\n' % (re.escape(name), field), table, re.S)
-        check(row, "vk_menu.cpp has no Display row \"%s\" on opts.%s" % (name, field))
+        row = re.search(r'\{TAB_TONE, "%s", &opts\.%s, (-?\d+), (-?\d+), (\d+), (\w+),(.*?)\},\n' % (re.escape(name), field), table, re.S)
+        # ((Triforce, 12-06) on the Display tab's Color & tone page, TAB_TONE)
+        check(row, "vk_menu.cpp has no Color & tone row \"%s\" on opts.%s" % (name, field))
         check((int(row.group(1)), int(row.group(2)), int(row.group(3)), row.group(4)) == (lo, hi, step, text),
               "the %s row is %s to %s by %s through %s, not %d to %d by %d through %s" % ((name,) + row.groups()[:4] + (lo, hi, step, text)))
         check((hi - lo) % step == 0 and lo <= default <= hi and (default - lo) % step == 0, "%s: its steps miss an end or its default" % name)

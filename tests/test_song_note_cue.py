@@ -125,7 +125,8 @@ static void frame(float step, int timed_now, int reads) {
     hos_frame_seconds_bits = timed_now ? oot_float_bits(seconds) : 0;
     memcpy(mem + 0x2010, &step, 4);
     for (uint32_t phase = 0; phase < 3; phase++)
-        if (hos_oot_sound_gate(&ctx, phase, 0x84c9e890ULL) && phase == 0 && !hos_oot_sound_module_held(1)) sound_engine();
+        if (hos_oot_sound_gate(&ctx, phase, 0x84c9e890ULL) && phase == 0 && !hos_oot_sound_module_held(OOT_SONG_NOTE_VTABLE))
+            sound_engine();
     for (int r = 0; r < reads; r++) {
         f_832b2af0(&ctx);
         f_832b2dc0(&ctx);

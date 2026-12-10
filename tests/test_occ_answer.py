@@ -279,7 +279,9 @@ def check_source(src):
     # ((Triforce, 11-22, the performance audit's GPUWORK-01) a draw that writes colour is told to the count right before a query
     # may begin: counted, and with RX_VK_OCC_DEPTH_ONLY=1 the count given up (tests/test_occ_depth_only.py runs it)
     # ((Triforce, 12-05) the pass begun with the depth textures the draw samples: depth_layouts.h)
-    in_order("vk_draw.cpp draw", d, ["if (occ_live) occ_draw_enter();", "begin_pass(cmd, at, depth_want.data(), depth_want.size());",
+    # ((Triforce) RX_VK_FALLBACK_OVERLAP: a draw its batch took is counted once, as it is first asked, not again when it is drawn)
+    in_order("vk_draw.cpp draw", d, ["if (occ_live) occ_draw_enter_first();",
+                                     "begin_pass(cmd, at, depth_want.data(), depth_want.size());",
                                      "if (occ_live && ps.open && (writes & 0xFF)) occ_draw_colour(cmd);",
                                      "if (occ_live && ps.open) occ_draw_begin(cmd);"])
     issued = d.count("st_draws++, ps.draws++;")

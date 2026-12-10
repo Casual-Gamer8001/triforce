@@ -16,7 +16,11 @@ static int64_t boot_ns;
 
 /* ---- nn::oe ------------------------------------------------------------------------------------------------- */
 HLE(_ZN2nn2oe10InitializeEv) { if (!boot_ns) boot_ns = hos_now_ns(); }
-HLE(_ZN2nn2oe17FinishStartupLogoEv) { hos_log("oe: startup logo finished"); }
+HLE(_ZN2nn2oe17FinishStartupLogoEv) {
+    hos_log("oe: startup logo finished");
+    void hos_startup_logo_done(void);   /* ((Triforce, 12-08) host/startup_guard.c: the title reached */
+    hos_startup_logo_done();
+}
 /* GetDesiredLanguage() -> settings::LanguageCode (char[8]) by value: the language the game shows. HOS_LANGUAGE, or language.txt
    beside the exe: its first line that is not blank or a comment. The file is written on the first start, with the choices: the 16
    languages in romfs/Mals. After SkyboundTotk PR 16 by sardigital. */

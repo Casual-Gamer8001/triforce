@@ -37,7 +37,11 @@ constexpr int kFanfare = 8, kSysCursor = 9, kSysDecide = 10;
 constexpr int kSettingsNavigate = 11, kSettingsSelect = 12, kSettingsBack = 13, kModsNavigate = 14, kModsSelect = 15,
               kModsBack = 16, kPauseBack = 17;
 // ((Triforce, 11-25) the owner, in the lab: "In the display, the on and off SFX are incorrect ... let me pick the correct SFX for the on and off selection for the settings". A toggle of the settings' tabs switched On, and switched Off: toggle_sound)
-constexpr int kSettingsOn = 18, kSettingsOff = 19, kLast = kSettingsOff;
+constexpr int kSettingsOn = 18, kSettingsOff = 19;
+// ((Triforce, the radial menus) an item or a gear put on the D-pad, a put refused, a radial menu's slot picked, ZL or ZR
+// stepping a slot's variants: radial_menu.cpp asks for them by a flag of its own (vk_menu.cpp menu_take_sound), never this
+// queue; here so that kLast stays vk_api.h's last HOS_MENU_SOUND_*)
+constexpr int kItemEquip = 20, kItemError = 21, kRadialCursor = 22, kRadialSwap = 23, kLast = kRadialSwap;
 
 // (State::page: the tabs' rows, a page over them, and the restart question, whose two buttons L and R choose between)
 constexpr int kPageRows = 0, kPageAsk = 5;

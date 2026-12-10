@@ -24,7 +24,10 @@ def function(source, head):
 
 def checks(inputs, fsr3):
     note = function(inputs, "void note_scene_draw(const Texture* color0, uint32_t width, uint32_t height, Texture* depth, uint64_t camera,")
-    check("if (!temporal_scene_format(color0->format) || !wanted()) return;" in note,
+    # ((Triforce, 12-08) the camera for FSR's inputs while they are wanted, the scene's size alone for frame generation's hold
+    # (RX_VK_FG_HOLD_2D): the format checked first for both)
+    check("if (!temporal_scene_format(color0->format)) return;" in note and "const bool keep = wanted()" in note and
+          "const bool take = keep && " in note,
           "vk_fsr3_inputs.cpp note_scene_draw does not keep the camera of the run's scene format (RGBA16F with RenoDX's HDR)")
     check("color0->format != VK_FORMAT_B10G11R11_UFLOAT_PACK32" not in note, "note_scene_draw still takes B10G11R11 alone")
     check('#include "vk_temporal.h"' in inputs, "vk_fsr3_inputs.cpp does not include vk_temporal.h for temporal_scene_format")
@@ -45,8 +48,8 @@ def main():
     fsr3 = (ROOT / "gpu/vk/vk_fsr3.cpp").read_text(encoding="utf-8")
     checks(inputs, fsr3)
     # (the old lines must fail)
-    old_note = inputs.replace("if (!temporal_scene_format(color0->format) || !wanted()) return;",
-                              "if (color0->format != VK_FORMAT_B10G11R11_UFLOAT_PACK32 || !wanted()) return;")
+    old_note = inputs.replace("if (!temporal_scene_format(color0->format)) return;",
+                              "if (color0->format != VK_FORMAT_B10G11R11_UFLOAT_PACK32) return;")
     old_up = fsr3.replace("if (!known && (!temporal_scene_format(in->format) || out->format != in->format ||",
                           "if (!known && (in->format != VK_FORMAT_B10G11R11_UFLOAT_PACK32 || out->format != VK_FORMAT_B10G11R11_UFLOAT_PACK32 ||")
     for name, a, b in (("the old note", old_note, fsr3), ("the old upscale check", inputs, old_up)):

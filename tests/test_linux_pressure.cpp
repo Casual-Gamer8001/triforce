@@ -23,6 +23,11 @@ int main() {
     // --- the switch ---
     CHECK(reserve_of(nullptr) == 0 && reserve_of("") == 0 && reserve_of("0") == 0 && reserve_of("x") == 0 && reserve_of("-5") == 0);
     CHECK(reserve_of("2560") == 2560 * kMB && reserve_of("1024") == 1024 * kMB);
+    // ((Triforce, 12-06) the Steam Deck's default: Source A's when the switch is not set (or empty), the switch's when it is
+    CHECK(reserve_with_default(nullptr, false) == 0 && reserve_with_default("", false) == 0);
+    CHECK(reserve_with_default(nullptr, true) == R && reserve_with_default("", true) == R);
+    CHECK(reserve_with_default("0", true) == 0 && reserve_with_default("x", true) == 0 && reserve_with_default("-5", true) == 0);
+    CHECK(reserve_with_default("4096", false) == 4096 * kMB && reserve_with_default("1024", true) == 1024 * kMB);
 
     // --- /proc/meminfo ---
     const char* usual =

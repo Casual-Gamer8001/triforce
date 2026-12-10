@@ -45,6 +45,8 @@ static int barrier_bind(void) { return 1; }
 
 static OotBarrier barrier;
 static int barrier_mode = -1;   /* (-1 not read yet, 0 off, 1 on) */
+static int barrier_auto;        /* ((Triforce, 12-06) HOS_OOT_BARRIER_WAIT unset: barrier_watch may turn the waits off */
+static volatile long long barrier_window_waits, barrier_window_full;   /* (barrier_watch's last window's end) */
 static volatile long long barrier_how[3], barrier_waited_ns, barrier_wakes, barrier_spun;
 
 /* (a switch's value that turns it off: 0, off, no, false, spaces around it let through; nothing at all is not off here) */
@@ -61,12 +63,20 @@ static int barrier_value_off(const char *v) {
    On by default: no wait here is longer than OOT_BARRIER_TIMEOUT_NS (the game's loop then looks again, as after its
    sleep), so a wake that never came costs a millisecond and not a job. Source A's in-run A/Bs standing in Castle Town's
    market (18 Nov), 4 cores: frame time -3.2 % in both runs (frames of 16.7 ms or more 30 -> 19 % and 26 -> 16 %); 16
-   cores: no difference either way. Not measured here. HOS_OOT_BARRIER_WAIT=0: the game's sleeps, as before. */
+   cores: no difference either way. Not measured here. HOS_OOT_BARRIER_WAIT=0: the game's sleeps, as before.
+   ((Triforce, 12-06) Unset: on, and watched (barrier_watch): a window of OOT_BARRIER_WATCH_WAITS waits of which more than a
+   quarter ran the whole millisecond (no wake came) turns them off for the run, the game's sleeps from then on. A player's
+   report (i9-14900K, 32 logical processors, Zora's River): 65-90% of the waits never got their wake, ~825 a second, and the
+   frame went from 31 to 80 ms over minutes; with the game's sleeps a flat 16.7 ms. The lab here (i7-13700K, 24): 0 of
+   16,384 waits ran the whole millisecond, and the sleeps were ~2% slower at half resolution (107.9 / 108.2 against 110.4 /
+   111.5 fps): a rule by processor count would have cost this PC to spare that one. HOS_OOT_BARRIER_WAIT=1: the waits,
+   never turned off; =0: the sleeps.) */
 int hos_oot_barrier_on(void) {
     int m = __atomic_load_n(&barrier_mode, __ATOMIC_ACQUIRE);
     if (__builtin_expect(m < 0, 0)) {
         const char *e = getenv("HOS_OOT_BARRIER_WAIT");
         m = !(e && barrier_value_off(e));
+        if (!e) __atomic_store_n(&barrier_auto, 1, __ATOMIC_RELAXED);
         /* (looked up before the mode is set, so a thread that reads a set mode has the two functions; every thread that
            gets here finds the same two) */
         if (!barrier_bind() && m) {
@@ -82,12 +92,32 @@ int hos_oot_barrier_on(void) {
     return m;
 }
 
+/* ((Triforce, 12-06) The waits watched, with HOS_OOT_BARRIER_WAIT unset: at every OOT_BARRIER_WATCH_WAITS waits that waited
+   (the one thread whose count reaches the multiple looks), the window's share of waits that ran the whole millisecond.
+   More than a quarter: no wake comes for most of them on this PC (writers of the mask words this patch does not hook),
+   each costs a millisecond on the game's threads, so the waits are turned off for the run and the game sleeps as it does on
+   the console. The hooks ask hos_oot_barrier_on at every look and every OR, so the next look sleeps; a wait already begun
+   ends at its timeout as before. Said once in the log. */
+#define OOT_BARRIER_WATCH_WAITS 8192
+static void barrier_watch(long long waits, long long full) {
+    if (!__atomic_load_n(&barrier_auto, __ATOMIC_RELAXED) || waits % OOT_BARRIER_WATCH_WAITS) return;
+    const long long w0 = __atomic_exchange_n(&barrier_window_waits, waits, __ATOMIC_RELAXED);
+    const long long f0 = __atomic_exchange_n(&barrier_window_full, full, __ATOMIC_RELAXED);
+    const long long dw = waits - w0, df = full - f0;
+    if (dw <= 0 || df * 4 <= dw) return;
+    int on = 1;
+    if (__atomic_compare_exchange_n(&barrier_mode, &on, 0, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED))
+        hos_log("barrier: %lld of the last %lld waits ran the whole %d ms with no wake: the game's job barriers sleep 20 us as "
+                "the game does from now on (HOS_OOT_BARRIER_WAIT=1: keep the waits)", df, dw, OOT_BARRIER_TIMEOUT_NS / 1000000);
+}
+
 static void barrier_count(int how, int64_t waited) {
     __atomic_add_fetch(&barrier_how[how], 1, __ATOMIC_RELAXED);
     if (waited) __atomic_add_fetch(&barrier_waited_ns, waited, __ATOMIC_RELAXED);
     const long long n0 = barrier_how[0], n1 = barrier_how[1], n2 = barrier_how[2];
     /* (every 16,384 waits that waited: the barrier sleeps came ~1,400 times a second standing in the market on 4 logical
        processors, Source A's samples, so about every 12 s) */
+    if (how != OOT_BARRIER_AT_ONCE) barrier_watch(n1 + n2, n2);
     if (how != OOT_BARRIER_AT_ONCE && !((n1 + n2) & 16383))
         hos_log("barrier: %lld looks: %lld found the masks moved already, %lld waited until they moved (%lld of them in the "
                 "spin, HOS_OOT_BARRIER_SPIN_US), %lld for the whole %d ms (a wait %.0f us on average); %lld wakes", n0 + n1 + n2, n0,

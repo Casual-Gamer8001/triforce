@@ -859,7 +859,8 @@ def test_wiring():
     webgpu = read("gpu/render/rx_nvn.cpp")
     check("case NOP_UI_TAG:" in webgpu, "the WebGPU replay does not ignore NOP_UI_TAG explicitly")
     api = read("gpu/vk/vk_api.h")
-    check("void (*ui_world)(int on);" in api and "#define MKWVK_API_VERSION 26" in api, "the host's ui_world is not in the API at version 26")
+    check("void (*ui_world)(int on);" in api and int(api.split("#define MKWVK_API_VERSION ", 1)[1].split()[0]) >= 26,
+          "the host's ui_world is not in the API at version 26 or later")
     check("hos_ui_world_set" in read("host/rx_backend.c"), "the host does not give the renderer ui_world")
     draw = read("gpu/vk/vk_draw.cpp")
     check("s.ui_tag" in draw and "framegen_world_target(at.color[0]" in draw and "world_second_on" in draw,

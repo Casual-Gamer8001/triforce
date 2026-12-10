@@ -38,8 +38,48 @@ def check_windows():
                       ("set_fullscreen(w, !fullscreen)", "the toggle"), ("break;", "other Alt keys to DefWindowProc")):
         if need not in sys_down:
             raise SystemExit("display.c: WM_SYSKEYDOWN lacks %s (%s)" % (need, why))
-    if "'\\r'" not in case(src, "WM_SYSCHAR"):
-        raise SystemExit("display.c: Alt+Enter's WM_SYSCHAR is not taken (Windows beeps)")
+    if "keymenu_dropped(wp, lp)" not in case(src, "WM_SYSCOMMAND"):
+        raise SystemExit("display.c: a lone Alt's SC_KEYMENU goes on to Windows' menu loop (the next key beeps)")
+    return case(src, "WM_SYSCHAR")
+
+
+# ((Triforce) the window's WM_SYSCHAR, compiled as it is: every Alt character but space is taken (Windows beeps at one with
+# no menu: Alt+W, Alt+1, Alt+Enter's); Alt+Space goes on to Windows, its system menu, with its parameters as they were
+SYSCHAR = r'''#include <stdio.h>
+#include <stdlib.h>
+typedef unsigned UINT;
+typedef unsigned long long WPARAM;
+typedef long long LPARAM, LRESULT;
+#define WM_SYSCHAR 0x0106
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); exit(1); } } while (0)
+static int forwarded;
+static WPARAM forwarded_wp;
+static LPARAM forwarded_lp;
+static LRESULT DefWindowProcA(void *w, UINT msg, WPARAM wp, LPARAM lp) {
+    (void)w, (void)msg;
+    forwarded++, forwarded_wp = wp, forwarded_lp = lp;
+    return 7;
+}
+static LRESULT proc(void *w, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    @CASE@
+    }
+    return DefWindowProcA(w, msg, wp, lp);
+}
+int main(void) {
+    const LPARAM alt = 1LL << 29 | 0x11LL << 16 | 1;   /* (the Alt bit, a scan code, a repeat count of 1) */
+    const char taken[] = {'w', 'W', 'a', '1', '/', '\r'};
+    for (unsigned i = 0; i < sizeof taken; i++) {
+        forwarded = 0;
+        CHECK(proc(0, WM_SYSCHAR, (WPARAM)taken[i], alt) == 0 && !forwarded);
+    }
+    forwarded = 0;
+    CHECK(proc(0, WM_SYSCHAR, ' ', alt | 0x39LL << 16) == 7 && forwarded == 1 && forwarded_wp == ' ' &&
+          forwarded_lp == (alt | 0x39LL << 16));
+    printf("PASS: every Alt character but space is the window's (no beep); Alt+Space is Windows' menu\n");
+    return 0;
+}
+'''
 
 
 def check_linux():
@@ -78,18 +118,19 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--cc", default="gcc")
     a = p.parse_args()
-    check_windows()
+    syschar = check_windows()
     check_linux()
     hid = (ROOT / "host" / "nn_hid.c").read_text(encoding="utf-8")
     fn = block(hid, "static int kmap_down(")
     if "kmap_down(key_bind[i][k], key)" not in hid:
         raise SystemExit("nn_hid.c: the bound keys no longer go through kmap_down")
     with tempfile.TemporaryDirectory(prefix="alt-enter-") as tmp:
-        c = Path(tmp) / "fixture.c"
-        exe = Path(tmp) / "fixture"
-        c.write_text(FIXTURE.replace("@KMAP_DOWN@", fn), encoding="utf-8")
-        subprocess.run([a.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", str(c), "-o", str(exe)], check=True)
-        subprocess.run([str(exe)], check=True)
+        for name, text in (("fixture", FIXTURE.replace("@KMAP_DOWN@", fn)), ("syschar", SYSCHAR.replace("@CASE@", syschar))):
+            c = Path(tmp) / (name + ".c")
+            exe = Path(tmp) / name
+            c.write_text(text, encoding="utf-8")
+            subprocess.run([a.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", str(c), "-o", str(exe)], check=True)
+            subprocess.run([str(exe)], check=True)
 
 
 if __name__ == "__main__":

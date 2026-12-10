@@ -53,6 +53,20 @@ int main() {
             CHECK(c >= kSouth && c <= kNorth && k >= kSouth && k <= kNorth && c != k);
         }
     CHECK(dot(kSouth) == 3 && dot(kEast) == 1 && dot(kWest) == 2 && dot(kNorth) == 0);
+    {   // ((Triforce, 12-06) the presets' A and B: Nintendo (and anything not a preset) A right, B bottom; Xbox / PC and Swap Face
+        // A bottom, B right)
+        int a, b;
+        preset_face(0, &a, &b);
+        CHECK(a == kEast && b == kSouth);
+        preset_face(1, &a, &b);
+        CHECK(a == kSouth && b == kEast);
+        preset_face(2, &a, &b);
+        CHECK(a == kSouth && b == kEast);
+        preset_face(3, &a, &b);
+        CHECK(a == kEast && b == kSouth);
+        preset_face(-1, &a, &b);
+        CHECK(a == kEast && b == kSouth);
+    }
     std::printf("PASS: confirm and back follow A and B\n");
 }
 '''
@@ -148,9 +162,10 @@ def main():
     m = re.search(r"enum \{ HOS_PAD_TOUCHPAD = (\d+) \};", api)
     if not m or int(m.group(1)) <= 25 or int(m.group(1)) > 31:
         raise SystemExit("FAIL: vk_api.h: the touchpad's bit must be past the sticks' menu bits (20 to 25)")
-    # (the pad: confirm and back from A's and B's bindings, every tick, not fixed positions)
-    need(tick, r"menu_keys::confirm_back\(host->binding\(HOS_BIND_PAD, HOS_SW_A, 0\), host->binding\(HOS_BIND_PAD, HOS_SW_B, 0\)",
-         "confirm and back are not taken from A's and B's bindings")
+    # (the pad: confirm and back where the Layout preset puts A and B, every tick (the last preset while the controls are
+    # Custom): ((Triforce, 12-06) A moved to a trigger still confirms with its face button, as in the game's menus)
+    need(tick, r"menu_keys::preset_face\(menu_layout_base\(\), &a, &b\);\s*menu_keys::confirm_back\(a, b, &pad_confirm, &pad_back\);",
+         "confirm and back are not the Layout preset's A and B")
     need(tick, r"press\[5\] \|= pad\(pad_back\)", "the pad's back is not B's button")
     need(tick, r"press\[7\] \|= pad\(pad_confirm\)", "the pad's confirm is not A's button")
     if re.search(r"press\[[57]\] \|= pad\(HOS_PAD_(SOUTH|EAST)\)", tick):
@@ -159,9 +174,10 @@ def main():
          "RX_VK_MENU_SCRIPT's pad presses do not go through the same mapping")
     # (the page links on the tabs: confirm opens them)
     need(tick, r"if \(r\.cheat >= 0\) cheat_press\(r\.cheat, press, changed\)", "the debug tools' rows do not act on the Debug tab")
-    need(tick, r"press\[7\] && is_motion_row\(r\)\) cur_tab = TAB_MOTION", "Motion does not open on confirm")
+    # ((Triforce, 12-06) every page's row the one way, kSubPages: the Motion row's too)
+    need(tick, r"press\[7\] && page_of_row\(r\) >= 0\) \{", "Motion does not open on confirm")
     need(tick, r"press\[7\] && !r\.value && can_bind\(\)\) page = 1", "Controls does not open on confirm")
-    need(tick, r"press\[5\] && cur_tab == TAB_MOTION\) cur_tab = TAB_CONTROLS", "back does not leave the Motion page")
+    need(tick, r"press\[5\] && is_sub_page\(cur_tab\)\) cur_tab = strip_tab\(cur_tab\)", "back does not leave the Motion page")
     # (a click on a link row is confirm)
     need(tick, r"else if \(!d\.value\) press\[7\] = true;", "a click on a page row does not open it")
     # (the debug tools, rows of the Debug tab: confirm on Teleport opens its list, on Inventory the editor; the list pages go

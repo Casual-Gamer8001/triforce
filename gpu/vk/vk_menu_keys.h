@@ -17,6 +17,16 @@ inline void confirm_back(int a, int b, int* confirm, int* back) {
     *back = face_b && b != *confirm ? b : *confirm == kEast ? kSouth : kEast;
 }
 
+/// ((Triforce, 12-06) Where a Layout preset puts A and B (vk_menu.cpp apply_pad_layout: 0 Nintendo, A on the right and B at
+/// the bottom; 1 Xbox / PC and 2 Swap Face, A at the bottom and B on the right; anything else as Nintendo). The menus confirm
+/// and go back with these, not with what A and B are bound to since: his "if you change the A button to right trigger, you
+/// can no longer press A to select things in the title menu or options menu" (host/nn_hid.c, HOS_OPT_MENU_FACE)
+inline void preset_face(int layout, int* a, int* b) {
+    const bool nintendo = layout != 1 && layout != 2;
+    *a = nintendo ? kEast : kSouth;
+    *b = nintendo ? kSouth : kEast;
+}
+
 /// The button prompts' dot for a position (vk_ui.h glyph: 0 the top, 1 the right, 2 the left, 3 the bottom)
 inline int dot(int position) {
     switch (position) {

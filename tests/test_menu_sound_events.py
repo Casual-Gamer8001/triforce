@@ -189,7 +189,10 @@ int main() {
     CHECK(sound_for(sound_of(rows(1, 0), rows(2, 0), In().tr()), false, false) == kTabRight);
     CHECK(kSettingsNavigate == kSysDecide + 1 && kSettingsSelect == kSettingsNavigate + 1 && kSettingsBack == kSettingsSelect + 1);
     CHECK(kModsNavigate == kSettingsBack + 1 && kModsSelect == kModsNavigate + 1 && kModsBack == kModsSelect + 1);
-    CHECK(kPauseBack == kModsBack + 1 && kSettingsOn == kPauseBack + 1 && kSettingsOff == kSettingsOn + 1 && kLast == kSettingsOff);
+    CHECK(kPauseBack == kModsBack + 1 && kSettingsOn == kPauseBack + 1 && kSettingsOff == kSettingsOn + 1);
+    /* ((Triforce) the radial menus' four after them, the last the queue's last (radial_menu.cpp asks for them by its own flag) */
+    CHECK(kItemEquip == kSettingsOff + 1 && kItemError == kItemEquip + 1 && kRadialCursor == kItemError + 1 &&
+          kRadialSwap == kRadialCursor + 1 && kLast == kRadialSwap);
     {   /* ((Triforce, 11-25) a toggle switched: On or Off by its value now; a row that is no toggle, another row, or no change
            keeps the sound it had; the Mods screen's and the other sounds as they are */
         State off = rows(1, 2, 0), on = rows(1, 2, 1);
@@ -221,7 +224,9 @@ int main() {
        queue's last */
     for (int s = kSettingsNavigate; s <= kSettingsOff; s++) CHECK(q.put(s, 1000));
     for (int s = kSettingsNavigate; s <= kSettingsOff; s++) CHECK(q.take(1000) == s);
-    CHECK(!q.put(kSettingsOff + 1, 1000));
+    for (int s = kItemEquip; s <= kRadialSwap; s++) CHECK(q.put(s, 1000));   /* ((Triforce) the radial menus': the queue's too */
+    for (int s = kItemEquip; s <= kRadialSwap; s++) CHECK(q.take(1000) == s);
+    CHECK(!q.put(kLast + 1, 1000));
     CHECK(q.take(2000) == kNone);
     CHECK(q.put(kCursor, 0) && q.put(kDecide, kStaleNs) && q.put(kCancel, kStaleNs + 10));
     CHECK(q.take(kStaleNs + 1) == kDecide);   /* (the cursor a quarter second and more ago: dropped) */
@@ -328,7 +333,12 @@ def main():
     check(tick.index("else if (press[7] && share_row(r)) share_press(") < put < tick.index("names_tick();"),
           "the sound is not told after the tick's input (and with the Menu sounds row above 0 alone)")
     check(tick.count("sound_queue.put(") == 1, "menu_tick puts a sound in more than one place")
-    check("int menu_take_sound() { return sound_queue.take(prof_now()); }" in menu, "menu_take_sound does not take from the queue")
+    # ((Triforce) the radial menus' own sound first, by their flag (radial_menu_take_put_sound), with the Menu sounds row above 0;
+    # then the queue, which has one putter, the menu's thread)
+    take = menu[menu.index("int menu_take_sound() {"):]
+    take = take[:take.index("\n}\n")]
+    check("return sound_queue.take(prof_now());" in take and "radial_menu_take_put_sound()" in take and "opts.menu_sounds > 0" in take,
+          "menu_take_sound does not take from the queue (after the radial menus' own sound)")
     check("if (id == HOS_OPT_MENU_SOUND) return menu_take_sound();" in replay and
           "if (id == HOS_OPT_MENU_SOUND_VOLUME) return std::clamp(opts.menu_sounds, 0, 100);" in replay,
           "the renderer does not answer the host's two options: the sounds asked for, the Menu sounds row")
@@ -344,9 +354,10 @@ def main():
     # ((Triforce, 11-22, N64 Classic) the Remembered page: its own page to the ear, and its two actions' press kept for the sound
     check("constexpr int kSoundPageN64 = 10;" in menu, "vk_menu.cpp: the Remembered page has no page of its own to the ear (10)")
     state = block(menu, "static menu_sound::State sound_state() {")
+    # ((Triforce, 12-06) and each page of kSubPages a page of its own to the ear, under its tab (strip_tab)
     check("const bool n64_page = page == 0 && cur_tab == TAB_N64;" in state and
-          "s.page = motion ? kSoundPageMotion : n64_page ? kSoundPageN64 : turf_page ? kSoundPageSimTurf : page;" in state and
-          "cur_tab == TAB_N64 || cur_tab == TAB_SIM_TURF ? (int)TAB_GRAPHICS : cur_tab" in state,
+          "s.page = motion ? kSoundPageMotion : n64_page ? kSoundPageN64 : turf_page ? kSoundPageSimTurf : sub_page ? kSoundPageSub + cur_tab : page;" in state and
+          "s.tab = strip_tab(cur_tab);" in state,
           "sound_state: the Remembered page is not its own page under Graphics' tab")
     # ((Triforce, 11-24) the Simulated turf page likewise, a page of its own to the ear, and its Reset's press kept for the sound)
     check("constexpr int kSoundPageSimTurf = 11;" in menu and
@@ -354,7 +365,7 @@ def main():
           "else if (press[7] && is_sim_turf_reset_row(r)) sim_turf_reset(), changed = true;" in tick,
           "the Simulated turf page is not its own page to the ear, or its Reset takes its press")
     check("else if (press[7] && n64_action(r)) n64_act(n64_action(r)), changed = true;" in tick and
-          "else if (press[7] && is_n64_page_row(r)) cur_tab = TAB_N64," in tick,
+          "else if (press[7] && page_of_row(r) >= 0) {" in tick,
           "menu_tick: Copy Faithful and Reset to defaults do not keep their press for the sound (decide)")
     events = (vk / "menu_sound_events.h").read_text(encoding="utf-8")
     check("if (sound <= kNone || sound > kLast) return false;" in events,
@@ -379,7 +390,7 @@ def main():
         .replace("@TEXT@", block(menu, "const char* tx_percent(int v) {") + "\n" +
                  re.search(r"const char\* tx_menu_sounds\(int v\) \{[^\n]*\}", menu).group(0)) \
         .replace("@ROW@", row.group(0)) \
-        .replace("@INI@", "bool is_merged(const int*) { return false; }   /* ((Triforce, options_version 7) no merged row here */\nint output_pick;   /* (the Output device row) */\n" + block(menu, "bool ini_row(") + "\n" + block(menu, "const char* ini_key(")) \
+        .replace("@INI@", "bool is_merged(const int*) { return false; } bool dlss5_unsaved(const int*) { return false; }   /* ((Triforce, options_version 7) no merged row here */\nint output_pick;   /* (the Output device row) */\n" + block(menu, "bool ini_row(") + "\n" + block(menu, "const char* ini_key(")) \
         .replace("@LOOP@", loop)
     with tempfile.TemporaryDirectory(prefix="menu-sound-events-") as tmp:
         run(a.cxx, EVENTS.replace("@ROOT@", ROOT.as_posix()), "events.cpp", tmp, [] if os.name == "nt" else ["-pthread"])

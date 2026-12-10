@@ -477,7 +477,7 @@ def main():
         check(dim in body and "AddRectFilled(ImVec2(0, 0), ImVec2(c.w, c.h)" not in body,
               head + " its dim is the column's alone, under the header and the Full panel inside the game's Options screen")
     opts = block(menu, "void draw_options(ui::Ctx& c) {")
-    check(opts.index("header_layer(c, true);") < opts.index("ui::banner(c, hh);") < opts.index("draw_tabs(c, cur_tab") <
+    check(opts.index("header_layer(c, true);") < opts.index("ui::banner(c, hh);") < opts.index("draw_tabs(c, strip_tab(cur_tab)") <
           opts.index("header_layer(c, false);") < opts.index("caption(c, hx0, hx1"), "draw_options: the header is not drawn over the Full panel")
     tb = block(menu, "float title_banner(ui::Ctx& c, const char* title, const char* right) {")
     check(tb.index("header_layer(c, true);") < tb.index("ui::banner(c, 0, title);") < tb.index("header_layer(c, false);"),

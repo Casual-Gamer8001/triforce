@@ -4,7 +4,8 @@
    no emulated GPU, so the renderer is the only way to a picture.
    HOS_HEADLESS=1: no window (scripted runs; the renderer draws offscreen). Closing the window ends the run.
    HOS_WINDOW_NOACTIVATE=1: the window opens behind the one in front (test runs do not take the keyboard).
-   HOS_WINDOW_SIZE=<w>x<h>: the client area (default 1280x720 at 96 dpi). F10 or Alt+Enter: fullscreen (F11 is off).
+   HOS_WINDOW_SIZE=<w>x<h>: the client area (at 96 dpi; default: the Output resolution's picture, fitted to the screen:
+   window_fit_output). F10 or Alt+Enter: fullscreen (F11 is off).
    Mouse: a click in the window captures the mouse (hidden, kept in the window), Esc or leaving the window releases
    it (nn_hid.c reads its motion). While the Insert menu is open the mouse is free (the cursor shown, for the menu's
    clicks: hos_mouse_pointer) and the game gets none of it; the capture it had comes back when the menu closes. The same
@@ -39,6 +40,9 @@ static volatile LONG mouse_dx, mouse_dy;
 static volatile LONG mouse_captured;
 static int cursor_hidden;
 
+/* ((Triforce) nn_hid.c, the item carousel's steps: captured at this moment (mouse_stick's capture is its last tick's: Esc lets
+   the mouse go between two) */
+int hos_mouse_captured_now(void) { return mouse_captured != 0; }
 int hos_mouse_take(int32_t *dx, int32_t *dy) {
     *dx = InterlockedExchange(&mouse_dx, 0);
     *dy = InterlockedExchange(&mouse_dy, 0);
@@ -608,9 +612,12 @@ static LRESULT CALLBACK wndproc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_SYSKEYUP:   /* (the release of F10: left to Windows it enters the menu loop, and the game seems to freeze until a key) */
         if (wp == VK_F10) return 0;
         break;
-    case WM_SYSCHAR:   /* (its character: without this Windows beeps, as for an Alt key with no menu) */
-        if (wp == '\r') return 0;
-        break;
+    case WM_SYSCHAR:
+        /* (an Alt character: Windows beeps at one with no menu to open. (Triforce) Every one is taken now, Alt+W, Alt+1 and
+           the rest as Alt+Enter's was (they rang Windows' "ding"), but space: Alt+Space is the window's system menu. Alt+Enter,
+           F10 and Alt+F4 are WM_SYSKEYDOWN's, above; a lone Alt's menu loop is keymenu_dropped's) */
+        if (wp == ' ') break;
+        return 0;
     case WM_CHAR:   /* ((Triforce) a character typed: the menu's when it takes text) */
         typed_text(w, wp);
         return 0;
@@ -703,6 +710,45 @@ static void display_start_failed(const char *operation) {
     ExitProcess(1);
 }
 
+/* ((Triforce, 12-08) The window's first size: its client area the Output resolution's picture in the screen's own pixels (the
+   game's frame height, at the picture's shape: the Output resolution's own when it is not 16:9, else the Ultrawide row's or
+   16:9), made smaller with its shape kept until it and its frame fit the work area of the screen it opens on, and centred
+   there. Before, it was 1280 x 720 times the screen's scale whatever the Output resolution: a 1920 x 1080 picture on a
+   3440 x 1440 screen at 100 % got a 1280 x 720 window (#bug-tracker "Game window height remains locked around 720p
+   regardless of Output Resolution setting"). Fullscreen sizes the window to the screen after this, as before */
+uint32_t hos_output_size(int height);   /* (host/nn_applet.c) */
+float hos_output_ratio(void);
+static void window_fit_output(HWND w) {
+    extern float hos_aspect_ratio;
+    const uint32_t oh = hos_output_size(1);
+    if (!oh) return;
+    const float shape = hos_output_ratio() > 0.0f ? hos_output_ratio() : hos_aspect_ratio > 0.0f ? hos_aspect_ratio : 16.0f / 9.0f;
+    double cw = (double)oh * shape, ch = (double)oh;
+    RECT wr, cr;
+    if (!GetWindowRect(w, &wr) || !GetClientRect(w, &cr)) return;
+    const int fw = (wr.right - wr.left) - (cr.right - cr.left), fh = (wr.bottom - wr.top) - (cr.bottom - cr.top);
+    MONITORINFO mi;
+    memset(&mi, 0, sizeof mi);
+    mi.cbSize = sizeof mi;
+    if (!GetMonitorInfoA(MonitorFromWindow(w, MONITOR_DEFAULTTOPRIMARY), &mi)) return;
+    const double aw = (double)(mi.rcWork.right - mi.rcWork.left - fw), ah = (double)(mi.rcWork.bottom - mi.rcWork.top - fh);
+    if (aw < 64 || ah < 64) return;
+    double k = 1.0;
+    if (cw > aw) k = aw / cw;
+    if (ch * k > ah) k = ah / ch;
+    const int iw = (int)(cw * k + 0.5), ih = (int)(ch * k + 0.5);
+    const int x = mi.rcWork.left + ((mi.rcWork.right - mi.rcWork.left) - (iw + fw)) / 2;
+    const int y = mi.rcWork.top + ((mi.rcWork.bottom - mi.rcWork.top) - (ih + fh)) / 2;
+    SetWindowPos(w, NULL, x, y, iw + fw, ih + fh, SWP_NOZORDER | SWP_NOACTIVATE);
+    hos_log("display: the window %dx%d (the Output resolution's %ux%u%s; HOS_WINDOW_SIZE=<w>x<h>: another)", iw, ih,
+            (unsigned)(cw + 0.5), oh, k < 1.0 ? ", made smaller to fit the screen" : "");
+}
+
+/* ((Triforce, 12-08) host/startup_guard.c: the window closed for a restart, as the Insert menu's Restart now does */
+void hos_display_restart(void) {
+    if (hwnd) PostMessageA(hwnd, WM_APP + 9, 0, 0);
+}
+
 static DWORD WINAPI display_main(void *p) {
     (void)p;
     {   /* (nothing is typed here. Windows' text services, set up under DefWindowProc as the window was sized, ended the process: a
@@ -724,12 +770,13 @@ static DWORD WINAPI display_main(void *p) {
     extern float hos_aspect_ratio;
     /* (the picture's shape when it is not 16:9, the Output resolution's own or the Ultrawide row's: 960 x 720 for 4:3, 1728 x 720 for 3840 x 1600) */
     int win_w = hos_aspect_ratio > 0.0f ? (int)(720 * hos_aspect_ratio + 0.5f) : 1280, win_h = 720;
+    int sized = 0;   /* ((Triforce, 12-08) HOS_WINDOW_SIZE given: that size, times the screen's scale, as before */
     if (getenv("HOS_WINDOW_SIZE")) {
         int w = 0, h = 0;
         /* ((Triforce) at most 16384 a side: the window's rectangle with its frame, and the size times the screen's dpi
            below, are ints, and wrapped for a huge one) */
         if (sscanf(getenv("HOS_WINDOW_SIZE"), "%dx%d", &w, &h) == 2 && w >= 64 && h >= 64 && w <= 16384 && h <= 16384)
-            win_w = w, win_h = h;
+            win_w = w, win_h = h, sized = 1;
     }
     RECT r = {0, 0, win_w, win_h};
     AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
@@ -738,7 +785,9 @@ static DWORD WINAPI display_main(void *p) {
                          CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, NULL, NULL, wc.hInstance, NULL);
     if (!hwnd) display_start_failed("CreateWindowA");
     theme_caption(hwnd);
-    if (window_dpi(hwnd) != 96) {
+    if (!sized) {
+        window_fit_output(hwnd);
+    } else if (window_dpi(hwnd) != 96) {
         const UINT dpi = window_dpi(hwnd);
         RECT s = {0, 0, (LONG)((int64_t)win_w * dpi / 96), (LONG)((int64_t)win_h * dpi / 96)};
         AdjustWindowRect(&s, WS_OVERLAPPEDWINDOW, FALSE);

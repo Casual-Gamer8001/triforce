@@ -53,6 +53,12 @@ int main() {
     CHECK(!std::strcmp(computes(kMost, "all"), "all"));
     CHECK(!std::strcmp(computes(kAll, "listed"), "listed"));
     CHECK(!std::strcmp(computes(kAll, "none"), "none"));
+    // ((Triforce, 12-03) the prediction before the title on this driver: not on AMD's but RADV unless RX_VK_PREDICT_TITLE=1)
+    CHECK(predict_title_ok(nullptr, false));
+    CHECK(!predict_title_ok(nullptr, true));
+    CHECK(predict_title_ok("1", true));
+    CHECK(!predict_title_ok("0", false));
+    CHECK(!predict_title_ok("", true) && predict_title_ok("", false));   // (empty: as unset)
     if (failed) return 1;
     std::printf("compile_level: all checks passed\n");
     return 0;
@@ -84,7 +90,9 @@ def check_source():
     before = body(draw, "bool predict_before_title(bool prepared) {")
     need("vk_draw.cpp: predict_before_title()", before,
          ["compile_level::mark_owed(level, prepared)", "compile_level::predict_now(level, prepared, owed)",
-          "!predicted_read(pstamp).count(kPredictedAll)", "remove(mark.c_str())", "warmed_stamp(gpl_wanted())"])
+          "!predicted_read(pstamp).count(kPredictedAll)", "remove(mark.c_str())", "warmed_stamp(gpl_wanted())",
+          'compile_level::predict_title_ok(getenv("RX_VK_PREDICT_TITLE"),',
+          "dev.props.vendorID == 0x1002 && dev.driver_id != VK_DRIVER_ID_MESA_RADV"])
     run = body(draw, "void predict_run(void (*progress)(size_t done, size_t total)) {")
     need("vk_draw.cpp: predict_run()", run, ["remove(predict_most_path().c_str());"])
     # (every caller of predict_run asks first)
@@ -102,7 +110,7 @@ def check_source():
     need("vk_menu.cpp", menu, ['{TAB_DEBUG, "Compile shaders", &opts.compile_shaders, 0, 1, 1, tx_compile_shaders,'])
     need("vk_menu.h", menu_h, ["int compile_shaders = 0;"])
     need("docs/development.md", (ROOT / "docs/development.md").read_text(encoding="utf-8"),
-         ["`RX_VK_COMPILE_SHADERS=all` or `most`"])
+         ["`RX_VK_COMPILE_SHADERS=all` or `most`", "`RX_VK_PREDICT_TITLE=1` or `0`"])
 
 
 def main():

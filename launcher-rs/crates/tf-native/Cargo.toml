@@ -1,0 +1,24 @@
+[package]
+name = "tf-native"
+version = "0.1.0"
+description = "The build's file work done in parallel: a .nup's romfs unpacked, a romfs folder mirrored by hard links"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "triforce-tool"
+path = "src/bin/triforce-tool.rs"
+
+[dependencies]
+zstd.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

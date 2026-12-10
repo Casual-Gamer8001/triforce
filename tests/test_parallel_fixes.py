@@ -131,6 +131,9 @@ def check_replay():
     only = function(replay, "bool par_stream_order_only() {")
     check("const bool hooks = par_temporal_hooks();" in only and "const bool only = hooks && !par_temporal_on();" in only,
           "par_stream_order_only no longer keeps such a frame on the replay thread alone with RX_VK_PARALLEL_TEMPORAL=0")
+    # ((Triforce, 12-08) and a frame with a Ray tracing row on (vk_rt.h): its parts are told the draws in the stream's order)
+    check("const bool rays = rt::on();" in only and "return only || rays;" in only,
+          "par_stream_order_only no longer keeps a frame with a Ray tracing row on on the replay thread alone")
     handle = function(replay, "const uint8_t* replay_handle(VkCommandBuffer& cmd, const uint8_t* h, bool may_stop = false) {")
     serial = handle[:handle.index("// the dry pass")]
     check("|| par_stream_order_only() || (hooks && temporal_pre_pending())) {" in serial and "replay(cmd, state, h);" in serial,

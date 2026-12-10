@@ -308,7 +308,8 @@ def checks(t):
           "FSR 4's own sharpening is not the Sharpness row's")
     # DLSS: RCAS over its picture before the HUD, into the output and the picture before the bloom
     chain = function(temporal, "bool chain(VkCommandBuffer cmd, int mode, Engine& engine, const Camera& cam,", last=True)
-    check("fsr3::rcas(cmd, s.output.view, s.sharp.view, s.output.width, s.output.height, temporal_sharpness())" in chain and
+    # ((Triforce) over DLSS 5's picture where it runs: engine_picture, the engine's own otherwise)
+    check("fsr3::rcas(cmd, engine_picture.view, s.sharp.view, s.output.width, s.output.height, temporal_sharpness())" in chain and
           "const bool own_rcas = ur::is_dlss(mode) || ur::is_xess(mode);" in chain and
           "if (own_rcas && temporal_sharpness() > 0.0f && sharpen_rules::lone_rcas(pre != nullptr, scene_rgba16f) &&"
           in chain and "const bool scene_rgba16f = in_format == VK_FORMAT_R16G16B16A16_SFLOAT;" in chain,
@@ -413,7 +414,7 @@ def checks(t):
     # the menu: the row's help and default, no 80% advice left
     row = menu[menu.index('{TAB_GRAPHICS, "Sharpness", &opts.sharpness'):]
     row = row[:row.index("hn_sharpness},")]
-    check("before the HUD" in row and "0 is off" in row and "with any filter" not in row, "the Sharpness row's help is the old one")
+    check("after upscaling" in row and "0 is off" in row and "with any filter" not in row, "the Sharpness row's help is the old one")   # ((12-06) where it sharpens is the line under it, hn_sharpness)
     hint = function(menu, "const char* hn_sharpness(int v, int variant) {")
     check("temporal_sharpens_3d()" in hint and "80%" not in hint, "the Sharpness hint does not say where it sharpens")
     check("Sharpness to around 80%" not in menu, "the menu still tells DLSS to take Sharpness 80% at the window")

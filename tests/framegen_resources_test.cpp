@@ -22,10 +22,17 @@
 namespace fixture {
 using VmaAllocation = void*;
 constexpr int kMaxMult = 8;
-struct Device { VkDevice device{}; bool push_descriptor = true, offscreen = false; std::mutex present_mu; } dev;
+// ((Triforce) the GPU's shared memory, for fg_flow.comp's tiles (vk_framegen.cpp flow_tiled_fits): Vulkan's least
+struct Device {
+    VkDevice device{};
+    VkPhysicalDeviceProperties props{};
+    bool push_descriptor = true, offscreen = false;
+    std::mutex present_mu;
+    Device() { props.limits.maxComputeSharedMemorySize = 16384; }
+} dev;
 struct Options { int framegen = 2; } opts;
 auto vkCmdPushDescriptorSetKHR = reinterpret_cast<PFN_vkCmdPushDescriptorSetKHR>(uintptr_t(1));
-constexpr uint32_t FG_COPY_COMP_SPV[] = {0}, FG_LUMA_COMP_SPV[] = {0}, FG_FLOW_COMP_SPV[] = {0},
+constexpr uint32_t FG_COPY_COMP_SPV[] = {0}, FG_LUMA_COMP_SPV[] = {0}, FG_FLOW_COMP_SPV[] = {0}, FG_FLOW_UNTILED_COMP_SPV[] = {0},
                    FG_MEDIAN_COMP_SPV[] = {0}, FG_SYNTH_COMP_SPV[] = {0}, FG_SCALE_COMP_SPV[] = {0},
                    FG_HALF_COMP_SPV[] = {0}, FG_FINE_FLOW_COMP_SPV[] = {0}, FG_FINE_PICK_COMP_SPV[] = {0},
                    FG_FINE_SYNTH_COMP_SPV[] = {0}, FSR1_EASU_COMP_SPV[] = {0}, FSR1_RCAS_COMP_SPV[] = {0};
@@ -39,7 +46,12 @@ struct PresentSourceRect { uint32_t x, y, w, h; };   // ((Triforce, FG-2) vk_pre
 VkFormat frames_format() { return VK_FORMAT_R8G8B8A8_UNORM; }
 /* ACTUAL_STRUCTS */
 int multiplier() { return opts.framegen; }
-int framegen_row_now() { return opts.framegen; }   // ((Triforce) 12-02: the effective row; the options row here)
+// ((Triforce) 12-02: the effective row; the options row here, or the row the case says (Auto over a multiplier's sets))
+int row_now = 0;
+int framegen_row_now() { return row_now ? row_now : opts.framegen; }
+// ((Triforce) RX_VK_FG_ZERO_COPY: the ring of the game's frames, as the case says)
+bool zero_copy = false;
+bool zero_copy_wanted() { return zero_copy; }
 int display_refresh_mhz() { return 60000; }
 void logf(const char*, ...) {}
 struct Object { char kind; uint64_t parent; };
@@ -98,7 +110,9 @@ void clear_model() {
     fg.copy = fg.luma = fg.flow = fg.median = fg.synth = {};
     fg.half = fg.fine_flow = fg.fine_pick = fg.fine_synth = {};
     fg.cur = fg.next_set = 0; fg.jobs.clear();
-    for (int i = 0; i < 2; ++i) fg.frames[i] = fg.lumas[i] = fg.flows[i] = fg.halfs[i] = fg.fines[i] = {};
+    for (int i = 0; i < 2; ++i) fg.lumas[i] = fg.flows[i] = fg.halfs[i] = fg.fines[i] = {};
+    for (auto& frame : fg.frames) frame = {};
+    fg.frame_ring = fg.set_frames = 0, fg.auto_sets = false, fg.prev_ring = -1, row_now = 0;
     for (auto& set : fg.sets) { set.busy = false; for (auto& image : set.frame) image = {}; }
     scale.init = scale.failed = false; scale.pipe = scale.easu = scale.rcas = {}; scale.linear = scale.nearest = 0;
     attempts = fail_at = barriers = waits = 0; submitted = false; idle = true;
@@ -139,6 +153,32 @@ int run(const std::string& phase) {
     submitted = true; idle = false; fail_at = attempts + 8;
     CHECK(!ensure_size({}, 3440, 1440)); CHECK(waits == 2 && idle);
     CHECK(!fg.w && !fg.h && !fg.mult && !fg.have_prev && !fg.recorded); inspect_disabled();
+    // ((Triforce) RX_VK_FG_ZERO_COPY: the ring's other two frames, and at 2x one image a set (the game's frame shown from the
+    // ring); Auto's sets the multiplier's, made again when the row goes between the two; the ring's frames not made: the
+    // copies of before, each set the multiplier's; anything else not made: off, as before)
+    zero_copy = true;
+    clear_model(); opts.framegen = 2; CHECK(init()); CHECK(ensure_size({}, 1720, 720));
+    CHECK(fg.frame_ring == 4 && fg.set_frames == 1 && !fg.auto_sets && fg.prev_ring == -1);
+    CHECK((int)live.size() == 3 * pipes + 2 + 3 * (2 * per_frame + 2 + 3 * 1) && barriers == 2 * per_frame + 2 + 3);
+    for (auto& set : fg.sets) CHECK(set.frame[0].image && !set.frame[1].image && set.game_ring == -1);
+    int made_at = attempts; CHECK(ensure_size({}, 1720, 720) && attempts == made_at);   // (the same row: kept)
+    row_now = 1; CHECK(ensure_size({}, 1720, 720) && attempts > made_at);              // (Auto, two places: made again)
+    CHECK(fg.frame_ring == 4 && fg.set_frames == 2 && fg.auto_sets);
+    for (auto& set : fg.sets) CHECK(set.frame[0].image && set.frame[1].image);
+    made_at = attempts; CHECK(ensure_size({}, 1720, 720) && attempts == made_at);
+    row_now = 0; CHECK(ensure_size({}, 1720, 720) && fg.set_frames == 1 && !fg.auto_sets);
+    drop_size(), drop_setup();   // (all let go: the next case starts from nothing)
+    for (int ring_image = 0; ring_image < 2; ++ring_image) for (int step = 1; step <= 2; ++step) {
+        clear_model(); opts.framegen = 2; CHECK(init());
+        fail_at = attempts + 2 * 2 * per_frame + 2 * ring_image + step;   // (the pair's frames, then the ring's two: 2 attempts each)
+        CHECK(ensure_size({}, 1720, 720) && !fg.failed);
+        CHECK(fg.frame_ring == 2 && fg.set_frames == 2 && !fg.frames[2].image && !fg.frames[3].image);
+        CHECK((int)live.size() == 3 * pipes + 2 + 3 * (2 * per_frame + 3 * 2));
+        drop_size(), drop_setup();
+    }
+    clear_model(); opts.framegen = 2; CHECK(init()); fail_at = attempts + 2 * 2 * per_frame + 4 + 1;   // (a set's image)
+    CHECK(!ensure_size({}, 1720, 720)); CHECK(!fg.w && !fg.mult && fg.frame_ring == 0); inspect_disabled();
+    zero_copy = false;
   }
   if (phase == "samplers") return 0;
     // The independent scale setup must also release each partial pipeline/sampler on failure.

@@ -47,6 +47,7 @@
 #include "shaders/fg_fine_pick_comp_spv.h"
 #include "shaders/fg_fine_synth_comp_spv.h"
 #include "shaders/fg_flow_comp_spv.h"
+#include "shaders/fg_flow_untiled_comp_spv.h"   // ((Triforce) fg_flow.comp with FG_FLOW_UNTILED: flow_tiled_fits)
 #include "shaders/fg_half_comp_spv.h"
 #include "shaders/ngx_fg_ui_comp_spv.h"   // ((Triforce) 12-02: NGX DLSS frame generation's picture without the HUD, ngx_ui)
 #include "shaders/fg_hud_comp_spv.h"   // ((Triforce) AMD FSR 3.1's interpolation source with the HUD marked: hud_source)
@@ -88,6 +89,12 @@ struct OutSet {
     Img frame[kMaxMult];
     int made = 0;   // (frame[0..made) are made frames; frame[made] is the game's)
     bool busy = false;
+    // ((Triforce) what display_main shows at each place: frame[k] for a made frame, and for the game's own frame the frame
+    // it was copied into, fg.frames[game_ring] (that frame kept from reuse while the set is busy: pick_frame_ring), or with
+    // RX_VK_FG_ZERO_COPY=0 (or no room for the ring) frame[k], copied there as before)
+    VkImage show_image[kMaxMult] = {};
+    VkImageView show_view[kMaxMult] = {};
+    int game_ring = -1;
     // (Auto: frame[0..shown) each at its own time, due[k] (steady clock), game[k] the game's own frame; shown < 0: the
     // fixed multipliers' frames, made + 1 of them, shown evenly)
     int shown = -1;
@@ -124,10 +131,19 @@ struct State {
     Pipe copy, luma, flow, median, synth;
     Pipe half, fine_flow, fine_pick, fine_synth;   // ((Triforce) the fine vectors: fine_vectors(); null in the old way)
     VkSampler nearest = VK_NULL_HANDLE, linear = VK_NULL_HANDLE;
-    Img frames[2], lumas[2], flows[2];
+    // ((Triforce) the game's frames, copied in from the window texture: a ring of kFrameRing, each shown from where it is
+    // (zero copy: frame_ring == kFrameRing), or the two of before (frame_ring 2: RX_VK_FG_ZERO_COPY=0, or the ring's other
+    // two not made), each copied into its set to be shown. Four: the other two sets busy pin one each and the frame before
+    // one more, so one is always free (pick_frame_ring). The lumas and the halfs stay two, this frame's and the one before)
+    static constexpr int kFrameRing = 4;
+    Img frames[kFrameRing], lumas[2], flows[2];
+    int frame_ring = 0;   // (how many of frames are made: kFrameRing, or 2)
+    int set_frames = 0;   // (the images each set has: the multiplier's, or with the ring one fewer at 2x to 8x)
+    bool auto_sets = false;   // (the sets were made for Auto: a frame for each refresh, each a set image or the game's)
     Img halfs[2], fines[2];   // ((Triforce) the fine vectors': each frame's half-size luma; the vectors, made and picked)
     OutSet sets[3];   // (one shown, one waiting its place on the line, one being made: the pacer never holds the game back)
     int cur = 0, next_set = 0;
+    int prev_ring = -1;   // ((Triforce) the frame before's place in frames, with the ring: the made frames blend from it
     bool have_prev = false;
     int64_t last_at = 0;
     std::mutex mu;
@@ -153,6 +169,18 @@ struct State {
     uint32_t src_w = 0, src_h = 0;
     PresentSourceRect source{};
 } fg;
+
+/// ((Triforce) RX_VK_FG_ZERO_COPY) A place in fg.frames for this frame (with fg.mu held, this frame's own set not busy
+/// yet): not the frame before's while it is blended from, not one a busy set shows. -1: none (cannot be, with four)
+int pick_frame_ring(bool have_prev, int prev_ring, const OutSet* sets, int nsets) {
+    for (int i = 0; i < State::kFrameRing; i++) {
+        if (have_prev && i == prev_ring) continue;
+        bool shown = false;
+        for (int s = 0; s < nsets; s++) shown = shown || (sets[s].busy && sets[s].game_ring == i);
+        if (!shown) return i;
+    }
+    return -1;
+}
 
 // Used only by present_image, whose lock serializes direct and interpolated presents.
 struct ScaleState {
@@ -394,6 +422,20 @@ void drop_setup() {
     fg.nearest = fg.linear = VK_NULL_HANDLE;
 }
 
+/// ((Triforce) fg_flow.comp) The shared memory its block matching takes at a search radius r: the workgroup's 36x36 texels of
+/// the frame before's luma and the (36 + 2r)^2 of this one's around them, a float each (16000 bytes at the default 8)
+constexpr uint32_t flow_lds_bytes(int r) {
+    const uint32_t la = 36u, lb = la + 2u * (uint32_t)r;
+    return (la * la + lb * lb) * 4u;
+}
+
+/// Whether those fit the GPU's shared memory (maxComputeSharedMemorySize; every Vulkan GPU has 16384 bytes at least, which
+/// holds the default radius 8; RX_VK_FRAMEGEN_RADIUS 9 to 16 take 16848 to 23680). Where they do not, the untiled search
+/// (fg_flow_untiled_comp_spv.h, the shader as it was): the same vectors, from the texture each time
+constexpr bool flow_tiled_fits(int r, uint32_t max_shared_bytes) {
+    return !max_shared_bytes || flow_lds_bytes(r) <= max_shared_bytes;
+}
+
 bool init() {
     if (fg.init) return !fg.failed;
     fg.init = true;
@@ -406,9 +448,16 @@ bool init() {
     const struct { int radius; float bias; } sc{radius, fine ? kFineBias : 1.0f};   // (fg_flow.comp's RADIUS and BIAS)
     const VkSpecializationMapEntry me[2] = {{0, 0, 4}, {1, 4, 4}};
     const VkSpecializationInfo spec{2, me, sizeof sc, &sc};
+    // ((Triforce) the block matching's tiles in shared memory where they fit (fg_flow.comp; tests/test_fg_flow.py: the same
+    // vectors to the bit), else the search as it was)
+    const bool flow_tiled = flow_tiled_fits(radius, dev.props.limits.maxComputeSharedMemorySize);
+    if (!flow_tiled)
+        logf("vk: frame interpolation: the flow search's radius %d needs %u bytes of shared memory, the GPU has %u: the untiled "
+             "search", radius, flow_lds_bytes(radius), dev.props.limits.maxComputeSharedMemorySize);
     if (!make_pipe(fg.copy, FG_COPY_COMP_SPV, sizeof FG_COPY_COMP_SPV, {S, I}, 16) ||
         !make_pipe(fg.luma, FG_LUMA_COMP_SPV, sizeof FG_LUMA_COMP_SPV, {S, I}, 0) ||
-        !make_pipe(fg.flow, FG_FLOW_COMP_SPV, sizeof FG_FLOW_COMP_SPV, {S, S, I}, 0, &spec) ||
+        !(flow_tiled ? make_pipe(fg.flow, FG_FLOW_COMP_SPV, sizeof FG_FLOW_COMP_SPV, {S, S, I}, 0, &spec)
+                     : make_pipe(fg.flow, FG_FLOW_UNTILED_COMP_SPV, sizeof FG_FLOW_UNTILED_COMP_SPV, {S, S, I}, 0, &spec)) ||
         !make_pipe(fg.median, FG_MEDIAN_COMP_SPV, sizeof FG_MEDIAN_COMP_SPV, {S, I}, 0))
         return undo();
     // ((Triforce) the fine vectors' passes in place of fg_synth's, or fg_synth's alone in the old way)
@@ -574,16 +623,34 @@ void to_general(VkCommandBuffer cmd, VkImage image) {
 
 // Only after the display jobs and device have drained (ensure_size), or before any frame used these images.
 void drop_size() {
+    for (int i = 0; i < State::kFrameRing; i++) drop_img(fg.frames[i]);
     for (int i = 0; i < 2; i++) {
-        drop_img(fg.frames[i]), drop_img(fg.lumas[i]), drop_img(fg.flows[i]);
+        drop_img(fg.lumas[i]), drop_img(fg.flows[i]);
         drop_img(fg.halfs[i]), drop_img(fg.fines[i]);
     }
-    for (OutSet& set : fg.sets)
+    for (OutSet& set : fg.sets) {
         for (Img& t : set.frame) drop_img(t);
+        for (int k = 0; k < kMaxMult; k++) set.show_image[k] = VK_NULL_HANDLE, set.show_view[k] = VK_NULL_HANDLE;
+        set.game_ring = -1;
+    }
     fg.w = fg.h = 0;
     fg.mult = 0;
+    fg.frame_ring = fg.set_frames = 0, fg.auto_sets = false;
     fg.have_prev = false;
+    fg.prev_ring = -1;
     fg.recorded = nullptr;
+}
+
+/// ((Triforce) RX_VK_FG_ZERO_COPY=1: the game's frames shown from the ring itself (fg.frames), one full-size copy a game frame
+/// fewer, and at 2x to 8x one image a set fewer. OFF by default (12-08 lab, RTX 4070 SUPER, 2x at the standard spot: 87.3 and
+/// 87.7 fps with it against 87.5 without, the lows the same: no gain measured); unset or 0: copied into each set, as before.
+/// Read once
+bool zero_copy_wanted() {
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_FG_ZERO_COPY");
+        return e && *e && atoi(e) != 0;
+    }();
+    return on;
 }
 
 /// ((Triforce, FG-5) The format HDR Native's frames are kept in: A2B10G10R10, the game's own, where the card stores it in a
@@ -638,7 +705,11 @@ VkFormat frames_format() {
 
 bool ensure_size(VkCommandBuffer cmd, uint32_t w, uint32_t h) {
     const VkFormat format = frames_format();   // ((Triforce, FG-5))
-    if (fg.w == w && fg.h == h && fg.mult == multiplier() && fg.format == format) return true;
+    // ((Triforce) with the ring a fixed multiplier's sets have one image fewer than Auto's: made again between the two)
+    const bool is_auto = framegen_row_now() == 1;
+    if (fg.w == w && fg.h == h && fg.mult == multiplier() && fg.format == format &&
+        (fg.frame_ring != State::kFrameRing || fg.auto_sets == is_auto))
+        return true;
     {   // (the display thread is done with the old sets first)
         std::unique_lock lk(fg.mu);
         fg.cv.wait(lk, [] { return fg.jobs.empty() && !fg.sets[0].busy && !fg.sets[1].busy && !fg.sets[2].busy; });
@@ -670,8 +741,23 @@ bool ensure_size(VkCommandBuffer cmd, uint32_t w, uint32_t h) {
         }
     }
     const int mult = multiplier();
+    // ((Triforce) RX_VK_FG_ZERO_COPY: the ring's other two frames; not made, the copies of before (frame_ring 2). With them a
+    // fixed multiplier's set holds its made frames alone (the game's is shown from the ring), one at least: AMD FSR 4's
+    // frame goes into frame[0] whatever the multiplier the sets were made for. Auto's places are each a set image or the game's)
+    int ring = 2;
+    if (ok && zero_copy_wanted()) {
+        bool ring_ok = true;
+        for (int i = 2; i < State::kFrameRing; i++)
+            ring_ok = ring_ok && make_img(fg.frames[i], w, h, format, rw | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+        if (ring_ok) ring = State::kFrameRing;
+        else {
+            for (int i = 2; i < State::kFrameRing; i++) drop_img(fg.frames[i]);
+            logf("vk: frame interpolation: the ring's other frames (%ux%u) were not made: the game's frames copied into each set", w, h);
+        }
+    }
+    const int set_frames = ring == State::kFrameRing && !is_auto ? std::max(1, mult - 1) : mult;
     for (OutSet& set : fg.sets)
-        for (int k = 0; k < mult; k++)
+        for (int k = 0; k < set_frames; k++)
             ok = ok && make_img(set.frame[k], w, h, format, rw | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     if (!ok) {
         fg.failed = true;
@@ -682,6 +768,8 @@ bool ensure_size(VkCommandBuffer cmd, uint32_t w, uint32_t h) {
         return false;
     }
     fg.w = w, fg.h = h, fg.mult = mult;
+    fg.frame_ring = ring, fg.set_frames = set_frames, fg.auto_sets = is_auto;
+    for (int i = 2; i < fg.frame_ring; i++) to_general(cmd, fg.frames[i].image);
     for (int i = 0; i < 2; i++) {
         to_general(cmd, fg.frames[i].image), to_general(cmd, fg.lumas[i].image), to_general(cmd, fg.flows[i].image);
         if (fg.halfs[i].image) to_general(cmd, fg.halfs[i].image), to_general(cmd, fg.fines[i].image);
@@ -717,7 +805,8 @@ void pass(VkCommandBuffer cmd, const Pipe& p, std::initializer_list<std::pair<Vk
 
 /// The vectors from the frame before (prev) to this one (cur), w x h: one per 16x16 pixels (fg_flow, fg_median: flows[1]),
 /// and (Triforce) with the fine vectors one per 8x8 from those (fg_fine_flow, then fg_fine_pick twice: fines[0])
-void make_vectors(VkCommandBuffer cmd, int prev, int cur, uint32_t w, uint32_t h) {
+/// ((Triforce) prev and cur: the lumas' and halfs' (fg.cur's pair); fprev and fcur: the frames', in the ring (pick_frame_ring))
+void make_vectors(VkCommandBuffer cmd, int prev, int cur, int fprev, int fcur, uint32_t w, uint32_t h) {
     const uint32_t qw = (w + 3) / 4, qh = (h + 3) / 4, cw = (qw + 3) / 4, ch = (qh + 3) / 4;
     pass(cmd, fg.flow, {{fg.lumas[prev].view, fg.nearest}, {fg.lumas[cur].view, fg.nearest}, {fg.flows[0].view, VK_NULL_HANDLE}},
          cw, ch);
@@ -726,15 +815,16 @@ void make_vectors(VkCommandBuffer cmd, int prev, int cur, uint32_t w, uint32_t h
     const uint32_t fw = (w + 7) / 8, fh = (h + 7) / 8;
     pass(cmd, fg.fine_flow, {{fg.halfs[prev].view, fg.nearest}, {fg.halfs[cur].view, fg.nearest}, {fg.flows[1].view, fg.nearest},
                              {fg.flows[0].view, fg.nearest}, {fg.fines[0].view, VK_NULL_HANDLE},
-                             {fg.frames[prev].view, fg.linear}, {fg.frames[cur].view, fg.linear}},
+                             {fg.frames[fprev].view, fg.linear}, {fg.frames[fcur].view, fg.linear}},
          fw, fh);
     for (int i = 0; i < 2; i++)
-        pass(cmd, fg.fine_pick, {{fg.frames[prev].view, fg.linear}, {fg.frames[cur].view, fg.linear},
+        pass(cmd, fg.fine_pick, {{fg.frames[fprev].view, fg.linear}, {fg.frames[fcur].view, fg.linear},
                                  {fg.fines[i].view, fg.nearest}, {fg.fines[i ^ 1].view, VK_NULL_HANDLE}},
              fw, fh);
 }
 
-/// The frame at t between the frame before and this one into out, w x h, from make_vectors' vectors
+/// The frame at t between the frame before and this one into out, w x h, from make_vectors' vectors ((Triforce) prev and cur:
+/// the frames' places in the ring)
 void make_frame(VkCommandBuffer cmd, int prev, int cur, const Img& out, float t, uint32_t w, uint32_t h) {
     if (fg.fine_synth.pipe)
         pass(cmd, fg.fine_synth, {{fg.frames[prev].view, fg.linear}, {fg.frames[cur].view, fg.linear},
@@ -850,7 +940,7 @@ void display_main() {
             present_kind.store(timed ? (j.set->game[k] ? 0 : 1) : k < j.set->made ? 1 : 0);
             // ((Triforce) 11-24, AMD Anti-Lag 2: the set's game frame gives its frame's present stage, a made frame none)
             antilag_present_frame = (timed ? j.set->game[k] : k == j.set->made) ? j.set->antilag_id : 0;
-            present_image(j.set->frame[k].image, fg.w, fg.h, nullptr, j.set->frame[k].view);
+            present_image(j.set->show_image[k], fg.w, fg.h, nullptr, j.set->show_view[k]);   // ((Triforce) a made frame, or the game's in the ring)
             menu_note_frame(!timed && k == j.set->made);
             if (shown_at) {
                 const int64_t d = t - shown_at;
@@ -861,6 +951,7 @@ void display_main() {
             (t - due > 2000000 ? stat.late : stat.on_time)++;
         }
         std::lock_guard lk(fg.mu);
+        j.set->game_ring = -1;   // ((Triforce) its game frame's place in the ring free again: pick_frame_ring)
         j.set->busy = false;
         fg.cv.notify_all();
     }
@@ -2245,6 +2336,63 @@ framegen_rows::Made fsr4_frame(VkCommandBuffer cmd, OutSet& set, int cur, uint32
     return counted(framegen_rows::MADE);
 }
 
+// ((Triforce) RX_VK_FG_HOLD_2D: frame generation holds on the game's 2D screens. Every maker made frames on its title screen,
+// file select, menus, movies and loading screens: AMD FSR 3.1, AMD FSR 4 and NGX's DLSS have no depth and motion there and
+// left the set to the renderer's own interpolation, whose block matching warped the menus' text and paid its passes for a
+// picture that does not move. The game draws no 3D scene there: no gameplay upscale is dispatched (vk_draw.cpp notes each one,
+// framegen_note_scene_upscale). Off unless set: the number of presents changes on those screens (one for each of the game's
+// frames), which the lab measures first; with it off nothing here is read beyond the switch)
+namespace {
+std::atomic<uint64_t> scene_frame{0};   // (the texture frame of the last gameplay upscale noted; 0: none)
+}  // namespace
+
+bool framegen_hold_2d() {
+    static const bool on = [] {
+        const char* e = getenv("RX_VK_FG_HOLD_2D");
+        const bool v = e && *e && atoi(e) != 0;
+        if (v) logf("vk: frame generation: RX_VK_FG_HOLD_2D=1, held on the game's 2D screens (menus, movies, loading screens)");
+        return v;
+    }();
+    return on;
+}
+
+bool framegen_note_scene_upscale(bool known, const Texture* in, const Texture* out, uint32_t out_level) {
+    if (!in || !out) return false;
+    const uint32_t ow = std::max(1u, out->width >> out_level), oh = std::max(1u, out->height >> out_level);
+    // (into the run's scene format, B10G11R11 or RenoDX's RGBA16F, and never smaller than its input)
+    if (!temporal_scene_format(out->format) || ow < in->width || oh < in->height) return false;
+    // (another network of the upscale's shape: one that scales this frame's scene up, from the scene's format or the RGB9E5 the
+    // Upscaler Off's stretch takes (vk_draw.cpp taau_stand_in). A movie's (RGBA8 into A2B10G10R10) and the pause screen's
+    // model view (no scene of its size) are not it)
+    if (!known && ((in->format != out->format && in->format != VK_FORMAT_E5B9G9R9_UFLOAT_PACK32) || ow <= in->width ||
+                   !fsr3_inputs::scene_seen(in)))
+        return false;
+    scene_frame.store(texture_frame_no(), std::memory_order_relaxed);
+    return true;
+}
+
+bool framegen_scene_now() {
+    const uint64_t at = scene_frame.load(std::memory_order_relaxed), now = texture_frame_no();
+    return at && now >= at && now - at <= 2;
+}
+
+/// ((Triforce) RX_VK_FG_HOLD_2D) This set holds: no 3D scene in this frame or the two before. Each change logged (the first
+/// 20, then every 200th)
+bool fg_holds() {
+    if (!framegen_hold_2d()) return false;
+    const bool held = !framegen_scene_now();
+    static bool was = false;
+    static uint64_t changes = 0;
+    if (held != was) {
+        was = held;
+        if (++changes <= 20 || changes % 200 == 0)
+            logf("vk: frame generation: %s (RX_VK_FG_HOLD_2D; change %llu)",
+                 held ? "held, no 3D scene in the last 3 frames: the game's frames alone" : "a 3D scene again: frames made",
+                 (unsigned long long)changes);
+    }
+    return held;
+}
+
 bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t sh, const int crop[4]) {
     const PresentSourceRect source = present_source_rect(sw, sh, crop);
     const int x0 = (int)source.x, y0 = (int)source.y, w = (int)source.w, h = (int)source.h;
@@ -2259,6 +2407,10 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
         fg.game_ns = fg.game_ns ? (fg.game_ns * 7 + (now - fg.last_at)) / 8 : now - fg.last_at;
     fg.last_at = now;
     OutSet* set;
+    // ((Triforce) RX_VK_FG_ZERO_COPY: this frame's place in the ring, picked with the set (pick_frame_ring); without the ring
+    // the two frames of before, in turn)
+    const bool zero_copy = fg.frame_ring == State::kFrameRing;
+    int ring_cur = fg.cur;
     {
         std::unique_lock lk(fg.mu);
         // (Triforce) While RivaTuner holds the presents, this wait is what holds the game: the display thread takes the
@@ -2266,15 +2418,31 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
         // one frame ahead of what is shown, as with the game's own wait, not three (a set shown, one waiting, one made)
         fg.cv.wait(lk, [] { return !fg.sets[fg.next_set].busy && (!pace::display_yields() || fg.jobs.empty()); });
         set = &fg.sets[fg.next_set];
+        set->game_ring = -1;
         set->busy = true;
         fg.next_set = (fg.next_set + 1) % 3;
+        if (zero_copy) ring_cur = pick_frame_ring(fg.have_prev, fg.prev_ring, fg.sets, 3);
+        if (ring_cur < 0) {   // (cannot be: two other sets and the frame before pin three of the four)
+            set->busy = false;
+            fg.cv.notify_all();
+            return false;
+        }
     }
+    // (what the set shows at each place: its own images, the game's frame put at its place below)
+    for (int k = 0; k < kMaxMult; k++) set->show_image[k] = set->frame[k].image, set->show_view[k] = set->frame[k].view;
     set->antilag_id = antilag_frame();   // ((Triforce) 11-24, AMD Anti-Lag 2: the game frame this set shows)
     // ((Triforce, 11-20) the row's multiplier as it is now, and no more than the frames the sets were made with (ensure_size,
     // above): the menu runs on the display thread while this one waited for a set, and a step up of the row in that wait
     // had the game's frame copied into an image never made, which crashed in the driver (framegen_rows.h set_multiplier))
-    const int cur = fg.cur, prev = cur ^ 1;
-    const int frow = framegen_row_now();   // ((Triforce) 12-02: NVIDIA DLSS's own row (opts.dlssg), 2x once NGX failed)
+    // ((Triforce) RX_VK_FG_ZERO_COPY) the lumas' and halfs' pair: this frame's (lc) and the one before's; and the frames' places,
+    // in the ring (pick_frame_ring), or without it that same pair
+    const int lc = fg.cur, lp = lc ^ 1;
+    const int cur = ring_cur, prev = zero_copy ? fg.prev_ring : lp;
+    int frow = framegen_row_now();   // ((Triforce) 12-02: NVIDIA DLSS's own row (opts.dlssg), 2x once NGX failed)
+    // ((Triforce) RX_VK_FG_ZERO_COPY: the row moved to Auto in the wait above, over sets made for a fixed multiplier (an image
+    // for each made frame alone, Auto's places need one each): this set made as a fixed multiplier's, the next one's
+    // ensure_size makes Auto's)
+    if (frow == 1 && zero_copy && !fg.auto_sets) frow = 2;
     int m = framegen_rows::set_multiplier(multiplier(), fg.mult);
     // ((Triforce, 11-21, the upscaler audit's UPS-05) RX_VK_FRAMEGEN_REFRESH=1: a fixed multiplier (2x to 8x) makes no more
     // frames than the display's refreshes that fall in one frame of the game (framegen_refresh.h): the owner's 5x on 165 Hz
@@ -2298,9 +2466,9 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
     full_barrier(cmd);
     const int32_t pc[4] = {x0, y0, w, h};
     pass(cmd, fg.copy, {{src, fg.nearest}, {fg.frames[cur].view, VK_NULL_HANDLE}}, uw, uh, pc, sizeof pc);
-    pass(cmd, fg.luma, {{fg.frames[cur].view, fg.nearest}, {fg.lumas[cur].view, VK_NULL_HANDLE}}, qw, qh);
+    pass(cmd, fg.luma, {{fg.frames[cur].view, fg.nearest}, {fg.lumas[lc].view, VK_NULL_HANDLE}}, qw, qh);
     if (fg.half.pipe)   // ((Triforce) the fine vectors' half-size luma)
-        pass(cmd, fg.half, {{fg.frames[cur].view, fg.nearest}, {fg.halfs[cur].view, VK_NULL_HANDLE}}, (uw + 1) / 2, (uh + 1) / 2);
+        pass(cmd, fg.half, {{fg.frames[cur].view, fg.nearest}, {fg.halfs[lc].view, VK_NULL_HANDLE}}, (uw + 1) / 2, (uh + 1) / 2);
     // ((Triforce) 11-24, the Frame generation by row at AMD FSR 3.1: its source with the HUD marked, and the picture without the
     // HUD, read by fsr3fi_frames below. Whether FSR 3.1 is asked is read once here, for the whole set)
     const bool fsr_asked = fsr3fi::frames_wanted() != 0 && fg.format == VK_FORMAT_R8G8B8A8_UNORM;
@@ -2322,6 +2490,11 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
         } else {   // (nothing to blend from: the game's frame, and the timeline starts at it)
             n = 1, t[0] = 1.0f, at[0] = now, fg.slot_next = now + period;
         }
+        // ((Triforce) RX_VK_FG_HOLD_2D: no 3D scene, the game's frame alone, as with nothing to blend from, FSR 3.1 not given it,
+        // and nothing blended into the first 3D frame after it (have_prev below). RivaTuner is kept out of Auto (pace_rule.h):
+        // the game's own wait holds its frames, so one present for each holds nothing back)
+        const bool held = fg_holds();
+        if (held) n = 1, t[0] = 1.0f, at[0] = now, fg.slot_next = now + period;
         // ((Triforce) 11-24) the Frame generation by row at AMD FSR 3.1 (vk_fsr3fi.h): each made frame at its refresh's place,
         // from the scene's depth and motion. Given every present, with none to make too, so the next set has its history; a
         // set it does not make goes to the renderer's own below
@@ -2330,13 +2503,17 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
         for (int k = 0; k < n; k++)
             if (t[k] <= 0.999f) made_t[made_n] = t[k], made_slot[made_n++] = k;
         const int fsr_n = blend ? made_n : 0;
-        const bool fsr = fsr_asked && fsr3fi_frames(cmd, *set, cur, uw, uh, sequence, made_t, made_slot, fsr_n) == fsr_n &&
-                         fsr_n > 0;
+        const bool fsr = fsr_asked && !held &&
+                         fsr3fi_frames(cmd, *set, cur, uw, uh, sequence, made_t, made_slot, fsr_n) == fsr_n && fsr_n > 0;
         bool flow = false;
         for (int k = 0; k < n; k++) {
             set->game[k] = t[k] > 0.999f;
             set->due[k] = at[k] + fg.game_ns;
             if (set->game[k]) {
+                if (zero_copy) {   // ((Triforce) shown from the ring, where it is)
+                    set->show_image[k] = fg.frames[cur].image, set->show_view[k] = fg.frames[cur].view, set->game_ring = cur;
+                    continue;
+                }
                 const VkImageCopy c{{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
                                     {0, 0, 0}, {uw, uh, 1}};
                 vkCmdCopyImage(cmd, fg.frames[cur].image, VK_IMAGE_LAYOUT_GENERAL, set->frame[k].image,
@@ -2344,15 +2521,16 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
                 continue;
             }
             if (fsr) continue;   // (made above, into this slot)
-            if (!flow) flow = true, make_vectors(cmd, prev, cur, uw, uh);
+            if (!flow) flow = true, make_vectors(cmd, lp, lc, prev, cur, uw, uh);
             make_frame(cmd, prev, cur, set->frame[k], t[k], uw, uh);
         }
         set->shown = n;
         set->made = n > 0 && !set->game[n - 1] ? n : std::max(0, n - 1);   // (for framegen_made_image: any made)
         last_maker.store(fsr ? kMakerFsr3 : flow ? kMakerOwn : kMakerNone, std::memory_order_relaxed);
         full_barrier(cmd);
-        fg.have_prev = true;
-        fg.cur = prev;
+        fg.have_prev = !held;
+        fg.prev_ring = cur;
+        fg.cur = lp;
         fg.recorded = set;
         fg.recorded_at = now;
         return true;
@@ -2361,8 +2539,15 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
     // above) stay with the interpolation below, as does any present it does not take
     // (Triforce) The row's AMD FSR 4: AMD's library makes that one frame where it can. It is given every frame, one with
     // nothing before it too (its history starts there); at a new history it makes none and none is blended in its place
+    // ((Triforce) RX_VK_FG_HOLD_2D: no 3D scene (a menu, a movie, a load): no maker is asked, the game's frame alone, and nothing
+    // blended into the first 3D frame after it (have_prev below; FSR 3.1, FSR 4 and NGX start their history there as after a
+    // gap). While RivaTuner holds these presents (pace::display_yields) its limit is the cap times the multiplier (pace_rule.h),
+    // so a set of one present would let the game run that many times its cap: the set keeps its presents, each the game's frame)
+    const bool held = m > 1 && fg_holds();
     bool none = false;
-    if (frow == framegen_rows::FSR4) {
+    if (held) {
+        none = true;
+    } else if (frow == framegen_rows::FSR4) {
         const framegen_rows::Made by_fsr4 = fsr4_frame(cmd, *set, cur, uw, uh, sequence, blend);
         set->made = blend && by_fsr4 == framegen_rows::MADE ? 1 : 0;
         // ((Triforce, FG-2) a new history, or no picture without the HUD this frame: the game's frame alone, never the
@@ -2388,10 +2573,19 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
             set->made = fsr_n, maker = kMakerFsr3;
     }
     if (set->made == 0 && !none && blend && m > 1) {
-        make_vectors(cmd, prev, cur, uw, uh);
+        make_vectors(cmd, lp, lc, prev, cur, uw, uh);
         for (int k = 1; k < m; k++) make_frame(cmd, prev, cur, set->frame[k - 1], (float)k / (float)m, uw, uh);
         set->made = m - 1;
         maker = kMakerOwn;
+    }
+    if (held && pace::display_yields()) {
+        const VkImageCopy c{{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0},
+                            {uw, uh, 1}};
+        for (int k = 0; k < m - 1; k++) {
+            if (zero_copy) set->show_image[k] = fg.frames[cur].image, set->show_view[k] = fg.frames[cur].view, set->game_ring = cur;
+            else vkCmdCopyImage(cmd, fg.frames[cur].image, VK_IMAGE_LAYOUT_GENERAL, set->frame[k].image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+        }
+        set->made = m - 1;
     }
     last_maker.store(maker, std::memory_order_relaxed);
     // ((Triforce, 11-20) the game's frame after the made ones, in a frame the set has: the row gone to AMD FSR 4 in the wait
@@ -2406,13 +2600,18 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
         for (int k = 0; k <= set->made; k++) set->game[k] = k == set->made;
         set->frame_ns = fg.game_ns, set->extra_ns = extra, set->by_time = true;
     }
-    const VkImageCopy c{{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0},
-                        {uw, uh, 1}};
-    vkCmdCopyImage(cmd, fg.frames[cur].image, VK_IMAGE_LAYOUT_GENERAL, set->frame[set->made].image,
-                   VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+    if (zero_copy) {   // ((Triforce) RX_VK_FG_ZERO_COPY: the game's frame shown from the ring, where it is)
+        set->show_image[set->made] = fg.frames[cur].image, set->show_view[set->made] = fg.frames[cur].view, set->game_ring = cur;
+    } else {
+        const VkImageCopy c{{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0},
+                            {uw, uh, 1}};
+        vkCmdCopyImage(cmd, fg.frames[cur].image, VK_IMAGE_LAYOUT_GENERAL, set->frame[set->made].image,
+                       VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+    }
     full_barrier(cmd);
-    fg.have_prev = true;
-    fg.cur = prev;
+    fg.have_prev = !held;
+    fg.prev_ring = cur;
+    fg.cur = lp;
     fg.recorded = set;
     fg.recorded_at = now;
     return true;
@@ -2463,7 +2662,7 @@ void framegen_idle(bool recorded) {
     }
     if (go.shared) {
         // (the frames and the sets' made frames; the lumas and flows are small)
-        const uint64_t mb = ((uint64_t)fg.w * fg.h * 4 * (2 + 3 * (uint64_t)std::max(fg.mult, 1))) >> 20;
+        const uint64_t mb = ((uint64_t)fg.w * fg.h * 4 * ((uint64_t)std::max(fg.frame_ring, 2) + 3 * (uint64_t)std::max(fg.set_frames, 1))) >> 20;
         logf("vk: frame generation off for %u presents: its images (%ux%u, %dx) let go, about %llu MB (RX_VK_FG_KEEP=1: kept)",
              framegen_idle::kPresents, fg.w, fg.h, fg.mult, (unsigned long long)mb);
         drop_size();

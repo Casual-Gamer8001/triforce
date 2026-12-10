@@ -64,6 +64,16 @@ struct ProgressClock {
     }
 };
 
+/// ((Triforce, 12-06) A line made from one text with printf conversions ("%s / %s pipelines"), not joined from pieces: the
+/// menu's languages (menu_i18n.h) match such a line whole, in their own word order, and translate its parts in turn
+/// (vk_menu_i18n.cpp tr). Up to 511 bytes
+template <typename... A>
+inline std::string text_of(const char* format, A... a) {
+    char b[512];
+    snprintf(b, sizeof b, format, a...);
+    return b;
+}
+
 /// 12345 as "12,345"
 inline std::string with_commas(size_t v) {
     std::string s = std::to_string(v);
@@ -183,11 +193,11 @@ inline StartupView startup_view(const StartupState& s) {
     }
     v.fraction = (double)std::min(s.done, s.total) / (double)s.total;
     v.pct = percent_text(s.done, s.total);
-    v.left = with_commas(s.done) + " / " + with_commas(s.total) + (pipelines ? " pipelines" : " shaders");
+    v.left = text_of(pipelines ? "%s / %s pipelines" : "%s / %s shaders", with_commas(s.done).c_str(), with_commas(s.total).c_str());
     // (the time left is this pass's alone: said so while another one follows it)
     v.right = left_text(s.left);
     if (s.overdue) v.right = "the last ones take the longest";
-    else if (!v.right.empty() && s.prepared && s.stage < 2) v.right += " in this step";
+    else if (!v.right.empty() && s.prepared && s.stage < 2) v.right = text_of("%s in this step", v.right.c_str());
     return v;
 }
 

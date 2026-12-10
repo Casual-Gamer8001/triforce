@@ -79,7 +79,9 @@ def main():
     # the rows, a button each, off by default; the launcher has the same
     check("enum { HOS_OPT_HOLD_TOGGLE = 191 };" in api, "HOS_OPT_HOLD_TOGGLE is not option 191")
     check("int toggle[10] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0};" in header, "the rows' values are not off by default")
-    rows = re.findall(r'\{TAB_CONTROLS, "Toggle (\w+)", &opts\.toggle\[HOS_SW_(\w+)\], 0, 1, 1, tx_onoff,', menu)
+    # ((Triforce, 12-06) on the Controls tab's Hold to toggle page, TAB_TOGGLES)
+    check('{TAB_TOGGLES, TAB_CONTROLS, kTogglesRow, ' in menu, "the Hold to toggle page is not opened from the Controls tab")
+    rows = re.findall(r'\{TAB_TOGGLES, "Toggle (\w+)", &opts\.toggle\[HOS_SW_(\w+)\], 0, 1, 1, tx_onoff,', menu)
     check(sorted(rows) == sorted((n, n) for n in "A B X Y LS RS L R ZL ZR".split()), "the Hold to toggle rows are not a row a button: %s" % rows)
     check(sorted(re.findall(r'Row\(GameOptionTab\.Controls, "Hold to toggle", "Toggle (\w+)", 0, 1, 1, 0,', schema)) == sorted(n for n, _ in rows),
           "the launcher's rows are not the menu's")

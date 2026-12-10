@@ -397,7 +397,9 @@ def main():
     oot = (ROOT / "host" / "oot_menu.c").read_text(encoding="utf-8")
     menu = (VK / "vk_menu.cpp").read_text(encoding="utf-8")
 
-    func = block(hid, "static void mods_input(uint64_t *buttons_io, int32_t stick[4]) {")
+    # ((Triforce) the left stick's one way at a time, held until let go: the menu's pad bits' rule, which mods_input shares)
+    func = (hid[hid.index("#define PAD_LS_ALL"):hid.index("static void pads_read(")] +
+            block(hid, "static void mods_input(uint64_t *buttons_io, int32_t stick[4]) {"))
     check("mods_input(&buttons, stick);" in block(hid, "static void npad_states(Ctx *c) {"), "npad_states does not take the Mods entry's input")
     enum = block(hid, "enum { B_A = 0")
     win = oot   # (the Windows half's come first: the other half's hos_oot_mods_down is a one-line stub after them)

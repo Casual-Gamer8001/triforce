@@ -30,7 +30,8 @@
 //    the game draws it again, and a slow frame is better than a wrong one.
 //  - LinkBudget: the synchronous links of a frame (graphics_pipeline) take at most RX_VK_PIPE_LINK_MS (NX2navi's
 //    NX2NAVI_PIPE_LINK_MS, 6 there); past it a new pipeline is linked by a worker instead, its draws left out or waited for
-//    meanwhile. 0 (the default): every link on the draw's thread, as before. NX2navi's other half of that rule, the 3 ms a
+//    meanwhile. 0 (the default; (Triforce, 12-04) 6 on AMD's integrated GPUs on Windows: vk_draw.cpp pipe_link_default_ms):
+//    every link on the draw's thread, as before. NX2navi's other half of that rule, the 3 ms a
 //    draw waits for one pipeline's link (NX2NAVI_PIPE_LINK_DRAW_MS), has no counterpart: its links are made by worker threads
 //    and the draw waits for them, while here the link is made in the draw.
 //  - libs_first(), a pipeline whose stage libraries were cold (or whose link the budget left to a worker): the worker builds
@@ -60,7 +61,7 @@ namespace pipe_wait {
 inline constexpr int64_t kMs = 1000000;
 inline constexpr int64_t kFrameWaitMs = 50;   // (NX2navi's NX2NAVI_PIPE_FRAME_WAIT_MS default)
 inline constexpr int64_t kLastWaitMs = 40;    // (NX2navi's FULLSCREEN_LAST_MS)
-inline constexpr int64_t kLinkMs = 6;         // (NX2navi's NX2NAVI_PIPE_LINK_MS default; here 0 unless asked)
+inline constexpr int64_t kLinkMs = 6;         // (NX2navi's NX2NAVI_PIPE_LINK_MS default; here 0 unless asked, or AMD integrated)
 inline constexpr int64_t kMinWaitNs = kMs;    // (a wait shorter than this is none: NX2navi counts its waits in whole ms)
 inline constexpr int kFullVertices = 6;       // (a full-screen triangle or quad, or a tile: NX2navi's count <= 6)
 

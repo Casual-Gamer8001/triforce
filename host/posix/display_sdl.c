@@ -40,6 +40,9 @@ __attribute__((visibility("default"))) volatile uint8_t hos_posix_keys[256];
 __attribute__((visibility("default"))) volatile int hos_posix_window[4];   /* focused, screen width, screen height, fullscreen */
 
 static volatile LONG mouse_dx, mouse_dy, mouse_captured;
+/* ((Triforce) nn_hid.c, the item carousel's steps: captured at this moment (mouse_stick's capture is its last tick's: Esc lets
+   the mouse go between two) */
+int hos_mouse_captured_now(void) { return mouse_captured != 0; }
 int hos_mouse_take(int32_t *dx, int32_t *dy) {
     *dx = InterlockedExchange(&mouse_dx, 0);
     *dy = InterlockedExchange(&mouse_dy, 0);

@@ -76,6 +76,22 @@ static void put_env(const char *name, const char *value) { env[nenv].name = name
 static void (*between)(int at);
 #define MENU_SOUND_BETWEEN(at) do { if (between) between(at); } while (0)
 
+/* ((Triforce, the radial menus) a sound of one of the game's sound banks, "<bank>#<entry>" (host/rom_bank.c): the test's files by
+   that name, counted apart (they are no stream file) */
+static int bank_reads, bank_odd;
+static uint8_t *hos_rom_bank_sound(const char *rel, uint64_t most, uint64_t *size) {
+    bank_reads++;
+    const char *hash = strchr(rel, '#');
+    bank_odd += !hash || strncmp(rel, "Sound/Resource/", 15) || hash - rel < 8 || strncmp(hash - 8, ".bars.zs", 8) || !hash[1];
+    for (int i = 0; i < nrom; i++)
+        if (!strcmp(rom[i].rel, rel) && rom[i].size && rom[i].size <= most) {
+            uint8_t *copy = (uint8_t *)malloc((size_t)rom[i].size);
+            memcpy(copy, rom[i].data, (size_t)rom[i].size);
+            *size = rom[i].size;
+            return copy;
+        }
+    return NULL;
+}
 #define MENU_SOUND_TEST
 #include "../host/menu_sound.c"
 
@@ -439,7 +455,10 @@ enum { OPEN = HOS_MENU_SOUND_OPEN, CLOSE = HOS_MENU_SOUND_CLOSE, CURSOR = HOS_ME
        /* ((Triforce, 11-25) whose sound: the settings' tabs', the Mods screen's, the step back to the pause menu's list) */
        S_NAV = HOS_MENU_SOUND_SETTINGS_NAVIGATE, S_SEL = HOS_MENU_SOUND_SETTINGS_SELECT, S_BACK = HOS_MENU_SOUND_SETTINGS_BACK,
        M_NAV = HOS_MENU_SOUND_MODS_NAVIGATE, M_SEL = HOS_MENU_SOUND_MODS_SELECT, M_BACK = HOS_MENU_SOUND_MODS_BACK,
-       P_BACK = HOS_MENU_SOUND_PAUSE_BACK, S_ON = HOS_MENU_SOUND_SETTINGS_ON, S_OFF = HOS_MENU_SOUND_SETTINGS_OFF };
+       P_BACK = HOS_MENU_SOUND_PAUSE_BACK, S_ON = HOS_MENU_SOUND_SETTINGS_ON, S_OFF = HOS_MENU_SOUND_SETTINGS_OFF,
+       /* ((Triforce) the radial menus': a D-pad put, its refusal and a slot picked (the last two from a sound bank), a step */
+       ITEM_EQUIP = HOS_MENU_SOUND_ITEM_EQUIP, ITEM_ERROR = HOS_MENU_SOUND_ITEM_ERROR, R_CURSOR = HOS_MENU_SOUND_RADIAL_CURSOR,
+       R_SWAP = HOS_MENU_SOUND_RADIAL_SWAP };
 #define BLOCK 240
 static float bl[BLOCK], br[BLOCK];
 static void install(int id, uint32_t frames, float l, float r) {   /* (its samples end where nothing can be read) */
@@ -729,7 +748,7 @@ static void voices_and_mix(void) {
 
 /* ---- the game's files, as the test wrote them: all seven two channels of PCM16 that never change, so a block's sum
    says which sounds are in it ---- */
-static int16_t held[HOS_MENU_SOUND_N - 1][2][4000];   /* (a sound's samples each: the seven and the Mods screen's fanfare) */
+static int16_t held[HOS_MENU_SOUND_N - 1][2][4000];   /* (a sound's samples each: the seven, the Mods screen's, the radial menus') */
 static void rom_put(const char *rel, const uint8_t *data, uint64_t size) { rom[nrom].rel = rel, rom[nrom].data = data, rom[nrom].size = size, nrom++; }
 static void rom_sound(int id, uint32_t frames, int l, int r) {
     for (uint32_t i = 0; i < frames; i++) held[id - 1][0][i] = (int16_t)l, held[id - 1][1][i] = (int16_t)r;
@@ -745,6 +764,9 @@ static void rom_seven(void) {
     rom_sound(SYS_CURSOR, 600, 2048, 4096), rom_sound(SYS_DECIDE, 700, 4096, 2048);   /* ((Triforce, 11-17) the Mods entry's */
     /* ((Triforce, 11-25) the system menu's small decide and its cancel: the roles' own, with its cursor above) */
     rom_sound(M_SEL, 800, 1024, 8192), rom_sound(S_BACK, 900, 8192, 1024);
+    /* ((Triforce) the radial menus': two stream files, two of a sound bank's entries */
+    rom_sound(ITEM_EQUIP, 800, 4096, 4096), rom_sound(ITEM_ERROR, 900, 4096, 2048);
+    rom_sound(R_CURSOR, 300, 2048, 2048), rom_sound(R_SWAP, 400, 2048, 1024);
 }
 static void frame(float l, float r) {
     for (int i = 0; i < BLOCK; i++) bl[i] = l, br[i] = r;
@@ -766,10 +788,11 @@ static void loading(void) {
     rom_put(files[TAB_RIGHT], huge, sizeof huge);   /* (more than a sound's file ever has: not taken) */
     CHECK(atomic_load(&loaded) == 0);
     load_all();
-    /* ((Triforce, 11-25) twelve files for the seventeen sounds: the roles' seven are the system menu's cursor, read for
+    /* ((Triforce, 11-25) twelve files for the seventeen sounds ((Triforce) and the radial menus' two, and two entries of a bank,
+       read apart): the roles' seven are the system menu's cursor, read for
        it already, its small decide and its cancel, read once each) */
-    CHECK(atomic_load(&loaded) == 2 && rom_reads == 12 && rom_odd == 0);
-    CHECK(strstr(logged, "menu sounds: 5 of 19 interface sounds from the game's files"));
+    CHECK(atomic_load(&loaded) == 2 && rom_reads == 14 && rom_odd == 0 && bank_reads == 2 && bank_odd == 0);   /* ((Triforce) + the radial menus' 4 */
+    CHECK(strstr(logged, "menu sounds: 5 of 23 interface sounds from the game's files"));
     CHECK(strstr(logged, "SE_Sys_Cancel00.bwav is not a BWAV file the options play") && strstr(logged, "left out"));
     CHECK(sounds[OPEN].pcm && sounds[OPEN].frames == 2000 && sounds[OPEN].pcm[0] == 0.25f && sounds[OPEN].pcm[3999] == 0.25f);
     CHECK(sounds[DECIDE].pcm && sounds[DECIDE].pcm[1] == -0.25f && sounds[TAB_LEFT].pcm && sounds[TAB_LEFT].pcm[1] == 0.0f);
@@ -805,7 +828,7 @@ static void frames_and_events(void) {
     frame(0.0f, 0.0f), frame(0.0f, 0.0f);
     CHECK(load_requests == 1);
     load_all();
-    CHECK(strstr(logged, "menu sounds: 19 of 19 interface sounds from the game's files") && rom_reads == 12);
+    CHECK(strstr(logged, "menu sounds: 23 of 23 interface sounds from the game's files") && rom_reads == 14 && bank_reads == 2);
     frame(0.0f, 0.0f);
     CHECK(load_requests == 1 && block_is(0, BLOCK, 0.0f, 0.0f) && active() == 0);
     /* a sound asked for is in the very next block, at the row's level, over what the block holds */
@@ -855,7 +878,7 @@ static void frames_and_events(void) {
     CHECK(asked_at == 8);
     frame(0.0f, 0.0f);
     CHECK(asked_at == 10);
-    CHECK(volume_reads > 200 && rom_reads == 12);   /* (the files were read once) */
+    CHECK(volume_reads > 200 && rom_reads == 14 && bank_reads == 2);   /* (the files were read once) */
 }
 
 /* ---- (Triforce, 11-25) whose sound: the settings' tabs, the Mods screen and the step back to the pause menu's System list,
@@ -871,7 +894,12 @@ static void roles_table(void) {
                                         "HOS_MENU_SOUND_MODS_NAVIGATE", "HOS_MENU_SOUND_MODS_SELECT", "HOS_MENU_SOUND_MODS_BACK",
                                         "HOS_MENU_SOUND_PAUSE_BACK", "HOS_MENU_SOUND_SETTINGS_ON", "HOS_MENU_SOUND_SETTINGS_OFF"};
     /* the nine, after the system menu's two and the last of the sounds; each one's variable has its name */
-    CHECK(ROLES == 9 && S_NAV == SYS_DECIDE + 1 && P_BACK == S_NAV + 6 && S_ON == P_BACK + 1 && S_OFF + 1 == HOS_MENU_SOUND_N);
+    CHECK(ROLES == 9 && S_NAV == SYS_DECIDE + 1 && P_BACK == S_NAV + 6 && S_ON == P_BACK + 1 && S_OFF + 1 == ITEM_EQUIP);
+    /* ((Triforce) the radial menus' four after them, the last of the sounds */
+    CHECK(ITEM_ERROR == ITEM_EQUIP + 1 && R_CURSOR == ITEM_ERROR + 1 && R_SWAP == R_CURSOR + 1 && R_SWAP + 1 == HOS_MENU_SOUND_N);
+    CHECK(file_is(ITEM_EQUIP, "SE_Sys_PlusMenu_ItemEquip00") && file_is(R_SWAP, "SE_Sys_ItemMenu_WinScroll_Right"));
+    CHECK(!strcmp(files[ITEM_ERROR], "Sound/Resource/UI_Static.Product.111.bars.zs#SE_Sys_PlusMenu_ItemInvalid00") &&
+          !strcmp(files[R_CURSOR], "Sound/Resource/UI_Static.Product.111.bars.zs#SE_Sys_ShortCut_ItemSelect00"));
     /* ((Triforce, 11-25) a toggle's On and Off, as the owner chose them: the small decide, the cancel */
     CHECK(file_is(S_ON, "SE_Sys_SysMenu_DecideS00") && file_is(S_OFF, "SE_Sys_SysMenu_Cansel00"));
     for (int k = 0; k < ROLES; k++) CHECK(roles[k].id == S_NAV + k && !strcmp(roles[k].env, names[k]));
@@ -915,8 +943,8 @@ static void roles_set(void) {
     rom_put("Sound/Resource/Stream/Not_A_Sound.bwav", (const uint8_t *)"not a sound at all, whatever its name says", 42);
     /* nothing set: the files as roles_table found them, nothing said of a role, the environment asked once for each */
     load_all();
-    CHECK(env_reads == 9 && !strstr(logged, "HOS_MENU_SOUND_") && rom_reads == 12 && rom_odd == 0);
-    CHECK(strstr(logged, "menu sounds: 19 of 19 interface sounds from the game's files"));
+    CHECK(env_reads == 9 && !strstr(logged, "HOS_MENU_SOUND_") && rom_reads == 14 && rom_odd == 0);
+    CHECK(strstr(logged, "menu sounds: 23 of 23 interface sounds from the game's files"));
     CHECK(file_is(S_NAV, "SE_Sys_SysMenu_Cursor00") && file_is(S_SEL, "SE_Sys_SysMenu_DecideL00") && file_is(P_BACK, "SE_Sys_SysMenu_Cansel00"));
     /* (a file is decoded once: the roles that share it share its samples) */
     CHECK(sounds[S_NAV].pcm && sounds[S_NAV].pcm == sounds[SYS_CURSOR].pcm && sounds[M_NAV].pcm == sounds[SYS_CURSOR].pcm);
@@ -968,7 +996,7 @@ static void roles_set(void) {
     CHECK(file_is(CURSOR, "SE_Sys_Cursor00") && file_is(DECIDE, "SE_Sys_Do00") && !strstr(logged, "HOS_MENU_SOUND_CURSOR"));
     /* (the ten, the small decide (a toggle's On), the cancel, the error sound, and the two that are not there or not a
        sound) */
-    CHECK(rom_reads == 15 && strstr(logged, "menu sounds: 19 of 19 interface sounds from the game's files"));
+    CHECK(rom_reads == 17 && strstr(logged, "menu sounds: 23 of 23 interface sounds from the game's files"));
     /* the settings' tick is the in-game menu's now, still a tick; the Mods screen's decide the error sound */
     ask(S_NAV);
     frame(0.0f, 0.0f);
@@ -994,8 +1022,8 @@ static void roles_long(void) {   /* a value longer than a name may be, and one o
     CHECK(strlen(longest) == 64 && strstr(logged, want));
     snprintf(want, sizeof want, "menu sounds: HOS_MENU_SOUND_PAUSE_BACK: no sound Sound/Resource/Stream/%s.bwav in the game's files", longest);
     CHECK(strstr(logged, want) && file_is(P_BACK, "SE_Sys_SysMenu_Cansel00"));
-    CHECK(sounds[P_BACK].pcm && sounds[P_BACK].pcm == sounds[S_BACK].pcm && rom_odd == 0 && rom_reads == 13);
-    CHECK(strstr(logged, "menu sounds: 19 of 19 interface sounds from the game's files"));
+    CHECK(sounds[P_BACK].pcm && sounds[P_BACK].pcm == sounds[S_BACK].pcm && rom_odd == 0 && rom_reads == 15);
+    CHECK(strstr(logged, "menu sounds: 23 of 23 interface sounds from the game's files"));
 }
 
 /* ---- the end of nn_audio.c's render_frame, cut out as it is: the options' sounds, the Master volume, the 16 bits ---- */

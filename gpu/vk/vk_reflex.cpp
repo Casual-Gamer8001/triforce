@@ -63,6 +63,7 @@ struct Reflex {
     uint64_t wake_value = 0;
     uint64_t id = 1;                     // (the frame's present id)
     int mode = -1;                       // (as set on the swapchain)
+    int refused = -1;                    // ((Triforce, 12-08) the mode the driver last refused, said once: apply_mode)
     bool frame_marked = false;           // (this frame's start markers given: its other markers count)
     // ((Triforce) the frame whose present comes next, as its submit ended (reflex_submit_ends): its present's id and markers.
     // With the present thread (vk_replay.cpp, RX_VK_PRESENT_THREAD) the present goes out after the game's thread has slept into
@@ -128,11 +129,18 @@ void apply_mode() {
         logf("vk: NVIDIA Reflex: the driver refused a frame limit in the sleep mode (%d): the game's own wait holds the cap", (int)res);
         res = r.set_mode(dev.device, r.swapchain, &m);
     }
-    if (want != r.mode)
-        logf("vk: NVIDIA Reflex: %s%s", want == 0 ? "off" : want == 1 ? "on" : "on + boost",
-             res == VK_SUCCESS ? "" : " (the driver refused the sleep mode)");
+    const char* name = want == 0 ? "off" : want == 1 ? "on" : "on + boost";
+    // ((Triforce, 12-08) a sleep mode the driver refused is not taken as set: it was, and the swapchain kept whatever mode it
+    // had for its life. The next frame's sleep asks again; said once a mode)
+    if (res != VK_SUCCESS) {
+        if (want != r.refused) logf("vk: NVIDIA Reflex: %s refused by the driver (%d): asked again at each frame", name, (int)res);
+        r.refused = want;
+        return;
+    }
+    r.refused = -1;
+    if (want != r.mode) logf("vk: NVIDIA Reflex: %s", name);
     r.mode = want;
-    r.interval_us = res == VK_SUCCESS ? us : 0;
+    r.interval_us = us;
 }
 
 void log_timings() {

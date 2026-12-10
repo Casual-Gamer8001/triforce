@@ -75,9 +75,9 @@ PLATFORMS = {
 
 NOTICE = """\
 NVIDIA DLSS: this downloads NVIDIA's DLSS SDK (release v310.9.16) from github.com/NVIDIA/DLSS.
-NVIDIA's files are NVIDIA's, not Hookshot's, and are under NVIDIA's own license, the NVIDIA RTX SDKs license:
+NVIDIA's files are NVIDIA's, not Triforce's, and are under NVIDIA's own license, the NVIDIA RTX SDKs license:
   %s
-(saved as LICENSE.txt beside the files). Using them means accepting it. Hookshot never includes or redistributes them:
+(saved as LICENSE.txt beside the files). Using them means accepting it. Triforce never includes or redistributes them:
 they stay on this PC, in the SDK folder and the game folder's ngx folder. Never share a game folder built with them.""" % LICENSE_URL
 
 

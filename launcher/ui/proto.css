@@ -16,9 +16,9 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: #000; marg
 .f { transition: transform .15s, outline-color .15s; } .f:hover { outline-color: var(--gold); }
 .sc .p { transition: filter .15s; } .sc:hover .p { filter: brightness(1.08); }
 .wc span:hover { color: var(--text); } .wc span:last-child:hover { background: #a3272f; color: #fff; }
-/* the pad / keyboard focus: a gold ring, only when the last input was not the mouse */
-body.kb .kf { outline: 2px solid var(--gold-hi) !important; outline-offset: 5px; box-shadow: 0 0 0 7px rgba(var(--gold-hi-rgb), .14); }
-body.kb .play.kf { outline-offset: 6px; }
+/* the pad / keyboard focus: a gold ring, only when the last input was not the mouse. (12-05) It is one ring that moves from
+   item to item (polish.css #ring, app.js ringTick), no longer an outline on each: the outline was cut off by Play's
+   chamfers (its clip-path) and by the lists that scroll. */
 
 /* the logo rise of the reveal */
 .screen.on .rlogo { animation: rise 1.1s cubic-bezier(.2, .7, .2, 1) both; }

@@ -60,9 +60,11 @@ def main():
     kept_at = menu.index("static const char* const kept[][2]")
     keys = re.findall(r'"(pad_speaker_[a-z_]+)"', menu[kept_at:menu.index("};", kept_at)])
     assert keys[4:] == [name.lower() for name in switches], keys
-    rows = re.findall(r'\{TAB_AUDIO, "[^"]+", &opts\.pad_speaker\[(\d+)\], 0, 2, 1, tx_pad_speaker,', menu)
+    # ((Triforce, 12-06) on the Audio tab's DualSense speaker & headphones page, TAB_PADAUDIO)
+    rows = re.findall(r'\{TAB_PADAUDIO, "[^"]+", &opts\.pad_speaker\[(\d+)\], 0, 2, 1, tx_pad_speaker,', menu)
     assert [int(n) for n in rows] == list(range(12)), rows   # (each kind's row on its class, in the classes' order)
-    assert '{TAB_AUDIO, "Controller sync", &opts.pad_speaker_sync, -100, 150, 10, tx_pad_sync,' in menu
+    assert '{TAB_PADAUDIO, "Controller sync", &opts.pad_speaker_sync, -100, 150, 10, tx_pad_sync,' in menu
+    assert '{TAB_PADAUDIO, TAB_AUDIO, kPadAudioRow, ' in menu   # (the page, under the Audio tab)
     defaults = re.search(r"int pad_speaker\[12\] = \{([^}]*)\};", header).group(1).replace(" ", "").split(",")
     assert defaults == ["0"] * 12, defaults
     assert re.search(r"int pad_speaker_headphones = 0;", header)

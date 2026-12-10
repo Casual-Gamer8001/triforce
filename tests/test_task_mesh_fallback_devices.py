@@ -50,13 +50,22 @@ def main():
         "amd_older_compiler no longer tells the branch by AMD's proprietary driver and its driverInfo"
     assert "x.nan_bits = amd_older_compiler(f);" in vendor, \
         "nan_bits is no longer the same branch: tests/test_vendor_fixes.py no longer checks amd_older_compiler on its devices"
+    # ((12-08) and on Linux RDNA 2's discrete cards on RADV (RADV NAVI21 to NAVI24), not its APUs (VANGOGH, REMBRANDT, RAPHAEL)
+    radv = re.search(r"#ifndef _WIN32\n(.*?)#endif\n", block, re.S)
+    assert radv, "no Linux default for RDNA 2 on RADV"
+    rcode = "\n".join(l for l in radv.group(1).splitlines() if not l.strip().startswith("//"))
+    assert "dev.driver_id == VK_DRIVER_ID_MESA_RADV" in rcode and 'std::strstr(dev.props.deviceName, "RADV NAVI2")' in rcode, \
+        "the RADV default is not RDNA 2's discrete chips by RADV's own name"
+    assert "task_mesh_fallback = true;" in rcode, "the RADV default does not take the fallback"
+    assert block.index("#ifndef _WIN32") < block.index("const bool amd_older_windows = task_mesh_fallback;"), \
+        "the RADV default comes after the mesh-only rule reads the default"
     # (the environment variable is read after the default, so it decides for any GPU)
     override = block.index('getenv("RX_VK_TASK_MESH_FALLBACK")')
     assert override > default.end(), "RX_VK_TASK_MESH_FALLBACK is read before the default and is overwritten by it"
     # (and only a GPU with mesh shaders takes it: one without draws through the older fallback, as before)
     assert "dev.task_mesh_fallback = task_mesh_fallback && dev.mesh_shader" in main_cpp, \
         "the task + mesh fallback no longer needs a GPU with mesh shaders"
-    print("PASS: task + mesh fallback by default on Windows for AMD's driver branch for RDNA 1 and 2")
+    print("PASS: task + mesh fallback by default on Windows for AMD's driver branch for RDNA 1 and 2, and on RADV for RDNA 2's discrete cards")
 
 
 if __name__ == "__main__":

@@ -290,6 +290,80 @@ def patch_gameplay_hud_screen(source):
         '#include "a64.h"\n', '#include "a64.h"\nextern void hos_gameplay_hud_screen(Ctx *c, A64Fn update);\n', 1)
 
 
+
+# ((Triforce) The radial menus and the Assignable D-Pad (host/radial_menu_game.c, gpu/vk/radial_menu.cpp), after the contribution
+# "radial menus and assignable D-pad" (against v0.6.0), whose patch found each place with source.find and left out what it did
+# not find without a word. Hooks at the head of five functions of the supported build (protect_hearts), each made only where
+# the function is there once and its body still has, once each, the lifted instructions the host's side relies on (RADIAL_SITES'
+# checks, register or local form: the lifted text's own check, as nx2/oot_occlusion.py checks each instruction word); a lift
+# patched again keeps its hook (counted, not made twice). apply counts each in done[...] and warns when one is not found once.
+# Each is safe without the others (the item bar's screen opened by the game is closed by the game; without the HUD's hooks its
+# icons stay the game's), and every one does nothing while the Controls tab's two rows are off.
+# - The item bar is the sequence's ShortCut.module, which pauses the game (ShortCutPauseOn.module) and opens its screens through
+#   the generic open-screen node (f_80c86420: ScreenName ShortCut_00, and its background ShortCutBG_00) and closes them through
+#   the close-screen node (f_80ba0e60). Both read the node's parameter at x0 + 32 (its low two bits off) and, at their end, mark
+#   the node done (+24: 0x80000000 with its count kept). At the start of both the host is asked first: with the Radial menus row
+#   on, the bar's screen (not its background, the paused game's blurred picture) is neither opened nor closed (the node marked
+#   done as it marks itself) and a radial menu shows in its place; the rest of the module, its pause with it, runs.
+# - The HUD's D-pad: its controller handed over at its setup (f_833dad80, which keeps its icons' animations at +48, +64, +72 and
+#   +88 from its layout, x0 + 32), and its icons' Is*Visible animations, an animation's show (f_802f0f00) and frame (f_802f2d90),
+#   each starting from its flags at x0 + 20 and its frame at x0 + 16: one of those four animations is put at its start instead
+#   (f_802f0fe0, through the host) while the Assignable D-Pad is on, so the game's own D-pad icons stay off.
+# The pause menu's focus handler (f_802ed660) has one hook, patch_menu_focus's: host/oot_menu.c hos_oot_menu_focus tells the radial
+# menus there, so the two never see two panes.
+_R_X = lambda n: r"(?:c->x\[%d\]|x%d_)" % (n, n)   # (a register as the lift writes it: in the context, or a register local)
+# (a store as the lift writes it when apply runs, recomp_store32(c, ..., marking its own page; or, in a lift whose stores were
+# grouped already (a lift patched again), recomp_store32_sp(c, with one A64_MARK for the group after it: a64_lift.mark_groups,
+# nx2/chunks.py edit_c's step after this file's apply. The anims' two stores at x0 + 16 and + 20 are such a group: the
+# check of the frame's store that named the _sp form alone was found 0 times in every lift apply saw)
+_R_ST = lambda width: r"recomp_store%d(?:_sp)?\(c," % width
+RADIAL_NODE_CHECKS = (r"=recomp_load64\(c,%s \+ 32\);\n\s*\{ uint64_t _r = %s & 0xfffffffffffffffcULL;" % (_R_X(0), _R_X(8)),
+                      r"=recomp_load32\(c,%s \+ 24\);" % _R_X(19), r"%s%s \+ 24," % (_R_ST(32), _R_X(19)), r"= 0x80000000ULL;")
+RADIAL_ANIM_CHECKS = (r"=recomp_load16\(c,%s \+ 20\);" % _R_X(0), r"%s%s \+ 16,\(uint64_t\)0\);" % (_R_ST(32), _R_X(0)))
+RADIAL_HUD_CHECKS = ((r"=recomp_load64\(c,%s \+ 32\);" % _R_X(0),) +
+                     tuple(r"%s%s \+ %d,%s\);" % (_R_ST(64), _R_X(19), at, _R_X(0)) for at in (48, 64, 72, 88)))
+RADIAL_SITES = (
+    ("radial menus' open-screen hook", "void f_80c86420(Ctx *__restrict A64_NOESC c) {\n",
+     "    if (hos_radial_screen(c, 1)) return;   /* (nx2/oot_patches.py: the radial menus, the item bar's screen left out) */\n",
+     "extern int hos_radial_screen(Ctx *c, int open);\n", RADIAL_NODE_CHECKS),
+    ("radial menus' close-screen hook", "void f_80ba0e60(Ctx *__restrict A64_NOESC c) {\n",
+     "    if (hos_radial_screen(c, 0)) return;   /* (nx2/oot_patches.py: the radial menus, the item bar's screen left out) */\n",
+     "extern int hos_radial_screen(Ctx *c, int open);\n", RADIAL_NODE_CHECKS),
+    ("radial menus' HUD D-pad hook", "void f_833dad80(Ctx *__restrict A64_NOESC c) {\n",
+     "    hos_radial_dpad_hud(c->x[0]);   /* (nx2/oot_patches.py: the radial menus, the HUD's D-pad) */\n",
+     "extern void hos_radial_dpad_hud(uint64_t hud);\n", RADIAL_HUD_CHECKS),
+    ("radial menus' HUD D-pad icons' show", "void f_802f0f00(Ctx *__restrict A64_NOESC c) {\n",
+     "    if (hos_radial_dpad_icon(c, c->x[0])) return;   /* (nx2/oot_patches.py: the radial menus, a D-pad icon kept off) */\n",
+     "extern int hos_radial_dpad_icon(Ctx *c, uint64_t anim);\n", RADIAL_ANIM_CHECKS),
+    ("radial menus' HUD D-pad icons' frame", "void f_802f2d90(Ctx *__restrict A64_NOESC c) {\n",
+     "    if (hos_radial_dpad_icon(c, c->x[0])) return;   /* (nx2/oot_patches.py: the radial menus, a D-pad icon kept off) */\n",
+     "extern int hos_radial_dpad_icon(Ctx *c, uint64_t anim);\n", RADIAL_ANIM_CHECKS),
+)
+
+
+def patch_radial(source):
+    """The radial menus' hooks (RADIAL_SITES) in one file of the lift: (source, the names of the sites found here, made now or
+    before). A site is made where its function's head is in the file once and each of its checks is in the function's body once;
+    else it is left as it is and not named"""
+    found = []
+    for name, head, hook, decl, checks in RADIAL_SITES:
+        if source.count(head) != 1:
+            continue
+        start = source.index(head)
+        end = source.find("\nvoid f_", start + len(head))
+        body = source[start:end if end >= 0 else len(source)]
+        if hook in body:   # (made before: a lift patched again)
+            found.append(name)
+            continue
+        if any(len(re.findall(check, body)) != 1 for check in checks):
+            continue
+        at = head_end(source, start + len(head))
+        source = source[:at] + hook + source[at:]
+        if decl not in source:
+            source = source.replace('#include "a64.h"\n', '#include "a64.h"\n' + decl, 1)
+        found.append(name)
+    return source, found
+
 # ((Triforce) world-space UI in made frames, host/hos_ui_tag.c) the draws of a speech bubble's picture (f_81550720, the drawer in
 # x0) and text (f_8155cd80, the text drawer in x0) wrapped, so a per-thread flag is set while they record and cleared on every way out.
 # The picture and text drawers are sibling classes (vtables 0x8489ae08 and 0x8489aec8; slot 0 is the shared f_8154eaa0): slot 5 is
@@ -643,8 +717,10 @@ def patch_whole_frames(s):
 #   engine): its head asks hos_oot_sound_gate whether to run now (phases 1 and 2 at 60 Hz above 60 fps, following phase 0's
 #   choice; phase 0 on every frame), and the step it loads goes through hos_oot_sound_job_step (a whole one while the gate holds
 #   the job to whole steps, 0 on a frame it held). After zortos293/Lichii PR #1289 (auz466), which does the same as a code patch
-#   for the emulator. Phase 0's two loops over its modules (f_80435860) skip the music manager and the song playbacks' note
-#   module on a frame the gate held (patch_sound_modules: hos_oot_sound_module_held), so those two still count the job's runs.
+#   for the emulator. Phase 0's two loops over its modules (f_80435860) skip every module but the one-frame cues' on a frame
+#   the gate held, and phase 0 skips the sound system's update after them ((Triforce, 12-08) patch_sound_modules:
+#   hos_oot_sound_module_held, hos_oot_sound_system_held), so the music manager, the song playbacks' note module and the sound
+#   system still count the job's runs.
 # - the music manager's update, f_83373400 (game::Bgm, run by that job, so at 60 Hz too): its own loads of the time object's step
 #   (+16) and seconds (+24) go through hos_oot_sound_step and hos_oot_sound_seconds, so while the gate holds the job it counts a
 #   whole step, not the frame's part of one (handed the part, its clock ran at 60 / fps of the real one). Its head takes the
@@ -665,19 +741,27 @@ SOUND_GATE = ("    if (!hos_oot_sound_gate(c, (uint32_t)c->x[2], " + SOUND_SLOT 
               "   /* (nx2/oot_patches.py: the sound job at 60 Hz above 60 fps) */\n")
 SOUND_DECL = "extern int hos_oot_sound_gate(Ctx *c, uint32_t phase, uint64_t slot);\nextern uint32_t hos_oot_sound_job_step(uint32_t step_bits);\n"
 # Phase 0's second half, f_80435860: its two loops over the modules ([x0+232]), the first calling each one's vt+0x28 (return
-# address 0x804358a8), the second its vt+0x30 (0x804358d8). On a frame the gate held, hos_oot_sound_module_held skips the call
-# of the music manager (x0's vtable 0x84bf67c8, game::Bgm: its vt+0x28 is f_83373400) and of the song playbacks' note module
-# (vtable 0x84bf6df0: its vt+0x30 is f_806aa3b0), the two that count the job's runs (host/oot_high_fps.h)
+# address 0x804358a8), the second its vt+0x30 (0x804358d8), then the sound system's update (bl f_8012f9c0, return 0x80435928),
+# two calls of the engine's own and a third module loop, to the function's end (L_804359ac). On a frame the gate held
+# ((Triforce, 12-08); before, the music manager and the song notes alone were skipped, and the sound system updated on every
+# frame: above about 200 fps its finished voices stayed started for good and the sound effects went silent):
+# hos_oot_sound_module_held skips the call of every module but the one-frame cues' (x0's vtable 0x84bf6cb0, its vt+0x30
+# f_80ac6780 starts the Lens of Truth's cues), and hos_oot_sound_system_held jumps from the sound system's update to the end
+# (host/oot_high_fps.h)
 SOUND_MODULES_HEAD = "void f_80435860(Ctx *__restrict A64_NOESC c) {\n"
-SOUND_MODULE_TEST = ("if (!hos_oot_sound_module_held(recomp_load64(c,c->x[0] + 0) == 0x84bf67c8ULL || "
-                     "recomp_load64(c,c->x[0] + 0) == 0x84bf6df0ULL)) ")
+SOUND_MODULE_TEST = "if (!hos_oot_sound_module_held(recomp_load64(c,c->x[0] + 0))) "
+SOUND_SYSTEM_END = "L_804359ac:;\n"
 SOUND_MODULES = (("{ uint64_t _t = c->x[9]; c->x[30] = 0x804358a8ULL; A64_ICALL(c, _t); }\n",
                   SOUND_MODULE_TEST + "{ uint64_t _t = c->x[9]; c->x[30] = 0x804358a8ULL; A64_ICALL(c, _t); }"
-                  "   /* (nx2/oot_patches.py: held frames skip the music manager and the song notes) */\n"),
+                  "   /* (nx2/oot_patches.py: held frames call the one-frame cues' module alone) */\n"),
                  ("{ uint64_t _t = c->x[8]; c->x[30] = 0x804358d8ULL; A64_ICALL(c, _t); }\n",
                   SOUND_MODULE_TEST + "{ uint64_t _t = c->x[8]; c->x[30] = 0x804358d8ULL; A64_ICALL(c, _t); }"
-                  "   /* (nx2/oot_patches.py: held frames skip the music manager and the song notes) */\n"))
-SOUND_MODULES_DECL = "extern int hos_oot_sound_module_held(int counts_runs);\n"
+                  "   /* (nx2/oot_patches.py: held frames call the one-frame cues' module alone) */\n"),
+                 ("c->x[30] = 0x80435928ULL; f_8012f9c0(c);\n",
+                  "if (hos_oot_sound_system_held()) { goto L_804359ac; }"
+                  "   /* (nx2/oot_patches.py: held frames leave the sound system's update to the next run) */\n"
+                  "c->x[30] = 0x80435928ULL; f_8012f9c0(c);\n"))
+SOUND_MODULES_DECL = "extern int hos_oot_sound_module_held(uint64_t vtable);\nextern int hos_oot_sound_system_held(void);\n"
 BGM_HEAD = "void f_83373400(Ctx *__restrict A64_NOESC c) {\n"
 BGM_OLD = ("    { { uint64_t _v=recomp_load32(c,(c->x[8]+16ULL)); a64_vset64(c->vreg[8],_v); } }\n"
            "    { { uint64_t _v=recomp_load32(c,(c->x[8]+24ULL)); a64_vset64(c->vreg[9],_v); } }\n")
@@ -853,8 +937,8 @@ def _function(s, head_text):
 
 
 def patch_sound_modules(s):
-    """Phase 0's module calls: (s, 1) when f_80435860 is in s with both (made now or before), (s, 0) when it is not here or
-    its code differs (another game version: left as it is)"""
+    """Phase 0's module calls and the sound system's update: (s, 1) when f_80435860 is in s with the three (made now or before),
+    (s, 0) when it is not here or its code differs (another game version: left as it is)"""
     at = _function(s, SOUND_MODULES_HEAD)
     if at is None:
         return s, 0
@@ -862,7 +946,7 @@ def patch_sound_modules(s):
     body = s[head:end]
     if all(body.count(new) == 1 for _, new in SOUND_MODULES):
         return s, 1
-    if any(body.count(old) != 1 or new in body for old, new in SOUND_MODULES):
+    if any(body.count(old) != 1 or new in body for old, new in SOUND_MODULES) or body.count(SOUND_SYSTEM_END) != 1:
         return s, 0
     for old, new in SOUND_MODULES:
         body = body.replace(old, new, 1)
@@ -1427,6 +1511,42 @@ def patch_box_light(s):
     at = head + body.index(BOX_LIGHT_OLD) + len(BOX_LIGHT_OLD)
     s = s[:at] + BOX_LIGHT_ADD + s[at:]
     return s.replace('#include "a64.h"\n', '#include "a64.h"\n' + BOX_LIGHT_DECL, 1)
+
+
+# ((Triforce, 12-08) The crash entering adult Lost Woods (host/oot_sound_queue.c has why): f_833316a0, the sound stop queue's
+# adder, takes a node off the free list of a module of the sound manager and appends it to the queue with no lock, while the
+# queue's update (f_83330fc0) and its other users hold the module's nn::os mutex (+0x30). The adder is wrapped: its body kept
+# beside its entry as sound_stop_add_game, the entry calling hos_oot_sound_stop_add(c, sound_stop_add_game), which runs the
+# whole adder with that mutex held. Only a body that is the adder as this build has it is wrapped: its virtual call's return
+# 0x833316e8 and its tail call of the immediate stop f_83331480 once each, the queue's count, room, nodes and free list
+# (+296, +300, +304, +312) read, and no lock of its own (LockMutex, f_851047f0). The supported build's lift alone (apply).
+SOUND_STOP_HEAD = "void f_833316a0(Ctx *__restrict A64_NOESC c) {\n"
+SOUND_STOP_BODY_HEAD = "void sound_stop_add_game(Ctx *__restrict A64_NOESC c) {\n"
+SOUND_STOP_CALL = "hos_oot_sound_stop_add(c, sound_stop_add_game);"
+SOUND_STOP_DECL = "extern void hos_oot_sound_stop_add(Ctx *c, A64Fn add);\n"
+SOUND_STOP_ONCE = ("0x833316e8ULL", "TAILCALL(f_83331480);")
+SOUND_STOP_FIELDS = tuple(re.compile(r"\+ %d\b" % off) for off in (296, 300, 304, 312))
+
+
+def patch_sound_stop_queue(s):
+    """The sound stop queue's adder wrapped: (s, 1) when f_833316a0 is in s wrapped (made now or before), (s, 0) when it is not
+    here or its code differs (another game version: left as it is)"""
+    at = _function(s, SOUND_STOP_HEAD)
+    if at is None:
+        return s, 0
+    head, end = at
+    body = s[head:end]
+    if SOUND_STOP_CALL in body:   # (made before: a lift patched again)
+        return (s, 1) if s.count(SOUND_STOP_BODY_HEAD) == 1 else (s, 0)
+    if (SOUND_STOP_BODY_HEAD in s or any(body.count(t) != 1 for t in SOUND_STOP_ONCE) or "f_851047f0(" in body
+            or not all(f.search(body) for f in SOUND_STOP_FIELDS) or s.count('#include "a64.h"\n') != 1):
+        return s, 0
+    wrapper = (SOUND_STOP_HEAD + "    void sound_stop_add_game(Ctx *__restrict A64_NOESC c);\n"
+               "    " + SOUND_STOP_CALL + "   /* (nx2/oot_patches.py: the sound stop queue's adder under its lock) */\n}\n\n")
+    s = s[:head] + wrapper + body.replace(SOUND_STOP_HEAD, SOUND_STOP_BODY_HEAD, 1) + s[end:]
+    if SOUND_STOP_DECL not in s:
+        s = s.replace('#include "a64.h"\n', '#include "a64.h"\n' + SOUND_STOP_DECL, 1)
+    return s, 1
 
 
 # ((Triforce) 12-05) The foliage's impostor views on the performance path: f_80587c80 picks a model's quality flags, the scene's
@@ -2311,9 +2431,12 @@ def apply(gen, *, protect_hearts=False, required=False):
         done["menu focus hook"] = 0
         done["text opened hook"] = 0   # ((Triforce, 12-04) patch_text_opened: the sages' words read aloud)
         done["box light reset"] = 0   # ((Triforce, 12-05) patch_box_light: a reused box light starts neutral)
+        done["sound stop queue lock"] = 0   # ((Triforce, 12-08) patch_sound_stop_queue: the Lost Woods crash)
         done["foliage impostor fade"] = 0   # ((Triforce, 12-05) patch_foliage_fade: the scene's fade on the performance path)
         done["menu tick hook"] = 0
         done["gameplay HUD map hook"] = 0   # ((Triforce) host/hos_wide_ui.c hos_gameplay_hud_screen)
+        for name, *_ in RADIAL_SITES:   # ((Triforce) the radial menus: without them the item bar shows behind a radial menu, the D-pad's icons)
+            done[name] = 0
         done["player heart protection"] = 0
         done["player flight"] = 0
         done["player flight rotation"] = 0
@@ -2326,7 +2449,7 @@ def apply(gen, *, protect_hearts=False, required=False):
     whole_sites = 0   # (the counters of WHOLE_SITES with the whole frames: patch_whole_frames)
     loop_sites = pose_sites = 0   # (patch_loop_steps, patch_loop_pose: a one-frame loop's two clock advances and its drawn time)
     sound_jobs = solver_sites = 0   # (patch_sound_job, patch_solver_steps: the places found with their hooks)
-    sound_modules = 0   # (patch_sound_modules: phase 0's two module calls, one function)
+    sound_modules = 0   # (patch_sound_modules: phase 0's two module calls and its sound system's update, one function)
     title_sites, title_files = [0, 0, 0], []   # ((Triforce) oot_wide.title_card_file: preparation, draw, reset; the files with any)
     bgm_time_sites = bgm_flags_sites = 0   # (patch_bgm_time, patch_bgm_flags: the music manager's update, once each)
     floor_sites = sim_sites = record_sites = 0   # (patch_floor_carry, patch_sim_steps, patch_record_clock: the same)
@@ -2391,6 +2514,12 @@ def apply(gen, *, protect_hearts=False, required=False):
             if box != out:
                 print("oot_patches: the box lights' reset on reuse in", os.path.basename(path))
             out = box
+        if protect_hearts:   # ((Triforce, 12-08) the sound stop queue's adder under its lock: host/oot_sound_queue.c)
+            stop, n = patch_sound_stop_queue(out)
+            done["sound stop queue lock"] += n
+            if stop != out:
+                print("oot_patches: the sound stop queue's adder under its lock in", os.path.basename(path))
+            out = stop
         leaves = patch_foliage_fade(out) if protect_hearts else None
         if leaves is not None:
             if FOLIAGE_ADD in leaves:   # (made now, or by an earlier run over this file)
@@ -2413,6 +2542,13 @@ def apply(gen, *, protect_hearts=False, required=False):
             out = hud
             done["gameplay HUD map hook"] += 1
             print("oot_patches: the shared map's scoped gameplay HUD placement in", os.path.basename(path))
+        if protect_hearts:   # ((Triforce) the radial menus' hooks: patch_radial
+            radial, found = patch_radial(out)
+            for name in found:
+                done[name] += 1
+            if radial != out:
+                print("oot_patches: the %s in %s" % (", ".join(found), os.path.basename(path)))
+            out = radial
         for name, patch in ((("text draw hook", patch_text_draw), ("glyph hook", patch_glyph),
                              ("text layout hook", patch_text_layout)) if protect_hearts else ()):   # ((Triforce) prompts' live part)
             hooked = patch(out)
@@ -2510,7 +2646,8 @@ def apply(gen, *, protect_hearts=False, required=False):
         sound, found = patch_sound_modules(out)
         sound_modules += found
         if sound != out:
-            print("oot_patches: the sound job's module calls held with it above 60 fps in", os.path.basename(path))
+            print("oot_patches: the sound job's module calls and sound system update held with it above 60 fps in",
+                  os.path.basename(path))
         out = sound
         bgm, found = patch_bgm_time(out)
         bgm_time_sites += found
@@ -2692,7 +2829,8 @@ def apply(gen, *, protect_hearts=False, required=False):
     if sound_jobs != 1:   # (without it, above 60 fps sounds and then the music can stop after a few loading zones)
         print("oot_patches: WARNING: the sound job was found %d times, not once" % sound_jobs)
     if sound_modules != 1:   # (without it the job is held whole above 60 fps, as before: a one-frame sound event can be lost)
-        print("oot_patches: WARNING: the sound job's module calls were found %d times, not once" % sound_modules)
+        print("oot_patches: WARNING: the sound job's module calls and sound system update were found %d times, not once"
+              % sound_modules)
     if (loop_sites, pose_sites) != (len(LOOP_SITES), 1):   # (without them, above 60 fps a pose held by a one-frame loop twitches)
         print("oot_patches: WARNING: a one-frame loop's clock advances were found at %d of %d places, its drawn time at %d of 1"
               % (loop_sites, len(LOOP_SITES), pose_sites))

@@ -8,6 +8,11 @@ follow phase 0's choice, the engine is handed a whole step then, and a step of 1
 all (a cap of 60) runs every frame with the game's own step. A step of 1 or more keeps the remainder, so around 60 fps (0.98 and
 1.02 alternating, 0.9 and 1.1, or mean 1 with jitter) the sound clock keeps the real one; a cap of 60 runs every phase, before
 the first phase 0 too and after a phase 0 that held the job.
+(12-08) On a frame the gate held, phase 0 runs only the one-frame cues' module (the Lens of Truth's cues): every other module
+and the sound system's update (which counts its own calls and hands work to the audio thread: updated on every frame, about
+220 times a second at a cap of 240, its finished voices stayed started for good and the sound effects went silent) run once a
+whole step, at 120, 144, 165, 200, 240, 360 and 480 fps (the sound system as many times as the job's runs, the cues' module on
+every frame), and at a cap of 60 nothing is held.
 
 Solver: the game cuts frame step * n + 0.001 to its solver steps (n a 60 fps frame: 8 at 60 fps, 3 or 4 at 120 as the step
 wanders; with n = 4, 0 above 240). With the frames' own time and a step under 1 it is rounded up (10% leeway for the frame time's
@@ -36,7 +41,8 @@ fight, or stayed at a lower volume). The whole host file is compiled with stand-
 four flag reads (lifted as the game has them) go through patch_bgm_flags, and frames run through the gate: a bit set for one frame is
 handled once, whether the gate ran the job on that frame or held it, at 120 and 240 fps and at a cap of 60.
 
-The patches put the gate at the job's head and the step through the host, hook the music manager's two loads and four flag reads, both solver places, the three floor compares, the three surface cuts and the four
+The patches put the gate at the job's head and the step through the host, hook phase 0's two module calls (with the module's
+vtable) and jump from its sound system's update to the function's end on a held frame, hook the music manager's two loads and four flag reads, both solver places, the three floor compares, the three surface cuts and the four
 recorder adds, declare the hooks, and leave
 a file patched before, or whose code differs, as it is.
 
@@ -126,6 +132,36 @@ int main(void) {
     CHECK(oot_sound_step(bits(0.5f), 1) == bits(1.0f));
     CHECK(oot_sound_step(bits(0.5f), 0) == bits(0.5f));
     CHECK(oot_sound_step(bits(1.25f), 1) == bits(1.25f) && oot_sound_step(bits(0.0f), 1) == bits(0.0f));
+    {   /* ((Triforce, 12-08) a held frame leaves the sound engine and its modules to the next run) */
+        const float rates[] = {120.0f, 144.0f, 165.0f, 200.0f, 240.0f, 360.0f, 480.0f};
+        const uint64_t other = 0x84bf7000ull;
+        for (int r = 0; r < 7; r++) {
+            const float step = 60.0f / rates[r];
+            const int frames = (int)(rates[r] * 10.0f);
+            OotSoundGate g = OOT_SOUND_GATE_INIT;
+            int runs = 0, updates = 0, cues = 0, others = 0, counting = 0;
+            for (int f = 0; f < frames; f++) {
+                runs += oot_sound_gate(&g, 0, step, 1);
+                const int held = oot_sound_held(&g);
+                if (oot_sound_phase_runs(&g, 0)) {
+                    updates += !oot_sound_system_held(held);
+                    cues += !oot_sound_module_held(OOT_EVENT_CUE_VTABLE, held);
+                    others += !oot_sound_module_held(other, held);
+                    counting += !oot_sound_module_held(OOT_MUSIC_VTABLE, held) && !oot_sound_module_held(OOT_SONG_NOTE_VTABLE, held);
+                }
+            }
+            if (updates != runs) printf("%g fps: the sound system updated %d times for %d whole steps\n", rates[r], updates, runs);
+            CHECK(updates == runs);   /* (the sound system's update once a whole step) */
+            CHECK(others == runs && counting == runs);   /* (the other modules, the music manager and the song notes too) */
+            CHECK(cues == frames);   /* (the one-frame cues' module on every frame: a cue queued for one frame) */
+            CHECK(runs >= 599 && runs <= 601);   /* (10 s of whole 60 fps steps) */
+        }
+        OotSoundGate g = OOT_SOUND_GATE_INIT;   /* (a cap of 60: no frame held, everything on every frame) */
+        for (int f = 0; f < 600; f++) {
+            CHECK(oot_sound_gate(&g, 0, 0.5f, 0) && oot_sound_phase_runs(&g, 0) && !oot_sound_held(&g));
+            CHECK(!oot_sound_system_held(oot_sound_held(&g)) && !oot_sound_module_held(other, oot_sound_held(&g)));
+        }
+    }
     /* (the game's: (int)(step * n + 0.001), n the steps of a 60 fps frame) */
     #define GAME(step, n) ((int32_t)((step) * (n) + 0.001f))
     #define OURS(step, n, timed) oot_solver_steps(GAME(step, n), bits((step) * (n) + 0.001f), bits(n), timed)
@@ -337,7 +373,8 @@ static void frame(float step, int timed_now, uint8_t flags) {
     memcpy(mem + 0x2010, &step, 4);
     mem[FLAGS_AT] = flags;
     for (uint32_t phase = 0; phase < 3; phase++)
-        if (hos_oot_sound_gate(&ctx, phase, 0x84c9e890ULL) && phase == 0 && !hos_oot_sound_module_held(1)) f_83373400(&ctx);
+        if (hos_oot_sound_gate(&ctx, phase, 0x84c9e890ULL) && phase == 0 && !hos_oot_sound_module_held(OOT_MUSIC_VTABLE))
+            f_83373400(&ctx);
     mem[FLAGS_AT] = 0;   /* (the battle manager clears them by the next frame) */
 }
 int main(void) {
@@ -434,6 +471,28 @@ class HighFpsTests(unittest.TestCase):
         self.assertEqual(oot_patches.patch_sound_job(other), (other, 0))
         none = LIFTED_SOUND.replace("void f_80435300", "void f_90435300")
         self.assertEqual(oot_patches.patch_sound_job(none), (none, 0))
+
+    def test_sound_modules_patch(self):
+        # (f_80435860 as the lift writes its two module calls, its sound system's update and the label at its end; a jump to that
+        # label from its third loop, as the game has)
+        lifted = ('#include "a64.h"\n' + oot_patches.SOUND_MODULES_HEAD + "".join(old for old, _ in oot_patches.SOUND_MODULES)
+                  + "if (!((c->x[8] >> 0) & 1)) { goto L_804359ac; }\n" + oot_patches.SOUND_SYSTEM_END + "return;\n}\n"
+                  "void f_80435a00(Ctx *__restrict A64_NOESC c) {\n" + oot_patches.SOUND_MODULES[2][0] + "}\n")
+        out, n = oot_patches.patch_sound_modules(lifted)
+        self.assertEqual(n, 1)
+        for _, new in oot_patches.SOUND_MODULES:
+            self.assertEqual(out.count(new), 1)
+        self.assertEqual(out.count("hos_oot_sound_module_held(recomp_load64(c,c->x[0] + 0))"), 2)   # (the module's vtable)
+        self.assertEqual(out.count("if (hos_oot_sound_system_held()) { goto L_804359ac; }"), 1)   # (this function's alone)
+        self.assertIn('#include "a64.h"\n' + oot_patches.SOUND_MODULES_DECL, out)
+        self.assertEqual(oot_patches.patch_sound_modules(out), (out, 1))   # (patched before: as it is)
+        no_end = lifted.replace(oot_patches.SOUND_SYSTEM_END, "")   # (no label to jump to: another game version)
+        self.assertEqual(oot_patches.patch_sound_modules(no_end), (no_end, 0))
+        other = lifted.replace("0x80435928ULL", "0x8043592cULL")
+        self.assertEqual(oot_patches.patch_sound_modules(other), (other, 0))
+        host = (ROOT / "host" / "oot_high_fps.c").read_text(encoding="utf-8")
+        self.assertIn("int hos_oot_sound_module_held(uint64_t vtable) {", host)
+        self.assertIn("int hos_oot_sound_system_held(void) {", host)
 
     def test_music_manager_clock(self):
         compiler = shutil.which("gcc") or shutil.which("clang")

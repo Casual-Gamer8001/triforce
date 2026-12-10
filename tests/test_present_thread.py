@@ -51,6 +51,9 @@ int main() {
         const int on = m & 1, games = m >> 1 & 1, fg = m >> 2 & 1, dlssg = m >> 3 & 1, al = m >> 4 & 1;
         CHECK(present_thread_use(on, games, fg, dlssg, al) == (on && games && !fg && !dlssg && !al));
     }
+    /* ((Triforce, 12-03) AMD Anti-Lag 2 keeps the presents off the thread unless RX_VK_ANTILAG_THREAD=1) */
+    CHECK(present_thread_antilag_off(nullptr) && present_thread_antilag_off("") && present_thread_antilag_off("0"));
+    CHECK(!present_thread_antilag_off("1"));
 
     /* nothing in hand: settle does not wait */
     {
@@ -176,7 +179,7 @@ def check_source():
     # everything the picture is made of recorded and submitted on the presenting thread, before the hand-off
     check(before(image, "vkWaitForFences(dev.device, 1, &f.done", "vkAcquireNextImageKHR(", "blit_crop_to_rect(f.cmd",
                  "if (src && framelog_on() && !log_window)", "menu_record(f.cmd, index", "dlssg::frame(f.cmd", "vkEndCommandBuffer(f.cmd)",
-                 "reflex_submit_ends();", "res = vkQueueSubmit2(dev.queue, 1, &si, f.done);", "const PresentOut out{index, smooth_mine, check_ticket, present_check_frame, dev.swap_generation, f.done};",
+                 "reflex_submit_ends();", "res = vkQueueSubmit2(dev.queue, 1, &si, f.done);", "const PresentOut out{index, smooth_mine, check_ticket, present_check_frame, dev.swap_generation, f.done, antilag_frame()};",
                  "if (present_thread_wanted()) {", "qk.unlock();\n        return present_thread_hand(out);", "present_out(out, qk, false);"),
           "the blit, the overlays, the copies or Reflex's submit marker are not all on the queue before the hand-off")
     check(image.rstrip().endswith("present_out(out, qk, false);\n}"), "present_image does more after the present's last step")
@@ -194,16 +197,21 @@ def check_source():
     # the rule and the switch
     wanted = block(replay, "bool present_thread_wanted() {")
     # ((Triforce, 11-23) the switch, or the next image acquired ahead (tests/test_acquire_ahead.py))
-    check("present_thread_use(on, smooth_mine, framegen_on(), dlssg::active(), antilag_running())" in wanted and
+    # ((Triforce, 12-03) Anti-Lag 2 keeps it off unless RX_VK_ANTILAG_THREAD=1: its presents then carry their frame's index)
+    check("present_thread_use(on, smooth_mine, framegen_on(), dlssg::active(), antilag_off && antilag_running())" in wanted and
+          'present_thread_antilag_off(getenv("RX_VK_ANTILAG_THREAD"))' in wanted and
           "const bool on = present_thread_on() || (!never && acquire_ahead_wanted());" in wanted,
-          "the present thread is not limited to the game's pictures without frame generation, DLSS frame generation or Anti-Lag 2")
+          "the present thread is not limited to the game's pictures without frame generation, DLSS frame generation or (unless "
+          "RX_VK_ANTILAG_THREAD=1) Anti-Lag 2")
     on = block(replay, "bool present_thread_on() {")
     # ((Triforce) unset: Threaded rendering's say, off by default)
     check('getenv("RX_VK_PRESENT_THREAD")' in on and "e && *e ? atoi(e) == 1 : threaded_on()" in on, "RX_VK_PRESENT_THREAD is not off unless =1 (off by default since 11-16)")
     main = block(replay, "void present_thread_main() {")
-    check(before(main, "present_hand.take();", "smooth_mine = o.smooth;", "std::unique_lock<QueueMutex> qk(dev.present_mu, std::defer_lock);",
+    check(before(main, "present_hand.take();", "smooth_mine = o.smooth;", "antilag_present_frame = o.antilag;",
+                 "std::unique_lock<QueueMutex> qk(dev.present_mu, std::defer_lock);",
                  "present_out(o, qk, true);", "smooth_mine = false;", "present_hand.done();"),
-          "the present thread does not run present_out as the presenting thread's, without the queue's lock, and then say so")
+          "the present thread does not run present_out as the presenting thread's (its Anti-Lag 2 frame too), without the "
+          "queue's lock, and then say so")
     # only present_image acquires and makes the swapchain in play, only present_out presents
     for f in sorted(vk.glob("*.cpp")):
         text = f.read_text(encoding="utf-8", errors="replace")

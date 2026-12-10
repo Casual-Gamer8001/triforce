@@ -168,6 +168,13 @@ public:
         return true;
     }
     bool filled() const { return words_ != 0; }
+    /// ((Triforce) the Ray tracing rows' lit variants, vk_shader.cpp program_cache_stage_code) The words again, into out. False,
+    /// and out empty: not filled, or the copy does not unpack to what it was filled with
+    bool copy_words(std::vector<uint32_t>& out) const {
+        std::lock_guard lk(mu_);
+        if (!words_ || !unpack(z_.data(), z_.size(), words_, out) || hash(out.data(), out.size()) != hash_) return out.clear(), false;
+        return true;
+    }
     size_t words() const { return words_; }
     size_t packed_bytes() const { return z_.size(); }
 

@@ -229,12 +229,16 @@ def main():
     check("else if (!after.open && !quit_ended) mods_sound(HOS_MENU_SOUND_SYS_CURSOR);" in tick and "quit_ended = true" in rows,
           "Quit Game's decide is followed by the cursor's sound")
     # (the sounds reach the host: the queue takes the system menu's)
-    check("constexpr int kFanfare = 8, kSysCursor = 9, kSysDecide = 10;" in events and "kSettingsOn = 18, kSettingsOff = 19, kLast = kSettingsOff;" in events and
+    check("constexpr int kFanfare = 8, kSysCursor = 9, kSysDecide = 10;" in events and "kSettingsOn = 18, kSettingsOff = 19;" in events and
+          "kLast = kRadialSwap;" in events and
           "sound > kLast" in events,
           "the sounds' queue drops the system menu's cursor and decide")
 
     # the host: the stick's Down onto Mods where the menu's bits have it; the system tick replaced by its decide
-    check("const int down = (int)(buttons >> B_DOWN & 1) || stick[1] < -16384;" in hid and "if (s[1] < -16384) menu |= 1ULL << HOS_PAD_LS_DOWN;" in hid,
+    # ((Triforce) both by pad_left_stick_way: one way at a time, past half its travel, held until back under 30 percent)
+    check("const int down = (int)(buttons >> B_DOWN & 1) || (stick_way >> HOS_PAD_LS_DOWN & 1);" in hid and
+          "stick_way = pad_left_stick_way(stick[0], stick[1], stick_way);" in hid and
+          "menu |= pad_left_stick_way(s[0], s[1], (uint64_t)(uint32_t)pad_raw_now & PAD_LS_ALL);" in hid,
           "the stick's Down onto Mods is not where the menu's pad bits have it (a later read is a Down of the entry's)")
     play = function(sound, "void hos_menu_sound_play(int id, int64_t now_ns) {")
     # ((Triforce, 11-25) the system menu's cursor is a navigation sound (is_nav): the decide of the same press takes its voice)

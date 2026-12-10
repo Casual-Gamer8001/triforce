@@ -196,8 +196,9 @@ def check_sources():
           and "if (save_files.choose(files_choice)) leave(true);" in page and "else files_wait = files_choice, changed = true;" in page,
           "a file can be chosen again while the host is asked, or this run's file is not played at once")
     table = menu[menu.index("Row rows[] = {"):]
-    check(table.index('"Bug capture (F8)"') < table.index('{TAB_SYSTEM, "Save files", nullptr, 0, 0, 0, nullptr,') < table.index('MENU_HEADING(TAB_SYSTEM, "Mod cheats")')
-          and 'constexpr char kFilesRow[] = "Save files";' in menu, "the Save files row is not on the System tab after Bug capture (F8)")
+    # ((Triforce, 12-06) the System tab's Saves group's first row since the options' rework, before Export save)
+    check(table.index('MENU_HEADING(TAB_SYSTEM, "Saves")') < table.index('{TAB_SYSTEM, "Save files", nullptr, 0, 0, 0, nullptr,') < table.index('"Export save"')
+          and 'constexpr char kFilesRow[] = "Save files";' in menu, "the Save files row is not the System tab's Saves group's first")
     check("(strcmp(rows[i].name, kFilesRow) || rows[i].tab != TAB_SYSTEM || save_files.shown() > 0) &&" in block(menu, "bool row_shown("),
           "the Save files row shows before the host named the files")
     press = tick[tick.index("else if (press[7] && is_files_row(r)) files_open(false)"):]

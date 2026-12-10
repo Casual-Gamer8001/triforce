@@ -73,6 +73,7 @@ struct BankCache { uint64_t at=0; };
 std::array<std::array<BankCache,2>,2>& bank_cache() { static std::array<std::array<BankCache,2>,2> b;return b; }
 void make_dummies() {}
 thread_local uint64_t desc_rec=0;   // (vk_draw.cpp: the recording the kept descriptors are of)
+static void fallback_overlap_recording() {}   // ((Triforce) RX_VK_FALLBACK_OVERLAP: no mesh fallback here)
 /* FLUSH */
 /* BEGIN */
 struct Recording { int slot;VkCommandBuffer cmd,upload,init; VkFence fence;uint64_t value=1,batch=0;bool submitted=false; };

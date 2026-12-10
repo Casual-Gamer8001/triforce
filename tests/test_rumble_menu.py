@@ -61,6 +61,10 @@ Options opts;
 int saves = 0;
 void save() { saves++; }
 void apply_pad_layout(int) {}
+constexpr int kLayoutAuto = 4;   /* ((Triforce) the Layout preset's Auto and its order: set_row's, not reached here */
+int layout_step(int v, int) { return v; }
+int dlss5_step(const int*, int v, int) { return v; }   /* ((Triforce) DLSS 5's rows: set_row's, not reached here */
+void dlss5_changed(const int*) {}
 /* (stand-ins for the rest of set_row, which the Rumble strength row never reaches: the Upscaler's rows, the merged rows
    ((Triforce, options_version 7) merged_rows.h), the restart offer) */
 bool row_fixed(const int*) { return false; }
@@ -71,12 +75,15 @@ Scaling step_engine(int, int v, int, unsigned) { return {0, v}; }
 Scaling step_resolution(int, int v, int dir) { return {0, v + dir}; }
 int snap(int, int v) { return v; }
 }
-bool is_merged(const int*) { return false; }
+bool is_merged(const int*) { return false; } bool dlss5_unsaved(const int*) { return false; }
 int merged_step(const int*, int v, int) { return v; }
 void merged_store(const int*) {}
 void merged_sync() {}
 namespace fps_levels { inline int step(int v, int) { return v; } }   /* ((Triforce) the FPS counter's levels and Auto (this PC): set_row's, not reached here */
 void auto_row_set(const int*) {}
+/* ((Triforce, 12-08) the Ray tracing row's presets and its page's rows: set_row's, not reached here */
+namespace rt_preset { inline int step(int v, int) { return v; } }
+void rt_row_set(const int*) {}
 namespace mr { constexpr int kMax = 8; }
 void restart_values(int*) {}
 struct { void note(const int*) {} } restart_state;
@@ -193,6 +200,7 @@ def menu_fixture():
 def option_ids():
     """option 9 is the menu's Rumble strength, and no other option has its id"""
     replay, api = read("gpu", "vk", "vk_replay.cpp"), read("gpu", "vk", "vk_api.h")
+    api += read("gpu", "vk", "startup_guard.h")   # ((Triforce, 12-08) the title guard's options: kept out of vk_api.h (the shaders' stamp)
     value = {}   # (every HOS_OPT_* enum: the cheats', the motion rows' and DLSS's jitter; one of a single name too)
     for first, start, rest in re.findall(r"enum \{ (HOS_OPT_\w+) = (\d+)(?:, ([^}]*))?\s*\}", api):
         names = [first] + [n.strip() for n in rest.split(",") if n.strip()]

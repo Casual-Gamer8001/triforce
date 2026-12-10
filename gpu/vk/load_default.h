@@ -47,9 +47,23 @@ inline Choice choose(const char* env, bool native_mesh, bool marker, bool prepar
 /// - over kNowMs of them in one session: the marker at once. The PC where loads at create do not work had tours of 2.5-4.7 s
 ///   of waits, and also one session of 62.6 ms: it is taken back at its first session over kNowMs, not always at its first;
 /// - over kStrikeMs: the marker only if the session before this one was over it too (a strike file says so, taken away at
-///   each start: two sessions running, not two ever)
+///   each start: two sessions running, not two ever);
+/// - ((Triforce, 12-08) a wait that ends with the RAM available below the reserve (ram_short) counts toward neither the marker
+///   nor the strike, nor the longest wait. Short RAM is a sign of memory pressure, under which a driver's compiles and loads
+///   wait too (and it can also leave out a wait of the driver's own that ends while the RAM happens to be short). On a 32 GB PC
+///   (RTX 5080, Windows) a session played beside another game waited 17 to 30 times longer (median 10.6 ms against 0.63 ms
+///   alone, the worst 4.3 s against 0.12 s), 2,034 ms in all, and left the marker; the next start, alone on the PC, loaded
+///   everything before the title: 16 GB of RAM at the first frame against 4.2 GB, 9.8 s to the title against 1.0-1.3 s. The
+///   log says the first wait left out each session
 constexpr double kLongMs = 20.0, kStrikeMs = 500.0, kNowMs = 2000.0;
 inline bool counts(double wait_ms) { return wait_ms > kLongMs; }
+/// The RAM available, in MB, under which a long wait is not counted: Windows' available physical memory; on Linux MemAvailable
+/// and the cgroup's room once its reclaimable file cache is taken off (vk_draw.cpp probe_load_ram_mb). 1536 MB, where Linux's
+/// reclaim begins to stall texture uploads (the renderer's own RAM-short line is at the same 1536 MB, mem_parts.h); the PC
+/// above read 965 MB available (median over that session), and a healthy session alone never went under 8.8 GB. A wait
+/// whose RAM is not known (UINT64_MAX) counts
+constexpr uint64_t kShortRamMb = 1536;
+inline bool ram_short(uint64_t avail_mb) { return avail_mb < kShortRamMb; }
 enum class Waits { kFine, kStrike, kStart };
 inline Waits waits_verdict(double long_waits_ms, bool struck_last_session) {
     if (long_waits_ms > kNowMs) return Waits::kStart;

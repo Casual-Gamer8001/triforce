@@ -33,6 +33,7 @@
 #include "vk_xess.h"   // ((Triforce) Intel XeSS's instance and device extensions and features, with its library beside the game)
 #include "vk_reflex.h"
 #include "vk_antilag.h"
+#include "vk_rt.h"   // ((Triforce, 12-08) the ray tracing scene's device extensions and features
 #include "vk_progress.h"
 #include "vk_programs.h"   // ((Triforce) RX_VK_LOAD=create: when programs are loaded
 #include "vk_dump.h"   // (write_png: RX_VK_STARTUP_SHOTS)
@@ -551,6 +552,9 @@ bool create_device() {
     if (dlssg::early()) dlssg::device_extensions(want, exts);
     else reflex_device_extensions(want, exts);   // (hookshot: NVIDIA Reflex's, vk_reflex.cpp)
     antilag_device_extensions(want, exts);   // (hookshot: AMD Anti-Lag 2's, vk_antilag.cpp)
+    // ((Triforce, 12-08) acceleration structures and ray queries for the Ray tracing rows, where the device has them and offers the
+    // rows, unless RX_VK_RT=0: vk_rt_scene.cpp)
+    rt::scene_device_extensions(want, exts);
     // ((Triforce) Intel XeSS's, when its library is there and the instance took its own; last, so a device refused with them
     // is made again without: below, at vkCreateDevice)
     const size_t want_before_xess = want.size();
@@ -652,7 +656,9 @@ bool create_device() {
     if (rate_ext) rate_at = tail, *tail = &rate, tail = &rate.pNext;
     reflex_device_features(tail);   // (present ids, when NVIDIA Reflex's extensions are there)
     antilag_device_features(tail);   // (AMD Anti-Lag 2's, when its extension is there)
+    rt::scene_device_features(tail);   // ((Triforce, 12-08) the ray tracing scene's, chained for the query: vk_rt_scene.cpp)
     vkGetPhysicalDeviceFeatures2(dev.physical, &f);
+    rt::scene_device_features_checked();   // (what is not used of them turned off before the device is made)
     if (module_id && module_idf.shaderModuleIdentifier) module_ids_on();   // ((Triforce) RX_VK_LOAD=create: vk_programs.h)
     descriptor_buffer.descriptorBufferCaptureReplay = VK_FALSE;
     dev.view_2d_of_3d = dev.view_2d_of_3d && v2d3d.sampler2DViewOf3D;
@@ -869,6 +875,16 @@ bool create_device() {
     // and 4 (LLPC) draws them natively, as before. tests/test_task_mesh_fallback_devices.py
     task_mesh_fallback = dev.props.vendorID == 0x1002 && amd_older;
 #endif
+#ifndef _WIN32
+    // ((Triforce, 12-08) And RDNA 2's discrete cards on Mesa's RADV, the same chips whose native task + mesh draws lost the device
+    // on AMD's Windows driver: an RX 6900 XT (Mesa, nixOS), an RX 6950 XT (Mesa 26.3) and an RX 6700 XT (Garuda) lost the GPU in
+    // play or in the opening with the native path, three reports in a week and none tried with the fallback (#bug-tracker
+    // "Crashes when clicking Play on the Launcher", "crash as soon as the game loads", "Crash on opening sequence"). RADV names
+    // them RADV NAVI21 to NAVI24; its RDNA 2 APUs (the Steam Deck's VANGOGH, REMBRANDT, RAPHAEL) stay native, as before.
+    // RX_VK_TASK_MESH_FALLBACK=0 takes the native path again; the Mesh shaders row has Auto and Compute fallback only)
+    if (dev.props.vendorID == 0x1002 && dev.driver_id == VK_DRIVER_ID_MESA_RADV && std::strstr(dev.props.deviceName, "RADV NAVI2"))
+        task_mesh_fallback = true;
+#endif
     // ((Triforce, 11-24) and on those cards the draws of a mesh stage with no task stage too: an RX 6800 XT lost the GPU near
     // Saria at such a draw, which the rule for task + mesh draws let through to the driver's mesh shaders. Only where the
     // rule above chose the fallback: the Mesh shaders row's Compute fallback and RX_VK_TASK_MESH_FALLBACK=1 on another GPU
@@ -945,6 +961,7 @@ bool create_device() {
 
 
     load_device(dev.device);
+    rt::scene_device_made();   // ((Triforce, 12-08) its functions, and whether the device traces)
     // ((Triforce) when programs are loaded: RX_VK_LOAD, before the title without it (vk_programs.h). Without mesh shaders, or with
     // the task + mesh draws through the fallback, a start in create mode still keeps the fallback's programs ready; only the
     // log's reason depends on it (load_default.h))
@@ -1087,7 +1104,12 @@ void invalidate_lost_surface() {
     dev.surface = VK_NULL_HANDLE;
 }
 
+// ((Triforce) what the last create_swapchain's surface-capabilities query answered: VK_SUCCESS when it made no query.
+// create_startup_swapchain reads it)
+[[maybe_unused]] static VkResult last_surface_caps_result = VK_SUCCESS;
+
 bool create_swapchain(uint32_t width, uint32_t height) {
+    last_surface_caps_result = VK_SUCCESS;
     // ((Triforce, 11-22, PRESENT-45) no surface: it was lost and let go (invalidate_lost_surface; start makes the first one
     // before it comes here). Made again with the startup's calls while the window has a size, one try each 250 ms at most)
     if (!dev.surface) {
@@ -1101,6 +1123,7 @@ bool create_swapchain(uint32_t width, uint32_t height) {
     }
     VkSurfaceCapabilitiesKHR caps;
     VkResult result = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(dev.physical, dev.surface, &caps);
+    last_surface_caps_result = result;
     if (result != VK_SUCCESS) {
         if (surface_recover(result)) return invalidate_lost_surface(), false;   // ((Triforce, PRESENT-45) lost at the query)
         logf("vk: querying surface capabilities failed (VkResult %d)", (int)result);
@@ -1196,7 +1219,22 @@ bool create_swapchain(uint32_t width, uint32_t height) {
     const bool want_immediate = getenv("RX_VK_IMMEDIATE") != nullptr;
     // ((Triforce) 11-24: the VSync row's Every refresh, 2: FIFO, each frame waiting for the display's refresh, as RX_VK_FIFO;
     // RX_VK_IMMEDIATE still over the row)
-    const bool force_fifo = fifo_env || (opts.vsync == 2 && !want_immediate);
+    // ((Triforce, 12-08) RX_VK_VSYNC_AUTO_FIFO=1: VSync On is FIFO too with NVIDIA's driver on Linux, where mailbox stalled the
+    // render thread (=2: with any driver). Off unless set: present_mode.h auto_fifo)
+    static const char* const auto_fifo_env = getenv("RX_VK_VSYNC_AUTO_FIFO");
+#ifdef _WIN32
+    const bool nvidia_linux = false;
+#else
+    const bool nvidia_linux = dev.driver_id == VK_DRIVER_ID_NVIDIA_PROPRIETARY;
+#endif
+    const bool auto_fifo = opts.vsync == 1 && !want_immediate && present_mode::auto_fifo(auto_fifo_env, nvidia_linux);
+    if (auto_fifo) {
+        static bool told;
+        if (!told)
+            told = true, logf("vk: VSync On: FIFO, as Every refresh (RX_VK_VSYNC_AUTO_FIFO=%s%s)", auto_fifo_env,
+                              nvidia_linux ? ", NVIDIA's driver on Linux" : "");
+    }
+    const bool force_fifo = fifo_env || (opts.vsync == 2 && !want_immediate) || auto_fifo;
     // (Triforce) the Insert menu's VSync row off asks for immediate too, wherever the surface lists it; on, the choice is the
     // one above, from before the row. present_mode.h has the rule, the two switches still over the row
     bool has_mailbox = false, has_immediate = false;
@@ -1302,7 +1340,8 @@ bool create_swapchain(uint32_t width, uint32_t height) {
     dev.swap_extent = {width, height};
     dev.swap_images = std::move(images);
     logf("vk: swapchain %ux%u, %u images, %s%s", width, height, n, present_mode::name(chosen),
-         fifo_env ? " (RX_VK_FIFO)" : force_fifo ? " (VSync every refresh)" : want_immediate ? " (RX_VK_IMMEDIATE)" : opts.vsync ? "" : " (VSync off)");
+         fifo_env ? " (RX_VK_FIFO)" : auto_fifo ? " (RX_VK_VSYNC_AUTO_FIFO)" : force_fifo ? " (VSync every refresh)"
+         : want_immediate ? " (RX_VK_IMMEDIATE)" : opts.vsync ? "" : " (VSync off)");
     dev.swap_generation++;   // ((Triforce) an image held from the one before is let go: present_image, RX_VK_ACQUIRE_FENCE)
     present_mode_now.store((int)chosen, std::memory_order_relaxed);
     swap_views_make(ci.imageUsage, mutable_view ? view_formats[1] : fmt.format);
@@ -1785,7 +1824,7 @@ bool started_up() {
     // (Triforce, 11-13: vk_draw.cpp driver_fault_restart)
     struct StartupWork {
         StartupWork() { startup_work_on.store(true); }
-        ~StartupWork() { startup_work_on.store(false), programs_play_begin(); }   // ((Triforce) the life log's census: play from here)
+        ~StartupWork() { startup_work_on.store(false), startup_work_over.store(true), programs_play_begin(); }   // ((Triforce) the life log's census: play from here)
     } startup_work;
     if (prepare_only()) {
         // (three parts: the programs, the pipelines the notes predict, then those they name; most of the time is the first)
@@ -1973,6 +2012,30 @@ bool open_window_surface(bool log_failure) {
     return true;
 }
 
+#ifdef _WIN32
+/// ((Triforce) the window's first swapchain. AMD's Windows driver can answer the surface-capabilities query made right after
+/// the window and its surface are made with VK_ERROR_UNKNOWN (-13) for a moment: start() failed on it, and the game closed at
+/// its start. On that answer alone the surface is let go and made again for the window, and the chain tried again, 3 times at
+/// most, 50 ms apart (150 ms at worst before failing as before). Any other failure fails at once, as before; a window with no
+/// size by then (minimized) gets no chain, as before. The swapchains made again later (vk_replay.cpp present_image) never wait
+/// here)
+bool create_startup_swapchain(uint32_t width, uint32_t height) {
+    constexpr int kRetries = 3;
+    for (int attempt = 0;; attempt++) {
+        if (create_swapchain(width, height)) return true;
+        if (last_surface_caps_result != VK_ERROR_UNKNOWN || attempt >= kRetries) return false;
+        logf("vk: the surface capabilities answered VK_ERROR_UNKNOWN at the start: the surface made again, try %d of %d",
+             attempt + 1, kRetries);
+        if (dev.surface) vkDestroySurfaceKHR(dev.instance, dev.surface, nullptr);
+        dev.surface = VK_NULL_HANDLE;
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        if (!open_window_surface(true)) return false;   // (the window's size, its surface, the presents' queue for it)
+        window_size(&width, &height);   // (its size now: a resize in the wait)
+        if (!width || !height) return false;
+    }
+}
+#endif
+
 int start(void* hwnd) {
     main_window = (HWND)hwnd;
     if (!hwnd) {   // (HOS_HEADLESS: no window; the frames are rendered all the same, RX_VK_SHOTS writes them out)
@@ -1993,7 +2056,8 @@ int start(void* hwnd) {
     choose_present_queue();
     RECT r{};
     GetClientRect((HWND)hwnd, &r);
-    if (!create_swapchain((uint32_t)(r.right - r.left), (uint32_t)(r.bottom - r.top))) return 0;
+    // ((Triforce) a moment's VK_ERROR_UNKNOWN at the first query tried again: create_startup_swapchain)
+    if (!create_startup_swapchain((uint32_t)(r.right - r.left), (uint32_t)(r.bottom - r.top))) return 0;
 #else
     const MkwVkWindow* w = (const MkwVkWindow*)hwnd;
     prep_window = w;
@@ -2072,6 +2136,12 @@ void mkwvk_close_asked(void) {
     page_table_census_log("close");   // ((Triforce) the guest pools the page table cannot reach: how many came, vk_memory.cpp)
     page_table_check_close();         // ((Triforce) RX_VK_GP_TABLE: its bindings covered, and with =2 the loads checked, vk_draw.cpp)
     fsr4_close();   // (AMD FSR 4's tuned layers: their background builds stopped before the exit's saves)
+    xess_close();   // ((Triforce) Intel XeSS's pipeline cache, after its context inits: none made after this)
+    warm_rest_close();   // ((Triforce, 12-03) the driver's part's rest behind the game: stopped, its journal cleared, warm_fore.h)
+    // ((Triforce) DLSS 5: made no more, let go once its frames are done on the GPU, while frames still come (vk_dlss.cpp). Every
+    // exit comes here first: the window's close, the Insert menu's Quit and Restart now, the control socket's quit)
+    dlss_nr_close();
+    dlss_fg_close();   // ((Triforce) NVIDIA DLSS frame generation through NGX (Linux): its feature let go the same way, vk_dlss.cpp)
     if (!prep_running.load() || prepare_stopped()) return;
     logf("vk: the window was closed while the shaders were prepared: stopping, what is done is kept");
     prepare_stop();

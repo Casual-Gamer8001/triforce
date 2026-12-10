@@ -66,6 +66,11 @@ typedef unsigned long DWORD;
 static LONG InterlockedExchange(volatile LONG *p, LONG v) { LONG o = *p; *p = v; return o; }
 static LONG InterlockedCompareExchange(volatile LONG *p, LONG v, LONG c) { LONG o = *p; if (o == c) *p = v; return o; }
 static void Sleep(int ms) { (void)ms; }
+/* ((Triforce) hos_bind's and the Layout preset's Auto's lock: one thread here */
+typedef int SRWLOCK;
+#define SRWLOCK_INIT 0
+static void AcquireSRWLockExclusive(SRWLOCK *l) { (void)l; }
+static void ReleaseSRWLockExclusive(SRWLOCK *l) { (void)l; }
 static void hos_log(const char *f, ...) { (void)f; }
 static const char *ini_dir;
 #ifdef _WIN32

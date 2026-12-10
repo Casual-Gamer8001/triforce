@@ -148,7 +148,9 @@ def check_sources():
           "the list may be edited by an SDL that cannot tell a stand-in pad")
     # the mouse: taken from the game only beside the Deck's built-in controls
     read = block(hid, "static void read_input(")
-    check("const int deck_builtin_input = hos_sdl_pads_deck_builtin();" in read and read.count("deck_builtin_input") == 4,
+    # ((Triforce) and the item carousel's steps: the Deck's own mouse motion steps nothing, item_mouse_live)
+    check("const int deck_builtin_input = hos_sdl_pads_deck_builtin();" in read and read.count("deck_builtin_input") == 5 and
+          "item_mouse_live = as_stick && captured && hos_mouse_captured_now() && !deck_builtin_input;" in read,
           "host/nn_hid.c read_input asks about the Deck's controls elsewhere, or no longer does")
     check("const int native = mode == 1 && !deck_builtin_input;" in read and
           "if (deck_builtin_input) mouse[2] = mouse[3] = 0;" in read and

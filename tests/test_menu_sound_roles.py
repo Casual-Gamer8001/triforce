@@ -111,8 +111,10 @@ def main():
     # the seven: sounds of their own, after the system menu's two and before the count
     enum = block(api, "enum { HOS_MENU_SOUND_OPEN = 1")
     ids = re.findall(r"\bHOS_MENU_SOUND_\w+", re.sub(r"/\*.*?\*/", "", enum, flags=re.S))
-    check(ids[-10:] == ["HOS_MENU_SOUND_" + r for r in ROLES] + ["HOS_MENU_SOUND_N"] and ids[-11] == "HOS_MENU_SOUND_SYS_DECIDE" and
-          len(ids) == len(set(ids)) == 20, "vk_api.h: the seven sounds are not the last, after the system menu's decide: %s" % ids)
+    # ((Triforce) then the radial menus' four, the last of the sounds: gpu/vk/radial_menu.cpp asks for them by its own flag)
+    radial = ("ITEM_EQUIP", "ITEM_ERROR", "RADIAL_CURSOR", "RADIAL_SWAP")
+    check(ids[-14:] == ["HOS_MENU_SOUND_" + r for r in ROLES + radial] + ["HOS_MENU_SOUND_N"] and ids[-15] == "HOS_MENU_SOUND_SYS_DECIDE" and
+          len(ids) == len(set(ids)) == 24, "vk_api.h: the seven sounds are not after the system menu's decide, the radial menus' four last: %s" % ids)
 
     # each with its own file, the system menu's, and the variable of its own name
     for r in ROLES:

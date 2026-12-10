@@ -18,7 +18,6 @@ import os
 from pathlib import Path
 import sys
 import tempfile
-import types
 import unittest
 from unittest import mock
 
@@ -144,8 +143,9 @@ class KeptLift(unittest.TestCase):
         """main()'s own except block after a failed build.py that said these lines: what it printed"""
         stopped = []
         printed = io.StringIO()
+        # ((Triforce, 12-05) main()'s stop_prompts: the prompts stopped, those the romfs read beside the compile started too)
         scope = dict(make_game.__dict__, said=list(said), work=str(self.work),
-                     prompts=types.SimpleNamespace(stop=lambda: stopped.append(True)))
+                     stop_prompts=lambda: stopped.append(True))
         with contextlib.redirect_stdout(printed), self.assertRaises(SystemExit):
             exec(failed_build_handler(), scope)
         self.assertEqual(stopped, [True])
@@ -187,7 +187,7 @@ class KeptLift(unittest.TestCase):
         self.assertIn('if line.startswith("compiled in ") or "link FAILED" in line or line.startswith("FAILED "):', source)
         # (the mark is not in sa/gen: gen_print vouches for every file there, and a new one would be a new lift)
         self.assertIn('mark = os.path.join(work, "sa", LIFT_KEPT_ONCE)', source)
-        after = source[source.index("        prompts.stop()\n        raise\n"):source.index("compile_seconds = time.time() - compile_started")]
+        after = source[source.index("        stop_prompts()\n        raise\n"):source.index("compile_seconds = time.time() - compile_started")]
         self.assertIn('os.remove(os.path.join(work, "sa", LIFT_KEPT_ONCE))', after)
         before = make_game.gen_print(str(self.gen))
         make_game.keep_lift_after_failure(self.OWN, str(self.work))

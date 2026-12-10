@@ -39,6 +39,23 @@ int main() {
                 failures++;
             }
         }
+    // ((Triforce, 12-03) AMD's Windows driver: 512 MB free a worker past half (kRamAWorkerLlpc). The Ally X: 16 processors,
+    // 7-8.4 GB free at an update's start: 12 workers, where 1 GB a worker gave 8)
+    const uint64_t llpc = prepare_threads::kRamAWorkerLlpc;
+    expect(llpc == 512ull << 20, "kRamAWorkerLlpc: 512 MB");
+    expect(count(16, 7 * GB, false, 0, llpc) == 12 && count(16, 7 * GB, false, 0) == 8, "the Ally X at 7 GB free: 12 on LLPC, 8 otherwise");
+    expect(count(16, 5 * GB, false, 0, llpc) == 10 && count(16, 3 * GB, false, 0, llpc) == 8, "LLPC: 512 MB a worker past half, never fewer than half");
+    expect(count(24, 64 * GB, true, 0, llpc) == 12 && count(24, 2 * GB, false, 20, llpc) == 20 && count(24, 0, false, 0, llpc) == 12,
+           "LLPC: above normal, the switch and RAM not known as before");
+    expect(count(16, 7 * GB, false, 0, 0) == count(16, 7 * GB, false, 0, 1), "a per-worker of 0 is taken as 1 byte, no division by 0");
+    for (unsigned cpus = 1; cpus <= 64; cpus++)
+        for (uint64_t ram = 0; ram <= 40 * GB; ram += GB / 4) {
+            const unsigned n = count(cpus, ram, false, 0, llpc);
+            if (n < half(cpus) || n > prepare_threads::three_quarters(cpus) || (n > half(cpus) && (uint64_t)n * llpc > ram)) {
+                std::printf("FAIL: LLPC, %u processors, %llu MB free: %u workers\n", cpus, (unsigned long long)(ram >> 20), n);
+                failures++;
+            }
+        }
     // (the RAM not known: as before)
     expect(count(24, 0, false, 0) == 12, "RAM not known: half");
     // (a process started above normal priority, a lab run at High: half, as before, whatever the RAM)

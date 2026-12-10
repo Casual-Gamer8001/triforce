@@ -78,7 +78,7 @@ def check_source(src):
     need("vk_replay.cpp hold_bound_ns", block(replay, "int64_t hold_bound_ns() {"), ['getenv("RX_VK_HOLD_MS")', ": 250.0"])
     present = block(replay, "void do_present(const nvn_tex* t, const int crop[4]) {")
     in_order("vk_replay.cpp do_present (decided before the stall line and before the frame counts on)", present,
-             ["const bool held = hold_step();", "status_tick();", "texture_frame(completed());"])
+             ["const bool held = hold_step();", "status_tick();", "texture_frame(retired ? swept_upto : completed());"])
     need("vk_replay.cpp do_present", present, [
         "const bool have = hold.frames == 1 ? held_take(r.cmd, tex) : held_pic.valid;",
         "fsr3_inputs::take(dropped);",

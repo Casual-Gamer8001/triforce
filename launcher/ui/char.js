@@ -267,7 +267,7 @@ function chDrawFoot() {
   let html;
   if (!st.game) html = '<p class="chmsg">Build the game first: the colors go into its files.</p>';
   else if (!t.have) html = t.busy ? `<p class="chmsg">Getting the color tool… ${Math.round((t.frac || 0) * 100)} %</p><div class="chbar"><i style="width:${(t.frac || 0) * 100}%"></i></div>`
-    : `<p class="chmsg">Picks show here now. To put them in your game, Triforce uses the randomizer’s color tool (OOTRR, ${esc(t.size || '5 MB')}, once).</p><div class="chbtns"><div class="play sm" data-f id="chGo" data-act="chinstall">Get the color tool</div></div>`;
+    : `<p class="chmsg">Your picks show on Link, and go into your game, with the randomizer’s color tool (OOTRR, ${esc(t.size || '5 MB')}, once). Until it is here, only Navi’s color shows.</p><div class="chbtns"><div class="play sm" data-f id="chGo" data-act="chinstall">Get the color tool</div></div>`;
   else if (st.busy) html = `<p class="chmsg"><span class="chspin sm"></span>${esc(st.line || 'Working')}… about half a minute</p><div class="chbtns"><span class="lnk" data-f id="chStop" data-act="chstop">Stop</span></div>`;
   else {
     const msg = changed ? (hasApplied ? 'Changed since you applied: not in your game yet' : 'Not in your game yet')

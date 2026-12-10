@@ -60,6 +60,10 @@ def translate(name):
             fail("%s.comp: a layout line this test does not know: %s" % (name, s))
         out.append(line)
     code = "\n".join(out)
+    # ((Triforce) fg_flow.comp's block matching as its untiled search, one invocation at a time: the workgroup's shared tiles
+    # need its 64 invocations side by side (tests/test_fg_flow.py runs those, and proves the vectors the same to the bit)
+    if name == "fg_flow":
+        code = "#define FG_FLOW_UNTILED 1\n" + code
     code = re.sub(r"\bvoid main\(\)", "void main_()", code)
     code = re.sub(r"\.(xy|rgb)\b", r".\1()", code)
     # (GLSL's literals are floats: C++'s doubles would make the arithmetic of another precision)

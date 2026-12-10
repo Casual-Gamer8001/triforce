@@ -25,6 +25,7 @@ struct Entry {
     const std::atomic<bool>* flag;   // (what the job sets when done, for jobs_wait to find it while queued)
 };
 std::deque<Entry> queue;
+std::deque<Entry> late;   // ((Triforce) jobs_push_late: taken only when queue is empty)
 std::atomic<int> pending{0};
 bool started = false;
 
@@ -64,9 +65,10 @@ void worker() {
         std::function<void()> fn;
         {
             std::unique_lock lk(mu);
-            work_cv.wait(lk, [] { return !queue.empty(); });
-            fn = std::move(queue.front().fn);
-            queue.pop_front();
+            work_cv.wait(lk, [] { return !queue.empty() || !late.empty(); });
+            std::deque<Entry>& q = queue.empty() ? late : queue;
+            fn = std::move(q.front().fn);
+            q.pop_front();
         }
         run_guarded(fn);
         pending--;
@@ -93,6 +95,14 @@ void jobs_push(std::function<void()> fn, bool urgent, const std::atomic<bool>* f
     pending++;
     if (urgent) queue.push_front({std::move(fn), flag});
     else queue.push_back({std::move(fn), flag});
+    work_cv.notify_one();
+}
+void jobs_push_late(std::function<void()> fn, const std::atomic<bool>* flag, std::function<void()> on_failure) {
+    fn = with_failure(std::move(fn), std::move(on_failure));
+    std::lock_guard lk(mu);
+    if (!started) start();
+    pending++;
+    late.push_back({std::move(fn), flag});
     work_cv.notify_one();
 }
 // (issue 496) Intel A750: four of the game's big compute pipelines built at once by Intel's compiler (up to 58 s each) froze
@@ -137,18 +147,22 @@ void jobs_wait(const std::atomic<bool>& flag) {
     // area queues a hundred pipelines: with ten workers at 0.3-2 s a build, frames stopped for 6-12 s, the draw's own build
     // still in the queue. RX_VK_JOB_STEAL=0: waited for in turn, as before)
     static const bool steal = !getenv("RX_VK_JOB_STEAL") || atoi(getenv("RX_VK_JOB_STEAL")) != 0;
-    if (steal && !flag.load(std::memory_order_acquire))
-        for (auto it = queue.begin(); it != queue.end(); ++it)
+    bool ran = false;
+    for (std::deque<Entry>* q : {&queue, &late}) {   // ((Triforce) a late job a draw waits for after all: run here too)
+        if (!steal || ran || flag.load(std::memory_order_acquire)) break;
+        for (auto it = q->begin(); it != q->end(); ++it)
             if (it->flag == &flag) {
                 std::function<void()> fn = std::move(it->fn);
-                queue.erase(it);
+                q->erase(it);
                 lk.unlock();
                 run_guarded(fn);
                 pending--;
                 jobs_notify();
                 lk.lock();
+                ran = true;
                 break;
             }
+    }
     done_cv.wait(lk, [&] { return flag.load(std::memory_order_acquire); });
 }
 bool jobs_wait_for(const std::atomic<bool>& flag, int ms) {
@@ -163,6 +177,13 @@ bool jobs_wait_for(const std::atomic<bool>& flag, int ms) {
                 queue.erase(it);
                 queue.push_front(std::move(e));
             }
+            break;
+        }
+    for (auto it = late.begin(); it != late.end(); ++it)   // ((Triforce) a late job: into the queue's front, as above)
+        if (it->flag == &flag) {
+            Entry e = std::move(*it);
+            late.erase(it);
+            queue.push_front(std::move(e));
             break;
         }
     return done_cv.wait_for(lk, std::chrono::milliseconds(std::max(0, ms)), [&] { return flag.load(std::memory_order_acquire); });

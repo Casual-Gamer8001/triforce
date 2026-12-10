@@ -193,6 +193,7 @@ int upscaler() { return up_now; }
 }
 #include "gpu/vk/upscaler_rows.h"
 #include "gpu/vk/merged_rows.h"   // ((Triforce, options_version 7) the Output resolution's handheld profile, 7)
+#include "gpu/vk/vk_progress.h"   // ((Triforce, 12-06) text_of: Custom (%s) and Screen (%s), whole for the menu's languages)
 using namespace mkwvk;
 namespace ur = upscaler_rows;
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); failed = 1; } } while (0)

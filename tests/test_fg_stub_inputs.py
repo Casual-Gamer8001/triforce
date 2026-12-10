@@ -171,7 +171,10 @@ struct Inputs {
 };
 bool upscale(VkCommandBuffer, const Inputs&) { upscales++; return true; }
 VkImageView output_view() { return 77; }
+uintptr_t output_image() { return 0; }   /* ((Triforce) DLSS 5 over FSR's picture: off here */
 }
+bool dlss_nr_active() { return false; }
+VkImageView temporal_nr_over(VkCommandBuffer, const fsr3_inputs::Frame&, uintptr_t, VkImageView v, uint32_t, uint32_t) { return v; }
 namespace reactive {
 struct Mask { VkImageView view = 0; };
 bool mask(VkCommandBuffer, uint32_t, uint32_t, uint32_t, uint32_t, VkImageView, Mask&) { return false; }

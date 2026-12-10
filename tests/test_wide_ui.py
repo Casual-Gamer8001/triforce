@@ -10,6 +10,15 @@ request 2843) as Triforce uses it: the Display tab's HUD position row keeps its 
   to span the whole picture, gpu/vk/game_grid.h).
 - Menu sides at Extended: a menu's side panes move out too, the HUD stays in the middle with HUD position at Middle.
 - HOS_WIDE_UI=0: nothing runs, and host/oot_wide_hud.c moves the HUD's panes as the layouts load, as before this file.
+- Menu sides changed in the game: every pane of the layouts noted is marked to make its transform again at the next screen
+  update (a closed menu's too, whose root alone is noted; a layout let go is left alone), not at the present and not while
+  the shape stays. Before, a menu closed through the forced frames kept the shape it was last opened at.
+- The item wheel's carousel on a wider picture: set up at Extended's width whatever Menu sides is (its engine counts its
+  slots then, once), built at the width of the shape now; Extended chosen with the wheel closed gives it the menus' width at
+  the next screen update, kept as it opens before the plan reaches it, and not widened twice; the middle again, its own.
+- Menu sides at Extended spreads the menus' header's tabs and L and R signs (MenuOverlay_00) about the middle by the menus'
+  width factor, each tab's highlight with its tab and drawn as much wider, and tells the tabs' clicks the factor
+  (hos_wide_ui_tab_spread); in the middle, the tab bar as the game draws it and a factor of 1.
 - The wiring: nx2/oot_wide.py's pane sites, the renderer's two options, the hos_wide_hud_out gate.
 
 python -I -B tests/test_wide_ui.py [--cc gcc]
@@ -67,6 +76,7 @@ static void putf(uint64_t a, float v) { memcpy(mem + (a - BASE), &v, 4); }
 static void put32(uint64_t a, uint32_t v) { memcpy(mem + (a - BASE), &v, 4); }
 static void put64(uint64_t a, uint64_t v) { memcpy(mem + (a - BASE), &v, 8); }
 static float getf(uint64_t a) { float v; memcpy(&v, mem + (a - BASE), 4); return v; }
+static uint32_t get32(uint64_t a) { uint32_t v; memcpy(&v, mem + (a - BASE), 4); return v; }
 static int near(float a, float b) { return a > b - 0.01f && a < b + 0.01f; }
 static Ctx c;
 #define HUD (BASE + 0x100)
@@ -104,6 +114,29 @@ static float drawn_width(uint64_t p) {
     return out;
 }
 static uint64_t root, left, heart, right, back, mroot, mleft, sroot, gauge;
+/* a layout with panes of its own (not the others' PANES) */
+static void layout_own(uint64_t l, const char *name, uint64_t panes, uint64_t names, uint32_t count) {
+    const uint64_t res = l + 0x180;
+    put64(l + 0x100, panes), put32(l + 0x13c, count), put64(l + 0xf8, res);
+    put64(res + 0x18, text(name)), put64(res + 0x20, names);
+}
+static uint64_t pane_own(uint64_t layout, int i, const char *name, float x, float w, unsigned type) {
+    const uint64_t panes = recomp_load64(NULL, layout + 0x100), names = recomp_load64(NULL, recomp_load64(NULL, layout + 0xf8) + 0x20);
+    const uint64_t p = panes + (uint64_t)i * 0xb0;
+    put64(p + 0x18, layout), put64(names + (uint64_t)i * 8, text(name));
+    putf(p + 0x28, 1.0f), putf(p + 0x4c, x), putf(p + 0x58, w);
+    put32(p + 0xa8, (4u << 11) | (type << 22) | 1);
+    return p;
+}
+static void no_update(Ctx *x) { (void)x; }
+static void screen_update(void) { c.x[0] = 0; hos_gameplay_hud_screen(&c, no_update); }   /* (a screen's update, f_802f1380) */
+#define CLOSED (BASE + 0x700)
+#define GONE (BASE + 0x900)
+#define WHEEL (BASE + 0xb00)
+#define ENGINE (BASE + 0xd000)
+#define OWNER (BASE + 0xd100)
+#define HEADER (BASE + 0xd200)
+#define CATEGORY (BASE + 0xd400)
 static void frame(void) {
     place(sroot, 0, 0); place(gauge, sroot, -1140);
     place(root, 0, 0);
@@ -169,7 +202,75 @@ int main(int argc, char **argv) {
     shape(1440, 1080);   /* 4:3: nothing, whatever the rows */
     settle();
     CHECK(hos_ui_qx == 0.0f && getf(left + 0x4c) == -1920 && getf(right + 0x4c) == 1626 && drawn_width(back) == 3840);
-    puts("ok: Middle, Screen edges, Extended, 16:9 and 4:3");
+    /* ((Triforce) Menu sides changed in the game with a menu closed: its root noted, its column not; a layout let go */
+    layout_own(CLOSED, "Closed_Menu_00", BASE + 0x10000, BASE + 0xc000, 2);
+    const uint64_t croot = pane_own(CLOSED, 0, "RootPane", 0, 0, 0), ccol = pane_own(CLOSED, 1, "P_Column_00", -1920, 400, 1);
+    layout_own(GONE, "Gone_Menu_00", BASE + 0x11000, BASE + 0xc100, 1);
+    const uint64_t groot = pane_own(GONE, 0, "RootPane", 0, 0, 0);
+    shape(3440, 1440), row_menus = 1, row_position = 1, row_placement = 0;
+    settle();
+    place(croot, 0, 0), place(ccol, croot, -1920), place(groot, 0, 0);
+    screen_update();   /* (the change owed from settle's first present) */
+    put64(groot + 0x18, 0);   /* (let go: its root's address is no longer its) */
+    put32(croot, 0), put32(ccol, 0), put32(groot, 0), put32(left, 0);
+    hos_wide_ui_tick(), screen_update();
+    CHECK(!(get32(croot) & 0x40) && !(get32(ccol) & 0x40) && !(get32(left) & 0x40));   /* (the same shape: nothing made again) */
+    row_menus = HOS_MENU_SIDES_EXTENDED;
+    hos_wide_ui_tick();
+    CHECK(!(get32(ccol) & 0x40));   /* (not at the present: the game's thread marks them) */
+    screen_update();
+    CHECK((get32(croot) & 0x40) && (get32(ccol) & 0x40) && (get32(left) & 0x40) && !(get32(groot) & 0x40));
+    put32(ccol, 0);
+    screen_update();
+    CHECK(!(get32(ccol) & 0x40));   /* (once) */
+    /* ((Triforce) the item wheel's carousel, 1000 wide, set up with the menus in the middle of a 21:9 picture */
+    row_menus = 1;
+    settle(), screen_update();
+    layout_own(WHEEL, "PaShortCutSlideList_00", BASE + 0x12000, BASE + 0xc200, 2);
+    const uint64_t wroot = pane_own(WHEEL, 0, "RootPane", 0, 0, 0), list = pane_own(WHEEL, 1, "N_SlideList_00", 0, 1000, 7);
+    put64(OWNER + 0x60, WHEEL), put64(ENGINE + 0x10, OWNER), put32(ENGINE + 0x28, 1);
+    const float wide = (3440.0f / 1440.0f) / (16.0f / 9.0f);
+    hos_wide_ui_list_setup(&c, ENGINE);
+    CHECK(near(getf(list + 0x58), 1000.0f * wide));   /* (its engine counts the item slots of the widest shape) */
+    hos_wide_ui_built(&c, WHEEL);
+    CHECK(getf(list + 0x58) == 1000.0f);   /* (built: drawn at its own width, the slots past it cut off) */
+    row_menus = HOS_MENU_SIDES_EXTENDED;   /* (chosen with the wheel closed) */
+    hos_wide_ui_tick(), screen_update();
+    CHECK(near(getf(list + 0x58), 1000.0f * wide));   /* (at once, closed) */
+    place(wroot, 0, 0), place(list, wroot, 0);
+    CHECK(near(getf(list + 0x58), 1000.0f * wide));   /* (placed as it opens, before the plan reaches it: kept) */
+    hos_wide_ui_tick(), place(wroot, 0, 0), place(list, wroot, 0);
+    CHECK(near(getf(list + 0x58), 1000.0f * wide));   /* (planned: still the menus' width, not widened twice) */
+    row_menus = 1;   /* (the middle again) */
+    hos_wide_ui_tick(), screen_update();
+    CHECK(getf(list + 0x58) == 1000.0f);   /* (its own width again, closed) */
+    place(wroot, 0, 0), place(list, wroot, 0);
+    CHECK(getf(list + 0x58) == 1000.0f);
+    /* ((Triforce) the menus' header (MenuOverlay_00): its first tab at -690 with its highlight in the tab's own layout, its
+       second at 0 (the panel's middle tab), the L sign at -990, as a run's panes showed them */
+    layout_own(HEADER, "MenuOverlay_00", BASE + 0x13000, BASE + 0xc300, 4);
+    layout_own(CATEGORY, "PaMenuCategory_00", BASE + 0x14000, BASE + 0xc400, 1);
+    const uint64_t hroot = pane_own(HEADER, 0, "RootPane", 0, 0, 0), tab = pane_own(HEADER, 1, "Pa_Category_00", -690, 0, 6);
+    const uint64_t mid_tab = pane_own(HEADER, 2, "Pa_Category_01", 0, 0, 6), sign = pane_own(HEADER, 3, "T_BtnL_00", -990, 58, 2);
+    const uint64_t light = pane_own(CATEGORY, 0, "P_PlusMenuBg_00", -690, 540, 1);
+    float tab_x = 0, sign_x = 0, mid_x = 0, light_x = 0;
+    row_menus = 1;
+    for (int pass = 0; pass < 3; pass++) {
+        for (int i = 0; i < 2; i++) {   /* (a present, then a frame of the game's: each pane placed from its parent's place) */
+            hos_wide_ui_tick();
+            place(hroot, 0, 0);
+            tab_x = place(tab, hroot, -690), mid_x = place(mid_tab, hroot, 0), sign_x = place(sign, hroot, -990);
+            light_x = place(light, tab, tab_x);
+        }
+        const float k = pass == 1 ? wide : 1.0f;
+        CHECK(near(tab_x, -690 * k) && near(sign_x, -990 * k) && mid_x == 0.0f);   /* (Extended: each at its place times k) */
+        CHECK(light_x == tab_x);   /* (the highlight with its tab, not moved again) */
+        CHECK(near(drawn_width(light), 540 * k));   /* (... drawn as much wider) */
+        CHECK(near(hos_wide_ui_tab_spread(), k));   /* (the tabs' clicks told) */
+        row_menus = pass == 0 ? HOS_MENU_SIDES_EXTENDED : 1;
+    }
+    puts("ok: Middle, Screen edges, Extended, 16:9 and 4:3; a shape changed reaches a closed menu and the item wheel's carousel; "
+         "the header's tabs spread");
     return 0;
 }
 '''

@@ -277,6 +277,7 @@ unsigned upscalers_available() { return ~0u; }
 bool filter_needed() { return true; }
 const char* dlss_preset_env() { return nullptr; }
 int fsr4_model_env() { return -1; }   /* ((Triforce) RX_VK_FSR4_MODEL unset: row_fixed asks it for the FSR 4 model row */
+bool dlss5_fixed(const int*) { return false; }   /* ((Triforce) DLSS 5's rows: none here */
 int output_choice(int v) { return v; }
 /* ((Triforce, 11-22, N64 Classic) its 3D pass drawing in the upscaler's place (vk_n64.cpp n64_in_front), RX_VK_N64, and the
    Remembered page's rows (none here) */
@@ -303,7 +304,7 @@ int main() {
     /* the row as rows[] has it: the Graphics tab, the game's own to SMAA Ultra, no restart, not a Quality preset's */
     CHECK(r.tab == TAB_GRAPHICS && !std::strcmp(r.name, "Anti-aliasing") && r.value == &opts.aa);
     CHECK(r.lo == aa_rows::GAME && r.hi == aa_rows::SMAA && r.step == 1 && r.text == tx_aa && r.hint == hn_aa);
-    CHECK(!r.restart && r.preset_exempt && std::strstr(r.help, "Changes at once"));
+    CHECK(!r.restart && r.preset_exempt && !std::strstr(r.help, "restart"));   /* ((12-06) no restart said: at once) */
     CHECK(opts.aa == aa_rows::GAME);   /* (the game's own unless chosen: as before the row) */
     /* its line in the options file, and a saved value read back as menu_init reads it: clamped to the row */
     CHECK(ini_row(r) && !std::strcmp(ini_key(r), "anti-aliasing"));
@@ -343,7 +344,7 @@ int main() {
         CHECK(hn_aa(v, -1) == (v == aa_rows::GAME ? hn_aa(v, 0) : hn_aa(v, 4)));
     }
     CHECK(std::strstr(hn_aa(0, 0), "game's own SMAA") && std::strstr(hn_aa(1, 0), "None") && std::strstr(hn_aa(2, 0), "FXAA") &&
-          std::strstr(hn_aa(3, 0), "SMAA at its highest preset"));
+          std::strstr(hn_aa(3, 0), "SMAA at its highest setting"));
     CHECK(std::strstr(hn_aa(1, 4), "the picture is the game's"));
     CHECK(!std::strcmp(tx_aa(-1), names[0]) && !std::strcmp(tx_aa(7), names[0]) && hn_aa(7, 0) == hn_aa(0, 0));   /* (past the row) */
     /* with the Upscaler row: while DLSS, DLAA or FSR draws the row says whose anti-aliasing the picture has, has nothing to
@@ -355,7 +356,7 @@ int main() {
             const bool intel = up == ur::XESS || up == ur::XESS_AA;   /* ((Triforce) Intel XeSS) */
             CHECK(!std::strcmp(tx_aa(v), nvidia ? "DLSS's own" : intel ? "XeSS's own" : "FSR's own") && row_fixed(&opts.aa));
             CHECK(hn_aa(v, -1) == hn_aa(v, nvidia ? 1 : intel ? 6 : 2) && std::strstr(hn_aa(v, -1), "nothing to set here"));
-            CHECK(std::strstr(hn_aa(v, -1), nvidia ? "NVIDIA DLSS and DLAA" : intel ? "Intel XeSS" : "AMD FSR") && std::strstr(hn_aa(v, -1), "kept"));
+            CHECK(std::strstr(hn_aa(v, -1), nvidia ? "NVIDIA DLSS" : intel ? "Intel XeSS" : "AMD FSR") && std::strstr(hn_aa(v, -1), "kept"));
             CHECK(opts.aa == v);
         }
     /* RX_VK_AA: the run's choice shown whatever the row holds, nothing to choose, and the line says why */
@@ -363,7 +364,7 @@ int main() {
         for (int v = 0; v < aa_rows::kValues; v++) {
             opts.aa = v, up_now = ur::GAME, env_now = env, state_now = aa_rows::REPLACED;
             CHECK(!std::strcmp(tx_aa(v), names[env]) && row_fixed(&opts.aa));
-            CHECK(hn_aa(v, -1) == hn_aa(v, 3) && std::strstr(hn_aa(v, -1), "RX_VK_AA"));
+            CHECK(hn_aa(v, -1) == hn_aa(v, 3) && std::strstr(hn_aa(v, -1), "launch setting"));
             state_now = aa_rows::MISSING;
             CHECK(hn_aa(v, -1) == hn_aa(v, env == aa_rows::GAME ? 3 : 4));
         }
@@ -394,16 +395,16 @@ def main():
     draw = (VK / "vk_draw.cpp").read_text(encoding="utf-8")
     aa = (VK / "vk_aa.cpp").read_text(encoding="utf-8")
 
-    # the row: on the Graphics tab, (Triforce, options_version 7) in its own group after the Upscaling group's rows (it shows
-    # only with the game's own upscaler, row_shown), the window's filter gone
-    order = ['"Upscaler", &opts.dlss', '"Render resolution", &opts.resolution', '"Sharpness", &opts.sharpness',
-             'MENU_HEADING(TAB_GRAPHICS, "Anti-aliasing")', '"Anti-aliasing", &opts.aa']
+    # the row: on the Graphics tab, (Triforce, options_version 7) after the Upscaling group's rows (it shows only with the game's
+    # own upscaler, row_shown), the window's filter gone; ((12-06) the Detail group's first, after the Resolution group)
+    order = ['"Upscaler", &opts.dlss', '"Sharpness", &opts.sharpness',
+             'MENU_HEADING(TAB_GRAPHICS, "Detail")', '"Anti-aliasing", &opts.aa']
     at = [menu.find(row) for row in order]
-    check(-1 not in at and at == sorted(at), "vk_menu.cpp: the Anti-aliasing row is not in its group after the Upscaling group")
+    check(-1 not in at and at == sorted(at), "vk_menu.cpp: the Anti-aliasing row is not in the Detail group after the Resolution group")
     check(menu.count('"Anti-aliasing", &opts.aa') == 1, "vk_menu.cpp: more than one Anti-aliasing row")
     check("(rows[i].value != &opts.aa || up == ur::GAME || up == ur::OFF)" in definition(menu, "bool row_shown"),
           "vk_menu.cpp: the Anti-aliasing row shows while DLSS or FSR smooths the edges itself")
-    entry = block(menu, menu.rindex("{TAB_GRAPHICS,", 0, at[4]))
+    entry = block(menu, menu.rindex("{TAB_GRAPHICS,", 0, at[3]))
     check(re.search(r"\bint aa = 0;", header), "vk_menu.h: Anti-aliasing is not the game's own by default")
     # a press on a row with nothing to choose changes and saves nothing, and a Quality preset does not set the row
     check(definition(menu, "void set_row").split("{", 1)[1].lstrip().startswith("// (nothing else to choose") and
@@ -499,7 +500,7 @@ def main():
                            ("@HINT@", definition(menu, "const char* hn_aa")),
                            ("@FIXED@", definition(menu, "bool row_fixed")),
                            ("@KEY@", definition(menu, "const char* ini_key")),
-                           ("@INI_ROW@", "bool is_merged(const int*) { return false; }   /* ((Triforce, options_version 7) no merged row here */\n"
+                           ("@INI_ROW@", "bool is_merged(const int*) { return false; } bool dlss5_unsaved(const int*) { return false; }   /* ((Triforce, options_version 7) no merged row here */\n"
                             "int output_pick;   /* ((Triforce) the Output device row: saved by its device's id */\n" + definition(menu, "bool ini_row")),
                            ("@ENTRY@", entry + ","),
                            ("@READ@", read)):

@@ -78,6 +78,10 @@ static HANDLE CreateThread(void *attr, size_t stack, LPTHREAD_START_ROUTINE fn, 
 }
 static int CloseHandle(HANDLE h) { (void)h; return 1; }
 static void Sleep(DWORD ms) { struct timespec t = {ms / 1000, (long)(ms % 1000) * 1000000L}; nanosleep(&t, NULL); }
+static LONG InterlockedCompareExchange(volatile LONG *p, LONG v, LONG cmp) {
+    __atomic_compare_exchange_n(p, &cmp, v, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    return cmp;
+}
 static int64_t hos_now_ns(void) {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
@@ -121,6 +125,12 @@ static void binds_load(void) {}
 static volatile LONG pad_bind[HOS_SW_N][2];   /* (Input 1 and Input 2) */
 static uint64_t hud_pad_mask(void) { return 0; }   /* ((Triforce) Toggle HUD unbound, as out of the box: no input of its own) */
 static uint64_t oc_consumed_pads;   /* ((Triforce) 11-24: the inputs that are ocarina notes at a read: none here) */
+/* ((Triforce, 12-03) the quick presses' hold pads_read gives (host/tap_hold.h, tests/test_tap_hold.py), as production has
+   it: no game clock here, so each read takes what XInput's thread noted; SDL, with no pads, notes nothing */
+#include "tap_hold.h"
+volatile uint64_t hos_step_probe;
+#define GP(a) ((void *)(uintptr_t)(a))
+uint64_t hos_sdl_pads_taps(int64_t now, const int64_t seen_ns[64]) { (void)now; (void)seen_ns; return 0; }
 """
 
 MAIN = r"""
@@ -171,7 +181,11 @@ def main():
     code = "\n".join((
         block(api, "enum { HOS_SW_A") + ";", block(api, "enum { HOS_PAD_SOUTH") + ";",
         block(api, "enum { HOS_PAD_LS_UP") + ";", block(api, "enum { HOS_OPT_RUMBLE_CURVE = 50") + ";",
+        block(api, "enum { HOS_OPT_MENU_FACE") + ";",   # ((Triforce, 12-06) nn_hid.c menu_face's option
         PRELUDE,
+        "int hos_oot_menu_front(void) { return 0; }   /* ((Triforce, 12-06) no game menu in front: A and B as bound */",
+        # ((Triforce) the Layout preset's Auto, which pads_read lets look at the controller (layout_auto_tick): off here
+        "static void layout_auto_tick(int64_t now, int force) { (void)now; (void)force; }",
         block(hid, "static const signed char pad_default[HOS_SW_N] =") + ";",
         block(hid, "static void stick_max("),
         body,
@@ -182,7 +196,7 @@ def main():
         exe = Path(tmp) / "t.exe"
         threads = [] if sys.platform == "win32" else ["-pthread"]
         subprocess.run([a.cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
-                        "-Wno-deprecated-declarations", *threads, "-o", str(exe), str(src)], check=True)
+                        "-Wno-deprecated-declarations", "-I" + str(ROOT / "host"), *threads, "-o", str(exe), str(src)], check=True)
         r = subprocess.run([str(exe)], capture_output=True, text=True)
         sys.stdout.write(r.stdout)
         sys.stderr.write(r.stderr)

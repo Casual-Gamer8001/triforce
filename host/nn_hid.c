@@ -37,6 +37,7 @@
 #include <xinput.h>
 #include "../gpu/vk/vk_api.h"   /* (the controls' names: HOS_SW_*, HOS_PAD_*) */
 #include "hold_toggle.h"   /* ((Triforce) 11-24: hold-to-toggle's latch) */
+#include "tap_hold.h"      /* ((Triforce, 12-03) a quick press held through the game's next frame: pads_read */
 #include "hos_motion.h"
 #include "input_movie.h"   /* ((Triforce) MoviePad, MovieMotion: input recordings, host/input_movie.c) */
 _Static_assert(sizeof(HosMotionState) == sizeof(((MovieMotion *)0)->v), "a motion reading is 18 floats in a recording");
@@ -277,15 +278,84 @@ double hos_mouse_sensitivity(void) {
 }
 
 /* ((Triforce) host/oot_menu.c) The item carousel, shown while L or R is held in play (Q or R on the keyboard), ran a frame:
-   for 100 ms on (its frames come each one) the mouse's motion steers nothing (read_input), since a pointing stick held over
-   runs its choice to the row's end; the wheel turns it. Windows tells the host so; Linux has no carousel wheel, so there the
-   mouse still steers as before */
+   for 100 ms on (its frames come each one) the mouse's motion is no right stick (read_input), since a pointing stick held
+   over runs its choice to the row's end. The motion and the wheel press the row's D-pad Left and Right instead
+   (item_choice_buttons). Windows and Linux alike (Linux has no carousel wheel: display_sdl.c's hos_mouse_wheel_take) */
 static volatile LONG64 item_choice_ns;
 void hos_mouse_item_choice_shown(void) { InterlockedExchange64(&item_choice_ns, hos_now_ns()); }
 static int mouse_item_choice(void) {
     const int64_t at = InterlockedCompareExchange64(&item_choice_ns, 0, 0);
     return at && hos_now_ns() - at < 100000000;
 }
+
+/* ((Triforce) The item carousel's steps: one scheduler for the row's presses of D-pad Left and Right, from the captured mouse's
+   motion across (the Controls tab's Mouse turns items, HOS_OPT_MOUSE_ITEM_CHOICE, on by default) and the wheel's notches
+   (oot_menu.c item_choice_tick, Windows): each ITEM_STEP_COUNTS of motion at Mouse sensitivity 1 a step, a press
+   ITEM_PRESS_NS long, the next ITEM_STEP_NS after it began at the earliest (the row slides meanwhile). Motion during a step
+   is dropped, so a flick turns one item and leaves nothing to come once the mouse has stopped; the wheel's notches wait
+   their turn, each a press. Before, over the row the motion steered nothing (the wheel alone turned it), after it had run
+   the choice to the row's end as a pointing stick held over; a player asked for it back. The game's reads come from more
+   than one of its threads: the state is item_lock's */
+enum { ITEM_STEP_COUNTS = 120, ITEM_PRESS_NS = 60000000, ITEM_STEP_NS = 120000000, ITEM_WHEEL_MOST = 6 };
+static SRWLOCK item_lock = SRWLOCK_INIT;
+static double item_motion;                   /* (the motion not yet turned, in counts at Mouse sensitivity 1, at most a step) */
+static int8_t item_wheel[ITEM_WHEEL_MOST];   /* (the wheel's notches waiting, oldest first: -1 left, 1 right) */
+static int item_wheel_n;
+static int item_press;          /* (the press that began last: -1 left, 1 right, 0 none) */
+static int item_press_mouse;    /* (it is the motion's, not the wheel's) */
+static int64_t item_press_ns;   /* (when it began) */
+/* (read_input's, for this thread's read: the carousel's frames run and the player's input is the game's; the captured mouse's
+   motion is the player's there too. npad_states presses the row by them, once the toggles have spoken) */
+static __thread int item_row_live, item_mouse_live;
+
+/* mouse_stick, with the row shown: the motion across, right positive */
+static void item_choice_motion(double counts, int64_t now) {
+    if (counts == 0 || !isfinite(counts)) return;
+    AcquireSRWLockExclusive(&item_lock);
+    if (item_press_ns && now - item_press_ns < ITEM_STEP_NS) item_motion = 0;
+    else {
+        item_motion += counts;
+        if (item_motion > ITEM_STEP_COUNTS) item_motion = ITEM_STEP_COUNTS;
+        if (item_motion < -ITEM_STEP_COUNTS) item_motion = -ITEM_STEP_COUNTS;
+    }
+    ReleaseSRWLockExclusive(&item_lock);
+}
+
+/* (oot_menu.c) the wheel's notches over the row, positive away from the player: to the left. Each is kept in turn, never
+   netted against one the other way: at the row's end the first moves nothing and the second does */
+void hos_mouse_item_wheel(int notches) {
+    AcquireSRWLockExclusive(&item_lock);
+    const int8_t way = notches > 0 ? -1 : 1;
+    for (int left = notches < 0 ? -notches : notches; left > 0 && item_wheel_n < ITEM_WHEEL_MOST; left--)
+        item_wheel[item_wheel_n++] = way;
+    ReleaseSRWLockExclusive(&item_lock);
+}
+
+/* npad_states, at every read, once the toggles have said what is held: the D-pad bits the row is pressed with now. row: the
+   carousel is open (L or R in the report) and the player's input is the game's; mouse: the captured mouse's motion is the
+   player's there too. Without them what waited is dropped, and a press of theirs ends */
+static uint64_t item_choice_buttons(int row, int mouse, int64_t now) {
+    uint64_t bits = 0;
+    AcquireSRWLockExclusive(&item_lock);
+    const int motion = row && mouse && rx_option(HOS_OPT_MOUSE_ITEM_CHOICE, 1);
+    if (!row) item_wheel_n = 0, item_press = 0;
+    if (!motion) {
+        item_motion = 0;
+        if (item_press_mouse) item_press = 0;
+    }
+    if (row && (!item_press_ns || now - item_press_ns >= ITEM_STEP_NS)) {
+        item_press = item_press_mouse = 0;
+        if (item_wheel_n) {   /* (the wheel's notches first, each its own press) */
+            item_press = item_wheel[0];
+            memmove(item_wheel, item_wheel + 1, (size_t)--item_wheel_n * sizeof *item_wheel);
+        } else if (fabs(item_motion) >= ITEM_STEP_COUNTS) item_press = item_motion > 0 ? 1 : -1, item_press_mouse = 1;
+        if (item_press) item_motion = 0, item_press_ns = now;
+    }
+    if (item_press && now - item_press_ns < ITEM_PRESS_NS) bits = 1ULL << (item_press > 0 ? B_RIGHT : B_LEFT);
+    ReleaseSRWLockExclusive(&item_lock);
+    return bits;
+}
+/* (end of the item carousel's steps) */
 
 static int mouse_stick(int32_t *rx, int32_t *ry, int pointing) {
     static int64_t next_tick;
@@ -305,8 +375,12 @@ static int mouse_stick(int32_t *rx, int32_t *ry, int pointing) {
     if (now >= next_tick) {
         int32_t dx, dy;
         captured = hos_mouse_take(&dx, &dy);
+        /* ((Triforce) the item carousel: the motion steps it, item_choice_motion) */
+        if (captured && mouse_item_choice()) item_choice_motion((invert_x ? -(double)dx : (double)dx) * hos_mouse_sens, now);
         if (pointing != was_pointing) look_x = look_y = 0, was_pointing = pointing;
-        if (!captured) look_x = look_y = 0;
+        /* ((Triforce) over the item row nothing builds up: the pointing stick kept growing under its zeroed output, and
+           whenever the row's frames paused for over 100 ms the held push came through and ran the row) */
+        if (!captured || mouse_item_choice()) look_x = look_y = 0;
         else if (pointing) {
             const double k = hos_mouse_sens * 0.03;
             look_x += (invert_x ? -dx : dx) * k;
@@ -697,6 +771,21 @@ static const signed char pad_default[HOS_SW_N] = {
     HOS_PAD_EAST, HOS_PAD_SOUTH, HOS_PAD_NORTH, HOS_PAD_WEST, HOS_PAD_LSTICK, HOS_PAD_RSTICK, HOS_PAD_LSHOULDER,
     HOS_PAD_RSHOULDER, HOS_PAD_LTRIGGER, HOS_PAD_RTRIGGER, HOS_PAD_START, HOS_PAD_BACK, HOS_PAD_LEFT, HOS_PAD_UP,
     HOS_PAD_RIGHT, HOS_PAD_DOWN};
+/* ((Triforce) the Layout preset's Auto (gpu/vk/vk_menu.cpp kLayoutAuto, layout_preset=4): A, B, X and Y on the first
+   controller's own layout, the Switch's (pad_default) or a PC pad's (pc_face: the Xbox / PC preset's, A at the bottom, B on
+   the right, X on the left, Y at the top). layout_auto_pc: the one Auto put on, 0 or 1, -1 while Auto is off (layout_auto_tick).
+   While it is 1, A's, B's, X's and Y's defaults are pc_face's (Reset, Reset to defaults, the rows' default mark) */
+enum { LAYOUT_AUTO = 4 };
+static const signed char pc_face[4] = {HOS_PAD_SOUTH, HOS_PAD_EAST, HOS_PAD_WEST, HOS_PAD_NORTH};
+static volatile LONG layout_auto_pc = -1;
+static volatile LONG layout_auto_file;   /* (binds_load's: the options file asks for Auto) */
+static int pad_default_of(int i) {
+    if (i >= HOS_SW_A && i <= HOS_SW_Y && layout_auto_pc == 1) return pc_face[i - HOS_SW_A];
+    return i >= 0 && i < HOS_SW_N ? pad_default[i] : -1;
+}
+/* (hos_bind, hos_reset_binding and Auto's change of the face buttons, one at a time: Auto changes them on the input's
+   thread, the Controls page on the menu's) */
+static SRWLOCK bind_lock = SRWLOCK_INIT;
 /* ((Triforce) 11-24) the ocarina's note rows: a gamepad input and two keys each, none out of the box (the game's own
    buttons play until a row is bound), and outside the other rows' rule that one input presses one control: a note's
    input can be some other control's at once, and is the note's alone while the game waits for a note (oc_notes) */
@@ -753,7 +842,7 @@ void hos_input_clear_toggles(void) { InterlockedExchange(&toggle_reset, 1); }
 static void binds_default(void) {
     hos_input_clear_toggles();
     for (int i = 0; i < HOS_KEY_N; i++) {
-        InterlockedExchange(&pad_bind[i][0], i < HOS_SW_N ? pad_default[i] : -1);   /* (the note rows: -1, unset) */
+        InterlockedExchange(&pad_bind[i][0], pad_default_of(i));   /* (the note rows: -1, unset; (Triforce) Auto's faces) */
         InterlockedExchange(&pad_bind[i][1], -1);
         for (int k = 0; k < 2; k++) InterlockedExchange(&key_bind[i][k], key_default[i][k]);
     }
@@ -776,6 +865,7 @@ static void binds_load(void) {
         f = fopen(path, "r");
     }
     int changed = 0;
+    int layout = -1, face_lines = 0;   /* ((Triforce) the file's layout_preset, and whether it binds a face button: layout_auto_tick) */
     if (f) {
         char line[80];
         int version = 0, had_keys = 0;   /* (options_version: 3 since the mouse's buttons are bindings) */
@@ -784,12 +874,14 @@ static void binds_load(void) {
             if (!eq) continue;
             *eq = 0;
             if (!strcmp(line, "options_version")) version = atoi(eq + 1);
+            if (!strcmp(line, "layout_preset")) layout = atoi(eq + 1);
             const int pad = !strncmp(line, "pad_", 4), keys = !strncmp(line, "key_", 4);
             had_keys |= keys;
             for (int i = 0; (pad || keys) && i < HOS_KEY_N; i++) {
                 if (strcmp(line + 4, bind_names[i]) || (pad && !has_pad(i))) continue;
                 changed++;
                 if (pad) {
+                    face_lines |= i >= HOS_SW_A && i <= HOS_SW_Y;
                     const char *comma = strchr(eq + 1, ',');
                     const int v = atoi(eq + 1), w = comma && i < HOS_SW_N ? atoi(comma + 1) : -1;
                     pad_bind[i][0] = hos_pad_bindable(v) ? v : -1;
@@ -827,6 +919,11 @@ static void binds_load(void) {
         }
     }
     if (changed) hos_log("hid: %d controls from triforce_options.ini", changed);
+    /* ((Triforce) Auto by the file: layout_preset=4, or a new profile's, with no layout_preset line and no face button
+       bound (the game's menu writes both at its first save; the launcher writes neither). A file with either keeps what it
+       has: a player's bindings never move by themselves. The menu reads the same rule (vk_menu.cpp menu_init) and has the
+       row's word once it has read its file (layout_auto_tick) */
+    InterlockedExchange(&layout_auto_file, layout == LAYOUT_AUTO || (layout < 0 && !face_lines));
     InterlockedExchange(&state, 2);
 }
 int hos_binding(int set, int button, int slot) {
@@ -840,30 +937,38 @@ int hos_binding(int set, int button, int slot) {
    key moved to it is taken from the others. ((Triforce) 11-24) The ocarina's note rows are outside both rules: they take
    nothing and nothing is taken from them, so one input can be a note and its other control at once (the note wait has it as
    a note alone, oc_notes); they have one gamepad input, slot 0 */
+/* (hos_bind's gamepad input for a control, by its rules; bind_lock held) */
+static void pad_set(int button, int slot, int code) {
+    const LONG old = pad_bind[button][slot];
+    if (button < HOS_SW_N && code >= 0 && code != old) {   /* (among the Switch's buttons; the note rows keep theirs) */
+        for (int i = 0; i < HOS_SW_N; i++)
+            for (int k = 0; k < 2; k++)
+                if (pad_bind[i][k] == code && old < 0 && pad_bind[i][1 - k] < 0) return;   /* (its only input: kept) */
+        for (int i = 0; i < HOS_SW_N; i++)
+            for (int k = 0; k < 2; k++) {
+                if (pad_bind[i][k] != code) continue;
+                if (old >= 0) InterlockedExchange(&pad_bind[i][k], old);
+                else if (k == 0) InterlockedExchange(&pad_bind[i][0], pad_bind[i][1]), InterlockedExchange(&pad_bind[i][1], -1);
+                else InterlockedExchange(&pad_bind[i][1], -1);
+            }
+    }
+    InterlockedExchange(&pad_bind[button][slot], code);
+}
 void hos_bind(int set, int button, int slot, int code) {
     binds_load();
     hos_input_clear_toggles();
     if (button < 0) {
+        AcquireSRWLockExclusive(&bind_lock);
         binds_default();
+        ReleaseSRWLockExclusive(&bind_lock);
         return;
     }
     if (button >= HOS_KEY_N || slot < 0 || slot > 1) return;
     if (set == HOS_BIND_PAD) {
         if (!has_pad(button) || (slot && button >= HOS_SW_N) || (code != -1 && !hos_pad_bindable(code))) return;
-        const LONG old = pad_bind[button][slot];
-        if (button < HOS_SW_N && code >= 0 && code != old) {   /* (among the Switch's buttons; the note rows keep theirs) */
-            for (int i = 0; i < HOS_SW_N; i++)
-                for (int k = 0; k < 2; k++)
-                    if (pad_bind[i][k] == code && old < 0 && pad_bind[i][1 - k] < 0) return;   /* (its only input: kept) */
-            for (int i = 0; i < HOS_SW_N; i++)
-                for (int k = 0; k < 2; k++) {
-                    if (pad_bind[i][k] != code) continue;
-                    if (old >= 0) InterlockedExchange(&pad_bind[i][k], old);
-                    else if (k == 0) InterlockedExchange(&pad_bind[i][0], pad_bind[i][1]), InterlockedExchange(&pad_bind[i][1], -1);
-                    else InterlockedExchange(&pad_bind[i][1], -1);
-                }
-        }
-        InterlockedExchange(&pad_bind[button][slot], code);
+        AcquireSRWLockExclusive(&bind_lock);
+        pad_set(button, slot, code);
+        ReleaseSRWLockExclusive(&bind_lock);
     } else {
         if (code < 0 || code > 255) return;
         if (is_note_row(button) && is_mouse_vk(code)) return;   /* (a note is a key or a gamepad input, never a mouse click) */
@@ -876,8 +981,8 @@ void hos_bind(int set, int button, int slot, int code) {
 
 /* ---- ((Triforce) the Controls page's per-control reset and its confirmed rebinds, MkwVkHost 22) ----
    hos_binding_is_default: whether a control's bindings are its defaults (a Switch button: its gamepad input as pad_default,
-   no Input 2; the keys as key_default; a note row: none). hos_reset_binding: those defaults back for that control alone, 0
-   (nothing changed) when another control has one of its defaults: a reset takes nothing from another control (the note rows
+   (Triforce) pad_default_of: A, B, X and Y as Auto has put them; no Input 2; the keys as key_default; a note row: none).
+   hos_reset_binding: those defaults back for that control alone, 0 (nothing changed) when another control has one of its defaults: a reset takes nothing from another control (the note rows
    share as ever). hos_rebind_control: hos_bind's change, made only when the controls it would take the input from (a bit
    each, HOS_SW_* / HOS_KEY_*: conflicts) are the ones the player agreed to (approved); 0 and nothing changed otherwise, or
    when hos_bind would refuse it (a button's only gamepad input stays with it). The rules are hos_bind's: a gamepad input
@@ -885,7 +990,7 @@ void hos_bind(int set, int button, int slot, int code) {
 int hos_binding_is_default(int button) {
     binds_load();
     if (button < 0 || button >= HOS_KEY_N) return 1;
-    const int pad = button < HOS_SW_N ? pad_default[button] : -1;
+    const int pad = pad_default_of(button);   /* ((Triforce) Auto's face buttons while it has put a PC pad's on) */
     return pad_bind[button][0] == pad && pad_bind[button][1] == -1 && key_bind[button][0] == key_default[button][0] &&
            key_bind[button][1] == key_default[button][1];
 }
@@ -893,14 +998,17 @@ int hos_binding_is_default(int button) {
 int hos_reset_binding(int button) {
     binds_load();
     if (button < 0 || button >= HOS_KEY_N) return 0;
-    const int pad = button < HOS_SW_N ? pad_default[button] : -1, first = key_default[button][0], second = key_default[button][1];
+    AcquireSRWLockExclusive(&bind_lock);
+    const int pad = pad_default_of(button), first = key_default[button][0], second = key_default[button][1];
     for (int i = 0; i < HOS_KEY_N; i++) {
         if (i == button) continue;
         for (int k = 0; k < 2; k++) {
             const int key = key_bind[i][k];
             if ((pad >= 0 && i < HOS_SW_N && pad_bind[i][k] == pad) ||
-                (key && (key == first || key == second) && !is_note_row(i) && !is_note_row(button)))
+                (key && (key == first || key == second) && !is_note_row(i) && !is_note_row(button))) {
+                ReleaseSRWLockExclusive(&bind_lock);
                 return 0;
+            }
         }
     }
     hos_input_clear_toggles();
@@ -908,6 +1016,7 @@ int hos_reset_binding(int button) {
     InterlockedExchange(&pad_bind[button][1], -1);
     InterlockedExchange(&key_bind[button][0], first);
     InterlockedExchange(&key_bind[button][1], second);
+    ReleaseSRWLockExclusive(&bind_lock);
     return 1;
 }
 
@@ -931,10 +1040,57 @@ int hos_rebind_control(int set, int button, int slot, int code, uint64_t approve
             if (i != button && !is_note_row(i) && (key_bind[i][0] == code || key_bind[i][1] == code)) *conflicts |= 1ull << i;
     }
     if (*conflicts && *conflicts != approved) return 0;
-    if (set == HOS_BIND_PAD) hos_bind(set, button, slot, code);
-    else hos_bind(set, button, 0, code), hos_bind(set, button, 1, 0);   /* (as the page binds a key: the one key) */
+    /* ((Triforce, 12-06) a key into its own slot too: the Controls page's Primary and Secondary keys, each bound alone) */
+    hos_bind(set, button, slot, code);
     return 1;
 }
+
+/* ---- ((Triforce) The Layout preset's Auto: the face buttons by the controller's own layout ----
+   The game is handed a Switch pad, and Triforce maps a controller by position: the Switch's A is its right face button.
+   On an Xbox, PlayStation or Steam pad the right button is the one those games go back with, and a player of one presses
+   the bottom one to confirm, to talk and to pick an ocarina note. Auto (the Layout preset row's choice, layout_preset=4)
+   puts A, B, X and Y where the first controller's maker has them: a Switch pad's (a Pro Controller, Joy-Cons: A on the
+   right) as the Switch has them, any other's (Xbox, PlayStation, Steam, a PC pad, one XInput reads) as the Xbox / PC
+   preset has them, A at the bottom, B on the right, X on the left, Y at the top. It follows a controller connected or
+   swapped later; with none, the faces stay as they are. The button prompts show the bindings, so the icons follow.
+   A new profile starts on it (binds_load: a file with no layout_preset line and no face button's pad_ line; the menu:
+   menu_init). A file with either keeps what it has, and a player who had a layout keeps it: nothing moves by itself.
+   Binding a face button on the Controls page leaves Auto (the menu makes the row the preset or Custom the faces then are);
+   Reset to defaults puts it back. The row's value: rx_option HOS_OPT_PAD_LAYOUT, -1 until the menu has read its file
+   (then the file's, layout_auto_file). Looked at four times a second; Auto's change is made only when the controller's
+   kind changes or Auto is chosen, never over a binding made since */
+int hos_prompts_first_pad_face(void);   /* prompts.c: the first SDL controller's face, HOS_PROMPT_*; -1 none */
+int hos_xinput_pads(void);   /* (below: XInput has a controller, as its thread last saw) */
+static void layout_auto_tick(int64_t now, int force) {
+    static int64_t next;
+    static volatile LONG busy;
+    if ((!force && now < next) || InterlockedCompareExchange(&busy, 1, 0)) return;
+    next = now + 250000000LL;
+    binds_load();
+    const int row = rx_option(HOS_OPT_PAD_LAYOUT, -1);
+    if (!(row >= 0 ? row == LAYOUT_AUTO : layout_auto_file)) {
+        if (layout_auto_pc >= 0) InterlockedExchange(&layout_auto_pc, -1);
+        InterlockedExchange(&busy, 0);
+        return;
+    }
+    int face = hos_prompts_first_pad_face();
+    if (face < 0 && hos_xinput_pads()) face = HOS_PROMPT_XBOX;   /* (XInput reads only pads of the Xbox's layout) */
+    const int pc = face == HOS_PROMPT_SWITCH ? 0 : face >= 0 && face != HOS_PROMPT_KEYBOARD ? 1
+                 : layout_auto_pc >= 0 ? (int)layout_auto_pc : 0;   /* (none: as they are; at the first, the Switch's) */
+    if (pc != layout_auto_pc) {
+        AcquireSRWLockExclusive(&bind_lock);
+        InterlockedExchange(&layout_auto_pc, pc);
+        for (int i = HOS_SW_A; i <= HOS_SW_Y; i++) pad_set(i, 0, pad_default_of(i));
+        ReleaseSRWLockExclusive(&bind_lock);
+        hos_input_clear_toggles();
+        hos_log("hid: Layout preset Auto: %s (%s)", pc ? "A at the bottom, B on the right, X on the left, Y at the top"
+                                                       : "A on the right, B at the bottom, X at the top, Y on the left",
+                face < 0 || face == HOS_PROMPT_KEYBOARD ? "no controller" : pc ? "a PC controller" : "a Switch controller");
+    }
+    InterlockedExchange(&busy, 0);
+}
+/* (prompts.c, once it has looked for the controller at the start: the face buttons before the prompts read them) */
+void hos_layout_auto_now(void) { layout_auto_tick(hos_now_ns(), 1); }
 
 /* (the pads' inputs the Insert menu had, pad_raw_now's bits: each waits until let go, read_input; (Triforce) 11-24: the
    ocarina's note layer leaves them out too, oc_notes) */
@@ -995,6 +1151,8 @@ static void xinput_any(void) {
     for (int q = 0; q < XUSER_MAX_COUNT; q++) any |= xinput_was[q];
     xinput_pads_now = any;
 }
+int hos_xinput_pads(void) { return xinput_pads_now; }   /* ((Triforce) XInput has a controller: layout_auto_tick) */
+
 /* ((Triforce, 11-24) XInput's triggers, by SDL's rule (host/pad_sdl.c trigger_pull): slot p's trigger t (0 left, 1 right)
    at its reading a (0 to 255) presses only once it has read let go (64 or below, the press threshold) for a second
    without a break since its controller was connected. A device whose trigger reads held for good held ZL or ZR for
@@ -1086,14 +1244,24 @@ static void xinput_poll(int64_t now, uint64_t *out_raw, int32_t s[4]) {
 static SRWLOCK xinput_lock = SRWLOCK_INIT;
 static uint64_t xinput_raw;              /* (xinput_main's last reading, by position: 1 << HOS_PAD_*) */
 static int32_t xinput_stick[4];
+static TapEdges xinput_taps;             /* ((Triforce, 12-03) its presses since pads_read last took them: host/tap_hold.h */
 static volatile int64_t xinput_wanted_ns;   /* (pads_read wanted XInput's pads then: SDL had none, or HOS_XINPUT=1) */
 #define XINPUT_WANTED_NS 100000000LL        /* (wanted this recently: the thread reads) */
 
-static void xinput_publish(uint64_t raw, const int32_t s[4]) {
+static void xinput_publish(uint64_t raw, const int32_t s[4], int64_t now) {
     AcquireSRWLockExclusive(&xinput_lock);
+    tap_edges_poll(&xinput_taps, raw, now);
     xinput_raw = raw;
     memcpy(xinput_stick, s, sizeof xinput_stick);
     ReleaseSRWLockExclusive(&xinput_lock);
+}
+
+/* ((Triforce, 12-03) the presses XInput's thread noted since the last take that no read has seen (host/tap_hold.h) */
+static uint64_t xinput_taps_take(int64_t now, const int64_t seen_ns[64]) {
+    AcquireSRWLockExclusive(&xinput_lock);
+    const uint64_t taken = tap_edges_take(&xinput_taps, now, seen_ns);
+    ReleaseSRWLockExclusive(&xinput_lock);
+    return taken;
 }
 
 #ifndef __EMSCRIPTEN__
@@ -1109,7 +1277,7 @@ static DWORD WINAPI xinput_main(void *arg) {
         int32_t s[4] = {0};
         const int wanted = now - __atomic_load_n(&xinput_wanted_ns, __ATOMIC_RELAXED) < XINPUT_WANTED_NS;
         if (wanted) xinput_poll(now, &raw, s);
-        xinput_publish(raw, s);   /* (not wanted: nothing held, so a reading from before SDL took over never comes back) */
+        xinput_publish(raw, s, now);   /* (not wanted: nothing held, so a reading from before SDL took over never comes back) */
         Sleep(wanted && xinput_pads_now ? 2 : 100);
     }
     return 0;
@@ -1137,16 +1305,101 @@ static void xinput_read(int64_t now, uint64_t *raw, int32_t s[4]) {
 #endif
 }
 
+/* ((Triforce, 12-06) In the game's menus (host/oot_menu.c hos_oot_menu_front: the title's lists, the pause menu and its pages,
+   the Options, the save files' dialogs, the item carousel) A and B are pressed by the face buttons the Layout preset puts
+   them on (HOS_OPT_MENU_FACE, the renderer's: confirm | back << 4), whatever the Controls page bound A and B to for play: his
+   "if you change the A button to right trigger, you can no longer press A to select things in the title menu or options
+   menu". Those two face buttons press A and B alone there (their own bindings for play wait), and A's and B's own inputs
+   press them too. In play every binding is as the Controls page has it. -1 each while no menu is in front, or with
+   HOS_MENU_FACE=0 (off, no, false: as before) */
+int hos_oot_menu_front(void);   /* oot_menu.c */
+static void menu_face(int *a, int *b) {
+    static int on = -1;
+    if (on < 0) {
+        on = !tap_hold_off(getenv("HOS_MENU_FACE"));   /* (tap_hold.h's reading of 0, off, no, false) */
+    }
+    *a = *b = -1;
+    if (!on || !hos_oot_menu_front()) return;
+    const int f = rx_option(HOS_OPT_MENU_FACE, HOS_PAD_EAST | HOS_PAD_SOUTH << 4);
+    const int fa = f & 15, fb = f >> 4 & 15;
+    if (fa > HOS_PAD_NORTH || fb > HOS_PAD_NORTH || fa == fb) return;   /* (the face buttons only, two of them) */
+    *a = fa, *b = fb;
+}
+
 /* The Switch's buttons the gamepads' inputs press (raw: 1 << HOS_PAD_*), by the Controls page's bindings */
 static uint64_t bound_pad_buttons(uint64_t raw) {
     binds_load();
     uint64_t b = 0;
     raw &= ~oc_consumed_pads;   /* ((Triforce) 11-24: an input that is an ocarina note at this read is no button's: oc_notes) */
     raw &= ~hud_pad_mask();     /* ((Triforce) Toggle HUD's alone) */
+    int menu_a, menu_b;
+    menu_face(&menu_a, &menu_b);
+    const uint64_t face = menu_a >= 0 ? 1ULL << menu_a | 1ULL << menu_b : 0, bound = raw & ~face;
     for (int i = 0; i < HOS_SW_N; i++)
         for (int k = 0; k < 2; k++)   /* ((Triforce) 11-24: either of its two inputs) */
-            if (pad_bind[i][k] >= 0 && (raw >> pad_bind[i][k] & 1)) b |= 1ULL << i;
+            if (pad_bind[i][k] >= 0 && (bound >> pad_bind[i][k] & 1)) b |= 1ULL << i;
+    if (menu_a >= 0) b |= (raw >> menu_a & 1) << HOS_SW_A | (raw >> menu_b & 1) << HOS_SW_B;
     return b;
+}
+
+/* ((Triforce, 12-03) issue #10) The presses the pads' polls noted (host/tap_hold.h), given to every read of a game frame: at
+   the first read of a frame by the game clock, those no frame's first read has seen are taken, and every read of that
+   frame is given them, so a quick press let go between two frames is down through the next one, and one only a later read
+   of a frame saw is down on through the next (a job of the game's may read the first alone). down: the pads' buttons at
+   this read; xinput: XInput's pads are read too. The log counts the presses held let go already (tap_count).
+   HOS_TAP_HOLD=0 (off, no, false): the pads as they are at each read, as before; =count: as before too, the presses no
+   read at all saw counted in the log (what the game misses for certain without it) */
+extern volatile uint64_t hos_step_probe;   /* (host/nn_vi.c: the game's step object, its +0xd58 the game clock in 60ths) */
+static SRWLOCK quick_lock = SRWLOCK_INIT;
+static TapFrame quick_frame = {-1.0, 0, 0, 0, {0}, {0}};
+static uint64_t quick_press_hold(int64_t now, uint64_t down, int xinput) {
+    static volatile LONG mode = -1;   /* (0 off, 1 held, 2 counted only) */
+    if (mode < 0) {
+        const char *e = getenv("HOS_TAP_HOLD");
+        const int want = tap_hold_off(e) ? 0 : tap_hold_count_only(e) ? 2 : 1;
+        if (InterlockedCompareExchange(&mode, want, -1) == -1 && want != 1)
+            hos_log(want ? "hid: HOS_TAP_HOLD=count: a quick press no read of the game's sees is counted, not given"
+                         : "hid: HOS_TAP_HOLD=0: a quick press counts only when a read of the game's sees it down, as before");
+    }
+    if (mode <= 0) return 0;
+    double clock = -1.0;
+    const uint64_t step = __atomic_load_n(&hos_step_probe, __ATOMIC_RELAXED);
+    if (step) memcpy(&clock, GP(step + 0xd58), sizeof clock);
+    AcquireSRWLockExclusive(&quick_lock);
+    if (tap_frame_begins(&quick_frame, clock, now)) {
+        uint64_t hos_sdl_pads_taps(int64_t now, const int64_t seen_ns[64]);   /* host/pad_sdl.c */
+        const int64_t *seen = mode == 2 ? quick_frame.seen_any_ns : tap_frame_seen(&quick_frame, clock);
+        const uint64_t taken = hos_sdl_pads_taps(now, seen) | (xinput ? xinput_taps_take(now, seen) : 0);
+        tap_frame_take(&quick_frame, clock, now, mode == 1 ? taken : 0, down);
+        static TapCount count;   /* (the presses taken let go already) */
+        const unsigned n = tap_count(&count, taken & ~down, now);
+        if (n)
+            hos_log(mode == 1 ? "hid: %u quick press%s let go before a frame's first read held through it, %u in all "
+                                "(HOS_TAP_HOLD=0: off)"
+                              : "hid: %u quick press%s went down and up between two of the game's reads, not given "
+                                "(HOS_TAP_HOLD=count), %u in all",
+                    n, n == 1 ? "" : "es", count.total);
+    }
+    const uint64_t hold = tap_frame_read(&quick_frame, now, down);
+    ReleaseSRWLockExclusive(&quick_lock);
+    return hold;
+}
+
+/* (Triforce) The left stick pushed one way, the menus' HOS_PAD_LS_* bit (pads_read): x and y as pads_read has them (y up). A
+   way is taken once the stick is past half its travel, the way it leans most, and held (held: the last read's bits) until
+   that axis comes back under 30 percent. Each axis past half was a way of its own: a push up a little to the side set Up
+   and Right together, so the Insert menu moved down a row and changed that row's value at once, and a stick resting near
+   half pressed again at each wobble */
+#define PAD_LS_ALL (1ULL << HOS_PAD_LS_UP | 1ULL << HOS_PAD_LS_DOWN | 1ULL << HOS_PAD_LS_LEFT | 1ULL << HOS_PAD_LS_RIGHT)
+static uint64_t pad_left_stick_way(int32_t x, int32_t y, uint64_t held) {
+    enum { ON = 16384, OFF = 9830 };
+    if (held & 1ULL << HOS_PAD_LS_UP && y > OFF) return 1ULL << HOS_PAD_LS_UP;
+    if (held & 1ULL << HOS_PAD_LS_DOWN && y < -OFF) return 1ULL << HOS_PAD_LS_DOWN;
+    if (held & 1ULL << HOS_PAD_LS_LEFT && x < -OFF) return 1ULL << HOS_PAD_LS_LEFT;
+    if (held & 1ULL << HOS_PAD_LS_RIGHT && x > OFF) return 1ULL << HOS_PAD_LS_RIGHT;
+    const int32_t ax = x < 0 ? -x : x, ay = y < 0 ? -y : y;
+    if (ax <= ON && ay <= ON) return 0;
+    return 1ULL << (ax > ay ? (x > 0 ? HOS_PAD_LS_RIGHT : HOS_PAD_LS_LEFT) : (y > 0 ? HOS_PAD_LS_UP : HOS_PAD_LS_DOWN));
 }
 
 static void pads_read(uint64_t *buttons, int32_t stick[4]) {
@@ -1160,6 +1413,7 @@ static void pads_read(uint64_t *buttons, int32_t stick[4]) {
         return;
     }
     next_read = now + 2000000;
+    layout_auto_tick(now, 0);   /* ((Triforce) the Layout preset's Auto: the faces by the controller now */
     uint64_t raw = 0;   /* (by position: 1 << HOS_PAD_*) */
     int32_t s[4] = {0};
     int sdl_pads = 0;
@@ -1211,13 +1465,13 @@ static void pads_read(uint64_t *buttons, int32_t stick[4]) {
             }
         }
     }
+    /* ((Triforce, 12-03) issue #10) a quick press let go since the game's last frame: down through this one (quick_press_hold) */
+    raw |= quick_press_hold(now, raw, !sdl_pads || poll_xinput_env);
     {   /* ((Triforce) 11-17) the menus' pad bits also say where the left stick is pushed, past half its travel (vk_api.h
-           HOS_PAD_LS_*): the overlay's lists move by the stick as the game's do. Not the game's: raw itself is unchanged */
+           HOS_PAD_LS_*): the overlay's lists move by the stick as the game's do. Not the game's: raw itself is unchanged.
+           One way at a time, held until it is let go (pad_left_stick_way) */
         uint64_t menu = raw;
-        if (s[1] > 16384) menu |= 1ULL << HOS_PAD_LS_UP;
-        if (s[1] < -16384) menu |= 1ULL << HOS_PAD_LS_DOWN;
-        if (s[0] < -16384) menu |= 1ULL << HOS_PAD_LS_LEFT;
-        if (s[0] > 16384) menu |= 1ULL << HOS_PAD_LS_RIGHT;
+        menu |= pad_left_stick_way(s[0], s[1], (uint64_t)(uint32_t)pad_raw_now & PAD_LS_ALL);
         if (s[3] > 16384) menu |= 1ULL << HOS_PAD_RS_UP;
         if (s[3] < -16384) menu |= 1ULL << HOS_PAD_RS_DOWN;
         InterlockedExchange(&pad_raw_now, (LONG)menu);
@@ -1542,6 +1796,7 @@ static void compare_to_play(int64_t now) {
 static void read_input(uint64_t *buttons, int32_t stick[4]) {
     *buttons = 0;
     memset(stick, 0, 4 * sizeof *stick);
+    item_row_live = item_mouse_live = 0;   /* ((Triforce) set below, where the player's mouse and keys are the game's) */
     /* ((Triforce) 11-24: the host's own presses, the game's menus' mouse clicks, are in the buttons as before and also
        kept apart: npad_states takes them out for the hold-to-toggle latch) */
     uint64_t taps = 0;
@@ -1703,8 +1958,15 @@ static void read_input(uint64_t *buttons, int32_t stick[4]) {
     if (as_stick) {
         captured = mouse_stick(&mouse[2], &mouse[3], (int)((*buttons | toggles.latched) >> B_L & 1));
         if (deck_builtin_input) mouse[2] = mouse[3] = 0;   /* (taken for the pointer's sake, never the camera's) */
-        if (mouse_item_choice()) mouse[2] = mouse[3] = 0;   /* ((Triforce) the item carousel: the wheel's, not the motion's) */
+        if (mouse_item_choice()) mouse[2] = mouse[3] = 0;   /* ((Triforce) the item carousel: the motion steps it, never holds the stick) */
         if (captured) stick_max(stick, mouse), rs_note(RS_MOUSE, mouse);
+    }
+    {   /* ((Triforce) the item carousel's steps (item_choice_buttons): the row runs and the input here is the game's; its motion
+           only from a mouse captured here as the stick (Native gives the stick path the mouse while L or R is held), not the
+           Deck's own */
+        int hos_mouse_captured_now(void);   /* display.c */
+        item_row_live = mouse_item_choice();
+        item_mouse_live = as_stick && captured && hos_mouse_captured_now() && !deck_builtin_input;
     }
     /* (the side buttons in the game's menus) */
     int hos_mouse_in_game_menu(void);   /* display.c */
@@ -1755,15 +2017,20 @@ static void mods_input(uint64_t *buttons_io, int32_t stick[4]) {
     int hos_oot_mods_down(void);
     uint64_t buttons = *buttons_io;
     const uint64_t raw = buttons;   /* (as the devices and the script gave them, before the entry takes its Down) */
-    /* ((Triforce) 11-17) the left stick pushed past half its travel, as the D-pad */
-    const int raw_dir = stick[1] > 16384 ? HOS_MODS_PRESS_UP : stick[1] < -16384 ? HOS_MODS_PRESS_DOWN
-                      : stick[0] < -16384 ? HOS_MODS_PRESS_LEFT : stick[0] > 16384 ? HOS_MODS_PRESS_RIGHT : 0;
+    /* ((Triforce) 11-17) the left stick pushed past half its travel, as the D-pad: one way at a time, held until back under 30
+       percent, as the menu's pad bits have it (pad_left_stick_way) */
+    static uint64_t stick_way;
+    stick_way = pad_left_stick_way(stick[0], stick[1], stick_way);
+    const int raw_dir = stick_way >> HOS_PAD_LS_UP & 1     ? HOS_MODS_PRESS_UP
+                      : stick_way >> HOS_PAD_LS_DOWN & 1   ? HOS_MODS_PRESS_DOWN
+                      : stick_way >> HOS_PAD_LS_LEFT & 1   ? HOS_MODS_PRESS_LEFT
+                      : stick_way >> HOS_PAD_LS_RIGHT & 1  ? HOS_MODS_PRESS_RIGHT : 0;
     static int was_down;
     /* (a press only: the Down that brought the game's cursor onto the last button, still held, is not one.
        ((Triforce, 11-19) the stick's Down where the menu's pad bits have it, past half its travel (HOS_PAD_LS_DOWN,
        pads_read): at -16000 it came onto Mods a read before the menu saw the stick's Down, which it then took as a
        Down of its own, on to Quit) */
-    const int down = (int)(buttons >> B_DOWN & 1) || stick[1] < -16384;
+    const int down = (int)(buttons >> B_DOWN & 1) || (stick_way >> HOS_PAD_LS_DOWN & 1);
     /* ((Triforce, 11-19) a Down held from higher up the list: the game's own repeat takes its cursor onto the last button,
        and the Down, held from before, was no press there, so the cursor stayed on that button as long as it was held. A
        held Down goes on onto Mods as a repeat, at the menu's held-direction rate (vk_menu.cpp menu_tick: after 0.35 s held,
@@ -1910,6 +2177,23 @@ static void npad_states(Ctx *c) {
             const uint64_t pause = own & ~toggles.previous & stay;
             if (enabled || toggles.latched) buttons = hold_toggle_apply(&toggles, own, enabled, reset || pause != 0) | taps;
             else toggles.previous = own, toggles.blocked = 0;
+        }
+        {   /* ((Triforce) the item carousel's presses (item_choice_buttons), by the L and R the game is given: a Toggle's second
+               press closes the row in this report, with no press in it. After the toggles, so none latches them */
+            const int item_row = item_row_live && (buttons & ((1ULL << B_L) | (1ULL << B_R))) != 0;
+            buttons |= item_choice_buttons(item_row, item_row && item_mouse_live, hos_now_ns());
+        }
+        {   /* ((Triforce) the radial menus and the Assignable D-Pad (host/radial_menu_game.c; nothing with both rows off): a radial
+               menu for L or R held in play, the D-pad's items. Here, in this order: after the hold-to-toggle latch, so the
+               radial menus see the buttons as the player means them (a toggled R holds its radial menu open, as it holds the
+               game's item bar open; the slot is used at the toggle's release); before the native mouse's look at the right
+               stick, which a radial menu takes while open; before the Mods entry, the sprint and the cheats' parts, which then
+               see the game's L or R alone while one is open (no stick, no sprint press) and the D-pad's uses (ZR, the ocarina's
+               D-pad left) as presses of the game's buttons. Input recordings: never for a played read (none of this merge runs
+               for one), and while one is recorded the radial menus stand aside (their changes to the game are not presses a
+               recording keeps) */
+            void hos_radial_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]);
+            hos_radial_pad_read(c, &buttons, stick);
         }
         /* (mouse_native.c) the keys, the pads and the scripted presses are the right stick too: while they turn the camera,
            its angles are the native mouse's new start, so the two do not undo each other. ((Triforce, 11-22) Told after

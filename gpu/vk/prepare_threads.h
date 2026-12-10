@@ -36,6 +36,12 @@ namespace prepare_threads {
 
 /// The free RAM a worker past half the processors must find when the preparation starts
 inline constexpr uint64_t kRamAWorker = 1ull << 30;
+/// ((Triforce, 12-03, AMD handheld) And on AMD's Windows driver (its compiler, LLPC), measured: half of that. A ROG Xbox Ally X
+/// (Radeon 890M, 16 processors, 24 GB of which 8 GB are the GPU's: 15.6 GB for Windows) began an update's preparation with
+/// 7-8.4 GB free, which gave 8 workers; on 12 (RX_VK_PREPARE_THREADS=12) the free RAM stayed at 2.7 GB or more through the
+/// translation and at 3.5-4.3 GB through the driver's part (8 workers: 3.2 GB there), and the driver's part made 24-29% more
+/// libraries a second (g3_diag against g2_prep, the same order: 37.5 against 30.3 a second at 6 minutes)
+inline constexpr uint64_t kRamAWorkerLlpc = 512ull << 20;
 
 /// What it was, and what the preparation behind the game is counted from: half the processors, 1 to 32
 inline unsigned half(unsigned cpus) { return std::clamp(cpus / 2, 1u, 32u); }
@@ -50,11 +56,12 @@ inline constexpr unsigned kAmdOlderMost = 8;
 /// left keeps the PC's own work and its fans ahead; RX_VK_PREPARE_THREADS still asks for any number)
 inline unsigned three_quarters(unsigned cpus) { return std::max(half(cpus), std::clamp(cpus - cpus / 4, 1u, 64u)); }
 
-inline unsigned count(unsigned cpus, uint64_t ram_free, bool above_normal, int asked) {
+/// per_worker: the free RAM a worker past half must find (kRamAWorker; kRamAWorkerLlpc on AMD's Windows driver)
+inline unsigned count(unsigned cpus, uint64_t ram_free, bool above_normal, int asked, uint64_t per_worker = kRamAWorker) {
     if (asked > 0) return (unsigned)std::min(asked, 64);
     const unsigned least = half(cpus), most = three_quarters(cpus);
     if (above_normal || !ram_free) return least;
-    return (unsigned)std::clamp<uint64_t>(ram_free / kRamAWorker, least, most);
+    return (unsigned)std::clamp<uint64_t>(ram_free / std::max<uint64_t>(per_worker, 1), least, most);
 }
 
 /// The translation pass's workers (prepare_run): all, count's; on AMD's older driver kAmdOlderMost at most, unless the

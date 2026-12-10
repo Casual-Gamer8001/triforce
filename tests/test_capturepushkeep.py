@@ -144,7 +144,7 @@ int main() {
     const uint8_t junk[8] = {1, 2, 3, 4, 5, 6, 7, 8};
     uint8_t ones[128];
     std::memset(ones, 0xee, sizeof ones);
-    CHECK(k::kOffset == 88 && k::kSize == 16);
+    CHECK(k::kOffset == 96 && k::kSize == 16);
     // the switch
     CHECK(k::mode_of(nullptr) == k::KEEP && k::mode_of("") == k::KEEP && k::mode_of("1") == k::KEEP && k::mode_of("on") == k::KEEP);
     CHECK(k::mode_of("0") == k::OFF && k::mode_of("check") == k::CHECK);
@@ -159,9 +159,9 @@ int main() {
             draw(c, mode, VF, 0);
         }
         CHECK(c.pushes == (on ? 1 : 100) && c.kept == (mode == k::OFF ? 0 : 99));
-        // a compute pass's push between two draws, over the capture's bytes (byte 88 and on) or not: pushed again
+        // a compute pass's push between two draws, over the capture's bytes (byte 96 and on) or not: pushed again
         int at = c.pushes;
-        push(c, 0, 104, ones);
+        push(c, 0, 112, ones);
         draw(c, mode, VF, 0);
         CHECK(c.pushes == at + 2);
         at = c.pushes;
@@ -239,7 +239,7 @@ int main() {
         // a compute pass (bind, push) with the program's pipeline left bound, as the mirror's pass and the write-back's do
         at = c.pushes;
         bind_other(c);
-        push(c, 0, 96, ones);
+        push(c, 0, 104, ones);
         draw(c, mode, VF, 0);
         CHECK(c.pushes == at + 2);
         // a program with other push stages bound and left without a draw (its draw skipped right after the bind), then one
@@ -282,7 +282,7 @@ int main() {
         k::pushed(s, 0, zero);
         CHECK(!k::keep(s, true, 0, zero));
     }
-    // check mode's model is the pushes' own: a keep that did not forget at a push over byte 88 is counted
+    // check mode's model is the pushes' own: a keep that did not forget at a push over byte 96 is counted
     {
         Cmd c;
         begin(c);
@@ -291,28 +291,28 @@ int main() {
         draw(c, k::CHECK, VF, 0);
         CHECK(c.bad == 0 && c.kept == 1);
         const uint32_t held = c.st.zero_stages;
-        push(c, 0, 104, ones);
+        push(c, 0, 112, ones);
         CHECK(c.st.zero_stages == 0);
         c.st.zero_stages = held;   // (the hole)
         draw(c, k::CHECK, VF, 0);
         CHECK(c.bad == 1 && c.wrong == 0);
         // what the model takes the bytes for, push by push
         k::State s;
-        const uint8_t zero[104] = {};
+        const uint8_t zero[112] = {};
         CHECK(k::check_differs(s));
-        k::any_push(s, 0, 104, zero);
+        k::any_push(s, 0, 112, zero);
         CHECK(!k::check_differs(s));
-        k::any_push(s, 0, 96, zero);   // (a part of them: not known)
+        k::any_push(s, 0, 104, zero);   // (a part of them: not known)
         CHECK(k::check_differs(s));
-        k::any_push(s, 88, 16, zero);
+        k::any_push(s, 96, 16, zero);
         CHECK(!k::check_differs(s));
-        k::any_push(s, 0, 88, ones);   // (short of them: they stay)
+        k::any_push(s, 0, 96, ones);   // (short of them: they stay)
         CHECK(!k::check_differs(s));
-        k::any_push(s, 104, 8, ones);
+        k::any_push(s, 112, 8, ones);
         CHECK(!k::check_differs(s));
-        k::any_push(s, 80, 32, ones);
+        k::any_push(s, 88, 32, ones);
         CHECK(k::check_differs(s));
-        k::any_push(s, 0, 104, zero);
+        k::any_push(s, 0, 112, zero);
         k::begun(s);
         CHECK(k::check_differs(s));
     }

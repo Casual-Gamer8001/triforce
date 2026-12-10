@@ -418,6 +418,8 @@ struct Prompt {
 // icon of the pad input bound to it, host/prompts.c)
 constexpr const char *kIconA = "\xEE\x81\x80", *kIconB = "\xEE\x81\x81", *kIconX = "\xEE\x81\x82", *kIconY = "\xEE\x81\x83", *kIconL = "\xEE\x81\x84", *kIconR = "\xEE\x81\x85",
                      *kIconUpDown = "\xEE\x81\xA4", *kIconLeftRight = "\xEE\x81\xA5";
+// ((Triforce, the radial menus) ZL and ZR, U+E046 and U+E047: host/prompts.c switch_code's HOS_SW_ZL and HOS_SW_ZR)
+constexpr const char *kIconZL = "\xEE\x81\x86", *kIconZR = "\xEE\x81\x87";
 /// One prompt's icon at p (its left; the line's middle my); its width. draw false: measured only
 inline float glyph(Ctx& c, float my, float x, const Prompt& pr, bool draw) {
     const float hh = lu(c, 62), kpx = lu(c, 42), gap = lu(c, 8);

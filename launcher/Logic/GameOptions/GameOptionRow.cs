@@ -5,9 +5,9 @@
 // of two saved values, its Parts, each kept under its own key as before.)
 namespace Triforce.Logic;
 
-/// <summary>The Options screen's tabs, as the game's header shows them. (The game's Debug tab is not ported: its rows'
-/// keys are kept in the file as they are, GameOptionsSchema.KeptKeys.)</summary>
-public enum GameOptionTab { Display, Graphics, Audio, Controls, System }
+/// <summary>The Options screen's tabs, as the game's header shows them (Performance and Gameplay since 12-06). (The game's
+/// Debug tab is not ported: its rows' keys are kept in the file as they are, GameOptionsSchema.KeptKeys.)</summary>
+public enum GameOptionTab { Display, Graphics, Performance, Audio, Controls, Gameplay, System }
 
 /// <summary>Choice: a few values, each with a label (toggles and lists). Slider: a numeric range on steps (volume, nits,
 /// percent, sensitivity), each value labelled by its unit (Label).</summary>

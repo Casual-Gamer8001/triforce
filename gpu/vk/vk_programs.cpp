@@ -404,16 +404,31 @@ namespace {
 /// install loads before the title again (triforce_load_start.txt; a preparation removes it; only RX_VK_LOAD=auto follows it).
 /// Over kStrikeMs for the first time only leaves a strike for the next session to find. Loads at create are for PCs where a
 /// first use hardly ever meets one
-std::atomic<int64_t> wait_worst_ns{0}, wait_long_ns{0};
+// ((Triforce, 12-08) wait_short_ns: the long waits left out because the RAM was short as they ended (load_default.h ram_short);
+// wait_unfiltered_ns: every long wait, before that filter)
+std::atomic<int64_t> wait_worst_ns{0}, wait_long_ns{0}, wait_short_ns{0}, wait_unfiltered_ns{0};
 std::atomic<bool> wait_struck{false};
 // (the two writers share a file: a waits verdict must win even if they arrive together)
 std::mutex marker_mu;
 bool wait_marked = false, lacked_marked = false;
 void load_wait_note(int64_t ns) {
+    const bool counts = load_default::counts(ns / 1e6);
+    if (counts) wait_unfiltered_ns.fetch_add(ns, std::memory_order_relaxed);
     if (!precompile_wanted()) return;   // (without the preparation start loads nothing before the title: no marker to leave)
+    // ((Triforce, 12-08) a long wait that ended with the RAM short is not counted (load_default.h ram_short): the RAM sampled
+    // here, as it ends, only for the waits over kLongMs (a read of the system's counters, against the wait's 20 ms or more)
+    if (counts) {
+        if (const uint64_t avail_mb = probe_load_ram_mb(); load_default::ram_short(avail_mb)) {
+            if (!wait_short_ns.fetch_add(ns))
+                logf("vk: a first use waited %.0f ms for its load with %llu MB of RAM available, under %llu MB: waits while the "
+                     "RAM is short are not counted toward triforce_load_start.txt in this session", ns / 1e6,
+                     (unsigned long long)avail_mb, (unsigned long long)load_default::kShortRamMb);
+            return;
+        }
+    }
     int64_t worst = wait_worst_ns.load(std::memory_order_relaxed);
     while (ns > worst && !wait_worst_ns.compare_exchange_weak(worst, ns)) {}
-    if (!load_default::counts(ns / 1e6)) return;
+    if (!counts) return;
     const double worst_ms = std::max(worst, ns) / 1e6, long_ms = (wait_long_ns += ns) / 1e6;
     const load_default::Waits v = load_default::waits_verdict(long_ms, struck_last_session.load());
     if (v == load_default::Waits::kFine) return;
@@ -792,12 +807,16 @@ void programs_census_log(const char* when) {
     logf("vk: program loads at create (%s): %lld queued, %lld loaded (median %.2f ms, 99th percentile %.2f ms, worst %.2f ms, %.0f "
          "ms and %.1f MB read in all); %lld programs (%lld of them compute variants without their code, %lld graphics programs no "
          "note names), %lld graphics pipelines (%lld not in a cache), %lld compute pipelines (%lld not in a cache); a first use "
-         "ran %lld itself and waited for %lld (%.1f ms); %lld pipelines made at create taken by draws; %lld create calls with "
+         "ran %lld itself and waited for %lld (%.1f ms; %.1f ms in waits over %.0f ms before the RAM filter, %.1f ms of them "
+         "not counted toward triforce_load_start.txt, the RAM short; a strike from the session before: %s); %lld pipelines "
+         "made at create taken by draws; %lld create calls with "
          "nothing kept for their stages, %lld before the index; units %zu (%zu ready, %zu loading), %zu programs alive; %lld "
          "noted graphics pipeline probes deferred to first use",
          when, n(c.units_queued), n(c.units_loaded), median, p99, worst, c.load_ns.load() / 1e6, c.load_bytes.load() / 1048576.0,
          n(c.load_programs), n(c.load_light), n(c.load_unlisted), n(c.load_pipes), n(c.load_pipes_cold), n(c.load_computes),
-         n(c.load_computes_cold), n(c.units_run_by_draw), n(c.units_waited), c.unit_wait_ns.load() / 1e6, n(c.pipes_taken),
+         n(c.load_computes_cold), n(c.units_run_by_draw), n(c.units_waited), c.unit_wait_ns.load() / 1e6,
+         wait_unfiltered_ns.load() / 1e6, load_default::kLongMs, wait_short_ns.load() / 1e6,
+         struck_last_session.load() ? "yes" : "no", n(c.pipes_taken),
          n(c.units_nothing), n(c.units_early), units, ready, loading, alive, n(c.load_pipes_deferred));
     if (ids_on.load(std::memory_order_acquire))
         logf("vk: module identifiers (%s): %zu known, %lld learned in this run; %lld compute pipelines made by them at a create "

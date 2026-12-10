@@ -7,7 +7,9 @@ insn's and lift_fixes', wraps the kit's functions:
     so that widen_vstores, which comes after, no longer meets the loops' tails;
   - a64_lift.op_text: vectorize_moves on its result (128-bit vector loads, DUP by element);
   - a64_lift.fpx_header: VBYTE_HEADER and VMOVE_HEADER after the kit's VSET_HEADER, whose A64_OPAQUE and a64_vset64
-    they use.
+    they use;
+  - (12-04) a64_lift.VFPX_HEADER, which fpx_header reads at each call: its seven lane tests (a64_v_*) always_inline
+    (V_PLAIN below).
 
 Each rewrite leaves the same bytes in the same registers; tests/test_vbytes.py runs every shape both ways. Source A
 counted, in its market's game code, TBL 2,995 sites, EXT 29,451, 128-bit loads 139,843 and DUP 26,529, and its game
@@ -15,8 +17,8 @@ work a frame went from 15.46 to about 14.3 ms with these and one more rewrite th
 (a64_lift.py's vectorize_elem).
 
 Switches, read at lift time (the lift key holds the A64_ variables): A64_NO_VBYTES=1 and A64_NO_VMOVES=1 keep the kit's
-text for that pass. The lift's emit processes run nx2/lift.py's module level again (nx2/emit_pool.py), so they have
-the wrappers too."""
+text for that pass; A64_V_INLINE=0 (read once, by install()) keeps the kit's lane tests plain static inline. The lift's
+emit processes run nx2/lift.py's module level again (nx2/emit_pool.py), so they have the wrappers too."""
 import os
 import re
 
@@ -140,15 +142,39 @@ static inline void a64_vdup(uint64_t *d, const uint64_t *s, int off, int w, int 
 """
 
 
+# ((Triforce, 12-04) A64_V_INLINE, on unless "0") The kit's VFPX_HEADER has seven small lane tests (a64_v_ult, abs,
+# big, zero, nonfin, subn, ovf) as plain `static inline`; the four-lane helpers lifted code calls (a64_vfpx_add32 /
+# sub32 / mul32 / fma32, always_inline) call them 4 to 10 times an op under FZ. The ordinary lifted chunks compile
+# without -O1's inliner (nx2/build.py LIGHT_PASSES), so there each was a real call: on Win64 its vectors stored to the
+# stack, xmm0-5 lost across it. Here they are always_inline, as the kit's other helpers are; the always-inliner still
+# runs under those flags (tests/test_vfpx_inline.py compiles them so). Integer and bitwise SSE only: the same results.
+# The hot pieces (-O2) inlined them already; their profile still fits (a function's counters and hash come from its own
+# body). One lift again (this file is in the lift key) and every chunk compiled again (a64_fpx.h). "0": the kit's text,
+# as before
+V_PLAIN = "static inline __m128i a64_v_"
+V_INLINE = "static inline __attribute__((always_inline)) __m128i a64_v_"
+
+
+def v_inline():
+    """A64_V_INLINE: VFPX_HEADER's lane tests always_inline (on unless "0")"""
+    return os.environ.get("A64_V_INLINE", "1") != "0"
+
+
 _installed = False
 
 
 def install():
-    """The two passes around the kit's vectorize_fpx and op_text, and their helpers into its fpx_header. Once"""
+    """The two passes around the kit's vectorize_fpx and op_text, their helpers into its fpx_header, and its
+    VFPX_HEADER's lane tests always_inline (v_inline). Once"""
     global _installed
     if _installed:
         return
     _installed = True
+    if v_inline():   # ((Triforce, 12-04) the lane tests always_inline: V_PLAIN above)
+        if a64_lift.VFPX_HEADER.count(V_PLAIN) != 7:   # (the kit changed: which helpers to mark is not known)
+            raise SystemExit("fastvec: the kit's VFPX_HEADER no longer holds its seven plain a64_v_ helpers "
+                             "(A64_V_INLINE=0 lifts with it as it is)")
+        a64_lift.VFPX_HEADER = a64_lift.VFPX_HEADER.replace(V_PLAIN, V_INLINE)
     base_vfpx, base_op_text, base_header = a64_lift.vectorize_fpx, a64_lift.op_text, a64_lift.fpx_header
 
     def vectorize_fpx(text):

@@ -58,6 +58,19 @@ inline SaveWhat save_what(bool play_cache, uint64_t play_now, uint64_t play_save
     return w;
 }
 
+/// ((Triforce, 12-08) What the driver answered a creation, as the callers read it. asked_only: the creation asked the caches
+/// alone (VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT). Such an ask is answered with the pipeline or with
+/// VK_PIPELINE_COMPILE_REQUIRED; AMD's Windows driver for the RX 400/500 series (2.0.279, 2.0.283) answers it with an error,
+/// -1 (VK_ERROR_OUT_OF_HOST_MEMORY), for a pipeline it has not got. create() below returned that as the creation's failure and
+/// asked nothing more, so once the preparation was done nothing new was compiled on those cards: v0.9.3's starts logged
+/// "graphics pipeline for ... not made (-1)", the draws of those programs were left out, and the picture was the targets'
+/// uninitialised memory (players' "rainbow" screen from the second start after the update on). An error answer to an ask
+/// of the caches alone, other than a lost device, is read as "compile required"; any other answer is returned as it is
+template <class Result>
+Result asked_answer(Result r, bool asked_only, Result compile_required, Result device_lost) {
+    return asked_only && (int)r < 0 && r != device_lost ? compile_required : r;
+}
+
 /// One creation (create(cache, info, out) makes it, as vkCreate*Pipelines with one info). route: routes(). fail_bit:
 /// VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT, compile_required: VK_PIPELINE_COMPILE_REQUIRED. *into_play is set
 /// when the play cache was asked (it made or answered the creation)

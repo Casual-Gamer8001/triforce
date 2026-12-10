@@ -322,7 +322,9 @@ struct State {
         }
     };
     PrePoint pre_key, pre_candidate;
-    bool pre_pending = false;
+    // ((Triforce, 12-04) atomic: temporal_pre_composite reads it first without the lock, at every single-target draw (the
+    // parallel replay's helper threads all took the one lock there to read false); written only with mu held)
+    std::atomic<bool> pre_pending{false};
     uint64_t pre_frame = 0;   // (the frame the engine drew there: pending from an earlier frame had no upscale after it)
     // (after it, the game's tone mapping draw (temporal_pre_composite): the target it draws into, the picture before the
     // game's own edge anti-aliasing; whether it was drawn again into the upscale's output at the output's size, from the
@@ -500,6 +502,7 @@ struct State {
     std::vector<Dead> dead;   // (what work in flight may still use: freed a few frames on)
     uint64_t asked = 0;       // (the frame an upscale last asked for an engine: temporal_idle)
     std::atomic<bool> holding{false};   // (an engine's state, images or frees still to do: temporal_idle has something to let go)
+    std::atomic<bool> nr_freeing{false};   // ((Triforce) what DLSS 5 let go, still to free with the chain holding nothing else)
 };
 State& st() {
     // (never destroyed: Hookshot leaves through ExitProcess / exit() with the device alive, and `dead` may still hold an
@@ -2156,8 +2159,24 @@ void temporal_idle() {
         std::lock_guard lk(s.mu);
         s.pre_pending = false, s.pre_picture = {};
     }
-    if (!s.holding.load(std::memory_order_relaxed)) return;
+    // ((Triforce) DLSS 5 (vk_dlss.cpp dlss_nr_idle): a check the menu asked for, and what it made let go once no upscaler it
+    // runs over has drawn for 120 frames. Off with nothing of it made: one load, as before)
+    const bool closing = dlss_nr_closing();
+    const bool nr = dlss_nr_pending() || dlss_nr_active() || s.nr_freeing.load(std::memory_order_relaxed) || closing;
+    if (!s.holding.load(std::memory_order_relaxed) && !nr) return;
     std::lock_guard lk(s.mu);
+    if (nr) dlss_nr_idle();
+    if (closing) {   // (the exit, vk_dlss.cpp dlss_nr_close: what DLSS 5 and NGX's DLSS frame generation let go freed once its frames
+                     // are done, also with no upscale now)
+        dlss_fg_let_go();
+        free_dead(false);
+        return;
+    }
+    if (!s.holding.load(std::memory_order_relaxed)) {   // (the chain holds nothing: what DLSS 5 let go freed once its frames are done)
+        free_dead(false);
+        s.nr_freeing = !s.dead.empty();
+        return;
+    }
     const uint64_t now = texture_frame_no();
     if (now - s.asked <= 120) return;   // (in use, or off for under 120 frames (2 s): kept, a row stepped through comes back at once)
     // (hookshot, a stutter: kept too while DLSS or FSR 4 is still the Upscaler's choice. Each area change's loading screen has no
@@ -2807,6 +2826,28 @@ int ui_motion(VkCommandBuffer cmd, const fsr3_inputs::Frame& f) {
     return drawn;
 }
 
+/// ((Triforce) DLSS 5 (vk_dlss.cpp dlss_nr_chain) over AMD FSR 3.1's picture, as over an engine's: FSR's output (RGBA16F, ow x
+/// oh) and its inputs' depth (1 - d where FSR flipped it: fsr3_math.h flip_depth) and motion at the render size. hdr: the
+/// picture is linear HDR light (FSR 3.1 before the bloom). With the chain's lock held. The picture to show: DLSS 5's, or
+/// FSR's own view where it does not run
+VkImageView nr_over_fsr3(VkCommandBuffer cmd, const fsr3_inputs::Frame& in, VkImage output, VkImageView output_view, uint32_t ow,
+                         uint32_t oh, bool hdr) {
+    if (!dlss_nr_active() || !output || !output_view || !in.depth_image || !in.motion_image) return output_view;
+    TemporalFrame f;
+    f.output = {output, output_view, VK_FORMAT_R16G16B16A16_SFLOAT, ow, oh};
+    f.depth = {in.depth_image, in.depth, VK_FORMAT_R32_SFLOAT, in.width, in.height};
+    f.motion = {in.motion_image, in.motion, VK_FORMAT_R16G16_SFLOAT, in.width, in.height};
+    f.render_w = in.width, f.render_h = in.height;
+    f.reset = in.reset;
+    f.depth_reversed = in.camera.flip_depth;
+    f.nr_scale = dlss_nr_scale();
+    TemporalImage picture;
+    struct Disturbed {   // (DLSS 5's passes push their own descriptors)
+        ~Disturbed() { descriptors_disturbed(); }
+    } disturbed;
+    return dlss_nr_chain(cmd, f, hdr, picture) ? picture.view : output_view;
+}
+
 /// AMD FSR 3.1 before the bloom: its picture (vk_fsr3.cpp fsr3_pre) back into the scene's colour target at the scene's
 /// size, and the same into the copy when it scaled up, as the chain's own pass does for its engines. captures: this frame's
 /// draws that stored their positions, which temporal_pre_tonemap took ((Triforce, FSR3-03) drawn into FSR's motion by
@@ -2826,8 +2867,11 @@ bool pre_fsr3(VkCommandBuffer cmd, Texture* scene, VkImageView view, uint32_t rw
     s.asked = texture_frame_no(), s.holding = true;
     VkImageView picture = VK_NULL_HANDLE;
     const auto own_motion = [&](const fsr3_inputs::Frame& f) { return fsr3_motion(cmd, f, captures); };
-    if (!fsr3_pre(cmd, scene, view, ow, oh, &picture, own_motion) || !picture) return false;
+    fsr3_inputs::Frame inputs;
+    if (!fsr3_pre(cmd, scene, view, ow, oh, &picture, own_motion, &inputs) || !picture) return false;
     full_barrier(cmd);
+    // ((Triforce) DLSS 5 over FSR's picture of the scene's linear light, as over an engine's before the bloom: its proxy)
+    picture = nr_over_fsr3(cmd, inputs, fsr3::output_image(), picture, ow, oh, true);
     const int32_t opc[3] = {(int32_t)rw, (int32_t)rh, 1};
     VkDescriptorImageInfo info[2] = {{scaled ? s.linear : s.point, picture, VK_IMAGE_LAYOUT_GENERAL},
                                      {VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL}};
@@ -2875,6 +2919,17 @@ void fg_inputs_from_chain(VkCommandBuffer cmd, Texture* scene, VkImageView view,
     if (s.motion.image) (void)fsr3_inputs::chain_motion(cmd, s.motion.image, rw, rh);
 }
 }  // namespace
+
+VkImageView temporal_nr_over(VkCommandBuffer cmd, const fsr3_inputs::Frame& f, VkImage output, VkImageView output_view,
+                             uint32_t ow, uint32_t oh) {
+    if (!dlss_nr_active()) return output_view;   // (Off with nothing of it made: no lock)
+    State& s = st();
+    std::lock_guard lk(s.mu);
+    free_dead(false);   // (what DLSS 5 let go: the chain's upscale does this each frame, FSR 3.1's dispatch here)
+    // (held as while an engine draws: temporal_idle lets it go 120 frames after FSR 3.1 last drew with it)
+    s.asked = texture_frame_no(), s.holding = true;
+    return nr_over_fsr3(cmd, f, output, output_view, ow, oh, false);
+}
 
 int temporal_fsr3_motion(VkCommandBuffer cmd, const fsr3_inputs::Frame* f) {
     State& s = st();
@@ -3136,7 +3191,13 @@ bool chain(VkCommandBuffer cmd, int mode, Engine& engine, const Camera& cam, con
     // ((Triforce) Nor over linear HDR light, before the bloom or RenoDX's RGBA16F scene: RCAS's limiter takes 1.0 for the
     // peak (sharpen_rules.h lone_rcas); there too the window pass sharpens, temporal_sharpens_3d saying so)
     checkpoint_mark(cmd, chain_key, 'O');
-    VkImageView picture = s.output.view;
+    // ((Triforce) DLSS 5 over the engine's picture, before the Sharpness row's RCAS and the HUD (vk_dlss.cpp dlss_nr_chain, its
+    // own barriers; nothing while it is Off and nothing of it is made): its picture is the one taken from here on. hdr: the
+    // engine's colour is linear HDR light (before the bloom, or an RGBA16F scene's), which the model sees through its proxy)
+    f.nr_scale = dlss_nr_scale();
+    TemporalImage engine_picture = f.output, nr_picture;
+    if (dlss_nr_chain(cmd, f, hdr, nr_picture)) engine_picture = nr_picture;
+    VkImageView picture = engine_picture.view;
     const bool scene_rgba16f = in_format == VK_FORMAT_R16G16B16A16_SFLOAT;
     chain_rgba16f.store(scene_rgba16f ? 1 : 0, std::memory_order_relaxed);
     const bool own_rcas = ur::is_dlss(mode) || ur::is_xess(mode);
@@ -3147,7 +3208,7 @@ bool chain(VkCommandBuffer cmd, int mode, Engine& engine, const Camera& cam, con
                                       pre ? "before the bloom" : "RenoDX's RGBA16F scene");
     if (own_rcas && temporal_sharpness() > 0.0f && sharpen_rules::lone_rcas(pre != nullptr, scene_rgba16f) &&
         make_image(cmd, s.sharp, VK_FORMAT_R16G16B16A16_SFLOAT, s.output.width, s.output.height) &&
-        fsr3::rcas(cmd, s.output.view, s.sharp.view, s.output.width, s.output.height, temporal_sharpness())) {
+        fsr3::rcas(cmd, engine_picture.view, s.sharp.view, s.output.width, s.output.height, temporal_sharpness())) {
         picture = s.sharp.view;
         full_barrier(cmd);
         if (!s.told_sharp)
@@ -3352,6 +3413,10 @@ bool temporal_pre_dispatch(VkCommandBuffer cmd, Texture* in, VkImageView in_view
 
 bool temporal_pre_composite(const Texture* color0, uint32_t width, uint32_t height, TemporalRetarget* k) {
     State& s = st();
+    // ((Triforce, 12-04) nothing pending, nearly every draw: the locked test's answer without the lock. A write that comes
+    // before this draw in the stream is seen (the same thread, or a segment's hand-off); one racing it is no earlier than
+    // the lock taken first would have been)
+    if (!s.pre_pending.load(std::memory_order_acquire)) return false;
     std::lock_guard lk(s.mu);
     if (!s.pre_pending || s.pre_final || !pre_scene_alive(s) || !color0 || color0 == s.pre_scene) return false;
     if (!temporal_scene_format(color0->format) || width != s.pre_scene->width || height != s.pre_scene->height)

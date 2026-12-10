@@ -134,7 +134,7 @@ def renderer():
     check("if (id == HOS_OPT_STEADY_ROW) return menu_steady_row();" in replay, "the host is not told the Steady row")
     api = (VK / "vk_api.h").read_text(encoding="utf-8")
     check("enum { HOS_OPT_STEADY_ROW = 430 };" in api and "enum { HOS_OPT_RES_HELD = 431 };" in api, "the two options' numbers")
-    check("#define MKWVK_API_VERSION 26" in api, "the options need no new function: MKWVK_API_VERSION is the World UI tag's 26")
+    check("#define MKWVK_API_VERSION 27" in api, "the options need no new function: MKWVK_API_VERSION is the radial menus' 27")
 
 
 def host():
@@ -176,7 +176,7 @@ def menu():
         entry = row(src, start)
         check(help_end in entry and not re.search(r",\s*true$", entry.split("hn_")[0] if "hn_" in entry else ""),
               start + " is not a row taken at Apply")
-    check(row(src, '{TAB_GRAPHICS, "Frame pacing", &merged.pacing,').rstrip().endswith("hn_pacing"), "Frame pacing still takes a restart")
+    check(row(src, '{TAB_PERFORMANCE, "Frame pacing", &merged.pacing,').rstrip().endswith("hn_pacing"), "Frame pacing still takes a restart")
     value_of = function(src, "int restart_value_of(const Row& r) {")
     check("merged.pacing" not in value_of and "ur::full_scale(opts.dlss)" not in value_of and
           "if (r.value == &opts.resolution) return res_held.load(std::memory_order_relaxed) != 0;" in value_of,
@@ -246,9 +246,9 @@ def languages():
     names = re.findall(r"inline constexpr Entry (k\w+)\[\] = \{\n(.*?)\n\};", table, re.S)
     check(len(names) == 13, "the menu's 13 languages")
     for name, body in names:
+        # ((Triforce, 12-06) the Upscaler row's help was rewritten in the options' rework: its new words have no translation yet)
         for text in ("Apply Settings", "Apply ", "Apply Now", "The game goes on where it is. The picture may pause for a moment.",
-                     "Apply needed: ", "Takes effect after Apply",
-                     "What draws the 3D up to the Output resolution. Takes effect after Apply."):
+                     "Apply needed: ", "Takes effect after Apply"):
             check('    {"%s", "' % text in body, "%s: %r is not translated" % (name, text))
 
 

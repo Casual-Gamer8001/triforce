@@ -298,8 +298,9 @@ def main():
     check(all(rows), "the Controls tab has no Left and Right stick dead zone rows (-1 to 50)")
     # ((Triforce, options_version 7) the shared Stick dead zone row is gone: the two rows are the Controller group's, the left
     # first; their -1 is XInput's own, Default)
-    check(menu.index('MENU_HEADING(TAB_CONTROLS, "Controller"),') < rows[0].start() < rows[1].start(),
-          "the two rows are not in the Controller group, the left first")
+    # ((Triforce, 12-06) the Sticks & camera group's first since the options' rework)
+    check(menu.index('MENU_HEADING(TAB_CONTROLS, "Sticks & camera"),') < rows[0].start() < rows[1].start(),
+          "the two rows are not in the Sticks & camera group, the left first")
     check('"Stick dead zone", &opts.stick_dead_zone' not in menu, "the shared Stick dead zone row is still there")
     loop = block(block(menu, "void menu_init("), "for (Row& r : rows) {")
     cxx = CXX
@@ -310,7 +311,7 @@ def main():
                          ("/* TX_OWN */", block(menu, "const char* tx_own_dead_zone(")),
                          ("/* THE_ROWS */", rows[0].group(0) + "\n" + rows[1].group(0)),
                          ("/* STOPS */", block(menu, "bool stops_at_ends(")),
-                         ("/* INI_KEY */", "bool is_merged(const int*) { return false; }   /* ((Triforce, options_version 7) no merged row here */\nint output_pick;   /* (the Output device row) */\n" + block(menu, "bool ini_row(") + "\n" + block(menu, "const char* ini_key(")),
+                         ("/* INI_KEY */", "bool is_merged(const int*) { return false; } bool dlss5_unsaved(const int*) { return false; }   /* ((Triforce, options_version 7) no merged row here */\nint output_pick;   /* (the Output device row) */\n" + block(menu, "bool ini_row(") + "\n" + block(menu, "const char* ini_key(")),
                          ("/* LOAD_LOOP */", loop)):
         cxx = cxx.replace(marker, text)
     c = C

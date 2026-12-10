@@ -4,7 +4,9 @@ The clock summed each recording's interval; with AMD's early first timestamps a 
 counted the overlaps again (14.9 ms against a 7.8 ms span on an RX 6700 XT), so Resolution Auto drew the 3D at its smallest
 on a card half idle. Run here: intervals apart, overlapping, inside one another, touching, empty or backwards, read back out
 of order; and a frame of overlapping recordings, whose sum is near twice its span and whose union is the span. The source
-is read for the two places that collect the intervals, the clock that uses the union, and its switch.
+is read for the two places that collect the intervals, the clock that uses the union, and its switch. (12-03) frame_ms, the
+GPU time Auto (this PC)'s tuning and the movie networks' cut read: the union, at most the span while the card is not the
+frame's limit, the sum with the union off.
 
     python -I -B tests/test_gpu_busy.py [--cxx g++]
 """
@@ -44,6 +46,14 @@ int main() {
         u.add(20000, 21000);
         CHECK(u.ticks == 8500, "after a gap: the next frame's on top");
     }
+    {   /* (12-03) frame_ms: the settings' GPU time a frame */
+        using mkwvk::gpu_busy::frame_ms;
+        CHECK(frame_ms(14.9, 7.8, false, false, 5.0) == 14.9, "the union off: the sum, as before");
+        CHECK(frame_ms(14.9, 7.8, true, true, 5.0) == 7.8, "the card the limit: the union, whatever the span");
+        CHECK(frame_ms(14.9, 7.8, true, false, 9.0) == 7.8, "the card not the limit, the union under the span: the union");
+        CHECK(frame_ms(19.8, 19.8, true, false, 5.9) == 5.9, "the card not the limit: at most the span");
+        CHECK(frame_ms(14.9, 7.8, true, false, 0.0) == 7.8, "no timestamp reports (no span): the union");
+    }
     if (!fails) std::printf("all checks passed\n");
     return fails != 0;
 }
@@ -67,9 +77,20 @@ def check_source():
             ("const bool gpu_limit = !ts_dyn_union() || ts_gpu_limited;",
              "the clock does not tell a card that holds the replay back from one that does not"),
             ("ts_dyn_scale = std::clamp(ts_ema_gpu_ns / ts_ema_span_ns, 0.02, gpu_limit ? 8.0 : 1.0);",
-             "the clock is not held to the span while the card is not the frame's limit")):
+             "the clock is not held to the span while the card is not the frame's limit"),
+            ("const double gpu_ms = ::mkwvk::gpu_busy::frame_ms((st_gpu_ns - l_gpu) / 120.0 / 1e6, (busy - l_busy) / 120.0 / 1e6,\n"
+             "                                                              ts_dyn_union(), ts_gpu_limited, ts_ema_span_ns / 1e6);",
+             "Auto (this PC)'s tuning and the movie networks' cut do not read the card's busy time (frame_ms)"),
+            ("menu_auto_tune(gpu_ms, draws, secs > 0 ? 120.0 / secs : 0.0);", "the tuning is not fed that GPU time")):
         if needle not in rep:
             raise SystemExit("gpu/vk/vk_replay.cpp: " + why)
+    # ((Triforce, 12-03) the parallel replay's tuner: the union too, as its rule was set from NVIDIA's sums, which are the union
+    # there; AMD's overlapping intervals summed read about 1.9 times the card's time)
+    start = rep.index("replay_threads::Frame par_frame_now(double ms) {")
+    tuner = rep[start:rep.index("\n}\n", start)]
+    if "const int64_t gpu = ts_dyn_union() ? gpu_busy_ns() : st_gpu_ns + st_gpu_up_ns;" not in tuner or \
+            "const int64_t v[15] = {prof_ns[PROF_SUBMIT], gpu," not in tuner:
+        raise SystemExit("gpu/vk/vk_replay.cpp: the parallel replay's tuner does not read the union of the recordings' intervals")
 
 
 def main():

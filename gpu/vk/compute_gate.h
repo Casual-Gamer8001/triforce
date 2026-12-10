@@ -98,6 +98,17 @@ inline uint64_t cgroup_room_mb(const char* max_text, uint64_t current_bytes) {
     return max > current_bytes ? (max - current_bytes) >> 20 : 0;
 }
 
+/// ((Triforce, 12-08) the load marker's RAM sample, vk_draw.cpp probe_load_ram_mb) What of memory.current the kernel can take back
+/// without swap or writeback: its file pages (memory.stat's active_file and inactive_file, each up to what is left of current),
+/// less the dirty ones and those being written back. Shared memory that swap backs is on the anon lists, not here
+inline uint64_t cgroup_reclaimable(uint64_t active_file, uint64_t inactive_file, uint64_t file_dirty, uint64_t file_writeback,
+                                   uint64_t current_bytes) {
+    uint64_t cache = std::min(active_file, current_bytes);
+    cache += std::min(inactive_file, current_bytes - cache);
+    cache -= std::min(file_dirty, cache);
+    return cache - std::min(file_writeback, cache);
+}
+
 /// What the compiles may hold together, with avail_mb available when the first one starts: what is past kReserveMB.
 /// 0 (one at a time) when the system does not say
 inline uint64_t budget_for(uint64_t avail_mb) {

@@ -207,7 +207,9 @@
     g.globalAlpha = 1; cleared = false;
   }
   function update() {
-    const season = document.documentElement.classList.contains('season-xmas'), want = season && !still.matches;
+    // ((12-08) the light look (lite.css, Linux): still, as with less motion asked for)
+    const season = document.documentElement.classList.contains('season-xmas');
+    const want = season && !still.matches && !document.documentElement.classList.contains('lite');
     if (season && !sp) { sp = makeSprites(); lights = makeLights(); corners = CORNERS; flakes = Array.from({ length: COUNT }, () => spawn({}, false)); }
     if (want !== on) { on = want; if (on) { since = 0; size(); request(); } else stop(); }
     if (season && !want) drawStill();

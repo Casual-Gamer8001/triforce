@@ -251,16 +251,17 @@ int main() {
             CHECK(!std::strcmp(tx_framegen(9), w == framegen_rows::FG_OK ? "AMD FSR (3.1.6)" : "2x"));
             const char* line = hn_framegen_fsr4(-1);
             CHECK(line && *line);
-            CHECK((std::strstr(line, "AMD's frame generation library (its version") != nullptr) == (w == framegen_rows::FG_OK && !paused));
+            CHECK((std::strstr(line, "by AMD's frame generation (its version") != nullptr) == (w == framegen_rows::FG_OK && !paused));
             // (HDR Native on an HDR screen: paused now, HDR Expanded keeps AMD's; RenoDX's scene: only after a restart)
             CHECK((std::strstr(line, "Paused with HDR Native on an HDR screen") != nullptr) == (w == framegen_rows::FG_OK && held == framegen_rows::HELD_HDR_NATIVE));
             CHECK((std::strstr(line, "Paused in this run by RenoDX") != nullptr) == (w == framegen_rows::FG_OK && held == framegen_rows::HELD_HDR_SCENE));
-            // (paused, the frame is still made: by the renderer's own, as a saved 9 ran on a card without AMD's)
+            // (paused, the frame is still made: by the renderer's own, as a saved 9 ran on a card without AMD's; ((12-06)) the line
+            // names it as the Frame generation row does, Triforce)
             if (w == framegen_rows::FG_OK && held == framegen_rows::HELD_HDR_NATIVE)
-                CHECK(std::strstr(line, "The renderer's own makes the frame; HDR Expanded keeps AMD's.") && !std::strstr(line, "after a restart"));
+                CHECK(std::strstr(line, "Triforce's own makes the frame; HDR Expanded keeps AMD's.") && !std::strstr(line, "after a restart"));
             if (w == framegen_rows::FG_OK && held == framegen_rows::HELD_HDR_SCENE)
-                CHECK(std::strstr(line, "The renderer's own makes the frame; HDR Expanded keeps AMD's after a restart."));
-            if (w != framegen_rows::FG_OK && w != framegen_rows::FG_NOT_YET) CHECK(std::strstr(line, "the renderer's own makes"));
+                CHECK(std::strstr(line, "Triforce's own makes the frame; HDR Expanded keeps AMD's after a restart."));
+            if (w != framegen_rows::FG_OK && w != framegen_rows::FG_NOT_YET) CHECK(std::strstr(line, "Triforce's own makes"));
             bool listed = false;   // (the menu measures every line a value can show: the one shown now is among them)
             int k = 0;
             for (; const char* t = hn_framegen_fsr4(k); k++) listed |= t == line;
@@ -271,7 +272,7 @@ int main() {
     fsr4fg::in_use = "";
     CHECK(!std::strcmp(tx_framegen(9), "AMD FSR"));   // (offered, its version not read)
     // (said to the player: the HUD is kept out of what is moved, and HDR Native pauses it)
-    CHECK(std::strstr(hn_framegen_fsr4(0), "HUD kept where the game drew it"));
+    CHECK(std::strstr(hn_framegen_fsr4(0), "HUD stays where the game drew it"));
     CHECK(std::strstr(hn_framegen_fsr4(framegen_rows::FG_WHY_COUNT), "HDR Native") && std::strstr(hn_framegen_fsr4(framegen_rows::FG_WHY_COUNT + 1), "after a restart") &&
           !hn_framegen_fsr4(framegen_rows::FG_WHY_COUNT + 2));
     std::puts("PASS: the row's names for an options file's values, AMD's by its version, what a saved AMD FSR shows where it "

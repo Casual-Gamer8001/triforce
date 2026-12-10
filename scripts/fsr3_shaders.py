@@ -102,6 +102,11 @@ OF_OPTIONS = ["-DFFX_GPU=1", "-DFFX_GLSL=1"]
 #     vk_fsr3fi.cpp kPickShift, RX_VK_FSR_FG_PICK): 0 AMD's choice, by how alike each pair of samples is; 1 the one the
 #     game's motion samples alone; 2 the optical flow's alone. For the owner's shadows that flicker in the made frames on
 #     Death Mountain Trail: whether AMD's choice between the two is where they come from.
+#  6. (12-08, with RX_VK_FSR_FG_HALF_FLOW, off unless set) The optical flow at half the display's size: the flow's size in
+#     blocks rounded up, as vk_fsr3fi.cpp makes the flow image (540 lines are 68 blocks of 8, the last one partial; AMD's
+#     truncation gave 67, and the vector field was read a block and a half off by the bottom). A ten-thousandth of a block
+#     is forgiven, as 1 / (1 / size) is not always the size again in floats. At the display's own size (optical flow half
+#     resolution mode 0, the default) AMD's truncation, as before.
 FI_T = "InterpolationT()"
 FI_PATCHES = {
     "ffx_frameinterpolation_inpainting.h": [
@@ -138,6 +143,12 @@ FI_PATCHES = {
          "    // (Triforce) this frame's HUD mark: 0 the HUD (HudMaskInAlpha)\n"
          "    FfxFloat32 LoadCurrentBackbufferAlpha(FFX_PARAMETER_IN FfxInt32x2 iPxPos)\n    {\n"
          "        return texelFetch(r_current_interpolation_source, iPxPos, 0).a;\n    }\n", 1),
+        # (6. the flow's size in blocks at half size, rounded up as the flow image is made)
+        ("        FfxInt32x2 iOpticalFlowSize = FfxInt32x2((1.0 / cbFI.opticalFlowScale) / FfxFloat32x2(cbFI.opticalFlowBlockSize.xx));\n",
+         "        // (Triforce) at half size the last partial block counts, as the flow image has it (FI_PATCHES 6)\n"
+         "        FfxInt32x2 iOpticalFlowSize = cbFI.opticalFlowHalfResMode != 0\n"
+         "            ? FfxInt32x2(ceil((1.0 / cbFI.opticalFlowScale) / FfxFloat32x2(cbFI.opticalFlowBlockSize.xx) - 1e-4))\n"
+         "            : FfxInt32x2((1.0 / cbFI.opticalFlowScale) / FfxFloat32x2(cbFI.opticalFlowBlockSize.xx));\n", 1),
     ],
     "ffx_frameinterpolation_game_motion_vector_field.h": [
         ("    const FfxFloat32x2 fInterpolatedLocationUv = fUvInScreenSpace + fMotionVectorHalf;\n",

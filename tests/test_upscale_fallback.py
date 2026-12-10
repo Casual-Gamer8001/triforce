@@ -202,6 +202,10 @@ bool fi_on = false;
 namespace fsr3fi { unsigned frames_wanted() { return fi_on ? 1u : 0u; } }
 bool framegen_ngx_makes() { return false; }
 bool framegen_ngx_failed() { return false; }
+// ((Triforce) RX_VK_FG_HOLD_2D, off here: the stub tells frame generation of no 3D scene
+bool framegen_hold_2d() { return false; }
+bool framegen_on() { return false; }
+bool framegen_note_scene_upscale(bool, const Texture*, const Texture*, uint32_t) { assert(false); return false; }
 void framegen_hud_before(VkCommandBuffer, Texture* picture, uint32_t) {
     assert(!picture || (fi_on && picture == &dst && writes == 1));
     hud_pictures += picture != nullptr;

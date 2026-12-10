@@ -27,6 +27,7 @@ layout(buffer_reference, std430, buffer_reference_align = 8) readonly buffer Tab
 layout(push_constant) uniform P {
     Table table;
     uint count;
+    uint merge;   // ((Triforce, 12-08) 1, the default: the CPU's words since the shadow win; 0 (RX_VK_WB_DIFF_MERGE=0) as before, and the msync pass
 } pc;
 void main() {
     const uint ci = gl_WorkGroupID.x + gl_WorkGroupID.y * 65535u;
@@ -36,7 +37,19 @@ void main() {
         Vecs m = Vecs(c.mirror), s = Vecs(c.shadow), g = Vecs(c.guest);
         for (uint i = gl_LocalInvocationID.x; i < c.count; i += 256u) {
             const uvec4 v = m.v[i];
-            if (!any(notEqual(v, s.v[i]))) continue;
+            const uvec4 old = s.v[i];
+            if (!any(notEqual(v, old))) continue;
+            if (pc.merge != 0u) {
+                // ((Triforce, 12-08) #bug-tracker "Lock on reticles randomly missing some of the reticles", still on v0.9.3.1 when
+                // targets change: the CPU re-made an arrow's record after the capture, in a vector the effect's GPU pass changed
+                // too, and the GPU's word, worked out from the old record, went over it. A word guest memory holds that the shadow
+                // does not, the CPU wrote since: it stays, as the console's later CPU write would; the GPU's words go elsewhere)
+                const uvec4 now = g.v[i];
+                const uvec4 r = mix(v, now, notEqual(now, old));
+                if (any(notEqual(r, now))) g.v[i] = r;
+                s.v[i] = r;
+                continue;
+            }
             g.v[i] = v;
             s.v[i] = v;
         }
@@ -44,9 +57,15 @@ void main() {
         Words m = Words(c.mirror), s = Words(c.shadow), g = Words(c.guest);
         for (uint i = gl_LocalInvocationID.x; i < c.count; i += 256u) {
             const uint v = m.w[i];
-            if (v != s.w[i]) {
-                g.w[i] = v;
-                s.w[i] = v;
+            const uint old = s.w[i];
+            if (v != old) {
+                const uint now = pc.merge != 0u ? g.w[i] : old;   // ((12-08) RX_VK_WB_DIFF_MERGE: a CPU word since stays)
+                if (now != old) {
+                    s.w[i] = now;
+                } else {
+                    g.w[i] = v;
+                    s.w[i] = v;
+                }
             }
         }
     }

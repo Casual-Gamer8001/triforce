@@ -162,6 +162,12 @@ int temporal_fsr3_motion(VkCommandBuffer cmd, const fsr3_inputs::Frame* f);
 /// reads f.motion (12b: not at the upscale, which is before the bubble exists); a piece stamped with another frame than f's is
 /// refused (counted, said every 600th). A piece with no match in the frame before writes nothing. Returns the pieces drawn
 int temporal_fsr3_ui_motion(VkCommandBuffer cmd, const fsr3_inputs::Frame& f);
+/// ((Triforce) DLSS 5, vk_dlss.h dlss_nr_chain) over AMD FSR 3.1's picture after the bloom (vk_fsr3.cpp fsr3_upscale): its
+/// output (RGBA16F, ow x oh, as the network's colour is encoded) with f's depth and motion, under the chain's lock as the
+/// engines have it (what DLSS 5 lets go goes through temporal_later). The picture to show: DLSS 5's, or output_view itself
+/// when it does not run. Called with FSR 3.1's own lock let go (the chain's lock is taken before it elsewhere)
+VkImageView temporal_nr_over(VkCommandBuffer cmd, const fsr3_inputs::Frame& f, VkImage output, VkImageView output_view,
+                             uint32_t ow, uint32_t oh);
 
 /// (local, RenoDX port) Whether f is the scene's colour format: the game's B10G11R11, or the RGBA16F the host chose for the
 /// run once an upscale's input was RGBA16F
@@ -265,6 +271,8 @@ struct TemporalImage {
 /// (DLAA, FSR's native AA: the render size)
 struct TemporalFrame {
     TemporalImage color, depth, motion, output;
+    int nr_scale = 100;          // ((Triforce) DLSS 5's working size this frame, a percent of the picture: vk_dlss.cpp dlss_nr_chain)
+    bool depth_reversed = false; // ((Triforce) depth holds 1 - d (AMD FSR 3.1's inputs: fsr3_math.h flip_depth), DLSS 5 turns it back
     uint32_t render_w = 0, render_h = 0;
     float jitter[2]{};          // (the scene's sub-pixel offset this frame, in render pixels, x right and y down)
     bool reset = false;         // (no history: the first frame, or one after a gap or a camera cut the chain saw)
