@@ -125,11 +125,15 @@ enum {
 };
 typedef struct {
     uint8_t len;       /* (the name's length, 1 to NP_SOUND_NAME_MOST) */
-    uint8_t flags;     /* (NP_SOUND_OCARINA: an Ocarina note, the game's "Ocarina" sound user's) */
+    uint8_t flags;     /* (NP_SOUND_OCARINA: an Ocarina note, the game's "Ocarina" sound user's; NP_SOUND_PIECE: a piece's in
+                          the hand slot NP_SOUND_SLOT(flags) (the Deku Stick's, the hammer's, the Slingshot's...), its own sound
+                          user's; a build before plays it on the puppet's user, which has it not: nothing) */
     char name[54];     /* (the asset's name: letters, digits and '_'; not terminated) */
 } NpSound;
 _Static_assert(sizeof(NpSound) == 56, "NpSound is sent as it is: no padding");
-enum { NP_SOUND_OCARINA = 1 };
+enum { NP_SOUND_OCARINA = 1, NP_SOUND_PIECE = 2 };
+#define NP_SOUND_SLOT(flags) (((flags) >> 4) & 7)
+#define NP_SOUND_PIECE_OF(slot) ((uint8_t)(NP_SOUND_PIECE | ((slot) & 7) << 4))
 #define NP_SOUND_NAME_MOST 54
 #define NP_SOUNDS_EVENT_MOST 32   /* (an event's entries at most) */
 typedef struct {

@@ -320,6 +320,12 @@ static uint64_t slot_actor(uint64_t eu, int k) {
     const uint32_t st = ok(a + 0x2c, 4) ? ld32(a + 0x2c) : 7;
     return a && !(st >= 7 && st <= 11) ? a : 0;
 }
+/* (host/netplay_sound.c, the game's thread) the piece an actor's EquipmentUser has in hand slot k (0 none): our Link's, whose
+   pieces' own sounds go to the others, and a puppet's, on which they are played */
+uint64_t hos_netplay_hand_piece(uint64_t actor, int k) {
+    const uint64_t comps = actor && ok(actor + 0x270, 8) ? ld64(actor + 0x270) : 0, eu = comps ? ld64(comps + 0x200) : 0;
+    return eu && k >= 0 && k < 8 ? slot_actor(eu, k) : 0;   /* (the hand slots: the sword 0, the shield 4, what is taken out) */
+}
 
 /* what an actor wears: the pieces its EquipmentUser's slots hold, by slot kind (not the save's flags, which keep the other
    age's pieces). Our own Link's (mine): his head's piece and his boots only while their worn flags are set: the game keeps
