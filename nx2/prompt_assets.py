@@ -181,9 +181,6 @@ BIND_BASE = 0xF000
 _FACES_CACHE = {}
 
 
-def faces_font(otf, letters=None):
-    """(Triforce) the game's font (decrypted) with every controller face's icons added (LIVE_FACES), and ((Triforce VR) the hand
-    controllers' (nx2/prompt_vr.py; letters: the game's font its T and G are cut from), once for each game font:
 def larger_marks(path):
     """(Triforce) the bytes of the Kenney font at path with PS5_MARKS' marks PS5_MARK_SCALE times as big inside their cap: each
     glyph's contours but the largest (by area: the cap) scaled about the middle of the glyph's bounds; once a font"""
@@ -246,8 +243,9 @@ def kenney_source(face):
     return io.BytesIO(larger_marks(path)) if face == "ps5" else path
 
 
-def faces_font(otf):
-    """(Triforce) the game's font (decrypted) with every controller face's icons added (LIVE_FACES), once for each game font:
+def faces_font(otf, letters=None):
+    """(Triforce) the game's font (decrypted) with every controller face's icons added (LIVE_FACES), and ((Triforce VR) the hand
+    controllers' (nx2/prompt_vr.py; letters: the game's font its T and G are cut from), once for each game font:
     (the font's bytes, {code: glyph name} of the codes added, {face: [its glyph per pad input]}, {face: {STATIC code: glyph}})"""
     key = hash(otf)
     if key in _FACES_CACHE:
