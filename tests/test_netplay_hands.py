@@ -12,7 +12,9 @@
 - What he aims (slot 3: the Slingshot, the Bow, the Hookshot; equip kind 5) is held through another component (comps +0x180).
   The Slingshot's update (f_82deee60) and the Hookshot's component's frame (f_82e57c30, f_82e57cb0, f_82e57eb0, f_82e58080,
   f_82e58600) read their owner's player component (its comps +0x358), which a puppet has not, with no check: made on a puppet,
-  they faulted in their first update. The Bow's does not.
+  they faulted in their first update. The Bow's does not. The Slingshot's frame step after its update (f_82def230) reads its
+  owner's AS (comps +0x40), which a puppet has not had since 7dca4b8: every other game faulted there (reading 0x18) once a
+  child Link took out his Slingshot (two PCs, 12-10).
 - The game undoes a puppet's hung pieces each frame (HOS_WATCH, lab): a piece's attach component (f_802370a0) places a piece
   as put away (the sword's placement on the back, whatever bone it hangs from) unless its owner's own actions hold it, and the
   EquipmentUser's item component (f_8023b950) puts what its EquipmentUser does not hold back to sleep (the game's sleep, reason 0).
@@ -25,7 +27,8 @@ and held as the game holds Link's (its hold component, comps +0x458, or +0x180 f
 its slot's record in the EquipmentUser +0xa0 without bit 11), so the EquipmentUser hangs it in the hand itself and its item
 component leaves it awake, then hung from its player's bone (the hammer hangs from the other hand); let go and asleep when its
 player puts it away (nx2/oot_patches.py: f_802370a0's head asks host/netplay_puppet.c). While an aimed weapon's owner has no
-player component (a puppet), the Slingshot's update takes the game's own path for an owner with no item in use (f_82df1720) and
+player component (a puppet), the Slingshot's update takes the game's own path for an owner with no item in use (f_82df1720), its
+frame step after it (f_82def230) is not run, and
 the Hookshot's frame is not run (their heads ask host/netplay_puppet.c). The appearance goes at once when the game's thread read
 a change and none went in the last quarter second (still at most 4 a second): a drawn sword is not half a second late.
 
@@ -163,11 +166,17 @@ def main():
           "nx2/oot_patches.py has no hook on f_802370a0")
     check('SLING_HEAD = "void f_82deee60(Ctx *__restrict A64_NOESC c) {\\n"' in patches and
           "if (hos_netplay_sling_skip(c)) { f_82df1720(c); return; }" in patches, "nx2/oot_patches.py has no hook on the Slingshot's update")
+    # (the Slingshot's frame step after its update, f_82def230: reads its owner's AS with no check; a puppet has none since 7dca4b8,
+    # and every other game faulted once a child Link took out his Slingshot)
+    check('SLING_STEP_HEAD = "void f_82def230(Ctx *__restrict A64_NOESC c) {\\n"' in patches and
+          'SLING_STEP_CALL = "    if (hos_netplay_sling_skip(c)) return;' in patches,
+          "nx2/oot_patches.py has no hook on the Slingshot's frame step f_82def230 (a puppet's Slingshot faults there)")
     hh = re.search(r"HOOKSHOT_HEADS = tuple\(.*?for a in \(([^)]*)\)\)", patches, re.S)
     check(hh and [int(x, 16) for x in hh.group(1).replace("\n", " ").split(",")] == [0x82e57c30, 0x82e57cb0, 0x82e57eb0, 0x82e58080, 0x82e58600]
           and "if (hos_netplay_hookshot_skip(c)) { c->x[0] = 0; return; }" in patches, "nx2/oot_patches.py lacks the Hookshot's frame's hooks")
     m = re.search(r"NETPLAY_HOOKS = \((.*?)\)\n\n", patches, re.S)
-    check(m and all(h in m.group(1) for h in ("FRAME_HEAD", "EQUIP_HEAD", "PLACE_HEAD", "SLING_HEAD", "HOOKSHOT_HEADS")) and "f_800b9230" not in patches,
+    check(m and all(h in m.group(1) for h in ("FRAME_HEAD", "EQUIP_HEAD", "PLACE_HEAD", "SLING_HEAD", "SLING_STEP_HEAD", "HOOKSHOT_HEADS"))
+          and "f_800b9230" not in patches,
           "NETPLAY_HOOKS lacks the frame's, the equip's, the placing's or the aimed weapons', or hooks the game's sleep")
     check("frame_sites != len(NETPLAY_HOOKS)" in patches, "the NetPlay hooks' count is not checked against NETPLAY_HOOKS")
 
