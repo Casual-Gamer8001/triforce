@@ -13,7 +13,9 @@ no game).
     emit; a note the puppet's user has not, on our Ocarina user (learned from our own notes, or found by the Ocarina module);
     one neither has is not started; each started sound is stopped after 3 s, and every one when the map changes;
   - the sounds our Link's user runs, however started, are caught as they start; a name the puppet sounds itself, or plays
-    already, is not played again.
+    already, is not played again;
+  - the player's own system sounds (the low-health beep HeartAlert, the hearts', the Lens of Truth's) are never sent, by the
+    hook nor the event watch, and another player's are never played on his puppet.
 - The sources: the hook is one of NetPlay's, the frame runs after the breaks, the network keeps our map's sounds alone and
   sends ours at its tick, and the module is off unless HOS_NETPLAY_SOUNDS=1.
 """
@@ -320,6 +322,27 @@ int main(void) {
         game_emit(own_oc, "Ocarina_A");
         frame(2);
         CHECK(ocarina_user == own_oc && sent_named("Ocarina_A") == 1);
+    }
+    /* 11. the player's own system sounds (the low-health beep, the hearts', the Lens's): never sent, by the hook nor the event
+       watch, and another player's (an older build still sends them) never played on his puppet */
+    {
+        fake_now += 2 * SEC;
+        frame(2);
+        n_sent = 0;
+        game_emit(link_user, "HeartAlert");
+        game_emit(link_user, "GlassTruth_On");
+        static const char *const beep[] = {"HeartReduce", NULL};
+        run_events(link_user, beep);
+        frame(2);
+        frame(2);
+        CHECK(n_sent == 0);
+        const int emits_was2 = emits, heard_was = (int)heard_n;
+        hear("HeartAlert", 0);
+        frame(2);
+        CHECK(emits == emits_was2 && (int)heard_n == heard_was);
+        game_emit(link_user, "Pl_Voice_Attack_S");   /* (Link's own voice still is) */
+        frame(2);
+        CHECK(n_sent == 1 && sent_named("Pl_Voice_Attack_S") == 1);
     }
     /* the protocol */
     CHECK(sizeof(NpSound) == 56 && np_obj_entry(NP_EV_SOUND) == 0 && NP_SOUNDS_EVENT_MOST * sizeof(NpSound) + 15 < NP_MAX_PAYLOAD);
