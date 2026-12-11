@@ -54,7 +54,15 @@
      is shown (the owner's animation not put back over it) and said to its owner as a DAMAGE of 0, once in NPM_STUN_NS at
      most: the server hands the enemy to us, whose enemy is the stunned one (a boss as its rules allow).
 
-   Not yet (Squadala has them): made enemies (OBJECT_SPAWN, made ids), the rolled Stalchild, packs, the bosses' minions,
+   - A dungeon's sets (Amber, 12-11; host/netplay_mobs.c says which enemies): each player's own set of a map's enemies, made
+     ones on the network (kind 1, maker the player, key the placement's), kept here under a key of each maker's own
+     (npm_set_key). Ours: walked with NpmRead.maker ours, listed and sampled as made ones of ours, owned by us for good (the
+     server never asks them over). Another's: its OWNER from the server wants a copy of ours (npm_wants, once a sample says
+     where: the game side makes it with the game's create and walks it under that key), then a copy as any, its hits to its
+     maker; never listed by us; NPM_SET_COPIES at most; its maker's set gone (REMOVE gone, the server's: its maker left the
+     map) takes our copy away (a delete) and forgets it.
+
+   Not yet (Squadala has them): made enemies outside a dungeon's sets (OBJECT_SPAWN, made ids), the rolled Stalchild, packs, the bosses' minions,
    verbs, cutscenes, heart and scaling, drops kept once, enemy shots, the kill count's gate, difficulty's scaling, the brain
    path (its verb wraps 4 and 5), a hit with no fall said as a stun, REMOVE gone (an enemy the owner's game deleted with no
    death), a hit given through the Life step when its replay is refused (LifeTable), a copy's life raised through the step,
@@ -92,7 +100,8 @@ static int dead(const NpmObj *o) { return o->dead_at || o->dead_said || (o->ever
 static NpObj entry(const NpmObj *o, uint8_t who) {
     NpObj e;
     memset(&e, 0, sizeof e);
-    e.key = o->key, e.epoch = o->owner_known ? o->epoch : 0, e.who = who;
+    e.key = o->maker ? o->placed : o->key, e.kind = o->maker ? 1 : 0, e.maker = o->maker;   /* (a set's: kind 1, its maker's) */
+    e.epoch = o->owner_known ? o->epoch : 0, e.who = who;
     return e;
 }
 
@@ -103,6 +112,16 @@ int npm_find(const NpmSync *s, uint64_t key) {
 }
 static void forget(NpmSync *s, int i) {
     if (i >= 0 && i < s->n) s->o[i] = s->o[--s->n];
+}
+/* (another's set enemy, told us: a copy of ours to make, held under its maker's key; NPM_SET_COPIES at most) */
+static int want(NpmSync *s, uint64_t key, uint64_t placed, uint8_t maker) {
+    int theirs = 0;
+    for (int i = 0; i < s->n; i++) theirs += s->o[i].maker && s->o[i].maker != s->self;
+    if (s->n >= NPM_MOST || theirs >= NPM_SET_COPIES) return -1;
+    const int i = s->n++;
+    memset(&s->o[i], 0, sizeof s->o[i]);
+    s->o[i].key = key, s->o[i].placed = placed, s->o[i].maker = maker, s->o[i].want = 1;
+    return i;
 }
 
 void npm_reset(NpmSync *s, uint32_t scene, unsigned variant, uint8_t self) {
@@ -218,6 +237,8 @@ int npm_walk_seen(NpmSync *s, uint64_t key, uint64_t actor, const char *name, co
     snprintf(o->name, sizeof o->name, "%s", name ? name : "");
     o->boss = s->bosses ? npb_kind(o->name) : NPB_NONE;
     o->seen = 1, o->missed = 0, o->away_until = 0, o->counted = r->counted;
+    o->want = 0;
+    if (r->maker) o->maker = r->maker, o->placed = r->placed;
     take_read(s, o, r, now);
     return i;
 }
@@ -254,6 +275,7 @@ void npm_walk_end(NpmSync *s, int64_t now) {
     for (int i = s->n - 1; i >= 0; i--) {   /* (backwards: one forgotten takes the last one's place, already looked at) */
         NpmObj *o = &s->o[i];
         if (o->seen) continue;
+        if (o->maker && o->maker != s->self && o->want && !o->actor) continue;   /* (another's set: none made of it yet) */
         if (o->away_until) {
             if (now >= o->away_until) {
                 if (s->verbose) note(s, "%s %016llx: off our walk %d s: gone, its owner forgotten", o->name, hex(o->key), (int)(NPM_AWAY_NS / 1000000000LL));
@@ -366,10 +388,18 @@ void npm_event(NpmSync *s, uint8_t sender, unsigned kind, unsigned count, const 
         const uint8_t *at = (const uint8_t *)entries + k * es;
         NpObj e;
         memcpy(&e, at, sizeof e);
-        if (e.kind != 0 || e.maker != 0) continue;   /* (made ones: to come) */
-        const int i = npm_find(s, e.key);
+        if (e.kind > 1 || (e.kind == 1) != (e.maker != 0)) continue;
+        const uint64_t key = npm_set_key(e.key, e.kind ? e.maker : 0);   /* (a set's under its maker's key) */
+        int i = npm_find(s, key);
+        if (i < 0 && e.kind == 1 && e.maker != s->self && kind == NP_EV_OBJ_OWNER && sender == NP_SERVER_ID && e.who == e.maker)
+            i = want(s, key, e.key, e.maker);   /* (another's set: a copy of ours to make) */
         if (i < 0) continue;   /* (not on our walk: its owner is not ours to keep) */
         NpmObj *o = &s->o[i];
+        if (kind == NP_EV_OBJ_REMOVE && o->maker && o->maker != s->self && e.who == NP_REMOVE_GONE &&
+            (sender == NP_SERVER_ID || sender == o->maker)) {   /* (its maker's set left: our copy goes too) */
+            o->gone_due = 1;
+            continue;
+        }
         switch (kind) {
         case NP_EV_OBJ_OWNER:
             if (sender == NP_SERVER_ID) apply_owner(s, o, e.who, e.epoch, now);
@@ -657,7 +687,7 @@ static void here_step(NpmSync *s, int64_t now, uint8_t status, NpmOut *out) {
     int n = 0;
     for (int i = 0; i < s->n && n < (int)NPM_HERE_MOST; i++) {   /* (all we follow: one missed once is listed, an away one 2 s) */
         const NpmObj *o = &s->o[i];
-        if ((o->away_until && now >= o->away_until) || dead(o)) continue;
+        if ((o->away_until && now >= o->away_until) || dead(o) || (o->maker && o->maker != s->self)) continue;   /* (not another's set) */
         out->here_e[n++] = entry(o, (uint8_t)((o->r.state == 4 ? NP_OBJ_AWAKE : 0) | (now < o->fight_until ? NP_OBJ_IN_FIGHT : 0) |
                                               (o->boss == NPB_ROOT ? NP_OBJ_BOSS : 0)));
     }
@@ -673,8 +703,19 @@ static void here_step(NpmSync *s, int64_t now, uint8_t status, NpmOut *out) {
 
 void npm_tick(NpmSync *s, int64_t now, uint8_t status, int act, NpmOut *out) {
     out->here = 0, out->n_here = 0, out->n_group = 0, out->n_samples = out->n_states = out->n_removes = out->n_damages = out->n_life = out->n_deletes = 0;
+    for (int i = s->n - 1; i >= 0; i--) {   /* (another's set left (its maker gone from the map): our copy taken away, then forgotten) */
+        NpmObj *o = &s->o[i];
+        if (!o->gone_due) continue;
+        if (o->actor && !o->delete_asked) {
+            if (out->n_deletes >= NPM_OUT_MOST) continue;
+            out->deletes[out->n_deletes].key = o->key, out->deletes[out->n_deletes].actor = o->actor, out->n_deletes++, s->counts.deletes++;
+            note(s, "%s %016llx: player %u's set left the map: our copy taken away", o->name, hex(o->placed), (unsigned)o->maker);
+        }
+        forget(s, i);
+    }
     for (int i = 0; i < s->n; i++) {
         NpmObj *o = &s->o[i];
+        if (o->want && !o->actor) continue;   /* (another's set: none made of it yet) */
         if (o->hurt_until && now >= o->hurt_until) o->hurt_until = 0;   /* (not taken in time: asked again if still wanted) */
         if (o->role == NPM_OWNER) owner_step(s, o, now, act, out);
         else if (o->role == NPM_COPY) copy_step(s, o, now, act, out);
@@ -764,6 +805,17 @@ void npm_frame(NpmSync *s, int64_t now, NpmFrame *f) {
         memcpy(w->anim, name, (size_t)p->anim_n + 1);
         w->frame = npm_frame_after(p->frame, rate, age), w->rate = rate;
     }
+}
+
+int npm_wants(const NpmSync *s, NpmWant *out, int cap) {
+    int n = 0;
+    for (int i = 0; i < s->n && n < cap; i++) {
+        const NpmObj *o = &s->o[i];
+        if (!o->want || o->actor || o->gone_due || o->role != NPM_COPY || !o->rx_n || o->dead_at || !finite_n(o->rx_last.pos, 3)) continue;
+        out[n].key = o->key, out[n].placed = o->placed, out[n].maker = o->maker;
+        memcpy(out[n].pos, o->rx_last.pos, sizeof out[n].pos), n++;
+    }
+    return n;
 }
 
 int npm_release_all(NpmSync *s, NpmActor *out, int cap) {

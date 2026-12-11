@@ -603,6 +603,84 @@ static void replay_takes(void) {
     }
 }
 
+/* (a dungeon's sets, Amber 12-11: each player's own set of a map's enemies, kind 1 on the network, its maker's) */
+static void made_event(NpmSync *s, uint8_t sender, unsigned kind, uint64_t key, uint8_t maker, uint16_t epoch, uint8_t who,
+                       const void *tail, size_t n, long long now) {
+    uint8_t e[sizeof(NpObj) + sizeof(NpObjHit)];
+    NpObj o;
+    memset(&o, 0, sizeof o);
+    o.key = key, o.kind = 1, o.maker = maker, o.epoch = epoch, o.who = who;
+    memcpy(e, &o, sizeof o);
+    if (n) memcpy(e + sizeof o, tail, n);
+    npm_event(s, sender, kind, 1, e, now);
+}
+static void dungeon_sets(void) {
+    const uint64_t ours = npm_set_key(K1, 2), theirs = npm_set_key(K1, 1);
+    CHECK(ours != theirs && ours != K1 && npm_set_key(K1, 0) == K1);   /* (one placement's enemy in two sets: two enemies) */
+    npm_reset(&cop, SCENE, VARIANT, 2);
+    NpmRead r = rd(0.0f, 4, 1, "Wait");
+    r.maker = 2, r.placed = K1;   /* (ours in our set: listed as a made one of ours, under the placement's key) */
+    walk1(&cop, ours, A1, r, 0);
+    npm_tick(&cop, 0, 0, 1, &out);
+    CHECK(out.here && out.n_here == 1 && out.here_e[0].key == K1 && out.here_e[0].kind == 1 && out.here_e[0].maker == 2);
+    made_event(&cop, NP_SERVER_ID, NP_EV_OBJ_OWNER, K1, 2, 0, 2, NULL, 0, 10 * MS);
+    CHECK(obj(&cop, ours)->role == NPM_OWNER);
+    npm_tick(&cop, 60 * MS, 0, 1, &out);
+    CHECK(out.n_samples == 1 && entry_of(out.samples[0]).key == K1 && entry_of(out.samples[0]).kind == 1 && entry_of(out.samples[0]).maker == 2);
+    /* (another's: told by the server, a copy wanted until one is walked; its samples taken; never listed by us) */
+    event(&cop, NP_SERVER_ID, NP_EV_OBJ_OWNER, K2, 0, 1, NULL, 0, 20 * MS);   /* (kind 0 not on our walk: nothing) */
+    CHECK(!obj(&cop, K2));
+    made_event(&cop, NP_SERVER_ID, NP_EV_OBJ_OWNER, K1, 0, 0, 1, NULL, 0, 20 * MS);   /* (kind 1 of no maker: dropped) */
+    CHECK(!obj(&cop, npm_set_key(K1, 0)) || obj(&cop, K1) == NULL);
+    made_event(&cop, NP_SERVER_ID, NP_EV_OBJ_OWNER, K1, 1, 0, 1, NULL, 0, 30 * MS);
+    NpmObj *t = obj(&cop, theirs);
+    CHECK(t && t->want && !t->actor && t->role == NPM_COPY && t->owner == 1 && t->maker == 1 && t->placed == K1);
+    NpmWant w[4];
+    CHECK(npm_wants(&cop, w, 4) == 0);   /* (no sample of it yet: no place to make it at) */
+    NpObjPose p = posed(7.0f, 0.0f, 6, 1, "Wait", 0.0f);
+    made_event(&cop, 1, NP_EV_OBJ_SAMPLE, K1, 1, 0, 0, &p, sizeof p, 40 * MS);
+    CHECK(npm_wants(&cop, w, 4) == 1 && w[0].key == theirs && w[0].placed == K1 && w[0].maker == 1 && w[0].pos[0] == 7.0f);
+    for (long long t2 = 50 * MS; t2 <= 1000 * MS; t2 += 250 * MS) {   /* (our walks, none of it on them: kept, not forgotten) */
+        r = rd(0.0f, 4, 1, "Wait"), r.maker = 2, r.placed = K1;
+        walk1(&cop, ours, A1, r, t2);
+    }
+    CHECK(obj(&cop, theirs) && obj(&cop, theirs)->want);
+    npm_tick(&cop, 1000 * MS, 0, 1, &out);
+    CHECK(!listed(&out, K1) || (out.n_here == 1 && out.here_e[0].maker == 2));   /* (another's set: never listed by us) */
+    {   /* (our copy made: walked under its maker's key, shown as its samples say) */
+        const uint64_t keys[2] = {ours, theirs}, actors[2] = {A1, A2};
+        NpmRead rr[2] = {rd(0.0f, 4, 1, "Wait"), rd(7.0f, 6, 1, "Wait")};
+        rr[0].maker = 2, rr[0].placed = K1, rr[1].maker = 1, rr[1].placed = K1;
+        walk(&cop, 2, keys, actors, rr, 1100 * MS);
+    }
+    t = obj(&cop, theirs);
+    CHECK(t && !t->want && t->actor == A2 && t->role == NPM_COPY && npm_wants(&cop, w, 4) == 0);
+    made_event(&cop, 1, NP_EV_OBJ_SAMPLE, K1, 1, 0, 0, &p, sizeof p, 1150 * MS);
+    p.seq = 2;
+    made_event(&cop, 1, NP_EV_OBJ_SAMPLE, K1, 1, 0, 0, &p, sizeof p, 1200 * MS);
+    npm_frame(&cop, 1300 * MS, &fr);
+    int shown_theirs = 0;
+    for (int i = 0; i < fr.n_show; i++) shown_theirs |= fr.show[i].key == theirs && fr.show[i].actor == A2;
+    CHECK(shown_theirs);
+    {   /* (a hit on our copy goes to its maker, kind 1) */
+        NpmRead hit = rd(7.0f, 3, 1, "Wait");
+        hit.maker = 1, hit.placed = K1;
+        read1(&cop, theirs, hit, 1300 * MS);
+        npm_tick(&cop, 1500 * MS, 0, 1, &out);
+        CHECK(out.n_damages == 1 && entry_of(out.damages[0]).key == K1 && entry_of(out.damages[0]).kind == 1 && entry_of(out.damages[0]).maker == 1);
+    }
+    /* (its maker's set left the map: the server's REMOVE gone takes our copy away, then it is forgotten) */
+    NpObjWhere where;
+    memset(&where, 0, sizeof where);
+    made_event(&cop, NP_SERVER_ID, NP_EV_OBJ_REMOVE, K1, 1, 0, NP_REMOVE_GONE, &where, sizeof where, 1600 * MS);
+    npm_tick(&cop, 1650 * MS, 0, 1, &out);
+    CHECK(out.n_deletes == 1 && out.deletes[0].key == theirs && out.deletes[0].actor == A2 && !obj(&cop, theirs) && obj(&cop, ours));
+    /* (NPM_SET_COPIES of the others' wanted at most) */
+    npm_reset(&cop, SCENE, VARIANT, 2);
+    for (uint64_t k = 1; k <= NPM_SET_COPIES + 5; k++) made_event(&cop, NP_SERVER_ID, NP_EV_OBJ_OWNER, k * 0x100ULL, 1, 0, 1, NULL, 0, 0);
+    CHECK(cop.n == NPM_SET_COPIES);
+}
+
 int main(void) {
     CHECK(sizeof(NpObjs) == 12 && sizeof(NpObj) == 16 && sizeof(NpObjPose) == 104 && sizeof(NpObjHit) == 168 && sizeof(NpObjWhere) == 16);
     CHECK(NPM_HERE_MOST == NP_OBJS_MOST(NP_EV_OBJ_HERE) && NPM_HERE_MOST == 511 && NP_OBJS_MOST(NP_EV_OBJ_SAMPLE) == 68 &&
@@ -618,6 +696,7 @@ int main(void) {
     here_away();
     old_server();
     replay_takes();
+    dungeon_sets();
     CHECK(npm_frame_after(10.0f, 2.0f, 500 * MS) == 40.0f && npm_frame_after(1.0f, 1.0f, -100 * MS) == 0.0f);
     printf("RULES %d\n", failures);
     return failures ? 1 : 0;
@@ -922,7 +1001,7 @@ def check_source():
     check("hos_netplay_mobs_hold_set(held, n_held, hold_and, hold_or);" in pause and "return;" in pause,
           "netplay_mobs.c: the pause menu does more than keep the copies held")
     check("is_enemy(w->actor, w->key, 0)" in frame and "if (!event) {" in frame, "netplay_mobs.c: a copy is written unchecked, or during an event")
-    check("if (is_enemy(out.deletes[i].actor, out.deletes[i].key, 1)) call(c, DELETE_FN, out.deletes[i].actor, 0);" in frame,
+    check("if (is_enemy(out.deletes[i].actor, out.deletes[i].key, 1)) call(c, DELETE_FN, out.deletes[i].actor, 0)" in frame,
           "netplay_mobs.c: a delete is asked unchecked, or not of an asleep one (one killed before we came, far off)")
     check('#include "netplay_mob_counted.h"' in mobs and "r->counted = counted(a);" in mobs and "o->counted = r->counted;" in sync and
           "o->before_came = before && !o->counted;" in sync,
@@ -931,6 +1010,17 @@ def check_source():
     hashes = [int(h, 16) for h in re.findall(r"0x([0-9a-f]{16})ULL", counted_h)]
     check(len(hashes) > 50 and hashes == sorted(set(hashes)) and 0x16bf797c856ddcc9 in hashes and 0x01fa0074fddbc182 in hashes,
           "netplay_mob_counted.h: not the counted enemies, ascending (the Forest Temple's Stalfos, Dodongo's Cavern's Lizalfos)")
+    sets = mobs[mobs.index("/* ---- a dungeon's sets (Amber, 12-11) ----"):mobs.index("/* (still that enemy: alive and its placement's")]
+    check('"InsideTheDekuTree"' in sets and '"GanonCastle"' in sets and '"Enemy_Beamos"' in sets and '"Enemy_Skulltula"' in sets and
+          '"Enemy_Dekubaba"' in sets and "return in_dungeon && !boss && !counted(actor) && !never_set(name);" in sets,
+          "netplay_mobs.c: a set has a boss, an enemy a locked room counts, a Beamos, a Gold Skulltula or a Deku Baba (Amber: never)")
+    check("if (session && in_set(name, a, boss)) r.maker = (uint8_t)self, r.placed = key, key = npm_set_key(key, (uint8_t)self);" in frame and
+          "npm_walk_seen(&sync, k->key, k->actor, k->name, &r, now);" in frame and "if (act && in_dungeon) set_copies_step(c, now, probe);" in frame,
+          "netplay_mobs.c: our set not keyed as ours, our copies of the others' not walked, or made in the pause menu or an event")
+    check("in_dungeon = dungeon_map();" in frame and "if (set_copies[i].phase == SC_LIVE && alive(set_copies[i].actor, 1)) call(c, DELETE_FN, set_copies[i].actor, 0);" in frame,
+          "netplay_mobs.c: a dungeon not read at a new map, or our copies of the others' sets kept past another join in the same map")
+    check("npm_set_key(h, sync.self) == key) || set_copy_is(a, key)" in mobs,
+          "netplay_mobs.c: ours in our set or our copy of another's not told an enemy (not placed, played, held or deleted)")
     check("npm_walk_seen(&sync, key, a, name, &r, now)" in frame and "if (!key || key == ~0ULL) continue;" in frame and
           "if (!r.has_life && !boss) continue;" in frame and "const int boss = bosses ? npb_kind(name) : NPB_NONE;" in frame,
           "netplay_mobs.c: an enemy the game made, or one with no life, is followed (a boss's alone with HOS_NETPLAY_BOSSES=1)")

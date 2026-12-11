@@ -55,8 +55,14 @@
 #define NPM_MISSED 2                   /* (walks in a row that miss it: off the walk) */
 #define NPM_FRAME_SLACK 3.0f           /* (frames a copy's play may be off its owner's) */
 #define NPM_START_WINDOW 20.0f         /* (a playing frame is a place in its animation only near its start) */
+#define NPM_SET_COPIES 32              /* (the others' set enemies a map's copies are made of at most) */
 
 enum { NPM_NONE, NPM_OWNER, NPM_COPY };   /* (our role: no owner known, ours, another's) */
+
+/* (Amber, 12-11: in a dungeon each player has a set of its enemies of their own, synced to everyone: kind 1 on the network, its
+   maker the player, its key the placement's. Kept here under a key of its own for each maker, so one placement's enemies of
+   two sets are two enemies; 0 shared, as before) */
+static inline uint64_t npm_set_key(uint64_t key, uint8_t maker) { return maker ? key ^ (0x9e3779b97f4a7c15ULL * (uint64_t)maker) : key; }
 
 /* what the game side read of an enemy */
 typedef struct {
@@ -72,6 +78,8 @@ typedef struct {
     int has_taken;
     uint32_t taken[NPM_TAKEN];    /* (that copy itself: told from our replay's word by word, HOS_NETPLAY_MOB_PROBE) */
     int counted;                  /* (a locked room's Obj_EnemyCounter counts it: host/netplay_mob_counted.h) */
+    uint8_t maker;                /* (a set's (a dungeon's): its maker, we for ours; 0 shared) */
+    uint64_t placed;              /* (and its placement's key, its key on the network) */
 } NpmRead;
 
 typedef struct {   /* a copy's sample kept */
@@ -143,6 +151,11 @@ typedef struct {
     int dead_said, dead_due, delete_asked;
     int before_came;                     /* (that word came before any owner or sample of it: killed before we came, taken away) */
     int counted;                         /* (a locked room counts it, as last read: killed before we came, it is still killed) */
+    /* a set's (a dungeon's, kind 1): its maker (we for ours), its placement's key; another's: a copy of ours to make (want, until
+       the game side walks one), and to take away once its maker's set left (gone_due) */
+    uint8_t maker;
+    uint64_t placed;
+    int want, gone_due;
     /* a boss's (NpmSync.bosses: host/netplay_bosses.h) */
     int boss;                            /* (npb_kind: NPB_ROOT a boss, NPB_PART a part its game made as it loaded; NPB_NONE) */
     uint64_t root, root_sent;            /* (the root it follows, as the last walk grouped it, and as GROUP said it last: 0 none) */
@@ -236,6 +249,14 @@ void npm_life_done(NpmSync *s, uint64_t key, int ok, uint64_t print, int64_t now
 void npm_life_copy(NpmSync *s, uint64_t key, const uint32_t copy[NPM_TAKEN]);
 /* the frame: the copies shown, and those let go */
 void npm_frame(NpmSync *s, int64_t now, NpmFrame *f);
+/* the others' set enemies a copy of ours is to be made of (a dungeon's: told us by the server, a sample of it come, none walked
+   yet): each one's key, its placement's, its maker and where its maker's is; at most cap, how many */
+typedef struct {
+    uint64_t key, placed;
+    uint8_t maker;
+    float pos[3];
+} NpmWant;
+int npm_wants(const NpmSync *s, NpmWant *out, int cap);
 /* every copy shown let go (their keys and actors into out, at most cap; how many) */
 int npm_release_all(NpmSync *s, NpmActor *out, int cap);
 /* the bosses' and their parts' copies whose Life the Life step's hooks hold (host/netplay_mobs_hooks.c S, P and R): each with

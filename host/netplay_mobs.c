@@ -71,7 +71,8 @@
    nx2/oot_enemies.py read it, and each step what S cut off a hit of ours goes to the rules as ours (npm_life_cut). A copy's
    own stun, read on its slot 0 before the owner's animation is put back each frame, is left on it and said to its owner
    (npm_own_anim).
-   Not yet: see host/netplay_mobs_sync.c (made enemies, the rolled Stalchild, packs, the bosses' minions, verbs, cutscenes and
+   A dungeon's sets (Amber, 12-11): each player's own set of a dungeon's enemies, synced to everyone (below).
+   Not yet: see host/netplay_mobs_sync.c (made enemies outside a dungeon's sets, the rolled Stalchild, packs, the bosses' minions, verbs, cutscenes and
    heart, drops, shots, the kill gate, difficulty, the brain path, a hit given through the Life step when its replay is
    refused). */
 #include "hos.h"
@@ -87,6 +88,7 @@ int oot_paused(void);              /* host/radial_menu_game.c */
 uint64_t oot_link_actor(void);     /* host/vr_game.c */
 int hos_netplay_save_session(void);   /* host/netplay.c */
 int hos_netplay_objs_self(void);
+int hos_oot_discord_map(char *out, size_t cap);   /* host/hos_main.c: the map Link is in */
 int hos_netplay_objs_here(int session, uint32_t scene, unsigned variant, uint8_t status, const NpObj *e, size_t n);
 int hos_netplay_objs_group(int session, uint32_t scene, unsigned variant, const NpObjGroup *e, size_t n);
 int hos_netplay_objs_out(int session, unsigned kind, uint32_t scene, unsigned variant, const void *entries, size_t n);
@@ -132,6 +134,16 @@ void hos_netplay_mobs_life_counts(uint32_t out[7]);
 #define B_SIZE (B_CELLS + CELL * CELLS)
 #define PLAYS_A_FRAME 32
 #define PROBE_MOST 512
+/* (a dungeon's sets: the game's create, as the puppets', the shots' and the spawns' copies are made) */
+#define CREATE_FN 0x80392a70ULL
+#define TAKE_FN 0x8038fbd0ULL
+#define DROP_FN 0x8038fde0ULL
+#define DEFAULT_STRING_AT 0x84c9dad0ULL
+#define SET_BLOCK 0x200
+#define SET_ASK_NS 10000000000LL     /* (a create with no answer this long: failed) */
+#define SET_COMING_NS 1000000000LL   /* (a copy the create gave not present yet: a second at most) */
+#define SET_FAILS_OFF 3              /* (a placement whose copy's create failed this many times: not asked again in this map) */
+enum { SB_ARG = 0x0, SB_NAME = 0x100, SB_HANDLE = 0x110, SB_TEXT = 0x120, SB_TEXT_CAP = 0x40 };
 
 /* the Kokiri Sword hit a ReDead took (Squadala's live dump, 2026-11-09: coop_hit_replay.h kHitTemplate), the Life's
    +0x240..+0x2d8: attacker handle +0x240, its id +0x248, present +0x24c, attack kind +0x250, the hit's place +0x27c, the
@@ -305,12 +317,90 @@ static int made_is(uint64_t a, uint64_t key) {
     }
     return 0;
 }
-/* (still that enemy: alive and its placement's (or, with no placement, the part of ours its key was given): an address the
-   walk saw may be another actor's by now) */
+
+/* ---- a dungeon's sets (Amber, 12-11) ----
+   In a dungeon's map each player has a set of its enemies of their own, synced to everyone: ours (each enemy the map places
+   there but those below) on the network as made ones (kind 1) of ours, which the server lets us own for good; another's shown
+   by a copy of ours, made with the game's create under the name our own of that placement has, at its maker's place, then
+   held, posed and played as any copy. A set leaves the map with its maker (the server's REMOVE gone: our copies deleted). Not
+   in a set (shared as before, one for everyone): a boss and its parts, an enemy a locked room counts (it stays cleared), and
+   those that never leave their spot or are a collectible or a puzzle's (never_set) */
+static int in_dungeon;   /* (this map a dungeon's, read at a new map) */
+static int dungeon_map(void) {
+    static const char *const dungeons[] = {"InsideTheDekuTree", "DodongoCavern", "InsideJabuJabuBelly", "ForestTemple", "FireTemple",
+                                           "WaterTemple", "ShadowTemple", "SpiritTemple", "BottomOfTheWell", "IceCavern",
+                                           "GerudoTrainingGround", "GanonCastle", "InsideGanonCastle"};
+    char map[96] = "";
+    if (!hos_oot_discord_map(map, sizeof map)) return 0;
+    for (size_t k = 0; k < sizeof dungeons / sizeof *dungeons; k++)
+        if (!strncmp(map, dungeons[k], strlen(dungeons[k]))) return 1;
+    return 0;
+}
+/* (Amber: never a Beamos, which stands still; nor what never leaves its spot (a Deku Baba's root, a hanging or a wall's
+   Skulltula, a fixed Freezard, Jabu-Jabu's tentacles, the traps that are enemies), a Gold Skulltula (its token is the save's,
+   once), the Forest Temple's Poe sisters and their paintings (a puzzle's)) */
+static int never_set(const char *name) {
+    static const char *const starts[] = {"Enemy_Beamos", "Enemy_Dekubaba", "Enemy_Skulltula", "Enemy_Skullwalltula", "Enemy_Freezard_Fixed",
+                                         "Enemy_Tentacle_", "Enemy_CrazyFloorTile", "Enemy_TrickyDoor", "Enemy_FlyingPot_", "Enemy_Spike",
+                                         "Enemy_Poe_Beth", "Enemy_Poe_Joelle", "Enemy_Poe_Amy", "Enemy_Poe_Meg", "Enemy_GhostPicturePerformer_"};
+    for (size_t k = 0; k < sizeof starts / sizeof *starts; k++)
+        if (!strncmp(name, starts[k], strlen(starts[k]))) return 1;
+    return 0;
+}
+static int in_set(const char *name, uint64_t actor, int boss) { return in_dungeon && !boss && !counted(actor) && !never_set(name); }
+/* (each placement's enemy name in this map, as our walk met it: another's set enemy's copy is made under it) */
+static struct {
+    uint64_t placed;
+    char name[NPM_NAME];
+} names[NPM_MOST];
+static int n_names;
+static void name_seen(uint64_t placed, const char *name) {
+    for (int i = 0; i < n_names; i++)
+        if (names[i].placed == placed) return;
+    if (n_names < NPM_MOST) names[n_names].placed = placed, snprintf(names[n_names].name, NPM_NAME, "%s", name), n_names++;
+}
+static const char *name_for(uint64_t placed) {
+    for (int i = 0; i < n_names; i++)
+        if (names[i].placed == placed) return names[i].name;
+    return NULL;
+}
+/* (our copies of the others' set enemies: asked of the create, then live under that key while their actor is that one) */
+enum { SC_FREE, SC_ASKED, SC_LIVE };
+typedef struct {
+    int phase, present;
+    uint64_t key, placed, actor;
+    uint32_t actor_id;
+    uint8_t maker;
+    char name[NPM_NAME];
+    int64_t asked_at, made_at;
+} SetCopy;
+static SetCopy set_copies[NPM_SET_COPIES];
+static uint64_t set_blocks;
+static struct {
+    uint64_t key;
+    int fails;
+} set_fails[NPM_SET_COPIES];
+static int n_set_fails;
+static unsigned set_made, set_failed;
+static int set_copy_is(uint64_t a, uint64_t key) {
+    for (int i = 0; a && i < NPM_SET_COPIES; i++)
+        if (set_copies[i].phase == SC_LIVE && set_copies[i].actor == a && set_copies[i].key == key &&
+            (!set_copies[i].present || ld32(a + 0x458) == set_copies[i].actor_id))
+            return 1;
+    return 0;
+}
+static void set_copy_drop(uint64_t a) {
+    for (int i = 0; a && i < NPM_SET_COPIES; i++)
+        if (set_copies[i].phase == SC_LIVE && set_copies[i].actor == a) set_copies[i].phase = SC_FREE;
+}
+
+/* (still that enemy: alive and its placement's (or, with no placement, the part of ours its key was given, or our copy of
+   another's set enemy; ours in a dungeon's set under our key): an address the walk saw may be another actor's by now) */
 static int is_enemy(uint64_t a, uint64_t key, int asleep) {
     if (!alive(a, asleep)) return 0;
     const uint64_t h = hash_of(a);
-    return h == key || (n_made && (!h || h == ~0ULL) && made_is(a, key));
+    return h == key || (in_dungeon && h && h != ~0ULL && npm_set_key(h, sync.self) == key) || set_copy_is(a, key) ||
+           (n_made && (!h || h == ~0ULL) && made_is(a, key));
 }
 static uint64_t as_ctl(uint64_t actor) {
     const uint64_t as = component(actor, 0x40), inner = as ? ld64(as + 0x18) : 0, ctl = inner ? ld64(inner + 0x18) : 0;
@@ -593,6 +683,94 @@ static void lives_publish(void) {
     hos_netplay_mobs_life_set(lives, life_die, (size_t)n_lives);
 }
 
+/* ---- a dungeon's sets: our copies of the others' made ---- */
+
+/* (a game function called with x0..x4 and three zero stack arguments, from a frame of its own below ours: the create's) */
+static uint64_t call5(Ctx *c, uint64_t fn, uint64_t x0, uint64_t x1, uint64_t x2, uint64_t x3, uint64_t x4) {
+    const A64Fn f = a64_lookup(fn);
+    if (!f) return 0;
+    const Ctx saved = *c;
+    const uint64_t sp = (c->x[31] - 0x200) & ~15ULL;
+    for (int i = 0; i < 4; i++) recomp_store64_sp(c, sp + 8 * (uint64_t)i, 0);
+    c->x[31] = sp;
+    c->x[0] = x0, c->x[1] = x1, c->x[2] = x2, c->x[3] = x3, c->x[4] = x4, c->x[5] = c->x[6] = c->x[7] = 0;
+    f(c);
+    const uint64_t r = c->x[0];
+    *c = saved;
+    return r;
+}
+/* (one asked of the game's create, upright at its maker's place (its pose comes with its samples), as host/netplay_spawns.c
+   asks: 1 asked; 0 no room for its request) */
+static int set_ask(Ctx *c, int slot, const char *name, const float pos[3]) {
+    const uint64_t manager = ld64(MANAGER_AT), dflt = ld64(DEFAULT_STRING_AT);
+    if (!manager || (!set_blocks && !(set_blocks = hos_region_alloc(SET_BLOCK * NPM_SET_COPIES, 0x1000)))) return 0;
+    const uint64_t b = set_blocks + SET_BLOCK * (uint64_t)slot;
+    const float rows[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1}, scale[3] = {1, 1, 1};
+    memset(GP(b), 0, SET_BLOCK);
+    memcpy(GP(b + SB_ARG + 0x0), pos, 12), memcpy(GP(b + SB_ARG + 0xc), rows, 36), memcpy(GP(b + SB_ARG + 0x30), scale, 12);
+    memcpy(GP(b + SB_ARG + 0x40), &dflt, 8);
+    *(uint8_t *)GP(b + SB_ARG + 0x98) = 1;
+    snprintf((char *)GP(b + SB_TEXT), SB_TEXT_CAP, "%s", name);
+    const uint64_t text = b + SB_TEXT, cap = SB_TEXT_CAP;
+    memcpy(GP(b + SB_NAME), &text, 8), memcpy(GP(b + SB_NAME + 8), &cap, 8);
+    call5(c, CREATE_FN, manager, b + SB_NAME, b + SB_ARG, b + SB_HANDLE, 1);
+    return 1;
+}
+static int set_off(uint64_t key) {   /* (its creates failed SET_FAILS_OFF times in this map: not asked again) */
+    for (int i = 0; i < n_set_fails; i++)
+        if (set_fails[i].key == key) return set_fails[i].fails >= SET_FAILS_OFF;
+    return 0;
+}
+static void set_fail(uint64_t key) {
+    for (int i = 0; i < n_set_fails; i++)
+        if (set_fails[i].key == key) {
+            set_fails[i].fails++;
+            return;
+        }
+    if (n_set_fails < NPM_SET_COPIES) set_fails[n_set_fails].key = key, set_fails[n_set_fails].fails = 1, n_set_fails++;
+}
+/* (each step out of the pause menu and events: the creates asked taken or failed; the others' set enemies wanted, a copy asked
+   of each whose name our walk knows, two a step at most) */
+static void set_copies_step(Ctx *c, int64_t now, int probe) {
+    for (int i = 0; set_blocks && i < NPM_SET_COPIES; i++) {
+        SetCopy *k = &set_copies[i];
+        if (k->phase != SC_ASKED) continue;
+        const uint64_t b = set_blocks + SET_BLOCK * (uint64_t)i, req = ld64(b + SB_HANDLE);
+        const uint32_t st = req ? ld32(req) & 0xffff : 0;
+        if (st == 3) {
+            k->actor = ld64(req + 8);
+            call5(c, TAKE_FN, req, 1, 0, 0, 0);
+            memset(GP(b + SB_HANDLE), 0, 8);
+            k->phase = SC_LIVE, k->made_at = now, k->present = alive(k->actor, 1), k->actor_id = ld32(k->actor + 0x458), set_made++;
+            if (probe)
+                hos_log("netplay: enemies: player %u's %s %016llx: our copy made after %lld ms", (unsigned)k->maker, k->name,
+                        (unsigned long long)k->placed, (long long)((now - k->asked_at) / 1000000));
+        } else if (st == 4 || st == 5 || st == 6 || now - k->asked_at > SET_ASK_NS) {
+            if (st == 4) call5(c, DROP_FN, req, 0, 0, 0, 0);
+            set_failed++, set_fail(k->key);
+            hos_log("netplay: enemies: player %u's %s %016llx: our copy not made (request state %u)", (unsigned)k->maker, k->name,
+                    (unsigned long long)k->placed, (unsigned)st);
+            k->phase = SC_FREE;
+        }
+    }
+    NpmWant w[NPM_SET_COPIES];
+    const int n = npm_wants(&sync, w, NPM_SET_COPIES);
+    for (int j = 0, asks = 0; j < n && asks < 2; j++) {
+        int have = 0, slot = -1;
+        for (int i = 0; i < NPM_SET_COPIES; i++) {
+            if (set_copies[i].phase != SC_FREE && set_copies[i].key == w[j].key) have = 1;
+            if (set_copies[i].phase == SC_FREE && slot < 0) slot = i;
+        }
+        const char *name = have || slot < 0 || set_off(w[j].key) ? NULL : name_for(w[j].placed);
+        if (!name) continue;   /* (one asked or live already, no room, failed, or its placement not met by our walk yet) */
+        SetCopy *k = &set_copies[slot];
+        memset(k, 0, sizeof *k);
+        k->key = w[j].key, k->placed = w[j].placed, k->maker = w[j].maker, k->asked_at = now;
+        snprintf(k->name, sizeof k->name, "%s", name);
+        if (set_ask(c, slot, name, w[j].pos)) k->phase = SC_ASKED, asks++;
+    }
+}
+
 void hos_netplay_mobs_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsigned variant) {
     static int checked, share, probe, hold_mode = 0;
     if (!checked) {
@@ -620,6 +798,10 @@ void hos_netplay_mobs_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsi
         NpmActor let[NPM_MOST];
         const int n = npm_release_all(&sync, let, NPM_MOST);
         if (map == map_was) release(let, n);   /* (the same map: its copies let go; another map's actors went with it) */
+        for (int i = 0; map == map_was && i < NPM_SET_COPIES; i++)   /* (the same map: our copies of the others' sets taken away) */
+            if (set_copies[i].phase == SC_LIVE && alive(set_copies[i].actor, 1)) call(c, DELETE_FN, set_copies[i].actor, 0);
+        memset(set_copies, 0, sizeof set_copies), n_names = 0, n_set_fails = 0;
+        in_dungeon = dungeon_map();
         hos_netplay_mobs_hold_set(NULL, 0, ~0u, 0);
         hos_netplay_mobs_life_forget(), n_lives = 0;
         npm_reset(&sync, scene, variant, (uint8_t)self), sync.verbose = probe;
@@ -629,8 +811,8 @@ void hos_netplay_mobs_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsi
             static uint32_t hook_was;
             uint64_t last[8];
             const uint32_t any = hos_netplay_mobs_hold_any(last, 8);
-            hos_log("netplay: enemies: %s (scene %08x, variant %u%s); the hold's hook ran %u times since the last", map != map_was ? "a new map" : "another join",
-                    scene, variant, session ? "" : ", in no lobby", (unsigned)(any - hook_was));
+            hos_log("netplay: enemies: %s (scene %08x, variant %u%s%s); the hold's hook ran %u times since the last", map != map_was ? "a new map" : "another join",
+                    scene, variant, session ? "" : ", in no lobby", in_dungeon ? ", a dungeon's: each player's set" : "", (unsigned)(any - hook_was));
             hook_was = any;
         }
         map_was = map, session_was = session, next_scan = next_step = now;
@@ -692,8 +874,11 @@ void hos_netplay_mobs_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsi
                     if (!key || key == ~0ULL) continue;
                     read_enemy(a, &r);
                     if (!r.has_life && !boss) continue;
+                    name_seen(key, name);
+                    const uint64_t placed = key;
+                    if (session && in_set(name, a, boss)) r.maker = (uint8_t)self, r.placed = key, key = npm_set_key(key, (uint8_t)self);   /* (ours in our set) */
                     if (session) npm_walk_seen(&sync, key, a, name, &r, now);
-                    if (probe) probe_seen(a, name, key, &r);
+                    if (probe) probe_seen(a, name, placed, &r);
                 }
                 qsort(fresh, (size_t)n_fresh, sizeof *fresh, fresh_order);
                 for (int f = 0; f < n_fresh; f++) {   /* (keyed in that order: every game that made them alike gives the same keys) */
@@ -705,6 +890,21 @@ void hos_netplay_mobs_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsi
                     if (probe) probe_seen(fresh[f].actor, fresh[f].name, key, &r);
                 }
                 if (bosses) made_walked();
+                for (int i = 0; session && i < NPM_SET_COPIES; i++) {   /* (our copies of the others' set enemies, on no placement) */
+                    SetCopy *k = &set_copies[i];
+                    if (k->phase != SC_LIVE) continue;
+                    const int up = alive(k->actor, 1);
+                    if (up && !k->present) k->present = 1, k->actor_id = ld32(k->actor + 0x458);
+                    if (!up || ld32(k->actor + 0x458) != k->actor_id) {
+                        if (!k->present && now - k->made_at < SET_COMING_NS) continue;   /* (not present yet: a second at most) */
+                        k->phase = SC_FREE;   /* (gone in our game) */
+                        continue;
+                    }
+                    NpmRead r;
+                    read_enemy(k->actor, &r);
+                    r.maker = k->maker, r.placed = k->placed;
+                    npm_walk_seen(&sync, k->key, k->actor, k->name, &r, now);
+                }
                 if (session) npm_walk_end(&sync, now);
                 for (int i = 0; i < n_probed;) {   /* (gone: two walks in a row missed it) */
                     if (!probed[i].seen && ++probed[i].missed >= NPM_MISSED) {
@@ -748,8 +948,10 @@ void hos_netplay_mobs_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsi
             if (out.n_damages) hos_netplay_objs_out(session, NP_EV_OBJ_DAMAGE, scene, variant, out.damages, (size_t)out.n_damages);
             for (int i = 0; i < out.n_life; i++) life_change(&out.life[i], link, now, probe);
             for (int i = 0; i < out.n_deletes; i++)   /* (copies their owner saw die, still here after the grace; one killed before we
-                                                         came at once: present or asleep, as a break is taken away) */
-                if (is_enemy(out.deletes[i].actor, out.deletes[i].key, 1)) call(c, DELETE_FN, out.deletes[i].actor, 0);
+                                                         came at once: present or asleep, as a break is taken away; our copy of
+                                                         another's set enemy, its set gone) */
+                if (is_enemy(out.deletes[i].actor, out.deletes[i].key, 1)) call(c, DELETE_FN, out.deletes[i].actor, 0), set_copy_drop(out.deletes[i].actor);
+            if (act && in_dungeon) set_copies_step(c, now, probe);
         }
     }
     if (session && !paused) {   /* (each frame: the copies placed, played and held; those let go) */
@@ -814,6 +1016,13 @@ void hos_netplay_mobs_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsi
             hos_log("netplay: enemies: the Life step's hooks: %u steps seen; %d copies' Lives held now; %u held at 1, %u killed and %u "
                     "finished as their owner's died, %u past their stops, %u revives skipped (%u again)", lc[0], n_lives, lc[1], lc[2],
                     lc[3], lc[4], lc[5], lc[6]);
+        }
+        if (session && in_dungeon) {
+            int live = 0, asked = 0, ours = 0;
+            for (int i = 0; i < NPM_SET_COPIES; i++) live += set_copies[i].phase == SC_LIVE, asked += set_copies[i].phase == SC_ASKED;
+            for (int i = 0; i < sync.n; i++) ours += sync.o[i].maker == sync.self;
+            hos_log("netplay: enemies: a dungeon's sets: %d of ours; our copies of the others' %d now (%d asked), %u made, %u not made",
+                    ours, live, asked, set_made, set_failed);
         }
     }
 }
