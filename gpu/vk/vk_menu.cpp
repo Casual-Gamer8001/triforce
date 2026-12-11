@@ -132,6 +132,7 @@
 #endif
 
 namespace mkwvk {
+namespace texpack { bool decode_png(const std::string& bytes, std::vector<unsigned char>& rgba, int* w, int* h); }   // ((Triforce) vk_texture.cpp: the N64 item menu's art
 bool texpack_prepare_text(char* out, size_t cap);   // ((Triforce, 11-28) vk_texture.cpp: the texture pack's prepare, at the foot of the screen
 HWND app_window();
 int texture_detail_auto();   // (vk_texture.cpp: what the video memory gives this card, -1 before the first texture)
@@ -9651,29 +9652,79 @@ static N64Geom n64_geom(const ui::Ctx& c, bool gear = false) {
     g.gw = 86 * u;
     return g;
 }
+/// ((Triforce) a page's painted art, <game folder>/triforce_assets/<name>.png (assets/triforce_assets, shipped beside the game by
+/// nx2/make_game.py ship_triforce_assets; 0 the Equipment page's, 1 Select Item's): the frame, its field and what is painted on
+/// them, drawn over A to B in place of the drawn ones. Read and decoded once on a thread of its own; nullptr until then, or
+/// without the file (the drawn page then)
+struct N64Art {
+    std::atomic<int> state{0};   // (0 not asked, 1 reading, 2 ready, 3 none)
+    std::vector<unsigned char> rgba;
+    int w = 0, h = 0;
+    ImTextureData* t = nullptr;
+};
+static ImTextureData* n64_art(int which) {
+    static N64Art art[2];
+    static const char* const names[] = {"n64_equipment_frame", "n64_select_item_frame"};
+    N64Art& a = art[which];
+    int st = a.state.load(std::memory_order_acquire);
+    if (st == 0) {
+        int idle = 0;
+        if (a.state.compare_exchange_strong(idle, 1))
+            std::thread([&a, which] {
+                const std::string ini = ini_path();
+                const std::string path = ini.substr(0, ini.find_last_of("\\/") + 1) + "triforce_assets/" + names[which] + ".png";
+                std::string bytes;
+                if (FILE* f = fopen(path.c_str(), "rb")) {
+                    char buf[1 << 16];
+                    for (size_t n; (n = fread(buf, 1, sizeof buf, f)) > 0;) bytes.append(buf, n);
+                    fclose(f);
+                }
+                const bool ok = !bytes.empty() && texpack::decode_png(bytes, a.rgba, &a.w, &a.h);
+                logf("menu: the N64 item menu's art %s: %s", path.c_str(), ok ? (std::to_string(a.w) + "x" + std::to_string(a.h)).c_str() : "none");
+                a.state.store(ok ? 2 : 3, std::memory_order_release);
+            }).detach();
+        return nullptr;
+    }
+    if (st != 2) return nullptr;
+    if (!a.t) {
+        ImTextureData* tex = IM_NEW(ImTextureData)();
+        tex->Create(ImTextureFormat_RGBA32, a.w, a.h);
+        memcpy(tex->GetPixels(), a.rgba.data(), (size_t)a.w * a.h * 4);
+        tex->UseColors = true;
+        ImGui::RegisterUserTexture(tex);
+        a.t = tex;
+        std::vector<unsigned char>().swap(a.rgba);
+    }
+    return a.t;
+}
 /// the frame both pages share: its stone (blue, the Equipment's green), its title, the black field, and the tab of the page the
 /// other is on: ZL at the items' left, ZR at the Equipment's right
 static void n64_frame(ui::Ctx& c, const N64Geom& g, bool green, const char* title, int tab_side) {
     const float u = g.u;
     const ImVec2 mid = g.mid, A = g.A, B = g.B;
     ImDrawList* d = c.d;
-    d->AddRectFilled(A, B, green ? ui::rgba(52, 104, 56, 248) : ui::rgba(34, 64, 168, 248), 10 * u);
-    uint32_t h = 0x9e3779b9u;
-    for (int i = 0; i < 520; i++) {
-        h ^= h << 13, h ^= h >> 17, h ^= h << 5;
-        const float x = A.x + 6 * u + (float)(h % 1000) / 1000.0f * (B.x - A.x - 18 * u);
-        h ^= h << 13, h ^= h >> 17, h ^= h << 5;
-        const float y = A.y + 6 * u + (float)(h % 1000) / 1000.0f * (B.y - A.y - 14 * u);
-        const float w = (3 + (h >> 10) % 6) * u, hh = (2 + (h >> 14) % 4) * u;
-        const bool dark = (h >> 20) & 1;
-        const ImU32 col = green ? (dark ? ui::rgba(22, 56, 26, 120) : ui::rgba(100, 160, 100, 90))
-                                : (dark ? ui::rgba(16, 34, 110, 120) : ui::rgba(80, 120, 225, 90));
-        d->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + hh), col, 1.5f * u);
+    ImTextureData* art = n64_art(green ? 0 : 1);   // ((Triforce) the painted page in place of the drawn stone and field
+    if (art) {
+        d->AddImage(art->GetTexRef(), A, B);
+    } else {
+        d->AddRectFilled(A, B, green ? ui::rgba(52, 104, 56, 248) : ui::rgba(34, 64, 168, 248), 10 * u);
+        uint32_t h = 0x9e3779b9u;
+        for (int i = 0; i < 520; i++) {
+            h ^= h << 13, h ^= h >> 17, h ^= h << 5;
+            const float x = A.x + 6 * u + (float)(h % 1000) / 1000.0f * (B.x - A.x - 18 * u);
+            h ^= h << 13, h ^= h >> 17, h ^= h << 5;
+            const float y = A.y + 6 * u + (float)(h % 1000) / 1000.0f * (B.y - A.y - 14 * u);
+            const float w = (3 + (h >> 10) % 6) * u, hh = (2 + (h >> 14) % 4) * u;
+            const bool dark = (h >> 20) & 1;
+            const ImU32 col = green ? (dark ? ui::rgba(22, 56, 26, 120) : ui::rgba(100, 160, 100, 90))
+                                    : (dark ? ui::rgba(16, 34, 110, 120) : ui::rgba(80, 120, 225, 90));
+            d->AddRectFilled(ImVec2(x, y), ImVec2(x + w, y + hh), col, 1.5f * u);
+        }
+        d->AddRect(A, B, green ? ui::rgba(14, 40, 18, 255) : ui::rgba(12, 24, 80, 255), 10 * u, 0, 3 * u);
     }
-    d->AddRect(A, B, green ? ui::rgba(14, 40, 18, 255) : ui::rgba(12, 24, 80, 255), 10 * u, 0, 3 * u);
     ImFont* strong = c.f.strong ? c.f.strong : c.f.body;
     if (strong) ui::text_mid_centre(c, strong, 34 * u, mid.x, A.y + 30 * u, ui::rgba(10, 10, 16, 255), title);
-    d->AddRectFilled(g.I0, g.I1, ui::rgba(6, 6, 10, 250), 6 * u);
+    if (!art) d->AddRectFilled(g.I0, g.I1, ui::rgba(6, 6, 10, 250), 6 * u);
     const bool hands = radial_menu_hands();
     const char* icon = tab_side ? (hands ? "\xEF\x9B\x83" : ui::kIconZR) : (hands ? "\xEF\x9B\x82" : ui::kIconZL);
     const float sg = tab_side ? 1.0f : -1.0f, ex = tab_side ? B.x : A.x;
@@ -9731,6 +9782,7 @@ static void n64_icons(ui::Ctx& c, const RadialMenuSlot& s, ImVec2 p, float icon,
     const auto img = [&](const RadialMenuTex& tex, ImVec2 q, float sz) {
         // (the Lens of Truth's and the masks' icons drawn smaller than the others': a third larger here)
         if (!strcmp(tex.tex, "Armor_GlassTruth") || !strncmp(tex.tex, "Armor_Child_Mask_", 17)) sz *= 4.0f / 3.0f;
+        if (!strncmp(tex.tex, "Item_Bottle", 11) || !strncmp(tex.tex, "Armor_Child_Mask_", 17)) sz *= 0.9f;   // (the bottles' and the masks': 90%)
         if (ImTextureData* t = wheel_icon(tex)) c.d->AddImage(t->GetTexRef(), ImVec2(q.x - sz * 0.5f, q.y - sz * 0.5f), ImVec2(q.x + sz * 0.5f, q.y + sz * 0.5f));
     };
     float t;
@@ -9765,7 +9817,8 @@ static void draw_n64_gear(ui::Ctx& c, const N64Geom& g, int picked) {
     const float u = g.u;
     ImDrawList* d = c.d;
     n64_frame(c, g, true, "EQUIPMENT", 1);
-    for (int i = 0; i < 4; i++) {   // (the upgrades' four boxes on the frame's left, each icon over its own, larger than it)
+    const bool painted = n64_art(0) != nullptr;   // ((Triforce) the painted page has its boxes and strips
+    for (int i = 0; i < 4 && !painted; i++) {   // (the upgrades' four boxes on the frame's left, each icon over its own, larger than it)
         const ImVec2 p = g.up_centre(i);
         const float h = 32 * u;
         d->AddRectFilled(ImVec2(p.x - h, p.y - h), ImVec2(p.x + h, p.y + h), ui::rgba(28, 62, 32, 255), 6 * u);
@@ -9783,7 +9836,7 @@ static void draw_n64_gear(ui::Ctx& c, const N64Geom& g, int picked) {
     int fly_dir, fly_kind = 0, fly_slot = -1, fly_layout;
     float fly_x, fly_y, fly_t;
     if (!radial_menu_dpad_fly(&fly_dir, &fly_kind, &fly_slot, &fly_layout, &fly_x, &fly_y, &fly_t) || fly_kind != RADIAL_MENU_N64) fly_slot = -1;
-    for (int row = 0; row < 4; row++) {   // (the strips behind each row)
+    for (int row = 0; row < 4 && !painted; row++) {   // (the strips behind each row)
         const ImVec2 l = g.gear_centre(0, row), r = g.gear_centre(2, row);
         d->AddRectFilled(ImVec2(l.x - g.gw * 0.3f, l.y - g.ch * 0.2f), ImVec2(r.x + g.gw * 0.3f, r.y + g.ch * 0.2f),
                          ui::rgba(70, 128, 76, 255), g.ch * 0.2f);
@@ -9817,7 +9870,8 @@ void draw_n64_items(ui::Ctx& c, int picked) {
     int fly_dir, fly_kind = 0, fly_slot = -1, fly_layout;
     float fly_x, fly_y, fly_t;
     if (!radial_menu_dpad_fly(&fly_dir, &fly_kind, &fly_slot, &fly_layout, &fly_x, &fly_y, &fly_t) || fly_kind != RADIAL_MENU_N64) fly_slot = -1;
-    {   // (the strips: behind the five bottles, down the arrows and the spells, and the bow's to the arrows)
+    if (!n64_art(1)) {   // (the strips: behind the five bottles, down the arrows and the spells, and the bow's to the arrows; the
+                         // painted page has its own)
         const ImU32 strip = ui::rgba(96, 156, 220, 255);
         const ImVec2 b0 = centre(0, 3), b4 = centre(4, 3);
         d->AddRectFilled(ImVec2(b0.x - cw * 0.3f, b0.y - ch * 0.2f), ImVec2(b4.x + cw * 0.3f, b4.y + ch * 0.2f), strip, ch * 0.2f);
