@@ -385,12 +385,13 @@ static void remove_dead(void) {
         }
         CHECK(again == 0);
     }
-    /* (one killed before we came in a dungeon's map: killed here too, its death replayed, as a locked room may count it) */
+    /* (one killed before we came that a locked room counts: killed here too, its death replayed, so the counter counts it) */
     npm_reset(&cop, SCENE, VARIANT, 2);
-    cop.replay_late = 1;
-    walk1(&cop, K2, A2, rd(0.0f, 4, 1, "Wait"), 0);
+    NpmRead counted_read = rd(0.0f, 4, 1, "Wait");
+    counted_read.counted = 1;
+    walk1(&cop, K2, A2, counted_read, 0);
     event(&cop, NP_SERVER_ID, NP_EV_OBJ_REMOVE, K2, 0, NP_REMOVE_DEAD, &where, sizeof where, 50 * MS);
-    CHECK(!obj(&cop, K2)->before_came && obj(&cop, K2)->dead_at && noted(&cop, "in a dungeon"));
+    CHECK(!obj(&cop, K2)->before_came && obj(&cop, K2)->dead_at && noted(&cop, "a locked room counts it"));
     npm_tick(&cop, 100 * MS, 0, 1, &out);
     CHECK(out.n_life == 1 && out.life[0].lethal && out.life[0].amount == 4 && out.life[0].key == K2 && out.n_deletes == 0);
     /* (one we followed with an owner before its death: killed as before, even with no sample of it yet) */
@@ -838,8 +839,13 @@ def check_source():
     check("is_enemy(w->actor, w->key, 0)" in frame and "if (!event) {" in frame, "netplay_mobs.c: a copy is written unchecked, or during an event")
     check("if (is_enemy(out.deletes[i].actor, out.deletes[i].key, 1)) call(c, DELETE_FN, out.deletes[i].actor, 0);" in frame,
           "netplay_mobs.c: a delete is asked unchecked, or not of an asleep one (one killed before we came, far off)")
-    check("sync.bosses = bosses;\n        sync.replay_late = dungeon_map();" in mobs and '"InsideTheDekuTree"' in mobs and '"GanonCastle"' in mobs,
-          "netplay_mobs.c: a dungeon's enemies killed before we came are taken away quietly (a locked room may count their deaths)")
+    check('#include "netplay_mob_counted.h"' in mobs and "r->counted = counted(a);" in mobs and "o->counted = r->counted;" in sync and
+          "o->before_came = before && !o->counted;" in sync,
+          "netplay_mobs.c: an enemy a locked room counts, killed before we came, is taken away quietly (its room would stay locked)")
+    counted_h = (HOST / "netplay_mob_counted.h").read_text(encoding="utf-8")
+    hashes = [int(h, 16) for h in re.findall(r"0x([0-9a-f]{16})ULL", counted_h)]
+    check(len(hashes) > 50 and hashes == sorted(set(hashes)) and 0x16bf797c856ddcc9 in hashes and 0x01fa0074fddbc182 in hashes,
+          "netplay_mob_counted.h: not the counted enemies, ascending (the Forest Temple's Stalfos, Dodongo's Cavern's Lizalfos)")
     check("npm_walk_seen(&sync, key, a, name, &r, now)" in frame and "if (!key || key == ~0ULL) continue;" in frame and
           "if (!r.has_life && !boss) continue;" in frame and "const int boss = bosses ? npb_kind(name) : NPB_NONE;" in frame,
           "netplay_mobs.c: an enemy the game made, or one with no life, is followed (a boss's alone with HOS_NETPLAY_BOSSES=1)")
