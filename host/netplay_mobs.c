@@ -244,6 +244,20 @@ static uint64_t hash_of(uint64_t actor) {
     const uint64_t p = ld64(actor + 0x3d8);
     return p ? ld64(p + 0x88) : 0;
 }
+/* (12-11, Amber: a late joiner's enemies killed before it came go quietly, "u werent there for the drop"; a dungeon's are still
+   killed, the death replayed, as a room that locks until its enemies die may count their deaths: its locked rooms stay
+   cleared. By the map's name, read at a new map) */
+int hos_oot_discord_map(char *out, size_t cap);   /* host/hos_main.c */
+static int dungeon_map(void) {
+    static const char *const dungeons[] = {"InsideTheDekuTree", "DodongoCavern", "InsideJabuJabuBelly", "ForestTemple", "FireTemple",
+                                           "WaterTemple", "ShadowTemple", "SpiritTemple", "BottomOfTheWell", "IceCavern",
+                                           "GerudoTrainingGround", "GanonCastle"};
+    char map[96] = "";
+    if (!hos_oot_discord_map(map, sizeof map)) return 0;
+    for (size_t k = 0; k < sizeof dungeons / sizeof *dungeons; k++)
+        if (!strncmp(map, dungeons[k], strlen(dungeons[k]))) return 1;
+    return 0;
+}
 static uint64_t component(uint64_t actor, uint64_t at) {
     const uint64_t comps = ld64(actor + 0x270);
     return comps ? ld64(comps + at) : 0;
@@ -565,13 +579,15 @@ void hos_netplay_mobs_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsi
         hos_netplay_mobs_hold_set(NULL, 0, ~0u, 0);
         npm_reset(&sync, scene, variant, (uint8_t)self), sync.verbose = probe;
         sync.bosses = bosses;
+        sync.replay_late = dungeon_map();
         if (map != map_was) n_probed = 0, walks = dropped = 0, n_made = n_made_order = 0;
         if (probe) {
             static uint32_t hook_was;
             uint64_t last[8];
             const uint32_t any = hos_netplay_mobs_hold_any(last, 8);
-            hos_log("netplay: enemies: %s (scene %08x, variant %u%s); the hold's hook ran %u times since the last", map != map_was ? "a new map" : "another join",
-                    scene, variant, session ? "" : ", in no lobby", (unsigned)(any - hook_was));
+            hos_log("netplay: enemies: %s (scene %08x, variant %u%s%s); the hold's hook ran %u times since the last", map != map_was ? "a new map" : "another join",
+                    scene, variant, session ? "" : ", in no lobby", sync.replay_late ? ", a dungeon's: one killed before we came still killed" : "",
+                    (unsigned)(any - hook_was));
             hook_was = any;
         }
         map_was = map, session_was = session, next_scan = next_step = now;

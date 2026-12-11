@@ -147,6 +147,7 @@ typedef struct {
     uint8_t self;
     int verbose;                         /* (every change of owner noted too: HOS_NETPLAY_MOB_PROBE) */
     int bosses;                          /* (HOS_NETPLAY_BOSSES=1: the bosses and their parts followed and grouped, GROUP sent) */
+    int replay_late;                     /* (a dungeon's map: one killed before we came killed here too, not taken away) */
     int n;
     NpmObj o[NPM_MOST];
     int walked;                          /* (a walk ended since the last step: HERE looked at) */

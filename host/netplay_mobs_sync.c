@@ -28,7 +28,9 @@
      death, drop and room counters); still here 3 s on, it is deleted. One whose REMOVE dead comes before any owner or sample
      of it was killed before we came (the server keeps a map's dead while anyone is in it and gives them to whoever lists
      them later): it is taken away at once, as the breaks are (host/netplay_breaks.c), with no death or drop of its own
-     (Amber, 12-10: a late joiner saw it come and die); a boss's or a part's is killed as before (its own death ends its room).
+     (Amber, 12-10: a late joiner saw it come and die; 12-11: "u werent there for the drop"); a boss's or a part's is killed
+     as before (its own death ends its room), and so is any in a dungeon's map (NpmSync.replay_late: a room that locks until
+     its enemies die may count their deaths, and stays cleared).
    - HERE lists what we follow (awake, in a fight: a change of life or a hit within 12 s) and our status, on a change (twice a
      second at most; our status at once) and every 2 s; one off the walk two walks in a row, alive, owned and with no delete
      asked is away: listed 2 s more (or it comes back as it was). One the game asked to delete is gone at its first miss. The
@@ -395,10 +397,13 @@ void npm_event(NpmSync *s, uint8_t sender, unsigned kind, unsigned count, const 
             if (e.who == NP_REMOVE_DEAD) {   /* (dead in its owner's game, or before we came: ours dies too; nobody's now) */
                 if (!o->dead_at && !o->dead_said) {
                     o->dead_at = now ? now : 1;
-                    o->before_came = !o->owner_known && !o->rx_n && !o->has_owner_life;   /* (no owner, no sample of it ever) */
+                    const int before = !o->owner_known && !o->rx_n && !o->has_owner_life;   /* (no owner, no sample of it ever) */
+                    o->before_came = before && !s->replay_late;
                     note(s, "%s %016llx died in %s game: ours %s", o->name, hex(o->key),
                          sender == NP_SERVER_ID ? "another's (before we came)" : "its owner's",
-                         o->before_came ? "taken away (killed before we came)" : "dies too");
+                         o->before_came ? "taken away (killed before we came)"
+                         : before       ? "dies too (killed before we came, in a dungeon: its room may count it)"
+                                        : "dies too");
                 }
                 o->hit_sum = 0, o->hit_has_record = 0, o->dmg_in = 0, o->ask_due = 0;
                 o->owner_known = 0, o->owner = 0, o->role = NPM_NONE, o->rx_n = 0, o->rx_real = 0, o->has_owner_life = 0;
