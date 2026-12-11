@@ -237,7 +237,16 @@ static uint32_t act_put(int kind, const char *member, const char *value) {
 }
 static int act_done(uint32_t ticket) { return (int32_t)(__atomic_load_n(&act_taken, __ATOMIC_ACQUIRE) - ticket) >= 0; }
 
+/* (Link's update, hos_main.c; or, while it does not run (a pause: the N64 item menu's, the pause menu's), a screen's update on the
+   game's thread, hos_radial_screen_tick: the Equipment page shows a gear put on at once. Never two at a time: run_lock) */
+static void radial_run(Ctx *c);
 void hos_radial_player(Ctx *c) {
+    static SRWLOCK run_lock = SRWLOCK_INIT;
+    if (!TryAcquireSRWLockExclusive(&run_lock)) return;
+    radial_run(c);
+    ReleaseSRWLockExclusive(&run_lock);
+}
+static void radial_run(Ctx *c) {
     Act got[4];
     int n = 0;
     if (__atomic_load_n(&act_n, __ATOMIC_RELAXED) || sync_until) {
@@ -359,6 +368,10 @@ int hos_radial_dpad_icon(Ctx *c, uint64_t anim) {
    and hands it to f_833dad80). On its update (host/oot_menu.c) the icons go off when the Assignable D-Pad comes on, and its
    picture shows again when it goes off */
 void hos_radial_screen_tick(Ctx *c, uint64_t screen) {
+    {   /* (Link's update not running: what is queued made here, on the game's thread) */
+        const int64_t seen = hos_oot_player_seen_ns();
+        if (!seen || hos_now_ns() - seen > 100000000LL) hos_radial_player(c);
+    }
     const uint64_t hud = __atomic_load_n(&dpad_hud, __ATOMIC_ACQUIRE);
     if (!hud || !screen) return;
     const OotDataMem m = mem_now();

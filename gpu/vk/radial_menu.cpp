@@ -31,6 +31,7 @@ static OotDataMem mem() {
     m.base = b;
     m.heap_lo = g_heap_lo.load(std::memory_order_relaxed), m.heap_hi = g_heap_hi.load(std::memory_order_relaxed);
     m.image_lo = g_image_lo.load(std::memory_order_relaxed), m.image_hi = g_image_hi.load(std::memory_order_relaxed);
+    m.also = nullptr;   // (the game data alone: the heap and the image)
     return m;
 }
 void radial_menu_game_state(uint64_t heap_lo, uint64_t heap_hi, uint64_t image_lo, uint64_t image_hi, int link_updating) {

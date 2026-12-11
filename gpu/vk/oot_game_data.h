@@ -36,6 +36,10 @@ extern "C" {
 typedef struct OotDataMem {
     const uint8_t *base;
     uint64_t heap_lo, heap_hi, image_lo, image_hi;
+    /* (the host's side: any other range the runtime has handed the game, its address regions (the game's loaded resources: a
+       screen's or a page's name), asked of host/hos_mem.c hos_mem_region; NULL on the renderer's side, which reads the game
+       data alone) */
+    int (*also)(uint64_t a, uint64_t n);
 } OotDataMem;
 
 static inline int oot_data_inside(uint64_t a, size_t n, uint64_t lo, uint64_t hi) {
@@ -43,7 +47,8 @@ static inline int oot_data_inside(uint64_t a, size_t n, uint64_t lo, uint64_t hi
 }
 static inline int oot_data_rd(const OotDataMem *m, uint64_t a, void *out, size_t n) {
     if (!m || !m->base || !a || !n) return 0;
-    if (!oot_data_inside(a, n, m->heap_lo, m->heap_hi) && !oot_data_inside(a, n, m->image_lo, m->image_hi)) return 0;
+    if (!oot_data_inside(a, n, m->heap_lo, m->heap_hi) && !oot_data_inside(a, n, m->image_lo, m->image_hi) && !(m->also && m->also(a, n)))
+        return 0;
     memcpy(out, m->base + a, n);
     return 1;
 }
@@ -127,12 +132,16 @@ static inline uint64_t oot_data_player(const OotDataMem *m) {
 }
 
 #ifdef HOS_HEAP_BASE
-/* the host's side (host/hos.h first): the guest memory the reads may touch, the heap (committed as it is touched) and the image */
+int hos_mem_region(uint64_t addr, uint64_t size);   /* (host/hos_mem.c: 0 none, else the class of memory it is wholly in) */
+static inline int oot_data_host_also(uint64_t a, uint64_t n) { return hos_mem_region(a, n) != 0; }
+/* the host's side (host/hos.h first): the guest memory the reads may touch, the heap (committed as it is touched) and the
+   image, and any address region the game holds */
 static inline OotDataMem oot_data_host_mem(void) {
     OotDataMem m;
     m.base = (const uint8_t *)GP(0);
     m.heap_lo = HOS_HEAP_BASE, m.heap_hi = HOS_HEAP_BASE + __atomic_load_n(&hos_heap_size, __ATOMIC_RELAXED);
     m.image_lo = hos_image_base, m.image_hi = hos_image_end;
+    m.also = oot_data_host_also;
     return m;
 }
 #endif
