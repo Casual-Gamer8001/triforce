@@ -3,7 +3,8 @@
 no game).
 
 - The protocol: NP_EV_SOUND is an event kind of its own (not an enemies' one: every server relays it to the lobby), its head
-  an NpObjs (the map), its entries NpSound of 56 bytes (the asset's name, a flag for an Ocarina note).
+  an NpObjs (the map), its entries NpSound of 56 bytes (the asset's name, a flag for an Ocarina note or a held piece's sound
+  and its hand slot).
 - The harness builds host/netplay_sound.c itself against a stand-in for hos.h (guest memory an array; our Link, a puppet and
   the game's "Ocarina" sound user made in it; the game's search, emit and stop as stand-ins):
   - the emit hook keeps a name started on our Link's sound user, an Ocarina note on the "Ocarina" user (learned by its name),
@@ -15,7 +16,9 @@ no game).
   - the sounds our Link's user runs, however started, are caught as they start; a name the puppet sounds itself, or plays
     already, is not played again;
   - the player's own system sounds (the low-health beep HeartAlert, the hearts', the Lens of Truth's) are never sent, by the
-    hook nor the event watch, and another player's are never played on his puppet.
+    hook nor the event watch, and another player's are never played on his puppet;
+  - a piece in our Link's hand (the Deku Stick, the hammer, the Slingshot...): its own sounds are sent with its hand slot, and
+    another's are played on the piece in the same slot of his puppet (none there: not played); put away, it is not ours.
 - The sources: the hook is one of NetPlay's, the frame runs after the breaks, the network keeps our map's sounds alone and
   sends ours at its tick, and the module is off unless HOS_NETPLAY_SOUNDS=1.
 """
@@ -103,6 +106,9 @@ static void put_str(uint64_t a, const char *s) { memcpy(GP(a), s, strlen(s) + 1)
 #define OTHER_USER (GUEST_BASE + 0x40000)
 static const char *const PUPPET_ASSETS[] = {"Pl_Voice_Attack_S", "Pl_Swing_Sword", NULL};
 static const char *const OCARINA_ASSETS[] = {"Ocarina_D", "Ocarina_F", NULL};
+#define LINK_STICK (GUEST_BASE + 0x80000)     /* (a Deku Stick in our Link's hand slot 1, and one in the puppet's) */
+#define PUPPET_STICK (GUEST_BASE + 0x90000)
+static const char *const STICK_ASSETS[] = {"AttackSwing", NULL};
 static uint64_t make_user(uint64_t base, const char *name) {   /* (the user at base, its resource at +0x100, its name at +0x200) */
     put64(base + 0x58, base + 0x100), put64(base + 0x100 + 0x10, base + 0x200), put_str(base + 0x200, name);
     put64(base + 0x100 + 0x18, base + 0x300);   /* (its accessor) */
@@ -143,6 +149,7 @@ static void fake_search(Ctx *c) {
     uint64_t asset = 0;
     if (acc == accessor_of(PUPPET + 0x1000)) asset = name_asset(PUPPET_ASSETS, name, PUPPET);
     else if (acc == accessor_of(OCARINA_USER)) asset = name_asset(OCARINA_ASSETS, name, OCARINA_USER);
+    else if (acc == accessor_of(PUPPET_STICK + 0x1000)) asset = name_asset(STICK_ASSETS, name, PUPPET_STICK);
     put64(c->x[1], asset);
     c->x[0] = asset != 0;
 }
@@ -156,6 +163,9 @@ A64Fn a64_lookup(uint64_t fn) { return fn == SEARCH_FN ? fake_search : fn == EMI
 /* the rest of the game and the network */
 uint64_t oot_link_actor(void) { return LINK; }
 uint64_t hos_netplay_puppet_actor(int id) { return id == 2 ? PUPPET : 0; }
+/* (the pieces in hand slot 1, the Deku Stick's: our Link's and the puppet's, 0 none) */
+static uint64_t link_piece1, puppet_piece1;
+uint64_t hos_netplay_hand_piece(uint64_t actor, int k) { return k != 1 ? 0 : actor == LINK ? link_piece1 : actor == PUPPET ? puppet_piece1 : 0; }
 int hos_netplay_save_session(void) { return 1; }
 int hos_netplay_objs_self(void) { return 1; }
 static NpSound sent[256];
@@ -343,6 +353,41 @@ int main(void) {
         game_emit(link_user, "Pl_Voice_Attack_S");   /* (Link's own voice still is) */
         frame(2);
         CHECK(n_sent == 1 && sent_named("Pl_Voice_Attack_S") == 1);
+    }
+    /* 12. a piece in our Link's hand (slot 1: the Deku Stick): its own sounds sent with its slot; another's played on the same
+       slot's piece of his puppet, not when it holds none there; put away, its sounds are no longer ours */
+    {
+        fake_now += 2 * SEC;
+        frame(2);
+        n_sent = 0;
+        const uint64_t stick_user = make_user(LINK_STICK + 0x1000, "Weapon_DekuStick"),
+                       pstick_user = make_user(PUPPET_STICK + 0x1000, "Weapon_DekuStick");
+        make_actor(LINK_STICK, stick_user), make_actor(PUPPET_STICK, pstick_user);
+        game_emit(stick_user, "AttackSwing");   /* (not in our hand yet: not ours) */
+        frame(2);
+        CHECK(n_sent == 0);
+        link_piece1 = LINK_STICK;
+        frame(2);   /* (our pieces' users read each frame) */
+        game_emit(stick_user, "AttackSwing");
+        frame(2);
+        CHECK(n_sent == 1 && sent_named("AttackSwing") == 1 && (sent[0].flags & NP_SOUND_PIECE) && NP_SOUND_SLOT(sent[0].flags) == 1 &&
+              !(sent[0].flags & NP_SOUND_OCARINA));
+        const int e0 = emits;
+        hear("AttackSwing", NP_SOUND_PIECE_OF(1));   /* (the puppet holds no stick: not played, not on its own user) */
+        frame(2);
+        CHECK(emits == e0 && nopiece_n == 1);
+        puppet_piece1 = PUPPET_STICK;
+        hear("AttackSwing", NP_SOUND_PIECE_OF(1));
+        frame(2);
+        CHECK(emits == e0 + 1 && emit_user == pstick_user && emit_asset == PUPPET_STICK + 0x800);
+        frame(2);
+        CHECK(n_sent == 1);   /* (played here, not caught as ours) */
+        link_piece1 = 0;
+        frame(2);
+        fake_now += SEC / 5;
+        game_emit(stick_user, "AttackSwing");   /* (put away: no longer ours) */
+        frame(2);
+        CHECK(n_sent == 1);
     }
     /* the protocol */
     CHECK(sizeof(NpSound) == 56 && np_obj_entry(NP_EV_SOUND) == 0 && NP_SOUNDS_EVENT_MOST * sizeof(NpSound) + 15 < NP_MAX_PAYLOAD);
