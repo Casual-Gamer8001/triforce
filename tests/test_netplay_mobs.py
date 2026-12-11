@@ -596,14 +596,96 @@ HOOKS = r"""
 static int failures;
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL %d: %s\n", __LINE__, #x); failures++; } } while (0)
 typedef struct { uint64_t x[32]; } Ctx;   /* (the lifted code's context: the registers the hooks' C reads) */
+static uint8_t mem[0x8000];   /* (the guest's memory, as the hooks' C reads it: two Life components and their values) */
+static uint64_t load64(uint64_t a) { uint64_t v; memcpy(&v, mem + a, 8); return v; }
+static uint32_t load32(uint64_t a) { uint32_t v; memcpy(&v, mem + a, 4); return v; }
+#define recomp_load64(c, a) ((void)(c), load64(a))
+#define recomp_load32(c, a) ((void)(c), load32(a))
 void hos_netplay_mobs_hold_set(const uint64_t *components, size_t n, uint32_t and_mask, uint32_t or_mask);
 void hos_netplay_mobs_beat(void);
 uint32_t hos_netplay_mobs_held_calls(void);
 void hos_netplay_mobs_watch(int on);
 size_t hos_netplay_mobs_deletes(uint64_t *out, size_t cap);
+void hos_netplay_mobs_life_set(const uint64_t *lives, const uint8_t *die, size_t n);
+int32_t hos_netplay_mobs_life_cut(uint64_t life);
+void hos_netplay_mobs_life_forget(void);
+void hos_netplay_mobs_life_counts(uint32_t out[7]);
 
 static void hold_site(Ctx *c) { HOLD_TEXT }
 static void delete_site(Ctx *c) { DELETE_TEXT }
+static void step_site(Ctx *c) { LIFE_STEP_TEXT }
+static void stops_site(Ctx *c) { LIFE_STOPS_TEXT }
+static int revive_site(Ctx *c) { LIFE_REVIVE_TEXT return 0; L_804bdd18:; return 1; }   /* (1: it went on where no revive goes) */
+
+#define LA 0x1000u   /* (a Life component; its value [+0x1c10] at 0x3000, its life at 0x3008) */
+#define LB 0x4000u
+static void life_is(uint64_t comp, uint64_t value, int32_t life) {
+    memcpy(mem + comp + 0x1c10, &value, 8), memcpy(mem + value + 8, &life, 4);
+}
+static int32_t step(uint64_t comp, int32_t sum) {   /* (S on that component with that sum: the sum the step goes on with) */
+    Ctx c;
+    memset(&c, 0, sizeof c);
+    c.x[19] = comp, c.x[9] = 0xffffffff00000000ULL | (uint32_t)sum;
+    step_site(&c);
+    CHECK((c.x[9] >> 32) == 0);   /* (w9: the top half cleared as a w write does) */
+    return (int32_t)(uint32_t)c.x[9];
+}
+static int stops(uint64_t comp, int32_t sum) {   /* (P: 1 when w10 was cleared) */
+    Ctx c;
+    memset(&c, 0, sizeof c);
+    c.x[19] = comp, c.x[9] = (uint32_t)sum, c.x[10] = 3;
+    stops_site(&c);
+    return c.x[10] == 0;
+}
+static int revive_skipped(uint64_t comp) {
+    Ctx c;
+    memset(&c, 0, sizeof c);
+    c.x[19] = comp, c.x[0] = 0x55;
+    const int skipped = revive_site(&c);
+    CHECK(skipped ? c.x[0] == 0 : c.x[0] == 0x55);   /* (w0 0 where no revive goes on; untouched otherwise) */
+    return skipped;
+}
+
+static void life_hooks(void) {
+    life_is(LA, 0x3000, 5), life_is(LB, 0x6000, 8);
+    CHECK(step(LA, 3) == 3 && step(LA, 9) == 9 && !stops(LA, 9) && !revive_skipped(LA));   /* (nothing published: the game's own) */
+    const uint64_t lives[2] = {LA, LB};
+    const uint8_t held[2] = {0, 0}, a_dies[2] = {1, 0};
+    hos_netplay_mobs_beat();
+    hos_netplay_mobs_life_set(lives, held, 2);
+    CHECK(step(LA, 3) == 3 && hos_netplay_mobs_life_cut(LA) == 0);   /* (a hit that leaves it alive: whole) */
+    CHECK(step(LA, 5) == 4 && step(LA, 9) == 4);   /* (held: never dies of its own, left at 1) */
+    CHECK(hos_netplay_mobs_life_cut(LA) == 1 + 5 && hos_netplay_mobs_life_cut(LA) == 0);   /* (what was cut: ours, taken once) */
+    CHECK(step(LA, 0) == 0 && step(LA, -2) == -2 && !stops(LA, 4) && !revive_skipped(LA));
+    life_is(LA, 0x3000, 1);
+    CHECK(step(LA, 2) == 0 && hos_netplay_mobs_life_cut(LA) == 2);   /* (at 1: the whole hit cut) */
+    CHECK(step(LB, 7) == 7 && step(LB, 8) == 7 && hos_netplay_mobs_life_cut(LB) == 1);
+    hos_netplay_mobs_life_set(lives, a_dies, 2);   /* (A's owner's died: let die) */
+    life_is(LA, 0x3000, 5);
+    CHECK(step(LA, 0) == 5 && step(LA, 2) == 5 && step(LA, 7) == 7);   /* (its next step ends it, whatever the game took) */
+    CHECK(stops(LA, 5) && !stops(LA, 4) && !stops(LB, 9));   /* (past its own stops: its owner's death alone) */
+    life_is(LA, 0x3000, 0);
+    CHECK(step(LA, 0) == 0 && revive_skipped(LA) && !revive_skipped(LB));   /* (at 0: no revive for it) */
+    hos_netplay_mobs_life_set(lives + 1, held, 1);   /* (A no longer listed: its death kept past the revive while it reads 0) */
+    CHECK(revive_skipped(LA) && step(LA, 3) == 3);
+    life_is(LA, 0x3000, 2);
+    CHECK(step(LA, 0) == 0 && !revive_skipped(LA));   /* (read alive: the kept death is over) */
+    hos_netplay_mobs_life_set(lives, a_dies, 2);
+    life_is(LA, 0x3000, 0);
+    CHECK(revive_skipped(LA));
+    hos_netplay_mobs_life_forget();   /* (a new map: nothing held, let die nor kept) */
+    CHECK(!revive_skipped(LA) && step(LB, 9) == 9);
+    hos_netplay_mobs_life_set(lives, held, 2);
+    for (int i = 0; i < 5; i++) hos_netplay_mobs_beat();   /* (not published for 5 frame heads: let go) */
+    CHECK(step(LB, 9) == 9 && hos_netplay_mobs_life_cut(LB) == 0);
+    const uint64_t odd = LB + 4;   /* (not a component's place: never held) */
+    hos_netplay_mobs_life_set(&odd, held, 1);
+    life_is(odd, 0x7000, 3);
+    CHECK(step(odd, 9) == 9);
+    uint32_t n[7];
+    hos_netplay_mobs_life_counts(n);
+    CHECK(n[0] == 19 && n[1] == 4 && n[2] == 1 && n[3] == 2 && n[4] == 1 && n[5] == 2 && n[6] == 1);
+}
 
 int main(void) {
     Ctx c;
@@ -656,6 +738,7 @@ int main(void) {
     c.x[19] = 0;
     delete_site(&c);
     CHECK(hos_netplay_mobs_deletes(got, 8) == 0);   /* (no actor) */
+    life_hooks();
     printf("HOOKS %d\n", failures);
     return failures ? 1 : 0;
 }
@@ -759,9 +842,11 @@ def check_source():
     pose = block(mobs, "static void put_pose(Ctx *c, const NpmShow *w) {")
     check(pose.index("memcpy(GP(w->actor + 0x31c), m, sizeof m);") < pose.index("call(c, SET_MATRIX_FN, w->actor, 0);") and
           "float m[12];" in pose, "netplay_mobs.c: a copy's place is not its 48 bytes then the game's setter")
-    play = block(mobs, "static int put_play(Ctx *c, const NpmShow *w) {")
+    play = block(mobs, "static int put_play(Ctx *c, const NpmShow *w, int64_t now) {")
     check("if (!strcmp(now_name, w->anim)) return 0;" in play and "NPM_FRAME_SLACK" in play and "call(c, PLAY_FN, req, 0);" in play and
           "call_at(c, SET_FRAME_FN, ctl, 0, 1, w->frame)" in play, "netplay_mobs.c: a play is not the game's request then its frame")
+    check(play.index("if (npm_own_anim(&sync, w->key, now_name, now) || !w->anim[0]) return 0;") < play.index("if (!strcmp(now_name, w->anim)) return 0;") <
+          play.index("call(c, PLAY_FN, req, 0);"), "netplay_mobs.c: a copy's own slot is not told to the rules each frame before a play")
     check("__atomic_fetch_and((uint32_t *)GP(a[i].actor + FLAGS), ~WARP_BIT" in mobs and "#define WARP_BIT (1u << 23)" in mobs and
           "#define FLAGS 0x4a8" in mobs, "netplay_mobs.c: a copy let go keeps the setter's mark")
     words = re.search(r"static const uint32_t hit_template\[NPM_RECORD\] = \{([^}]*)\};", mobs)
@@ -839,30 +924,45 @@ class Image:
 
 
 class Lifter:
-    def __init__(self):
+    def __init__(self, entries=()):
         self.after = {}
+        self.entries = set(entries)
+
+
+SITES = [0x800c65d0, 0x80389dfc, 0x804bdcb0, 0x804bdcbc, 0x804bed0c]
 
 
 def check_install():
     words = {oot_enemies.MAIN + off: w for _, _, checks, _ in oot_enemies.HOOKS for off, w in checks}
     check(words[0x80389dfc] == 0x79418aa8 and words[0x80389df8] == 0xd63f0100 and words[0x800c65d0] == 0xf94002c0,
           "nx2/oot_enemies.py: the hold or the delete is not at Squadala's words")
+    check(words[0x804bdcb0] == 0x0b090149 and words[0x804bdcbc] == 0x0aa97d29 and words[0x804bdcc0] == 0x35006eaa and
+          words[0x804bed0c] == 0x8b080260 and words[0x804bed10] == 0x97fffa68 and words[0x804bed18] == 0x54ff800b and
+          words[0x804bdd18] == 0xb95d1e68, "nx2/oot_enemies.py: the Life step's S, P or R is not at Squadala's words (patch 0007)")
     L = Lifter()
-    check(oot_enemies.install(L, Image(words), oot_enemies.BUILD_ID) == 2, "nx2/oot_enemies.py: not both hooks in the supported build")
-    check(sorted(L.after) == [0x800c65d0, 0x80389dfc], "nx2/oot_enemies.py: the hooks are not after main+0x369dfc and main+0xa65d0")
+    check(oot_enemies.install(L, Image(words), oot_enemies.BUILD_ID) == 5, "nx2/oot_enemies.py: not all five hooks in the supported build")
+    check(sorted(L.after) == SITES, "nx2/oot_enemies.py: the hooks are not after main+0xa65d0, 0x369dfc, 0x49dcb0, 0x49dcbc and 0x49ed0c")
     check("hos_netplay_mobs_hold(c->x[21], np_was)" in L.after[0x80389dfc] and "c->x[0] = np_now" in L.after[0x80389dfc],
           "nx2/oot_enemies.py: the hold does not give w0 back")
     check("hos_netplay_mobs_delete(c->x[19], c->x[20])" in L.after[0x800c65d0], "nx2/oot_enemies.py: the delete does not give x19, x20")
+    check("c->x[9] = (uint32_t)hos_netplay_mobs_life_step(c->x[19], np_life, (int32_t)(uint32_t)c->x[9]);" in L.after[0x804bdcb0] and
+          "recomp_load64(c, c->x[19] + 7184)" in L.after[0x804bdcb0], "nx2/oot_enemies.py: S does not give the step its sum back (w9)")
+    check("c->x[10] = 0;" in L.after[0x804bdcbc], "nx2/oot_enemies.py: P does not clear w10 (the stops)")
+    check("{ c->x[0] = 0; goto L_804bdd18; }" in L.after[0x804bed0c], "nx2/oot_enemies.py: R does not go on where no revive goes (w0 0)")
     L = Lifter()
     check(oot_enemies.install(L, Image(words), "0" * 40) == 0 and not L.after, "nx2/oot_enemies.py: hooks in another build")
     bad = dict(words)
     bad[oot_enemies.MAIN + 0xa65cc] ^= 1
     L = Lifter()
     L.after[0x80389dfc] = "/* before */"
-    check(oot_enemies.install(L, Image(bad), oot_enemies.BUILD_ID) == 1 and 0x800c65d0 not in L.after and
+    check(oot_enemies.install(L, Image(bad), oot_enemies.BUILD_ID) == 4 and 0x800c65d0 not in L.after and
           L.after[0x80389dfc].startswith("/* before */\n"), "nx2/oot_enemies.py: a hook whose words differ is put in, or what was there lost")
     L = Lifter()
     check(oot_enemies.install(L, Image({}), oot_enemies.BUILD_ID) == 0, "nx2/oot_enemies.py: a hook with no words read is put in")
+    for cut in (0x49dd18, 0x49ed04):   # (R's goto would leave the lifted function at an entry of its own: R alone left out)
+        L = Lifter(entries={oot_enemies.MAIN + cut})
+        check(oot_enemies.install(L, Image(words), oot_enemies.BUILD_ID) == 4 and 0x804bed0c not in L.after and 0x804bdcb0 in L.after,
+              "nx2/oot_enemies.py: R is put in though main+%#x is an entry (its goto leaves the function)" % cut)
 
 
 def build_and_run(cc, tmp, name, source, files):
@@ -886,6 +986,8 @@ def main():
     check_source()
     check_install()
     hooks = HOOKS.replace("HOLD_TEXT", oot_enemies.HOLD_TEXT).replace("DELETE_TEXT", oot_enemies.DELETE_TEXT)
+    hooks = hooks.replace("LIFE_STEP_TEXT", oot_enemies.LIFE_STEP_TEXT).replace("LIFE_STOPS_TEXT", oot_enemies.LIFE_STOPS_TEXT)
+    hooks = hooks.replace("LIFE_REVIVE_TEXT", oot_enemies.LIFE_REVIVE_TEXT)
     with tempfile.TemporaryDirectory(prefix="netplay-mobs-") as t:
         tmp = Path(t).resolve()
         rules = build_and_run(a.cc, tmp, "mobs_rules", RULES, [HOST / "netplay_mobs_sync.c"])

@@ -493,6 +493,108 @@ static void deaths(void) {
     CHECK(deletes == 1);
 }
 
+static int damage_amount(const NpmOut *o, int i) {
+    NpObjHit h;
+    memcpy(&h, o->damages[i] + sizeof(NpObj), sizeof h);
+    return h.amount;
+}
+static void sample_as(NpmSync *s, uint8_t sender, uint64_t key, int32_t life, uint32_t seq, const char *anim, long long now) {
+    NpObjPose p;
+    memset(&p, 0, sizeof p);
+    p.rot[3] = 1.0f, p.life = life, p.most = 10, p.seq = seq, p.rate = 1.0f;
+    p.anim_n = (uint8_t)strlen(anim), memcpy(p.anim, anim, p.anim_n);
+    event(s, sender, NP_EV_OBJ_SAMPLE, key, 0, 0, &p, sizeof p, now);
+}
+
+static void held_by_its_step(void) {   /* (step 1b: a boss's copy held by its own Life step, hooks S, P and R; the rules say which) */
+    NpmActor a[8];
+    uint8_t die[8];
+    a_copy(&cop, 1, KR, BARINADE, 10);
+    CHECK(npm_lives(&cop, a, die, 8) == 1 && a[0].key == KR && a[0].actor == actor_of(KR) && die[0] == 0);   /* (a boss's copy: held) */
+    a_copy(&cop, 1, KA, ARM, 5);
+    CHECK(npm_lives(&cop, a, die, 8) == 1 && a[0].key == KA);   /* (a part's too) */
+    a_copy(&cop, 1, KP, "Enemy_Test", 10);
+    CHECK(npm_lives(&cop, a, die, 8) == 0);   /* (a plain enemy's copy: never) */
+    a_copy(&cop, 0, KR, BARINADE, 10);
+    CHECK(npm_lives(&cop, a, die, 8) == 0);   /* (the bosses off: a plain enemy) */
+    npm_reset(&own, SCENE, VARIANT, 1), own.bosses = 1;   /* (our own boss: our game judges it) */
+    const Seen w = seen(KR, BARINADE, rd(0.0f, 1, 10, 1));
+    walk(&own, &w, 1, 0);
+    event(&own, NP_SERVER_ID, NP_EV_OBJ_OWNER, KR, 0, 1, NULL, 0, 0);
+    CHECK(npm_lives(&own, a, die, 8) == 0);
+    /* (what the step cut off our killing hit: ours, sent with the rest of our hits, to its owner) */
+    a_copy(&cop, 1, KR, BARINADE, 10);
+    npm_life_cut(&cop, KR, 6, 100 * MS);
+    npm_life_cut(&cop, KR, 0, 100 * MS);
+    npm_life_cut(&cop, KP, 6, 100 * MS);   /* (not followed: nothing) */
+    npm_tick(&cop, 120 * MS, 0, 1, &out);
+    CHECK(out.n_damages == 0);   /* (summed 100 ms first) */
+    npm_tick(&cop, 250 * MS, 0, 1, &out);
+    CHECK(out.n_damages == 1 && damage_amount(&out, 0) == 6 && cop.counts.cuts == 1 && noted(&cop, "held at 1"));
+    /* (its owner's fall to 0 in a sample: not replayed, the REMOVE dead that follows ends it; a fall above 0 is) */
+    a_copy(&cop, 1, KR, BARINADE, 10);
+    sample(&cop, 1, KR, 0, 2, 50 * MS);
+    npm_tick(&cop, 50 * MS, 0, 1, &out);
+    CHECK(out.n_life == 0);
+    a_copy(&cop, 1, KP, "Enemy_Test", 10);   /* (a plain enemy's: the lethal hit replayed as before) */
+    sample(&cop, 1, KP, 0, 2, 50 * MS);
+    npm_tick(&cop, 50 * MS, 0, 1, &out);
+    CHECK(out.n_life == 1 && out.life[0].lethal);
+    /* (its owner's death: let die, listed so until it is gone; a cut then is nobody's) */
+    a_copy(&cop, 1, KR, BARINADE, 10);
+    died(&cop, 1, KR, 100 * MS);
+    CHECK(npm_lives(&cop, a, die, 8) == 1 && die[0] == 1);
+    npm_life_cut(&cop, KR, 4, 150 * MS);
+    npm_tick(&cop, 400 * MS, 0, 1, &out);
+    CHECK(out.n_damages == 0);
+}
+
+static void stuns(void) {   /* (a copy's own stun: shown, said to its owner as a DAMAGE of 0: Squadala's issue 150, ai-stuns) */
+    static const char *const boss_stuns[] = {"Down", "Down_Loop", "Fall", "Stun", "StunA", "ShortStun_L", "Faint", "Chance", "ChanceTime",
+        "ChanceTime_Loop", "DownTimeReaction_Start", "LightBallDamage_Loop", "LightArrowDown_Start", "LightArrowDamage_End",
+        "Lightarrow_Damage_Start", "Dark_Chance_St", "DarkChanceSt", "Paralysis_Start", "Freeze", "FreezeBreak", "Tail_Chance",
+        "Stun_ModelOnlyLOD", "Down_LOD"};
+    for (size_t k = 0; k < sizeof boss_stuns / sizeof *boss_stuns; k++) CHECK(npm_stun_anim(boss_stuns[k], 1));
+    static const char *const boss_moves[] = {"Wait", "Damage", "SmallDamage", "ChanceAfterAttack", "Attack_Chance", "SpinChance_St",
+        "BigChance", "Tired_Loop", "Ceiling_Spawn_Chance_St", "Repel_Down", "Dark_Wait", "DownStream", ""};
+    for (size_t k = 0; k < sizeof boss_moves / sizeof *boss_moves; k++) CHECK(!npm_stun_anim(boss_moves[k], 1));
+    CHECK(!npm_stun_anim(NULL, 1) && !npm_stun_anim(NULL, 0));
+    CHECK(npm_stun_anim("Stun", 0) && npm_stun_anim("ShortStun_R", 0) && npm_stun_anim("Paralysis_Loop", 0) && npm_stun_anim("Faint", 0));
+    CHECK(!npm_stun_anim("Down", 0) && !npm_stun_anim("Fall", 0) && !npm_stun_anim("Chance", 0) && !npm_stun_anim("Damage", 0));
+    a_copy(&cop, 1, KP, "Enemy_Test", 10);
+    CHECK(npm_own_anim(&cop, KP, "Wait", 50 * MS) == 0);
+    CHECK(npm_own_anim(&cop, KP, "Stun", 100 * MS) == 0);   /* (a plain enemy's own stun: its owner's animation put back at once) */
+    npm_tick(&cop, 150 * MS, 0, 1, &out);
+    CHECK(out.n_damages == 1 && damage_amount(&out, 0) == 0 && cop.counts.stuns == 1 && noted(&cop, "stunned here"));
+    CHECK(npm_own_anim(&cop, KP, "Stun", 1000 * MS) == 0);   /* (the same stun going on: said once) */
+    npm_tick(&cop, 1050 * MS, 0, 1, &out);
+    CHECK(out.n_damages == 0);
+    CHECK(npm_own_anim(&cop, KP, "Wait", 2100 * MS) == 0 && npm_own_anim(&cop, KP, "Stun", 2200 * MS) == 0);   /* (a new one, 2 s on) */
+    npm_tick(&cop, 2250 * MS, 0, 1, &out);
+    CHECK(out.n_damages == 1 && damage_amount(&out, 0) == 0);
+    CHECK(npm_own_anim(&cop, KP, "Wait", 2300 * MS) == 0 && npm_own_anim(&cop, KP, "Stun", 2400 * MS) == 0);   /* (another within 2 s) */
+    npm_tick(&cop, 2450 * MS, 0, 1, &out);
+    CHECK(out.n_damages == 0);
+    CHECK(npm_own_anim(&cop, KP, "Down", 4600 * MS) == 0);   /* (a plain enemy's down: no stun) */
+    npm_tick(&cop, 4650 * MS, 0, 1, &out);
+    CHECK(out.n_damages == 0);
+    /* (its owner's in a stun: the one put on our copy is the owner's, also once the owner's has ended and ours still plays it) */
+    sample_as(&cop, 1, KP, 10, 3, "Stun", 4700 * MS);
+    CHECK(npm_own_anim(&cop, KP, "Wait", 4750 * MS) == 0 && npm_own_anim(&cop, KP, "Stun", 4800 * MS) == 0);
+    sample_as(&cop, 1, KP, 10, 4, "Walk", 5000 * MS);
+    CHECK(npm_own_anim(&cop, KP, "Stun", 7000 * MS) == 0 && npm_own_anim(&cop, KP, "Stun", 7100 * MS) == 0);
+    npm_tick(&cop, 7150 * MS, 0, 1, &out);
+    CHECK(out.n_damages == 0 && cop.counts.stuns == 2);
+    a_copy(&cop, 1, KR, BARINADE, 10);   /* (a boss's copy: its own Down a stun, shown 0.5 s over its owner's) */
+    CHECK(npm_own_anim(&cop, KR, "Wait", 50 * MS) == 0 && npm_own_anim(&cop, KR, "Down_Start", 100 * MS) == 1);
+    npm_tick(&cop, 150 * MS, 0, 1, &out);
+    CHECK(out.n_damages == 1 && damage_amount(&out, 0) == 0);
+    CHECK(npm_own_anim(&cop, KR, "Down_Start", 550 * MS) == 1 && npm_own_anim(&cop, KR, "Down_Loop", 700 * MS) == 0);
+    died(&cop, 1, KR, 800 * MS);
+    CHECK(npm_own_anim(&cop, KR, "Wait", 3000 * MS) == 0 && npm_own_anim(&cop, KR, "Down_Start", 3100 * MS) == 0);   /* (its owner's dead) */
+    CHECK(npm_own_anim(&own, KR, "Stun", 100 * MS) == 0 && npm_own_anim(&cop, 0x9999, "Stun", 0) == 0);   /* (ours; not followed) */
+}
+
 static void plain_to_the_rules(void) {   /* (the minions and Dead Hand's hands: host/netplay_mobs.c never gives them; plain if given) */
     npm_reset(&own, SCENE, VARIANT, 1), own.bosses = 1;
     const Seen w[] = {seen(KR, "Enemy_DeadHand", rd(0.0f, 1, 10, 1)), seen(KA, "Enemy_DeadHand_Hand", rd(3.0f, 1, 5, 1)),
@@ -527,6 +629,8 @@ int main(void) {
     twinrova();
     copy_rules();
     deaths();
+    held_by_its_step();
+    stuns();
     plain_to_the_rules();
     group_dropped();
     printf("RULES %d\n", failures);
@@ -608,7 +712,17 @@ def check_source():
     check("if (!o->boss && o->killed_at && " in sync and "} else if (!o->boss && o->owner_life > o->r.life" in sync and
           "o->kill_given = o->boss != NPB_NONE;" in sync and "const NpmObj *b = o->boss ? held_by(s, o) : NULL;" in sync,
           "netplay_mobs_sync.c: a boss's resend, raise, kill or delete is not as tested")
-    check(sync.count("hook S (main+0x49dcb0") == 2 and "0x804bdcb0" in sync, "netplay_mobs_sync.c: the hook S TODOs are gone")
+    check("TODO, boss sync" not in sync and "(hook S, main+0x49dcb0, 0x804bdcb0; npm_lives)" in sync and
+          "if (o->owner_life < o->r.life && !(o->boss && o->owner_life <= 0)) {" in sync,
+          "netplay_mobs_sync.c: a boss copy's hold by its Life step (hooks S, P, R) is not said, or its owner's fall to 0 is replayed")
+    check(frame.index("hos_netplay_mobs_life_cut(lives[i])") < frame.index("npm_tick(&sync, now, status, act, &out);") and
+          "lives_publish();" in frame and "hos_netplay_mobs_life_forget(), n_lives = 0;" in frame and
+          "hos_netplay_mobs_life_set(lives, life_die, (size_t)n_lives);" in frame,
+          "netplay_mobs.c: the Life step's table is not published each frame (and paused), its cuts not taken before the step, "
+          "or kept past a new map")
+    publish = block(mobs, "static void lives_publish(void) {")
+    check("is_enemy(a[i].actor, a[i].key, 1) ? component(a[i].actor, 0x2b8) : 0" in publish,
+          "netplay_mobs.c: a copy's Life is published unchecked (not its actor, or gone)")
     check("if (!es || kind == NP_EV_OBJ_HERE || kind == NP_EV_OBJ_GROUP) return;" in sync, "netplay_mobs_sync.c: a GROUP relayed is taken")
     check("hos_" not in sync and "GP(" not in sync, "netplay_mobs_sync.c reaches the game or the host")
 
