@@ -47,8 +47,9 @@
 
 namespace capturepushkeep {
 
-/// The capture's bytes in a program's push block (push_capture pins them to the shader back end's CAPTURE_PUSH_OFFSET)
-constexpr uint32_t kOffset = 88, kSize = 16;
+/// The capture's bytes in a program's push block (push_capture pins them to the shader back end's CAPTURE_PUSH_OFFSET: 96 since
+/// the mesh fallback's block took a word for its slices' shift, MESH_FALLBACK_FIT_SHIFT_PUSH_OFFSET, RX_VK_FALLBACK_OVERLAP)
+constexpr uint32_t kOffset = 96, kSize = 16;
 
 /// The switch's value: kept unless it is 0 or check
 enum Mode { OFF = 0, KEEP = 1, CHECK = 2 };

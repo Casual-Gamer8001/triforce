@@ -50,6 +50,14 @@ FONT = "Font2/Scalable/External.Nin_Ounce_NVN2.bfotf.zs"
 MAGIC = 0x18029A7F
 PAD_BASE = 0xF700
 WIDE = 1.6   # (how much wider than the game's icon a wide Kenney icon may be)
+# ((Triforce) The DualSense face's (ps5) four face-button marks drawn larger: Kenney's Cross, Circle, Square and Triangle are small
+# cut-outs in a round cap, easy to miss in the texts' icons, the Talk ring, the pause menu's footer and the Insert menu's prompts
+# (all drawn from this font). Each glyph's contours but its largest (the cap) are drawn PS5_MARK_SCALE times as big about the
+# glyph's middle, so its bounds and advance, and the cap's look, stay as they were: in the font (faces_font) and in the textures
+# (Icons) alike. The PS4 face keeps Kenney's own (kenney_source, larger_marks)
+PS5_MARKS = ("playstation_button_cross", "playstation_button_circle", "playstation_button_square", "playstation_button_triangle")
+PS5_MARK_SCALE = 1.25
+_LARGER_MARKS = {}
 # the HOS_PAD_* inputs (gpu/vk/vk_api.h), in order
 PADS = ["south", "east", "west", "north", "back", "guide", "start", "lstick", "rstick", "lshoulder", "rshoulder", "up", "down", "left",
         "right", "ltrigger", "rtrigger"]
@@ -176,6 +184,70 @@ _FACES_CACHE = {}
 def faces_font(otf, letters=None):
     """(Triforce) the game's font (decrypted) with every controller face's icons added (LIVE_FACES), and ((Triforce VR) the hand
     controllers' (nx2/prompt_vr.py; letters: the game's font its T and G are cut from), once for each game font:
+def larger_marks(path):
+    """(Triforce) the bytes of the Kenney font at path with PS5_MARKS' marks PS5_MARK_SCALE times as big inside their cap: each
+    glyph's contours but the largest (by area: the cap) scaled about the middle of the glyph's bounds; once a font"""
+    if path in _LARGER_MARKS:
+        return _LARGER_MARKS[path]
+    from fontTools.pens.areaPen import AreaPen
+    from fontTools.pens.boundsPen import BoundsPen
+    from fontTools.pens.recordingPen import RecordingPen
+    from fontTools.pens.t2CharStringPen import T2CharStringPen
+    from fontTools.ttLib import TTFont
+
+    font = TTFont(path)
+    gset, hmtx = font.getGlyphSet(), font["hmtx"]
+    chars = font["CFF "].cff.topDictIndex[0].CharStrings
+
+    def area(contour):
+        pen = AreaPen()
+        for op, args in contour:
+            getattr(pen, op)(*args)
+        return abs(pen.value)
+
+    for name in PS5_MARKS:
+        if name not in gset:
+            continue
+        rec = RecordingPen()
+        gset[name].draw(rec)
+        contours, cur = [], []
+        for op, args in rec.value:
+            cur.append((op, args))
+            if op in ("closePath", "endPath"):
+                contours.append(cur)
+                cur = []
+        if cur:
+            contours.append(cur)
+        if len(contours) < 2:   # (a cap alone: no mark inside it)
+            continue
+        rim = max(range(len(contours)), key=lambda i: area(contours[i]))
+        b = BoundsPen(gset)
+        gset[name].draw(b)
+        x0, y0, x1, y1 = b.bounds
+        k = PS5_MARK_SCALE
+        dx, dy = (x0 + x1) * (1 - k) / 2, (y0 + y1) * (1 - k) / 2
+        old = chars[name]
+        width, private = hmtx[name][0], old.private
+        pen = T2CharStringPen(None if width == private.defaultWidthX else width - private.nominalWidthX, gset)
+        for i, contour in enumerate(contours):
+            for op, args in contour:
+                getattr(pen, op)(*(args if i == rim else tuple((k * x + dx, k * y + dy) for x, y in args)))
+        chars[name] = pen.getCharString(private=private, globalSubrs=old.globalSubrs)
+    out = io.BytesIO()
+    font.save(out)
+    _LARGER_MARKS[path] = got = out.getvalue()
+    return got
+
+
+def kenney_source(face):
+    """(Triforce) the Kenney font a face's icons come from, to open (fontTools, Pillow): the file's path, or for the ps5 face
+    its bytes with the face buttons' marks larger (larger_marks), a file of its own each time"""
+    path = os.path.join(KENNEY, FACES[face]["font"])
+    return io.BytesIO(larger_marks(path)) if face == "ps5" else path
+
+
+def faces_font(otf):
+    """(Triforce) the game's font (decrypted) with every controller face's icons added (LIVE_FACES), once for each game font:
     (the font's bytes, {code: glyph name} of the codes added, {face: [its glyph per pad input]}, {face: {STATIC code: glyph}})"""
     key = hash(otf)
     if key in _FACES_CACHE:
@@ -221,7 +293,7 @@ def faces_font(otf, letters=None):
         else:
             f = FACES[face]
             prefix, names = f["prefix"], f["icons"]
-            kenney = TTFont(os.path.join(KENNEY, f["font"]))
+            kenney = TTFont(kenney_source(face))   # ((Triforce) the ps5 face's with its marks larger)
             kset = kenney.getGlyphSet()
 
             def kname(s):
@@ -452,8 +524,8 @@ class Icons:
         else:
             f = FACES[face]
             prefix, names = f["prefix"], f["icons"]
-            self.path = os.path.join(KENNEY, f["font"])
-            rev = {n: c for c, n in TTFont(self.path).getBestCmap().items()}
+            self.path = kenney_source(face)   # ((Triforce) the ps5 face's with its marks larger)
+            rev = {n: c for c, n in TTFont(kenney_source(face)).getBestCmap().items()}
             self.code = {}
             for p in PADS:
                 n = names.get(p)
@@ -947,6 +1019,11 @@ RING_PLACES = {"east": (80.0, 0.0), "south": (0.0, -80.0), "north": (0.0, 80.0),
 RING_GROUPS = {"a": (5, {"b": 6, "x": 7, "y": 8}, 9), "b": (16, {"a": 17, "x": 18, "y": 19}, 20),
                "x": (27, {"a": 28, "b": 29, "y": 30}, 31), "y": (38, {"a": 39, "b": 40, "x": 41}, 42)}
 RING_AT = {"east": "a", "south": "b", "north": "x", "west": "y"}
+# how a big button's label hangs (Triforce): the label is the fourth of its five children (T_Guide?_00); its anchor (where it
+# hangs from its parent, and its own origin) is the byte at its record's +0x39; its index among the layout's text panes the u16 at
+# its record's +0x42; the text panes' entries are a table of their offsets at the layout header's +0x180, and an entry's text
+# alignment (the horizontal first: 0 left, 2 right) and two more words at its +0x70
+RING_LABEL, RING_ANCHOR, RING_KIND_INDEX, RING_TEXTS, RING_TEXT_ALIGN, RING_TEXT_ALIGN_LEN = 4, 0x39, 0x42, 0x180, 0x70, 12
 
 
 def layout_copies(blarc, name):
@@ -963,25 +1040,49 @@ def ring_entries(blarc):
     def pane(k):   # (a pane's record: its transform (rotation, scale, translation) first, then parent, size, material)
         return 0x968 + k * 0x44 - 0x28
 
-    copies = [a for a, _ in layout_copies(blarc, "DoCommand_00")]
-    if not copies:
+    found = layout_copies(blarc, "DoCommand_00")
+    if not found:
         return None
-    lay = blarc[copies[0]:copies[0] + 0x2000]
-    if any(struct.unpack_from("<2f", lay, pane(base) + 0x2c) != (320.0, 320.0) for base, _, _ in RING_GROUPS.values()):
+    copies = [a for a, _ in found]
+    lay = blarc[found[0][0]:found[0][1]]   # ((Triforce) the whole first copy: its text panes' entries lie past its first 8 KB)
+
+    def piece(at, n):   # ((Triforce) n bytes of the layout from at: a range past its end is no layout known, not a short run)
+        if at < 0 or at + n > len(lay):
+            raise ValueError("past the layout")
+        return lay[at:at + n]
+
+    def text_entry(k):   # ((Triforce) pane k's entry in the layout's table of its text panes)
+        i = struct.unpack("<H", piece(pane(k) + RING_KIND_INDEX, 2))[0]
+        table = struct.unpack("<Q", piece(RING_TEXTS, 8))[0]
+        return struct.unpack("<Q", piece(table + 8 * i, 8))[0]
+
+    try:
+        if any(struct.unpack("<2f", piece(pane(base) + 0x2c, 8)) != (320.0, 320.0) for base, _, _ in RING_GROUPS.values()):
+            return None
+        out = []
+        for group, (base, small, btn) in RING_GROUPS.items():
+            for place, xy in RING_PLACES.items():
+                tb, _, tbtn = RING_GROUPS[RING_AT[place]]
+                parts = [(pane(base) + 0x10, piece(pane(tb) + 0x10, 8)),   # (the base's scale, its material)
+                         (pane(base) + 0x3c, piece(pane(tb) + 0x3c, 4)),
+                         (pane(btn) + 0x1c, piece(pane(tbtn) + 0x1c, 8))]   # (the button, its banner and text)
+                for c in range(1, 6):
+                    parts.append((pane(btn + c), piece(pane(tbtn + c), 0x24)))
+                    # ((Triforce) and how it hangs, as the place's own: the Switch's west button (Y) hangs its label to the
+                    # left of the button, its text right-aligned to end beside it; the others to the right, left-aligned. A
+                    # label moved from or to the west keeping its own lands on the button's icon (Ganon's "Finish" on Y at
+                    # the top with the Xbox's places: "Fi(Y)n"), or away from its bar)
+                    parts.append((pane(btn + c) + RING_ANCHOR, piece(pane(tbtn + c) + RING_ANCHOR, 1)))
+                label, its = text_entry(btn + RING_LABEL), text_entry(tbtn + RING_LABEL)
+                piece(label + RING_TEXT_ALIGN, RING_TEXT_ALIGN_LEN)   # (the label's own entry within the layout too)
+                parts.append((label + RING_TEXT_ALIGN, piece(its + RING_TEXT_ALIGN, RING_TEXT_ALIGN_LEN)))
+                out.append((SW[group], SW[group], list(RING_PLACES).index(place),
+                            [[c + o, bytearray(v)] for c in copies for o, v in parts]))
+                for other, k in small.items():
+                    out.append((SW[group], SW[other], list(RING_PLACES).index(place),
+                                [[c + pane(k) + 0x1c, bytearray(struct.pack("<2f", *xy))] for c in copies]))
+    except (ValueError, struct.error):   # ((Triforce) a short or damaged copy: no layout known, the Switch's places kept)
         return None
-    out = []
-    for group, (base, small, btn) in RING_GROUPS.items():
-        for place, xy in RING_PLACES.items():
-            tb, _, tbtn = RING_GROUPS[RING_AT[place]]
-            parts = [(pane(base) + 0x10, lay[pane(tb) + 0x10:pane(tb) + 0x18]),   # (the base's scale, its material)
-                     (pane(base) + 0x3c, lay[pane(tb) + 0x3c:pane(tb) + 0x40]),
-                     (pane(btn) + 0x1c, lay[pane(tbtn) + 0x1c:pane(tbtn) + 0x24])]   # (the button, its banner and text)
-            parts += [(pane(btn + c), lay[pane(tbtn + c):pane(tbtn + c) + 0x24]) for c in range(1, 6)]
-            out.append((SW[group], SW[group], list(RING_PLACES).index(place),
-                        [[c + o, bytearray(v)] for c in copies for o, v in parts]))
-            for other, k in small.items():
-                out.append((SW[group], SW[other], list(RING_PLACES).index(place),
-                            [[c + pane(k) + 0x1c, bytearray(struct.pack("<2f", *xy))] for c in copies]))
     return out
 
 

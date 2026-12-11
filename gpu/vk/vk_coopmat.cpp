@@ -763,11 +763,18 @@ void software_multiplies(const char* why) {
     logf("vk: matrix multiplies in software (%s)", why);
     choose_software_form();
 }
-/// (hookshot, mma_layout.h global_table_loop) Intel's Mesa driver only for now (Mesa inlines DontInline; Windows not tried); env is
-/// RX_VK_GM_LOOP, 0 (off) or any other value (on) over the default. A table indexed by the loop's counter needs dynamic indexing of storage buffer arrays
-/// (tests/test_global_table_loop.py)
+/// (hookshot, mma_layout.h global_table_loop) Intel's Mesa driver (Mesa inlines DontInline); env is RX_VK_GM_LOOP, 0 (off) or any
+/// other value (on) over the default. A table indexed by the loop's counter needs dynamic indexing of storage buffer arrays
+/// (tests/test_global_table_loop.py).
+/// ((Triforce, 12-03, AMD handheld) and AMD's Windows driver, whose compiler inlines every function too: a vertex program's 72
+/// global accesses each carried six helpers' ~18 table entries written out (~560 instructions a helper, ~45k inlined), and its
+/// pre-raster library took 11.6-15.5 s alone on a Radeon 890M, its whole pipeline 12.5-15.9 s, with the driver's optimizer or
+/// without it (RX_VK_COMPILE_PROBE); at a start that made the driver's part on 8 workers, 24-30 s each. On the program cache's
+/// stamp (disk_stamp): AMD's programs are translated again once, other GPUs' are not touched)
 bool table_loop_wanted(VkDriverId driver, bool dynamic_indexing, const char* env) {
-    return (env ? !(env[0] == '0' && !env[1]) : driver == VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA) && dynamic_indexing;
+    return (env ? !(env[0] == '0' && !env[1])
+                : driver == VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA || driver == VK_DRIVER_ID_AMD_PROPRIETARY) &&
+           dynamic_indexing;
 }
 /// ((Triforce) mma_layout.h graphics_table_loads) off by default, RX_VK_GP_TABLE's 1 or 2 on (anything else 0); 0 where the table
 /// cannot hold the pools: the guest's memory not imported with device addresses

@@ -75,6 +75,16 @@ int main() {
             CHECK(row > made_with || row < 1 || (m == row && game == row - 1));   // (a row the sets were made for: as it asks)
         }
     CHECK(game_slot(1, 2) == 1 && game_slot(1, 8) == 1);   // (AMD's one made frame, sets of two or more: the game's second)
+    // ((Triforce) RX_VK_FG_ZERO_COPY: a fixed multiplier's sets made with one image fewer, one at least (ensure_size), the game's
+    // frame shown from the ring: every made frame still in an image the set has, AMD FSR 4's into the first)
+    for (int made_with = 1; made_with <= kMaxMult; made_with++) {
+        const int images = made_with - 1 > 1 ? made_with - 1 : 1;
+        CHECK(images >= 1);   // (AMD FSR 4's frame, frame[0], over sets made for any multiplier)
+        for (int row = 0; row <= kMaxMult; row++) {
+            const int m = set_multiplier(row, made_with);
+            for (int k = 1; k < m; k++) CHECK(k - 1 < images);
+        }
+    }
     return fails ? 1 : 0;
 }
 """
@@ -87,8 +97,14 @@ def main():
     fg = (VK / "vk_framegen.cpp").read_text(encoding="utf-8")
 
     size = block(fg, "bool ensure_size(VkCommandBuffer cmd, uint32_t w, uint32_t h) {")
-    check("const int mult = multiplier();" in size and "for (int k = 0; k < mult; k++)" in size and "fg.mult = mult;" in size,
+    # ((Triforce) RX_VK_FG_ZERO_COPY: with the ring a fixed multiplier's sets one image fewer, one at least; Auto's and the
+    # copies' as many as the multiplier)
+    check("const int mult = multiplier();" in size and
+          "const int set_frames = ring == State::kFrameRing && !is_auto ? std::max(1, mult - 1) : mult;" in size and
+          "for (int k = 0; k < set_frames; k++)" in size and "fg.mult = mult;" in size,
           "ensure_size: the sets' frames are not made for one reading of the multiplier, kept as fg.mult")
+    check("(fg.frame_ring != State::kFrameRing || fg.auto_sets == is_auto)" in size,
+          "ensure_size: sets made for a fixed multiplier with the ring are kept when the row goes to Auto")
 
     record = block(fg, "bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t sh, const int crop[4]) {")
     taken = "m = framegen_rows::set_multiplier(multiplier(), fg.mult);"
@@ -102,6 +118,11 @@ def main():
     check(record.count(copy) == 1, "framegen_record copies the game's frame into a set in a second place")
     check("n = auto_slots(before, now, period, fg.slot_next, t, at, std::min(fg.mult, kMaxMult));" in record,
           "Auto's frames are not counted from the frames the sets were made with")
+    # ((Triforce) RX_VK_FG_ZERO_COPY: the row gone to Auto in the wait, over a fixed multiplier's sets with the ring: that
+    # present made as a fixed multiplier's, before Auto's branch)
+    guard = "if (frow == 1 && zero_copy && !fg.auto_sets) frow = 2;"
+    check(guard in record and wait < record.index(guard) < record.index("if (frow == 1) {"),
+          "framegen_record: Auto's places may go past the images of sets made for a fixed multiplier")
 
     with tempfile.TemporaryDirectory(prefix="framegen-set-bounds-") as tmp:
         src, exe = Path(tmp) / "bounds.cpp", Path(tmp) / "bounds.exe"

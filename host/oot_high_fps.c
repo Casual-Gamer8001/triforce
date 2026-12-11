@@ -108,11 +108,18 @@ uint32_t hos_oot_sound_job_step(uint32_t step_bits) {
     return oot_sound_job_step(step_bits, __atomic_load_n(&sound_held, __ATOMIC_RELAXED), timed());
 }
 
-/* Whether phase 0 skips its call of a module (f_80435860's two loops; counts_runs: the module is the music manager or the song
-   playbacks' note module, nx2/oot_patches.py patch_sound_modules reads its vtable): on a frame the gate held */
-int hos_oot_sound_module_held(int counts_runs) {
+/* Whether phase 0 skips its call of a module (f_80435860's two loops; vtable: the module's, which nx2/oot_patches.py
+   patch_sound_modules reads): on a frame the gate held, every module but the one-frame cues' ((Triforce, 12-08) was: the music
+   manager and the song playbacks' note module alone) */
+int hos_oot_sound_module_held(uint64_t vtable) {
     if (!__atomic_load_n(&sound_modules_hooked, __ATOMIC_RELAXED)) __atomic_store_n(&sound_modules_hooked, 1, __ATOMIC_RELAXED);
-    return oot_sound_module_held(counts_runs, __atomic_load_n(&sound_held, __ATOMIC_RELAXED));
+    return oot_sound_module_held(vtable, __atomic_load_n(&sound_held, __ATOMIC_RELAXED));
+}
+
+/* ((Triforce, 12-08) Whether phase 0 skips the sound system's update and the rest of f_80435860 after its module loops
+   (nx2/oot_patches.py patch_sound_modules' jump): on a frame the gate held (host/oot_high_fps.h has why) */
+int hos_oot_sound_system_held(void) {
+    return oot_sound_system_held(__atomic_load_n(&sound_held, __ATOMIC_RELAXED));
 }
 
 /* The frame's seconds f_83373400 reads, with the step beside it (floats' bits) */

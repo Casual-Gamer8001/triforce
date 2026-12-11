@@ -68,6 +68,9 @@ int main() {
     CHECK(choose(false, true, true, false, false, false) == kFifo && choose(false, true, false, false, false, false) == kImmediate);
     CHECK(choose(false, false, true, true, false, false) == kFifo && choose(false, false, false, true, false, false) == kFifo);
     CHECK(!std::strcmp(name(kFifo), "fifo") && !std::strcmp(name(kMailbox), "mailbox") && !std::strcmp(name(kImmediate), "immediate"));
+    /* ((Triforce, 12-08) RX_VK_VSYNC_AUTO_FIFO: off unless set; 1 with NVIDIA's driver on Linux, 2 anywhere */
+    CHECK(!auto_fifo(nullptr, true) && !auto_fifo("", true) && !auto_fifo("0", true) && !auto_fifo("x", true));
+    CHECK(auto_fifo("1", true) && !auto_fifo("1", false) && auto_fifo("2", false) && auto_fifo("2", true));
     std::puts("present mode: all checks passed");
     return 0;
 }
@@ -91,9 +94,9 @@ int main(int argc, char** argv) {
         CHECK(n == 6 && !hn_vsync(v, 6));   /* ((Triforce) 11-24: and Every refresh's line, variant 5) */
     }
     if (!std::strcmp(env, "fifo")) {
-        for (int v = 0; v < 2; v++) CHECK(hn_vsync(v, -1) == hn_vsync(v, 3) && std::strstr(hn_vsync(v, -1), "RX_VK_FIFO"));
+        for (int v = 0; v < 2; v++) CHECK(hn_vsync(v, -1) == hn_vsync(v, 3) && std::strstr(hn_vsync(v, -1), "wait for the screen's next refresh in this run"));
     } else if (!std::strcmp(env, "immediate")) {
-        for (int v = 0; v < 2; v++) CHECK(hn_vsync(v, -1) == hn_vsync(v, 4) && std::strstr(hn_vsync(v, -1), "RX_VK_IMMEDIATE"));
+        for (int v = 0; v < 2; v++) CHECK(hn_vsync(v, -1) == hn_vsync(v, 4) && std::strstr(hn_vsync(v, -1), "shows frames at once in this run"));
     } else {
         CHECK(!hn_vsync(1, -1) && !hn_vsync(0, -1));   /* (no swapchain yet, or offscreen: nothing said) */
         for (now = present_mode::kFifo; now <= present_mode::kImmediate; now++)
@@ -125,6 +128,14 @@ def main():
         check(need in create, "create_swapchain no longer has: " + need)
     check(re.search(r"#ifdef _WIN32\s*const bool windows = true;\s*#else\s*const bool windows = false;\s*#endif", create),
           "create_swapchain no longer tells the rule which system it is built for")
+    # ((Triforce, 12-08) RX_VK_VSYNC_AUTO_FIFO: VSync On as FIFO, over the row's On alone, by present_mode.h's rule
+    check("const bool auto_fifo = opts.vsync == 1 && !want_immediate && present_mode::auto_fifo(auto_fifo_env, nvidia_linux);" in create
+          and "const bool force_fifo = fifo_env || (opts.vsync == 2 && !want_immediate) || auto_fifo;" in create
+          and "const bool nvidia_linux = dev.driver_id == VK_DRIVER_ID_NVIDIA_PROPRIETARY;" in create
+          and 'static const char* const auto_fifo_env = getenv("RX_VK_VSYNC_AUTO_FIFO");' in create,
+          "create_swapchain does not take RX_VK_VSYNC_AUTO_FIFO by present_mode.h's rule")
+    check("`RX_VK_VSYNC_AUTO_FIFO=1`" in (ROOT / "docs/development.md").read_text(encoding="utf-8"),
+          "docs/development.md has no row for RX_VK_VSYNC_AUTO_FIFO")
     replay = (vk / "vk_replay.cpp").read_text(encoding="utf-8")
     present = function(replay, "void present_image(")
     check("const bool vsync_changed = vsync_was >= 0 && vsync_was != opts.vsync;" in present and
@@ -133,8 +144,9 @@ def main():
           "present_image does not make the swapchain again when the VSync row changes")
     menu = (vk / "vk_menu.cpp").read_text(encoding="utf-8")
     # ((Triforce, options_version 7) the Graphics tab's Frame rate & latency group)
-    row = re.search(r'\{TAB_GRAPHICS, "VSync", &opts\.vsync, 0, 2, 1, tx_vsync,.*?hn_vsync, false, true\},', menu, re.S)
-    check(row and "Changes at once" in row.group(0), "the VSync row is not an On / Off / Every refresh row of the Graphics tab that changes at once")
+    # ((Triforce, 12-06) the Performance tab's; a row that says no restart changes at once)
+    row = re.search(r'\{TAB_PERFORMANCE, "VSync", &opts\.vsync, 0, 2, 1, tx_vsync,.*?hn_vsync, false, true\},', menu, re.S)
+    check(row and "restart" not in row.group(0), "the VSync row is not an On / Off / Every refresh row of the Performance tab that changes at once")
     header = (vk / "vk_menu.h").read_text(encoding="utf-8")
     check(re.search(r"\bint vsync = 1;", header), "VSync is not on by default: the present mode would not be the one from before the row")
     readme = (ROOT / "readme.md").read_text(encoding="utf-8")

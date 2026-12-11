@@ -126,9 +126,10 @@ bool fsr3_native_of(int choice, bool now);
 /// with FSR's frame interpolation on (fsr3_pre_wanted), whose inputs are made at the upscale's dispatch.
 /// ((Triforce, FSR3-03) own_motion: called once its inputs are made, before its passes, with the chain's lock held: the
 /// chain draws what moves by itself into their motion, from this frame's draws it took; it returns the draws drawn again)
+/// ((Triforce) inputs: those inputs, for DLSS 5 over the picture (vk_temporal.cpp pre_fsr3); null: not wanted)
 bool fsr3_pre_wanted();
 bool fsr3_pre(VkCommandBuffer cmd, Texture* scene, VkImageView scene_view, uint32_t ow, uint32_t oh, VkImageView* picture,
-              const std::function<int(const fsr3_inputs::Frame&)>& own_motion);
+              const std::function<int(const fsr3_inputs::Frame&)>& own_motion, fsr3_inputs::Frame* inputs = nullptr);
 
 bool fsr3_upscale(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in, VkImageView in_view, Texture* out,
                   VkImageView out_view, uint32_t out_level);

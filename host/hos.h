@@ -158,6 +158,11 @@ uint64_t hos_thread_mask(HosThread *t);
 int hos_thread_priority(HosThread *t, int set, int value);
 int hos_thread_core(HosThread *t);
 int hos_cores(void);
+/* ((Triforce, 12-08) nn_os_sync.c) a guest nn::os mutex (its guest address) locked and unlocked by host code as the game's
+   LockMutex and UnlockMutex do, on a guest thread (c its context, x[30] the guest return address for the mutex's log lines):
+   recursive for that thread; the lock answers 1 when its first attempt found the mutex owned by another thread (it waited) */
+int hos_guest_mutex_lock(Ctx *c, uint64_t guest);
+void hos_guest_mutex_unlock(Ctx *c, uint64_t guest);
 /* ((Triforce) ProjectReLink's) MXCSR's FTZ and DAZ follow the guest's FPCR.FZ once a lift with A64_NATIVE_FP asked
    (hos_fpcr_follow, from its constructor): after its MSR FPCR (hos_fpcr_sync) and at a thread's and a fiber's start */
 void hos_fpcr_follow(void);

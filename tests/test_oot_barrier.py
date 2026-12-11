@@ -341,6 +341,22 @@ int main(int argc, char **argv) {
     CHECK(argc == 2);
     static Tramp tw = {watchdog, NULL};
     go(&tw);
+    if (!strcmp(argv[1], "watch") || !strcmp(argv[1], "watch-kept")) {
+        /* ((Triforce, 12-06) barrier_watch: a window of waits with few full timeouts keeps the waits; one with more than a
+           quarter turns them off, unless HOS_OOT_BARRIER_WAIT set them (watch-kept: =1) */
+        CHECK(hos_oot_barrier_on() == 1);
+        barrier_watch(OOT_BARRIER_WATCH_WAITS, OOT_BARRIER_WATCH_WAITS / 10);
+        CHECK(hos_oot_barrier_on() == 1);
+        barrier_watch(OOT_BARRIER_WATCH_WAITS + 1, OOT_BARRIER_WATCH_WAITS);   /* (not a window's end: nothing looked at) */
+        CHECK(hos_oot_barrier_on() == 1);
+        barrier_watch(2 * OOT_BARRIER_WATCH_WAITS, OOT_BARRIER_WATCH_WAITS / 10 + OOT_BARRIER_WATCH_WAITS / 4);
+        CHECK(hos_oot_barrier_on() == 1);   /* (a quarter exactly: kept) */
+        barrier_watch(3 * OOT_BARRIER_WATCH_WAITS, OOT_BARRIER_WATCH_WAITS / 10 + OOT_BARRIER_WATCH_WAITS / 4 + 3000);
+        CHECK(hos_oot_barrier_on() == (strcmp(argv[1], "watch") ? 1 : 0));
+        finished = 1;
+        printf("barrier %s: all passed\n", argv[1]);
+        return 0;
+    }
     if (!strcmp(argv[1], "off")) {
         off();
         finished = 1;
@@ -617,9 +633,11 @@ def main():
     with tempfile.TemporaryDirectory(prefix="oot-barrier-") as tmp:
         broken_patch_checks(tmp)
         exe = build(tmp, "fixture")
-        # (on by default: unset is on, and so is a value that is not an off word; 0 / off / no / false the sleeps as before)
+        # (on by default: unset is on, and so is a value that is not an off word; 0 / off / no / false the sleeps as before;
+        # ((12-06) watch: unset, barrier_watch turns the waits off after a window with more than a quarter of full timeouts;
+        # watch-kept: =1, never)
         for mode, value in (("on", "1"), ("on", " yes "), ("on", None), ("off", "0"), ("off", "off"), ("off", " no "),
-                            ("off", "false")):
+                            ("off", "false"), ("watch", None), ("watch-kept", "1")):
             r = run(exe, mode, value)
             check(r.returncode == 0 and ("barrier %s: all passed" % mode) in r.stdout,
                   "%s, HOS_OOT_BARRIER_WAIT=%r:\n%s%s" % (mode, value, r.stdout, r.stderr))

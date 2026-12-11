@@ -31,6 +31,9 @@ else if (HOST === 'linux') window.external.receiveMessage(fromHost);
 document.documentElement.classList.add(HOST ? 'hosted' : 'browser', 'noart');   // (no game art until the launcher says there is)
 if (HOST) document.documentElement.classList.add('host-' + HOST);
 window.addEventListener('error', e => send({ t: 'log', s: 'page error: ' + e.message + ' @' + e.lineno }));
+/* ((Triforce, 12-08) the light look (lite.css, Linux): the pictures' inline filters without their blur, the rest kept */
+if (document.documentElement.classList.contains('lite'))
+  for (const el of document.querySelectorAll('[style*="blur("]')) el.style.filter = el.style.filter.replace(/blur\([^)]*\)\s*/g, '').trim() || 'none';
 
 /* ---------------- fit the 1280x800 design into the window ---------------- */
 function fit() { const k = Math.min(innerWidth / 1280, innerHeight / 800); $('#fit').style.transform = `translate(-50%,-50%) scale(${k})`; }
@@ -235,9 +238,9 @@ document.addEventListener('pointerdown', e => {
 });
 
 /* ---------------- screens ---------------- */
-const MAIN = ['home', 'mods', 'rando', 'char', 'saves', 'settings'];
+const MAIN = ['home', 'mods', 'rando', 'char', 'vr', 'saves', 'settings'];   // ((Triforce, 12-06) vr: only where hello says so
 const FIRST_RUN = ['welcome', 'reveal', 'done'];
-const MUSIC = { welcome: null, reveal: 'saria', work: 'temple', done: 'itemget', home: 'fairy', saves: 'fairy', mods: 'fairy', rando: 'fairy', char: 'fairy', settings: 'fairy', bench: 'fairy', brun: null, playing: null };
+const MUSIC = { welcome: null, reveal: 'saria', work: 'temple', done: 'itemget', home: 'fairy', saves: 'fairy', mods: 'fairy', rando: 'fairy', char: 'fairy', vr: 'fairy', settings: 'fairy', bench: 'fairy', bgoal: 'fairy', brun: null, playing: null };
 let screen = null;
 function go(name) {
   if (name === screen || !$('#s-' + name)) return;
@@ -256,6 +259,7 @@ function go(name) {
   if (name === 'mods' && !S.mods.loaded) cmd('mods.list', { tab: S.mods.tab, q: '' });
   if (name === 'saves') cmd('saves.list');
   if (name === 'rando') cmd('rando.open');
+  if (name === 'vr') cmd('vr.open');
   if (typeof charShown === 'function') charShown(name);   // (the Character page: char.js)
   cmd('screen', { s: name });
 }
@@ -345,9 +349,10 @@ function back() {
   go(b);
 }
 function tab(d) {
-  if (!MAIN.includes(screen) && screen !== 'bench') return;
-  const i = MAIN.indexOf(screen === 'bench' ? 'settings' : screen);
-  sfx(d < 0 ? 'tab_l' : 'tab_r'); go(MAIN[(i + d + MAIN.length) % MAIN.length]);
+  const main = MAIN.filter(n => n !== 'vr' || S.vrTab);   // ((Triforce, 12-06) the VR tab only where the launcher has it
+  if (!main.includes(screen) && screen !== 'bench' && screen !== 'bgoal') return;
+  const i = main.indexOf(screen === 'bench' || screen === 'bgoal' ? 'settings' : screen);
+  sfx(d < 0 ? 'tab_l' : 'tab_r'); go(main[(i + d + main.length) % main.length]);
 }
 let toastT = 0;
 function toast(html) {
@@ -372,6 +377,11 @@ const ACTIONS = {
   sc: (i) => openSaveSheet(+i),
   file: (i) => { S.cur = +i; drawHome(); },
   texpack: () => cmd(S.texpack && S.texpack.busy ? 'texpackstop' : 'texpack'),
+  // ((Triforce, 12-07) Hyrule Survivors on the line under Play: the switch turns it on and off once it is here (a newer
+  // version out or not); before that, and while it is built, the sheet; its name always opens the sheet
+  hsflip: () => { const h = S.hs; if (h && h.installed && !h.busy) cmd('hs.switch'); else openHsSheet(); },
+  hsabout: () => openHsSheet(),
+  hsgo: (what) => { if (!['page', 'source', 'license'].includes(what)) closeSheet(true); cmd('hs.' + what); },
   evilhd: () => { const r = evilRow(); if (!r) return; r.v = +r.v === 1 ? 0 : 1; drawEvilHd(); cmd('gopt.value', { key: 'evil_hd', value: r.v }); },
   bringin: () => openSaveFlow('import'),
   copyout: () => openSaveFlow('export'),
@@ -406,7 +416,7 @@ function openChoice(m) {
   $('#choiceOk').dataset.act = 'noop';
 }
 ACTIONS.noop = () => {};
-/* A question with buttons (the DLSS licence, uninstall, a replace warning): each button's id goes back. */
+/* A question with buttons (the DLSS license, uninstall, a replace warning): each button's id goes back. */
 function openAsk(m) {
   const btns = (m.buttons || []).map((b, i) => b.main ? `<div class="play sm" style="width:${b.w || 220}px" data-f data-act="answer:${esc(b.id)}" id="ab${i}">${esc(b.label)}</div>`
     : `<span class="qlink" data-f data-act="answer:${esc(b.id)}" id="ab${i}">${esc(b.label)}</span>`).join('');
@@ -419,13 +429,23 @@ ACTIONS.answer = (id) => { closeSheet(true); cmd(S.ask.reply, { id, ctx: S.ask.c
 const portal = $('#portal');
 ['dragenter', 'dragover'].forEach(t => document.addEventListener(t, e => { e.preventDefault(); if (screen === 'welcome') portal.classList.add('hot'); }));
 document.addEventListener('dragleave', e => { if (!e.relatedTarget) portal.classList.remove('hot'); });
+// ((Triforce, 12-05) nothing in the page is dragged: its own art or text dragged and dropped back on it reached the launcher
+// as a File that is no file on the disk, and WebView2 threw)
+document.addEventListener('dragstart', e => e.preventDefault());
 document.addEventListener('drop', e => {
   e.preventDefault(); portal.classList.remove('hot'); unlocked = true;
   const dt = e.dataTransfer, files = [...dt.files];
   if (!files.length && !dt.getData('text/uri-list')) return;
   const uris = (dt.getData('text/uri-list') || '').split(/\r?\n/).filter(u => u.startsWith('file://'));
   const msg = { t: 'drop', screen, names: files.map(f => f.name), files: uris };
-  if (HOST === 'win' && window.chrome.webview.postMessageWithAdditionalObjects) window.chrome.webview.postMessageWithAdditionalObjects(JSON.stringify(msg), dt.files);
+  if (HOST === 'win' && window.chrome.webview.postMessageWithAdditionalObjects) {
+    // (a picture dragged in from a web page is a File with no file on the disk behind it: said, as any other wrong drop)
+    try { window.chrome.webview.postMessageWithAdditionalObjects(JSON.stringify(msg), dt.files); }
+    catch (err) {
+      send({ t: 'log', s: 'drop refused: ' + err.message });
+      if (screen === 'welcome') onCheck({ st: 'bad', msg: 'Drop your .nup file, or the folder with romfs and exefs in it, from a folder on this PC.' });
+    }
+  }
   else send(msg);
 });
 function onCheck(m) {
@@ -434,12 +454,24 @@ function onCheck(m) {
   $('#portalP').textContent = m.st === 'idle' ? 'Your .nup file, or the folder with romfs and exefs in it' : (m.msg || m.name || '');
   if (m.st === 'bad') sfx('error');
 }
+// ((Triforce, 12-05) a folder too long for its cell keeps its drive and its last folders, "…" between (the whole one in its
+// tooltip): cut at its end, the line hid the folder's own name)
+function fitPath(b) {
+  const full = b.title || b.textContent; b.textContent = full;
+  if (b.scrollWidth <= b.clientWidth) return;
+  const sep = full.includes('\\') ? '\\' : '/', parts = full.split(sep);
+  for (let keep = parts.length - 2; keep >= 1; keep--) {
+    b.textContent = [parts[0], '…', ...parts.slice(parts.length - keep)].join(sep);
+    if (b.scrollWidth <= b.clientWidth) return;
+  }
+}
 function drawReveal() {
   const r = S.reveal; if (!r) return;
   $('#found').innerHTML = r.found || '';
-  $('#choices').innerHTML = (r.rows || []).map(x => `<div class="${x.bad ? 'bad' : ''}"><div><label>${esc(x.label)}</label><b>${esc(x.value)}</b>${x.small ? `<small>${esc(x.small)}</small>` : ''}</div>` +
+  $('#choices').innerHTML = (r.rows || []).map(x => `<div class="${x.bad ? 'bad' : ''}"><div><label>${esc(x.label)}</label><b title="${esc(x.value)}"${x.act === 'folder' ? ' data-path' : ''}>${esc(x.value)}</b>${x.small ? `<small>${esc(x.small)}</small>` : ''}</div>` +
     (x.act ? `<span class="ch" data-f data-act="choose:${esc(x.act)}">${esc(x.actLabel || 'Change')}</span>` : '') + '</div>').join('');
   $('#choices').style.gridTemplateColumns = ({ 1: '1fr', 2: '1fr 1.6fr', 3: '0.9fr 2fr 1fr' })[(r.rows || []).length] || 'repeat(4, 1fr)';
+  $$('#choices b[data-path]').forEach(fitPath); document.fonts.ready.then(() => $$('#choices b[data-path]').forEach(fitPath));
   $('#under').innerHTML = (r.under ? esc(r.under) + ' · ' : '') + '<span class="lnk" style="color:var(--gold)" data-f data-act="go:welcome" data-back-sound>Choose another file</span>';
   $('#buildBtn').classList.toggle('off', !r.canBuild);
   $('#buildBtn').textContent = r.button || 'Build the game';
@@ -448,7 +480,9 @@ function drawReveal() {
 /* ---------------- the working screen: build, update, tools ---------------- */
 function drawWork(w) {
   S.work = w = Object.assign(S.work || {}, w);
-  $('#workEb').textContent = w.eb || ''; $('#workTitle').textContent = w.title || ''; $('#workLead').textContent = w.lead || '';
+  $('#workEb').textContent = w.eb || ''; $('#workLead').textContent = w.lead || '';
+  // (the time left set large: its figures in their own span, the words as the launcher sent them)
+  $('#workTitle').innerHTML = String(w.title || '').split(/(\d+(?:[.,:]\d+)*)/).map((s, i) => i % 2 ? `<span class="num">${esc(s)}</span>` : esc(s)).join('');
   $('#workPath').innerHTML = (w.path || []).map(p => `<span class="${p.st || ''}"><i></i>${esc(p.name)}</span>`).join('');
   $('#workPath').style.display = w.path && w.path.length ? '' : 'none';
   const f = Math.max(0, Math.min(1, w.frac || 0));
@@ -505,9 +539,65 @@ function drawTexPack() {
   $('#ehPackBtn').textContent = p.busy ? 'Stop' : p.have === 'installed' ? 'Manage' : p.have === 'partial' ? 'Continue' : 'Download';
   $('#ehPackBar').style.width = (p.busy ? pct : 0) + '%';
 }
+/* ((Triforce, 12-07) Hyrule Survivors, Hyraald's fan-made expansion (launcher-rs backend/hs.rs, tf-features
+   mods/hyrule_survivors.rs): a small switch and its name on the line under Play, beside the version and the game folder
+   (where a randomizer seed that is on is said too). First a row under Evil HD: the owner, 12-07, "i don't like how hyrule
+   survivors has made the launcher look cluttered now". The first time it is switched on, its sheet names Hyraald, his page,
+   his source and his license before anything is downloaded, and says what Get it does: his installer builds it on this PC
+   from the player's own game files. Then the switch turns it on and off; its name opens the sheet (Update when his page has
+   a newer version, Remove). S.hs: author, subtitle, license, installed, on, folder, latest, bytes, picture, checked, due,
+   checking, busy, line, update, problem, supported, game. */
+function drawHsLink() {
+  const h = S.hs, links = $('#hLinks'); if (!links) return;
+  let el = $('#hsLink');
+  if (!(h && h.game)) { if (el) el.remove(); return; }
+  if (h.due && !S.hsAsked) { S.hsAsked = true; cmd('hs.check', { quiet: true }); }
+  if (!el || el.parentNode !== links) { el = document.createElement('span'); el.id = 'hsLink'; links.appendChild(el); }
+  const on = !!(h.installed && h.on), upd = !!(h.update && !h.busy);
+  el.className = 'hsl' + (on ? ' on' : '') + (h.busy ? ' busy' : '');
+  const swTip = h.busy ? (h.line || 'Being built') : !h.installed ? `Hyraald's fan-made expansion: see what it is and get it` : on ? 'On: switch it off' : 'Off: switch it on';
+  const nameTip = upd ? `${h.latest} is out: open it to update` : `Hyrule Survivors by ${h.author}: what it is, his credit, updates`;
+  el.innerHTML = `<span class="hsw" data-f data-act="hsflip" id="hsSw" title="${esc(swTip)}"><i></i></span>` +
+    `<span class="lnk" data-f data-act="hsabout" id="hsName" title="${esc(nameTip)}">` + (on ? '<b>Hyrule Survivors</b> is on' : 'Hyrule Survivors') +
+    (h.busy ? ` <em>· ${h.installed ? 'updating' : 'building'}</em>` : '') + (upd ? '<i class="hsdot"></i>' : '') + '</span>';
+  fitLinks();
+}
+/* ((Triforce, 12-07) the line under Play stays one line (under it is the files' rule): when it does not fit (a long game
+   folder, a randomizer seed that is on, Hyrule Survivors being built), the game folder steps aside first (Settings has it),
+   then the version (the pill at the top says it too). */
+function fitLinks() {
+  const L = $('#hLinks'); if (!L) return;
+  L.classList.remove('fit1', 'fit2');
+  if (L.offsetHeight > 30) L.classList.add('fit1');
+  if (L.offsetHeight > 30) L.classList.add('fit2');
+}
+if (document.fonts) document.fonts.ready.then(() => fitLinks());   // (measured again with the launcher's own fonts)
+function hsWhen(iso) { const d = iso ? new Date(iso) : null; return d && !isNaN(d) ? d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : ''; }
+function openHsSheet() {
+  const h = S.hs; if (!h) return;
+  const main = h.busy ? 'Stop' : !h.supported ? '' : !h.installed ? 'Get it' : h.update ? `Update to ${esc(h.latest || 'the newest')}` : h.on ? 'Turn off' : 'Turn on';
+  const ver = h.installed ? `You have <b>${esc(h.installed)}</b>${h.on ? ', on' : ', off'}${h.folder ? ` (${esc(h.folder)})` : ''}.` : 'Not on this PC yet.';
+  const newest = h.checking ? ' Asking GameBanana…' : h.latest ? ` Newest on his page: <b>${esc(h.latest)}</b>${h.checked ? `, checked ${esc(hsWhen(h.checked))}` : ''}.` : '';
+  const how = !h.supported ? `<p>On Linux, use Hyraald's own installers from his page for now.</p>` :
+    h.busy ? `<p>${esc(h.line || 'Working')}. Stop leaves your game as it was.</p>` :
+    h.update ? `<p><b>Update</b> downloads his newest installer and builds it again from your game files: about 5 minutes. It keeps its on or off; the version before is kept in mods\\.removed.</p>` :
+    h.installed ? `<p>It is read when the game starts: switch it off under Play whenever you want your game as it was.</p>` :
+    `<p><b>Get it</b> downloads Hyraald's installer${h.bytes ? ` (${esc(h.bytes)})` : ''} from his GameBanana page, and it builds the mod on this PC from your own game files: about 5 minutes. No game files are downloaded. Then its little switch under Play turns it on and off.</p>`;
+  openSheet(`<h3>Hyrule Survivors</h3><p class="hssub">${esc(h.subtitle)} · a fan-made expansion by <b>${esc(h.author)}</b></p>` +
+    `<div class="asktext hsabout"><p>Two new Threads of Time quests through Kakariko Village and Lake Hylia, the Temple of Light, new buildings to unlock, and Sheik and Zelda to play as. ` +
+    `Start with the carpenters' boss in Gerudo Valley once the carpenters are free, or explore Kakariko and Lake Hylia. Hyraald suggests going in without spoilers.</p>${how}</div>` +
+    `<div class="hscredit"><p><b>Made by ${esc(h.author)}</b>, not by Triforce: all the credit is his. ` +
+    `<span class="lnk" data-f data-act="hsgo:page" id="hsPage">His GameBanana page</span> &#183; <span class="lnk" data-f data-act="hsgo:source" id="hsSource">Source code</span></p>` +
+    `<p>His license, <span class="lnk" data-f data-act="hsgo:license" id="hsLicense">${esc(h.license)}</span>: free to play, never sold, shared only as he publishes it.</p></div>` +
+    `<p class="hsver">${ver}${newest}</p>` + (h.problem ? `<p class="rproblem">${esc(h.problem)}</p>` : '') +
+    `<div class="acts"><span class="qlink" data-f data-act="closesheet">Close</span>` +
+    (h.supported && !h.busy ? `<span class="qlink" data-f data-act="hsgo:check">Check for updates</span>` : '') +
+    (h.installed && !h.busy ? `<span class="qlink" data-f data-act="hsgo:remove">Remove</span>` : '') +
+    (main ? `<div class="play sm" style="width:240px" data-f data-act="${h.busy ? 'hsgo:stop' : 'hsgo:main'}" id="sh1">${main}</div>` : '') + '</div>', main ? 'sh1' : 'hsPage');
+}
 function picUrl(f) { return f && f.pic ? `url("${f.pic}")` : 'none'; }
 function drawHome() {
-  const h = S.home; if (!h) return;
+  const h = S.home; if (!h) { drawHsLink(); return; }
   const files = S.files || [];
   if (S.cur == null || S.cur >= files.length) S.cur = Math.max(0, files.findIndex(f => f.last));
   const f = files[S.cur];
@@ -518,14 +608,17 @@ function drawHome() {
   $('#playBtn').textContent = h.button || 'Play';
   $('#playBtn').dataset.act = h.act || 'play';
   $('#playBtn').classList.toggle('off', !!h.off);
-  $('#hLinks').innerHTML = (h.links || []).map(l => l.act ? `<span class="lnk" data-f data-act="${esc(l.act)}">${l.html}</span>` : `<span>${l.html}</span>`).join('');
+  $('#hLinks').innerHTML = (h.links || []).map(l => l.act ? `<span class="lnk${l.act === 'open:game' ? ' lk-game' : ''}" data-f data-act="${esc(l.act)}"${l.act === 'open:game' ? ` title="${l.html}"` : ''}>${l.html}</span>`
+    : `<span${/^Version /.test(l.html) ? ' class="lk-ver"' : ''}>${l.html}</span>`).join('');
+  fitLinks();
   const url = picUrl(f);
-  ['#homeImg', '#homePic', '#savesImg', '#modsImg', '#randoImg', '#setImg', '#playImg', '#benchImg'].forEach(s => $(s).style.backgroundImage = url);
+  ['#homeImg', '#homePic', '#savesImg', '#modsImg', '#randoImg', '#vrImg', '#setImg', '#playImg', '#benchImg', '#bgoalImg'].forEach(s => $(s).style.backgroundImage = url);
   $('#s-home').classList.toggle('nopic', !f);
   $('#hCap').textContent = f ? `${f.label} · ${f.last ? 'your last save · ' : ''}picture from the game` : '';
   $('#strip').innerHTML = files.map((x, i) => `<div class="f${i === S.cur ? ' on' : ''}" data-f data-act="file:${i}" id="f${i}"><img src="${esc(x.pic)}" alt=""><small>${esc(x.label)}</small></div>`).join('');
   $('.files').style.display = files.length ? '' : 'none';
   drawEvilHd();
+  drawHsLink();   // ((Triforce, 12-07) after the links: the last item on the line under Play
   const n = h.news;
   $('#whatsnew').innerHTML = n ? `<h4>${esc(n.title)}${n.more && h.mode !== 'update' ? ' · <span class="lnk" data-f data-act="open:changes">All changes</span>' : ''}</h4>` + n.items.map(i => `<p><b>${esc(i.b)}</b> ${esc(i.p)}</p>`).join('') : '';
 }
@@ -612,6 +705,7 @@ function drawSettings() {
   $('#benchCard').style.display = S.bench && S.bench.available && (S.settab === 'launcher' || S.settab === 'graphics') ? '' : 'none';
   $('#benchGo').classList.toggle('off', !(S.bench && S.bench.ready));
   $('#benchLast').textContent = S.bench && S.bench.last || '';
+  $('#benchSeen').style.display = S.bench && S.bench.results ? '' : 'none';   // ((Triforce, 12-07) the last results, again
   if (keep && $('#' + keep) && screen === 'settings') { focused = null; setFocus($('#' + keep)); }
 }
 ACTIONS.settab = (t) => { CS.open = false; S.settab = t; drawSettings(); $('#set').scrollTop = 0; setFocus($('#st-' + t)); };
@@ -836,40 +930,116 @@ document.addEventListener('focusout', e => { if (/^cp(Hex|[RGB])$/.test(e.target
 try { const c = localStorage.getItem('triforce.color'); if (c && /^#[0-9a-f]{6}$/.test(c)) setColor(c, 'load'); } catch { }
 
 /* ---------------- benchmark ---------------- */
-/* a scene's frame times (ms) as a small line: higher = slower, the 16.7 ms line (60 fps) dashed */
-function sparkline(pts, cls) {
-  if (!pts || pts.length < 2) return '';
-  const max = Math.max(20, ...pts) * 1.1, w = 300, h = 46;
-  const d = pts.map((v, i) => `${(i / (pts.length - 1) * w).toFixed(1)},${(h - v / max * h).toFixed(1)}`).join(' ');
-  const y60 = (h - 16.7 / max * h).toFixed(1);
-  return `<svg class="spark ${cls || ''}" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none"><line x1="0" x2="${w}" y1="${y60}" y2="${y60}" class="l60"/><polyline points="${d}"/></svg>`;
+/* ((Triforce, 12-07) the second version (launcher-rs backend/bench.rs, tf_logic::bench_advice): the goal first (s-bgoal),
+   the run (s-brun), then the results (s-bench): each place with what holds it back and bars of its 1 % low (to its average)
+   now and with the ticked changes (after "Apply and check": measured after), and every test with what it measured. The
+   ticked ones are applied; their effect here is the tests' ratios multiplied, as bench_advice::project does */
+S.bpick = new Set(); S.bres = null; S.bhelpers = false;
+const B_SHORT = { 'Hyrule Field': 'Field', 'Castle Town Market': 'Market', 'Kokiri Forest': 'Forest', 'Lake Hylia': 'Lake' };
+function drawGoal(b) {
+  S.bgoal = b;
+  if (!S.bgoalPick || !b.goals.some(g => g.id === S.bgoalPick && (g.id !== 'high' || b.high))) S.bgoalPick = b.pick;
+  $('#bgoals').innerHTML = b.goals.map(g => {
+    const off = g.id === 'high' && !b.high, n = (String(g.name).match(/\d+/) || ['60'])[0];
+    const tests = !b.v2 ? 'your settings measured' : g.tests ? `${g.tests} setting${g.tests === 1 ? '' : 's'} to test` : 'nothing of yours to test';
+    return `<div class="goal ${g.id}${g.id === S.bgoalPick ? ' sel' : ''}${off ? ' off' : ''}" data-f data-act="bgoal:${g.id}"><i class="gem"></i>` +
+      `<div class="gnum">${n}<small>${g.id === 'looks' ? 'fps, looking its best' : 'fps, everywhere'}</small></div><h3>${esc(g.name.replace(/\s*\(\d+\)$/, ''))}</h3>` +
+      `<p>${esc(g.line)}</p><em>${off ? 'Not for a 60 Hz screen' : `${esc(g.est)} · ${tests}`}</em></div>`;
+  }).join('');
+  $('#bHelp').classList.toggle('on', !!S.bhelpers); $('#bHelpEst').textContent = b.helpersEst ? '· ' + b.helpersEst : '';
 }
+ACTIONS.bgoal = id => { S.bgoalPick = id; drawGoal(S.bgoal); setFocus($(`#bgoals [data-act="bgoal:${id}"]`), false); };
+ACTIONS.bhelp = () => { S.bhelpers = !S.bhelpers; $('#bHelp').classList.toggle('on', S.bhelpers); };
+ACTIONS.bstart = () => cmd('bench.go', { goal: S.bgoalPick, helpers: !!S.bhelpers });
+/* a place's figures with the ticked tests: each test's ratio there (its mean where it has none) */
+function bproj(p) {
+  let k = 1;
+  for (const t of S.bres.tests) if (!t.fixed && S.bpick.has(t.id)) { const e = (t.places || []).find(x => x.name === p.name); k *= e ? e.ratio : (t.mean || 1); }
+  return { fps: p.fps * k, low: p.low * k };
+}
+function drawBench() {
+  const b = S.bres; if (!b) return;
+  const target = b.goal.target, after = !!b.checked, ticked = S.bpick.size > 0;
+  const rows = b.places.map(p => ({ p, w: after && p.after ? p.after : bproj(p) }));
+  const two = after || ticked;
+  const max = Math.max(target * 1.25, ...rows.map(r => Math.max(r.p.fps, two ? r.w.fps : 0))) * 1.04;
+  const X = v => Math.max(0, Math.min(100, v / max * 100)).toFixed(2) + '%';
+  const meets = v => v >= target * 0.98;
+  const bar = (cls, f) => `<div class="pbar ${cls}"><i style="width:${X(f.low)}"></i><s style="left:${X(f.low)};width:calc(${X(f.fps)} - ${X(f.low)})"></s></div>`;
+  $('#benchEb').textContent = b.eb || '';
+  $('#benchTitle').textContent = after ? 'Your new settings, measured' : 'Your best settings';
+  $('#bkey').innerHTML = `<span><i class="k now"></i>Your settings</span>` + (two ? `<span><i class="k with"></i>${after ? 'After, measured' : 'With the ticked changes'}</span>` : '') +
+    `<span class="tg">bar: the 1 % low, then on to the average · line: ${target}</span>`;
+  $('#places').innerHTML = rows.map(({ p, w }) => {
+    const lim = p.limit === 'gpu' ? `<em class="lim gpu">Graphics card${p.gpuShare != null ? ` · busy ${p.gpuShare}%` : ''}</em>` : p.limit === 'cpu' ? '<em class="lim cpu">Processor</em>' : '';
+    const sh = p.shaders ? '<em class="lim sh">Shaders building</em>' : '';
+    const now = Math.round(p.low), then = Math.round(w.low);
+    return `<div class="bp${meets(two ? w.low : p.low) ? ' ok' : ''}"><div class="bh"><b>${esc(p.name)}</b>${lim}${sh}` +
+      `<span class="bn">${now}${two ? ` <u>&#8594;</u> <strong>${then}</strong>` : ''}<small>low</small></span></div>` +
+      `<div class="bars" style="--t:${X(target)}">${bar('now', p)}${two ? bar('with', w) : ''}</div></div>`;
+  }).join('');
+  $('#verdict').innerHTML = b.verdict || '';
+  $('#bChecked').innerHTML = after ? b.checked.text : '';
+  $('#bChecked').classList.toggle('worse', after && !!b.checked.worse);
+  const TAG = { helps: 'g', nogain: 'n', slower: 'r', free: 'g', costs: 'a', nottaken: 'n', none: 'n' };
+  const eff = t => t.verdict === 'helps' ? `${t.pct} faster` : t.verdict === 'slower' ? `${t.pct.replace('-', '')} slower` : t.verdict === 'nogain' ? `${t.pct}: no real gain`
+    : t.verdict === 'free' ? 'costs nothing' : t.verdict === 'costs' ? `costs ${t.pct.replace('-', '')}` : t.verdict === 'nottaken' ? 'your card does not take it' : 'not measured';
+  const tests = b.tests.filter(t => !after || S.bpick.has(t.id)).map(t => {
+    const on = S.bpick.has(t.id), can = t.pickable !== false || after;
+    const ch = (t.changes || []).map(c => `${esc(c.name)} <s>${esc(c.from)}</s> &#8594; ${esc(c.to)}`).join(' &#183; ');
+    const per = (t.places || []).map(x => `${esc(B_SHORT[x.name] || x.name)} ${esc(x.pct)}`).join(' &#183; ');
+    return `<div class="test${on ? ' on' : ''}${can ? '' : ' off'}" data-f data-act="bpick:${esc(t.id)}"><i class="tick"></i><div>` +
+      `<p><b>${esc(t.name)}</b><strong class="${TAG[t.verdict] || 'n'}">${eff(t)}</strong></p><small>${ch || esc(t.what)}</small>` +
+      (per ? `<small class="per">${per}</small>` : '') + (t.note ? `<small class="per">${esc(t.note)}</small>` : '') + `</div></div>`;
+  });
+  if (!tests.length && after) tests.push(`<div class="test none"><div><p><b>No setting of the tests</b></p><small>Only the frame rate cap for your goal.</small></div></div>`);
+  else if (!tests.length) tests.push(`<div class="test none"><div><p><b>Nothing to test</b></p><small>${b.v2 ? 'Your settings are already the lightest the tests would try.' : 'Your game is older than the setting tests: update it to see what each setting does.'}</small></div></div>`);
+  // (the goal's own row, always applied with the picks: under the list, so a long list never hides it)
+  $('#bcap').innerHTML = b.cap && !b.cap.same ? `<i class="tick"></i><b>${esc(b.cap.name)}</b> <s>${esc(b.cap.from)}</s> &#8594; <strong>${esc(b.cap.to)}</strong><em>for ${esc(b.goal.name)}</em>` : '';
+  // (the settings that need a restart: a run of their own each, on request; under the list too, never scrolled away)
+  const follow = after ? [] : b.followups || [];
+  $('#bfollow').innerHTML = follow.map(f => `<div class="bfol"><div><b>${esc(f.name)}</b> <span>needs a restart, so it is tested in a run of its own</span></div>` +
+    `<span class="qbtn sm" data-f data-act="bfollow:${esc(f.id)}">Test it &#183; ${esc(String(f.est).replace('about ', ''))}</span></div>`).join('');
+  $('#recs').style.maxHeight = (360 - 46 * follow.length) + 'px';
+  $('#recs').innerHTML = tests.join('');
+  $('#testsTitle').textContent = after ? 'What was applied' : 'What it tested';
+  const n = b.tests.filter(t => S.bpick.has(t.id)).reduce((a, t) => a + Math.max(1, (t.changes || []).length), 0) + (b.cap && !b.cap.same ? 1 : 0);
+  const autoOff = b.auto && b.tests.some(t => S.bpick.has(t.id) && (t.changes || []).some(c => /Upscaler|Render resolution|Grass|Shadow|Texture detail/.test(c.name)));
+  $('#bsum').innerHTML = after ? '' : n ? `${n} change${n === 1 ? '' : 's'} ticked${autoOff ? ' &#183; Auto (this PC) turns off, as when you change one yourself' : ''}` : 'Nothing ticked: your settings stay as they are.';
+  $('#applyBtn').style.display = $('#applyOnly').style.display = after ? 'none' : '';
+  $('#applyBtn').classList.toggle('off', !n); $('#applyOnly').classList.toggle('off', !n);
+  $('#undoBtn').style.display = b.applied ? '' : 'none';
+  $('#s-bench .act .qlink').textContent = after ? 'Keep these' : 'Keep mine';
+}
+ACTIONS.bpick = id => {
+  const t = S.bres && S.bres.tests.find(x => x.id === id); if (!t || t.pickable === false || S.bres.checked) return;
+  if (S.bpick.has(id)) S.bpick.delete(id);
+  else { for (const o of S.bres.tests) if (o.group === t.group && o.id !== id) S.bpick.delete(o.id); S.bpick.add(id); }
+  drawBench(); setFocus($(`#recs [data-act="bpick:${id}"]`), false);
+};
+ACTIONS.bfollow = id => cmd('bench.follow', { id });
+ACTIONS.bapply = arg => cmd('benchapply', { picks: [...S.bpick], check: arg === '1' });
 function onBench(b) {
-  if (b.phase === 'run') {
+  if (b.phase === 'goal') drawGoal(b);
+  else if (b.phase === 'run') {
     if (screen !== 'brun') go('brun');
     if (b.place) { $('#bPlace').style.backgroundImage = b.place.img ? `url("${b.place.img}")` : 'none'; $('#bName').textContent = b.place.name; }
     $('#bPass').textContent = b.pass || ''; $('#bLine').textContent = b.line || '';
+    if (b.hint) $('#bHint').textContent = b.hint;
     $('#bProg').style.width = Math.min(100, (b.frac || 0) * 100) + '%';
   } else if (b.phase === 'done') {
-    $('#benchEb').textContent = b.eb || '';
-    $('#places').innerHTML = (b.places || []).map(p => `<div class="place noimg${p.fps2 != null ? ' two' : ''}"><div class="pg">${sparkline(p.graph)}${p.graph2 ? sparkline(p.graph2, 'b') : ''}</div>` +
-      (p.fps2 != null
-        ? `<div class="two"><b>${esc(p.name)}</b><span><i>${esc(b.first || 'Your settings')}</i><strong>${p.fps}</strong> fps &#183; low ${p.low}</span><span class="vs"><i>${esc(b.second || '')}</i><strong>${p.fps2}</strong> fps &#183; low ${p.low2}</span></div></div>`
-        : `<div><b>${esc(p.name)}</b><span><strong>${p.fps}</strong> fps &#183; low ${p.low}</span></div></div>`)).join('');
-    $('#verdict').innerHTML = b.verdict || '';
-    $('#recs').innerHTML = (b.recs || []).map(r => `<div class="rec${r.same ? ' same' : ''}"><b>${esc(r.name)}</b><s>${esc(r.from)}</s><em>&#8594;</em><strong>${esc(r.to)}</strong></div>`).join('');
-    const c = $('#compareBtn'); c.textContent = b.compare || ''; c.style.display = b.compare ? '' : 'none';
-    $('#applyBtn').classList.toggle('off', !b.apply);
-    $('#applyBtn').textContent = b.apply ? 'Apply' : 'Nothing to change';
-    sfx('success'); go('bench');
-  } else if (b.phase === 'stopped') go('settings');
+    S.bres = b; S.bpick = new Set((b.tests || []).filter(t => t.picked).map(t => t.id));
+    drawBench(); go('bench');
+  } else if (b.phase === 'stopped') go(b.back || 'settings');
 }
 
 /* ---------------- messages from the launcher ---------------- */
 onHost(m => {
   switch (m.t) {
     // ((Triforce, 12-05) season: the seasonal look the launcher names (Logic/Season.cs), drawn by season.js / season.css)
-    case 'hello': document.documentElement.classList.toggle('nochrome', !m.chrome); if (window.seasonSet) seasonSet(m.season || ''); break;
+    case 'hello': document.documentElement.classList.toggle('nochrome', !m.chrome); if (window.seasonSet) seasonSet(m.season || '');
+      // ((Triforce, 12-06) the VR tab: shown only when this launcher has its commands (launcher-rs; the C# one sends no vr)
+      S.vrTab = !!m.vr; document.documentElement.classList.toggle('hasvr', S.vrTab); break;
     case 'max': document.documentElement.classList.toggle('maxed', m.on); break;
     case 'state': {
       const had = { music: S.media.music, sfx: S.media.sfx };
@@ -888,6 +1058,7 @@ onHost(m => {
       if (m.randoMade) S.rtab = 'seeds';
       if ((m.rando || m.randoMade) && typeof drawRando === 'function') drawRando();
       if (m.char && typeof drawChar === 'function') drawChar();
+      if (m.vr && typeof drawVr === 'function') drawVr();
       if (m.done) { $('#doneEb').textContent = S.done.eb || ''; $('#doneLead').textContent = S.done.lead || ''; }
       break;
     }
@@ -947,8 +1118,61 @@ function pad(t) {
 // ((Triforce, 11-19) #bug-tracker "launcher has no music" (menu sounds fine, an Xbox controller): the next frame is asked for
 // first, so an error in one frame's work no longer ends the loop. It did: pad threw once at the start (focusables, above), the
 // loop stopped, and audioTick, which fades the music in from 0, never ran again)
-function frame(t) { requestAnimationFrame(frame); audioTick(t); pad(t); }
+function frame(t) { requestAnimationFrame(frame); audioTick(t); pad(t); ringTick(); }
 requestAnimationFrame(frame);
+
+/* ---------------- the focus ring: one ring that moves from item to item (keyboard and controller) ---------------- */
+/* (12-05) In place of an outline on each item (cut off by Play's chamfers and by the lists that scroll), one ring over the
+   page (#ring, polish.css) follows the focused item every frame: it glides when the focus moves to another item, keeps to
+   the item as it scrolls or moves, jumps without gliding to a new screen, and is not drawn for the mouse, nor for an item
+   more than half scrolled out of its list. Less motion (the system's setting): polish.css takes its glide away. */
+const ringEl = $('#ring');
+let ringAt = null, ringScreen = null, ringBox = '', ringClips = [];
+function ringClipsOf(el) {   // the lists the item scrolls in
+  const out = [];
+  for (let p = el.parentElement; p && p.id !== 'win'; p = p.parentElement) if (/(auto|scroll|hidden)/.test(getComputedStyle(p).overflowY)) out.push(p);
+  return out;
+}
+function ringOff() { if (ringEl.classList.contains('on')) ringEl.classList.remove('on'); ringAt = null; }
+function ringTick() {
+  if (!ringEl) return;
+  const el = focused;
+  if (!document.body.classList.contains('kb') || !el || !el.isConnected || !visible(el)) return ringOff();
+  const r = el.getBoundingClientRect(), w = $('#win').getBoundingClientRect(), k = w.width / 1280 || 1;
+  if (!r.width && !r.height) return ringOff();
+  // (Play: wider at the sides for its chamfers, close above and below, where the line under it sits 2 px away)
+  const moved = el !== ringAt, jump = !ringAt || screen !== ringScreen, big = el.classList.contains('play'), px = big ? 7 : 5, py = big ? 3 : 5;
+  if (moved) {
+    ringClips = ringClipsOf(el);
+    const rad = parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0;   // (a pill's ring is a pill, without the corners)
+    ringEl.classList.toggle('round', rad > 4); ringEl.style.borderRadius = rad > 4 ? rad + px + 'px' : '';
+  }
+  const box = [(r.left - w.left) / k - px, (r.top - w.top) / k - py, r.width / k + 2 * px, r.height / k + 2 * py].map(v => Math.round(v * 2) / 2);
+  const key = box.join(',');
+  // (shown again, or on a new screen: put there unseen, and faded in on the next frame, with the screen; never over the old one)
+  ringEl.classList.toggle('cut', jump);
+  if (key !== ringBox || moved) {
+    // (to another item: glide; the same item scrolled or moved, or shown again: there at once)
+    ringEl.classList.toggle('snap', jump || !moved);
+    ringEl.style.transform = `translate(${box[0]}px, ${box[1]}px)`; ringEl.style.width = box[2] + 'px'; ringEl.style.height = box[3] + 'px';
+    ringBox = key;
+  }
+  const inList = ringClips.every(c => { const b = c.getBoundingClientRect(); return Math.min(r.bottom, b.bottom) - Math.max(r.top, b.top) >= r.height / 2; });
+  ringEl.classList.toggle('on', inList && !jump);
+  ringAt = el; ringScreen = screen;
+}
+
+/* ---------------- home: the art behind moves a little with the pointer ---------------- */
+/* (12-05) --px / --py on the home screen, -1 to 1 across the window; polish.css moves the save's picture behind by a few
+   pixels against them. Nothing moves when the system asks for less motion. */
+const calm = window.matchMedia ? matchMedia('(prefers-reduced-motion: reduce)') : { matches: false };
+let parX = 0, parY = 0, parQ = 0;
+document.addEventListener('mousemove', e => {
+  if (screen !== 'home' || calm.matches) return;
+  const b = $('#win').getBoundingClientRect(); if (!b.width) return;
+  parX = Math.max(-1, Math.min(1, ((e.clientX - b.left) / b.width - .5) * 2)); parY = Math.max(-1, Math.min(1, ((e.clientY - b.top) / b.height - .5) * 2));
+  if (!parQ) parQ = requestAnimationFrame(() => { parQ = 0; const h = $('#s-home'); h.style.setProperty('--px', parX.toFixed(3)); h.style.setProperty('--py', parY.toFixed(3)); });
+});
 
 /* ---------------- preview only: jump to a screen (the stand-in plays along) ---------------- */
 function toggleJump() { $('#jump').classList.toggle('open'); }

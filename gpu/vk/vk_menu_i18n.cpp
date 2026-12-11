@@ -223,15 +223,23 @@ const char* tr(const char* s) {
     if (auto it = t.exact.find(s); it != t.exact.end()) return it->second;
     if (t.formats.empty()) return s;
     // (a text made from a format: put together once, kept. Two generations: when the newer one passes 4096 texts it becomes
-    // the older and the older is let go, so a pointer handed out lives through 4096 more texts at least, a frame's many times)
-    static std::unordered_map<std::string, std::string> gen[2];
+    // the older and the older is let go, so a pointer handed out lives through 4096 more texts at least, a frame's many times.
+    // ((Triforce) Looked up by the text itself (a transparent hash: by string_view), not a std::string made of it: every text
+    // the menu and the FPS counter draw that is not a table's (a value, a number) comes here twice a frame in a language
+    // other than English, and each look made and freed a copy of it. Its key is made once, as it is kept)
+    struct Hash {
+        using is_transparent = void;
+        size_t operator()(std::string_view v) const noexcept { return std::hash<std::string_view>{}(v); }
+    };
+    static std::unordered_map<std::string, std::string, Hash, std::equal_to<>> gen[2];
     static int newer = 0, made_for = -1;
     static std::mutex mu;
     std::lock_guard lk(mu);
     if (made_for != lang) gen[0].clear(), gen[1].clear(), made_for = lang;
-    auto it = gen[newer].find(s);
+    const std::string_view key(s);
+    auto it = gen[newer].find(key);
     if (it == gen[newer].end()) {
-        auto old = gen[newer ^ 1].find(s);
+        auto old = gen[newer ^ 1].find(key);
         std::string text = old != gen[newer ^ 1].end() ? old->second : tr_text(s);
         if (gen[newer].size() >= 4096) newer ^= 1, gen[newer].clear();
         it = gen[newer].emplace(s, std::move(text)).first;

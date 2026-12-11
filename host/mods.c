@@ -551,8 +551,9 @@ int hos_mods_romfs(const char *rel, char *out, size_t cap) {
     int hos_prompts_romfs(const char *key, char *out, size_t cap);   /* prompts.c: the button prompts, where no mod has the file */
     int hos_netplay_romfs(const char *key, char *out, size_t cap);   /* ((Triforce) netplay_chars.c: the puppets' characters */
     if (hos_netplay_romfs(key, out, cap)) return 1;
+    int hos_scenes_romfs(const char *key, char *out, size_t cap);    /* ((Triforce, 11-24) scenes.c: the Foliage and Rain rows' files */
     Entry *e = table_n ? find(key) : NULL;
-    if (!e || e->is_dir) return hos_prompts_romfs(key, out, cap);
+    if (!e || e->is_dir) return hos_prompts_romfs(key, out, cap) || hos_scenes_romfs(key, out, cap);
     snprintf(out, cap, "%s", e->host);
     static volatile LONG logged;
     if (!e->logged && InterlockedIncrement(&logged) <= 200) hos_log("mods: %s <- %s", rel, e->host);

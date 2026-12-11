@@ -115,6 +115,16 @@ void rules() {
         expect(cgroup_room_mb("8589934592\n", 9ull << 30) == 0, "cgroup: past its limit leaves nothing");
         expect(budget_for(std::min<uint64_t>(30 * 1024, cgroup_room_mb("17179869184", 12ull << 30))) == 0,
                "cgroup: a host with 30 GB free in a slice with 4 GB left compiles one at a time");
+        // ((Triforce, 12-08) the load marker's sample: the file cache the kernel takes back first, not dirty or under writeback)
+        using compute_gate::cgroup_reclaimable;
+        expect(cgroup_reclaimable(3ull << 30, 2ull << 30, 1ull << 30, 0, 12ull << 30) == 4ull << 30,
+               "cgroup: 5 GB of file pages, 1 GB of them dirty: 4 GB reclaimable");
+        expect(cgroup_reclaimable(3ull << 30, 2ull << 30, 0, 512ull << 20, 4ull << 30) == 3584ull << 20,
+               "cgroup: file pages counted up to what memory.current holds, less those being written back");
+        expect(cgroup_reclaimable(1ull << 30, 1ull << 30, 4ull << 30, 4ull << 30, 8ull << 30) == 0,
+               "cgroup: more dirty than cached: none reclaimable, never below 0");
+        expect(cgroup_room_mb("17179869184", (15ull << 30) - cgroup_reclaimable(2ull << 30, 2ull << 30, 0, 0, 15ull << 30)) ==
+                   5120, "cgroup: a 16 GB limit with 15 GB in use, 4 GB of it file cache, leaves 5 GB for the marker's sample");
     }
 }
 

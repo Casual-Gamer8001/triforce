@@ -506,6 +506,13 @@ ALLOWED = {
                      "made or not (a fault there fails the translation, as a refused module does), never made otherwise",
     "draw_once": "(Triforce) where a pick lets shader_mu go to read a program object's stages (codes_read): when they are read, "
                  "never what: the same guest memory read and made into the same codes, the lock held or not",
+    "module_pass": "(Triforce, 12-03, prepare_modules.h) whether this thread translates a graphics program for the preparation's "
+                   "pass (seed_program), where make_module hands the driver no module: the translation and its record are the "
+                   "same either way, and a program read back makes its modules",
+    "module_made_here": "(Triforce, 12-03, prepare_modules.h) whether make_module made a module on this thread, which the "
+                        "translation's check that every stage has its module asks: a module is made or not, the translation "
+                        "and its record the same",
+    "st_modules_left_out": "(Triforce, 12-03, prepare_modules.h) a count for the log: the stages the pass made no module for",
 }
 # (what a marked part may not name: Eden, the translation's thread state and entry points, a record's fields being set)
 DENIED = [r"\bShader::", r"\busing\s+namespace\b", r"\bEnv\b",

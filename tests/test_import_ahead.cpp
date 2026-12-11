@@ -10,6 +10,15 @@
 namespace ia = mkwvk::import_ahead;
 using R = ia::Range;
 struct Pool { uint64_t lo, hi; };
+// (vk_memory.cpp's GuestPool has a lookup of its own that finds a long pool around a short one: due takes it)
+struct LinkedPool {
+    uint64_t lo, hi;
+    static bool overlapping(const std::vector<LinkedPool>& pools, uint64_t a, uint64_t b) {
+        for (const LinkedPool& p : pools)
+            if (p.lo < b && p.hi > a) return true;
+        return false;
+    }
+};
 
 int main() {
     const uint64_t C = 16ull << 20;
@@ -56,6 +65,12 @@ int main() {
     CHECK("a pool starting at its end does not either", ia::due(std::vector<R>{{0x7fb2000000, 0x7fb3000000}}, pools, 8, wanted).empty());
     CHECK("n at most", ia::due(l, pools, 1, wanted).size() == 1);
     CHECK("not wanted: none", ia::due(l, pools, 8, [](const R&) { return false; }).empty());
+    // (a short pool inside a long one, both starting below the range: the last one ends before it, the long one reaches in)
+    const std::vector<R> past_short{{0x1061000000, 0x1062000000}};
+    CHECK("a plain list: the last pool alone",
+          ia::due(past_short, std::vector<Pool>{{0x1060000000, 0x1070000000}, {0x1060400000, 0x1060800000}}, 8, wanted).empty());
+    CHECK("pools with their own lookup: the long one reaches it",
+          ia::due(past_short, std::vector<LinkedPool>{{0x1060000000, 0x1070000000}, {0x1060400000, 0x1060800000}}, 8, wanted) == past_short);
     std::puts("import ahead: ok");
     return 0;
 }

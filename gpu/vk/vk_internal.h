@@ -93,6 +93,9 @@ struct QueueMutex {
     }
 };
 
+/// ((Triforce, 12-08) vk_draw.cpp) this thread is running a native mesh draw's compute fallback for the ray tracing scene's capture
+/// alone (vk_rt.h scene_mesh_capture_wanted): the program pick takes the fallback variant whatever the run's mode
+extern thread_local bool mesh_fallback_forced;
 struct Device {
     VkInstance instance = VK_NULL_HANDLE;
     VkPhysicalDevice physical = VK_NULL_HANDLE;
@@ -137,7 +140,7 @@ struct Device {
     // ((Triforce) AMD's Windows driver for RDNA 2: the workaround takes mesh-only programs too. vk_main.cpp create_device)
     bool mesh_only_fallback = false;
     bool uses_mesh_fallback(bool has_task) const {
-        return mesh_fallback || (task_mesh_fallback && (has_task || mesh_only_fallback));
+        return mesh_fallback || (task_mesh_fallback && (has_task || mesh_only_fallback)) || mesh_fallback_forced;
     }
     VkPhysicalDeviceVulkan12Features vk12{};
     VkPhysicalDeviceVulkan13Features vk13{};
@@ -223,14 +226,20 @@ bool pools_mirrored();   // ((Triforce, upstream #2464) vk_memory.cpp mirror_on:
 void memory_ram_watch(uint64_t presents);
 bool memory_ram_low();                       // (under 3 GB available, or a tenth of a PC of more than 30 GB)
 bool memory_ram_short();                     // (under 1.5 GB available at two looks in a row)
+bool memory_ram_short_made();                // ((Triforce, 12-03) the same under the floor of what was made ahead: 128 MB on
+                                             // AMD's integrated GPUs, else memory_ram_short's; vk_memory.cpp ram_made_floor)
 // ((Triforce, 11-22, the performance audit's MEM-141) the swap-aware pressure hold (vk_memory.cpp, linux_pressure.h; off unless
-// RX_VK_SWAP_RESERVE_MB is set, never on Windows): whether it is on, the cut of an integrated GPU's texture budget, the bytes
-// a valve gave (1: staging arenas, 2: capture spares; the imports count themselves), and the imports' limit for the episode
+// RX_VK_SWAP_RESERVE_MB is set, or on the Steam Deck since 12-06; never on Windows): whether it is on, the cut of an integrated
+// GPU's texture budget, the bytes a valve gave (1: staging arenas, 2: capture spares; the imports count themselves), and the
+// imports' limit for the episode
 bool memory_swap_hold();
 uint64_t memory_swap_cut();
 void memory_swap_valve(int valve, uint64_t bytes);
 uint64_t memory_swap_episode_want();
 void memory_swap_gave(uint64_t bytes);
+// ((Triforce, 12-06) the Steam Deck's APU (gpu_clock.h deck_apu), where the swap hold and the pipeline cache's letting go for the
+// RAM are on unless their switches say otherwise; false before the device is made
+bool memory_on_deck();
 bool memory_ram_fits(uint64_t bytes);        // (a copy of that many bytes fits in the RAM available, with 2 GB to spare)
 bool memory_ram_fits_now(uint64_t bytes);    // ((Triforce) the same with the RAM looked at now: the preparation's checkpoints)
 void memory_process(uint64_t* working_set, uint64_t* private_bytes);   // (the process's, asked now; 0 when not known)
@@ -312,6 +321,9 @@ void cache_set_states_done();
 /// pool or texture), RX_VK_CHECKPOINTS. (Triforce) And the boundaries between them (checkpoint_kinds.h): w the write-back diff
 /// pass, r and z a recording begun and ended, v its uploads begun, p, M and P the present's blit begun, its menu, its end
 void checkpoint_mark(VkCommandBuffer cmd, uint64_t key, char kind);
+/// ((Triforce) RX_VK_CHECKPOINTS) A marker of a ray tracing pass, by its name (kind R: the report prints the name). `name` is a
+/// string literal (rt_mark, vk_rt.h): it is kept, and printed after the frame that set it
+void checkpoint_name_mark(VkCommandBuffer cmd, const char* name);
 /// (Triforce) The device lost's report: the queue's timeline and the replay's ways (vk_replay.cpp), the memory work under way and
 /// the mirrors' piece binds the submits wait for (vk_memory.cpp). Read without their locks: the thread that lost the device may
 /// hold them
@@ -587,6 +599,11 @@ void vma_piece_free(VmaAllocation allocation);
 /// (Triforce) the mirrors' pieces made resident in this recording, bound before it is submitted (vk_memory.cpp)
 void memory_mirror_binds_flush();
 bool memory_mirror_bind_wait(VkSemaphoreSubmitInfo* wait);   // (and the wait a queue submission makes for those binds)
+/// ((Triforce) RX_VK_SPARSE_TEX_TIMELINE=1) a sparse texture's binds on that timeline (vk_memory.cpp): on or not; one bind
+/// (takes dev.present_mu; *signaled the value it reaches); the CPU's wait for a value before the texture's memory is freed
+bool memory_sparse_texture_timeline();
+VkResult memory_sparse_texture_bind(const VkBindSparseInfo& bi, bool idle, uint64_t* signaled);
+void memory_sparse_texture_done(uint64_t value);
 /// (Triforce, vk_memory.cpp) The memory handling played on NVIDIA cards only (mirrors in pieces, compacted textures): on there,
 /// and on trial on a card of another make until triforce_memtrial.txt says it passed or failed. tick: at the 600th presents;
 /// device_lost: from device_lost(). used: a part's first real use (a piece of a mirror bound, a texture made in the compacted
@@ -601,6 +618,9 @@ void memory_trial_orderly_end();   // (the menu's Restart and Exit: no verdict f
 /// (Triforce) Set while the start's own shader work runs (vk_main.cpp started_up): a fault in the driver then starts the game
 /// again (vk_draw.cpp driver_fault_restart, Windows)
 extern std::atomic<bool> startup_work_on;
+/// ((Triforce, 12-08) Set once the start's own shader work is over (vk_main.cpp started_up): the title's guard
+/// (startup_guard.h, HOS_OPT_STARTUP_OVER) times the game's start from here
+extern std::atomic<bool> startup_work_over;
 /// Device-local memory this process uses and what the driver allows it now (VK_EXT_memory_budget), summed over the
 /// device-local heaps; false when unknown
 bool vram_usage(uint64_t* used, uint64_t* budget, uint64_t* block_free = nullptr);
@@ -624,6 +644,7 @@ void invalidate_lost_surface();
 void retire_swapchain();
 bool replay_start();                          // vk_replay.cpp
 bool precompile_wanted();                     // vk_draw.cpp
+uint64_t probe_load_ram_mb();                 // ((Triforce, 12-08) vk_draw.cpp: the RAM available, MB, for the load marker's filter; UINT64_MAX: unknown)
 void precompile_run(void (*progress)(size_t done, size_t total));
 void texture_pipelines_unprepared();         // ((Triforce) vk_draw.cpp: no precompile: the cache read, the converters made)
 VkResult shared_cache_compute(const VkComputePipelineCreateInfo* ci, VkPipeline* out);   // (vk_draw.cpp: through that cache)
@@ -638,6 +659,7 @@ bool prepare_is_update();
 void prepare_background();
 void state_list_run();                        // (an update: the state list's pipelines noted before precompile_run)
 void predict_background();   // (Triforce: the predicted pipelines predict_run did not get to, built behind the game)
+void warm_rest_close();      // ((Triforce, 12-03) the window closed: the driver's part's rest stops, its journal cleared: warm_fore.h)
 void frame_shown_note(int draws);   // (Triforce, 11-14: a frame was shown with this many draws; the builder rests in play)
 void predict_plan_ensure();  // (Triforce: its plan, made before the precompile when an older build prepared this install)
 void predict_run(void (*progress)(size_t done, size_t total));   // (after a prepare_run that prepared: the notes' predictions)

@@ -56,16 +56,31 @@ struct Stages {
 struct Program {
     std::atomic<bool> ready{false};
     uint64_t key = 0;   // ((Triforce, PIPE-30) read by the bounded wait)
-    bool failed = false, fallback = false, fallback_task = false;
+    bool failed = false, fallback = false, fallback_task = false, compute = false;
     int layout = 1, fallback_topology = 0;
     Stages stages{&ready, {}};
 };
-struct PipeEntry { std::atomic<bool> ready{false}; VkPipeline pipeline = 1; };
+struct PipeEntry { std::atomic<bool> ready{false}; std::atomic<VkPipeline> pipeline{1}; };
 struct Targets { bool persistent = true; void* depth = nullptr; };   // ((Triforce, PIPE-29) depth: read by the budget)
 struct NvnState { struct { bool dt = false; } ds; };
 struct ParLock {};
 struct DrawArgs { bool indirect = true; int groups[3]{1, 1, 1}; int first_task = 0; };
 int fallback_task_groups(const Program&) { std::abort(); }
+// ((Triforce, 12-08) the ray tracing scene's capture pass of a native mesh draw, vk_draw.cpp rt_capture_*: never taken here)
+bool rt_capture_only = false;
+bool rt_capture_unready(const Program&) { return false; }
+void rt_capture_drop() { std::abort(); }
+void rt_capture_draw(int, NvnState&, const Program&, const DrawArgs&, const Targets&) { std::abort(); }
+// (the Ray tracing rows' lit variants, vk_rt_lit.cpp: no row on here)
+namespace rt {
+enum : int { kGI = 4, kRefl = 8 };
+struct LitSets { bool gi = false; unsigned char refl = 0; };
+inline bool on() { return false; }
+inline int mode() { return 0; }
+inline Program* lit_variant(const Program&) { std::abort(); }
+inline LitSets lit_sets(const Program&) { std::abort(); }
+}
+bool fallback_pipelines_made_late(Program&) { std::abort(); }
 void draw(int, NvnState&, const DrawArgs&) { std::abort(); }
 Program* current;
 PipeEntry pipe_entry;
@@ -187,7 +202,7 @@ def main():
     args = parser.parse_args()
     src = (args.source / "gpu/vk/vk_draw.cpp").read_text(encoding="utf-8")
     try:
-        helper_start = src.index("static bool writes_memory(const Program& p)")
+        helper_start = src.index("static bool writes_memory(const Program& p) {")  # (its definition: a declaration comes before)
         helper_end = src.index("enum class FallbackRole", helper_start)
         start = src.index("    static const bool always_wait =", src.index("void draw(VkCommandBuffer"))
         end = src.index("    cur_program = &p;", start)

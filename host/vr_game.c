@@ -34,15 +34,26 @@
 const MkwVkXr *rx_xr(void);   /* (rx_backend.c) */
 int rx_option(int id, int otherwise);
 
-static const uint8_t *gw(void) { return (const uint8_t *)GP(0); }
-static int rd(uint64_t a, void *out, size_t n) { return oot_data_rd(gw(), a, out, n); }
-static uint64_t rd_ptr(uint64_t a) { return oot_data_ptr(gw(), a); }
+/* (the game data through oot_game_data.h, inside the heap and the image alone (gm: this thread's view of them, made at each
+   call); any other read through oot_game.c's, which takes a committed region anywhere else) */
+static const OotDataMem *gm(void) {
+#if defined(_MSC_VER)
+    static __declspec(thread) OotDataMem m;
+#else
+    static __thread OotDataMem m;
+#endif
+    m = oot_data_host_mem();
+    return &m;
+}
+static int rd(uint64_t a, void *out, size_t n) { return oot_game_rd(a, out, n); }
+static uint64_t rd_ptr(uint64_t a) { return oot_game_ptr(a); }
 static uint64_t now_ns(void) { return (uint64_t)hos_now_ns(); }
 
+#define OOT_DATA_SPACE (1ULL << 39)   /* (the guest window's reach) */
 /* n bytes at a are committed read-write memory of the game's */
 static int game_rw(uint64_t a, size_t n) {
     /* (the game's heap is committed read-write whole (host/hos_mem.c): no VirtualQuery there, which costs milliseconds a
-       call in this address space (gpu/vk/oot_game_data.h oot_data_rd); first person's poke runs every frame) */
+       call in this address space; first person's poke runs every frame) */
     if (a >= HOS_HEAP_BASE && a - HOS_HEAP_BASE < hos_heap_size && n <= hos_heap_size - (a - HOS_HEAP_BASE)) return 1;
     MEMORY_BASIC_INFORMATION mi;
     if (!a || a >= OOT_DATA_SPACE || n > OOT_DATA_SPACE - a || !VirtualQuery(GP(a), &mi, sizeof mi) || mi.State != MEM_COMMIT ||
@@ -122,9 +133,9 @@ static uint64_t g_power_until;
 int vr_game_sidestep(void) { return g_sidestep; }
 void hos_vr_screen(Ctx *c, int open) {
     if (!xr()) return;
-    const uint64_t param = oot_data_ptr(gw(), c->x[0] + 32) & ~3ULL, text = param ? oot_data_ptr(gw(), param) : 0;
+    const uint64_t param = rd_ptr(c->x[0] + 32) & ~3ULL, text = param ? rd_ptr(param) : 0;
     char name[16] = "";
-    if (!text || !oot_data_rd(gw(), text, name, sizeof name - 1)) return;
+    if (!text || !rd(text, name, sizeof name - 1)) return;
     name[sizeof name - 1] = 0;
     if (strncmp(name, "ShortCutBG_00", 13)) return;
     xr()->item_bar(open);
@@ -136,7 +147,7 @@ const char *vr_game_held(void) { return g_held; }
 int vr_game_two_handed(void) {
     if (g_item_out) return 0;
     char weapon[64] = "";
-    oot_data_text(gw(), "PlayerStatus.EquipWeapon", weapon);
+    oot_data_text(gm(), "PlayerStatus.EquipWeapon", weapon);
     return strstr(weapon, "Biggoron") != NULL;
 }
 
@@ -147,7 +158,7 @@ int vr_game_two_handed(void) {
    game's own Equipment page does ---- */
 #define WORN_HEAD 0xc27c80fbu
 static int worn_head(void) {
-    const uint64_t e = oot_data_entry(gw(), 0, 0x18, WORN_HEAD);
+    const uint64_t e = oot_data_entry(gm(), 0, 0x18, WORN_HEAD);
     uint8_t b = 0;
     return e && rd(e + 0x16, &b, 1) && (b & 1);
 }
@@ -161,12 +172,12 @@ static void game_call(Ctx *c, uint64_t fn, uint64_t a0, uint64_t a1, uint64_t a2
     *c = saved;
 }
 static void worn_head_set(Ctx *c, int on) {
-    const uint64_t mgr = oot_data_gdm(gw());
+    const uint64_t mgr = oot_data_gdm(gm());
     if (mgr) game_call(c, 0x806a2b20ULL, mgr, (uint64_t)(on != 0), WORN_HEAD, 0);
 }
 static void head_item_set(Ctx *c, const char *value) {
     A64Fn set = a64_lookup(0x80464840ULL);
-    const uint64_t mgr = oot_data_gdm(gw()), desc = oot_data_entry(gw(), 32, 0x20, oot_data_hash("PlayerStatus"));
+    const uint64_t mgr = oot_data_gdm(gm()), desc = oot_data_entry(gm(), 32, 0x20, oot_data_hash("PlayerStatus"));
     const size_t n = strlen(value) + 1;
     if (!set || !mgr || !desc || n > 64) return;
     const Ctx saved = *c;
@@ -181,7 +192,7 @@ static void head_item_set(Ctx *c, const char *value) {
 }
 /* an item got once (struct 0xade0ef78's Bool of its name): the Lens of Truth only once it is his */
 static int got_once(const char *name) {
-    const uint64_t desc = oot_data_entry(gw(), 32, 0x20, 0xade0ef78u), members = desc ? rd_ptr(desc + 8) : 0;
+    const uint64_t desc = oot_data_entry(gm(), 32, 0x20, 0xade0ef78u), members = desc ? rd_ptr(desc + 8) : 0;
     uint32_t size = 0;
     if (!members || !rd(desc + 20, &size, 4) || !size) return 0;
     const uint32_t h = oot_data_hash(name);
@@ -189,7 +200,7 @@ static int got_once(const char *name) {
         uint32_t pair[2];
         if (!rd(members + (uint64_t)i * 8, pair, 8) || !pair[0]) return 0;
         if (pair[0] != h) continue;
-        const uint64_t e = oot_data_entry(gw(), 0, 0x18, pair[1]);
+        const uint64_t e = oot_data_entry(gm(), 0, 0x18, pair[1]);
         uint8_t b = 0;
         return e && rd(e + 0x16, &b, 1) && (b & 1);
     }
@@ -200,7 +211,7 @@ static char head_want[64];   /* (the item head_sync waits for) */
 static char last_mask[64];   /* (the last mask in the member: dragged on again after the Lens of Truth took its place) */
 static void head_take(Ctx *c, int request) {
     char now[64] = "";
-    oot_data_text(gw(), "PlayerStatus.EquipHeadArmor", now);
+    oot_data_text(gm(), "PlayerStatus.EquipHeadArmor", now);
     if (request == 3) worn_head_set(c, 0), hos_log("vr: head: off");
     else if (request == 1 && strstr(now, "Mask")) worn_head_set(c, 1), hos_log("vr: head: %s on", now);
     else if (request == 1 && last_mask[0]) {   /* (the Lens in its place: the last mask back) */
@@ -220,7 +231,7 @@ static void head_take(Ctx *c, int request) {
 static void head_sync_step(Ctx *c) {
     if (head_sync <= 0) return;
     char now[64] = "";
-    oot_data_text(gw(), "PlayerStatus.EquipHeadArmor", now);
+    oot_data_text(gm(), "PlayerStatus.EquipHeadArmor", now);
     if (!strcmp(now, head_want) || --head_sync == 0) {
         head_sync = 0;
         const uint64_t ps = rd_ptr(0x84c9e0d0ULL), pch = ps ? rd_ptr(ps) : 0;   /* (the pouch at [[main 0x84c9e0d0]]) */
@@ -378,7 +389,7 @@ static int hand_item(char out[96]) {
     const uint64_t actor = player();
     const int child = oot_childhood();
     uint32_t item = 0;
-    oot_data_enum(gw(), child ? "PlayerStatus.AssignableItem.Child" : "PlayerStatus.AssignableItem.Adult", &item);
+    oot_data_enum(gm(), child ? "PlayerStatus.AssignableItem.Child" : "PlayerStatus.AssignableItem.Adult", &item);
     /* the hand items by their AssignableItem value; a bottle 'A'..'E' by its slot */
     static const struct { const char *value, *model; } items[] = {
         {"SlingShot", "Weapon_Range_SlingShot"}, {"Bow", "Weapon_Range_Bow"}, {"Hookshot", "Item_Hookshot.Item_Hookshot_Body"},
@@ -462,7 +473,7 @@ static int hand_item(char out[96]) {
     char key[96];
     uint32_t what = 0;
     snprintf(key, sizeof key, "PlayerStatus.AssignableItem.BottleInfo.Bottle%c.BottleItem", held[0]);
-    oot_data_enum(gw(), key, &what);
+    oot_data_enum(gm(), key, &what);
     snprintf(out, 96, "Item_Bottle");   /* empty, or what has no model of its own (the potions' other colours, fire) */
     for (size_t i = 0; i < sizeof bottles / sizeof *bottles; i++)
         if (what == oot_data_hash(bottles[i].value)) snprintf(out, 96, "%s", bottles[i].model);
@@ -580,9 +591,9 @@ static const char *bottle_actor(char slot, uint32_t *what) {
     int owned = 0;
     *what = 0;
     snprintf(key, sizeof key, "PlayerStatus.AssignableItem.BottleInfo.Bottle%c.IsValid", slot);
-    if (!oot_data_flag(gw(), key, &owned) || !owned) return NULL;
+    if (!oot_data_flag(gm(), key, &owned) || !owned) return NULL;
     snprintf(key, sizeof key, "PlayerStatus.AssignableItem.BottleInfo.Bottle%c.BottleItem", slot);
-    oot_data_enum(gw(), key, what);
+    oot_data_enum(gm(), key, what);
     for (size_t i = 0; i < sizeof contents / sizeof *contents; i++)
         if (*what == oot_data_hash(contents[i].value)) return contents[i].actor;
     return NULL;
@@ -659,7 +670,7 @@ static void vr_tick(Ctx *c, const MkwVkXr *x) {
     }
     if (x->head_worn) {   /* his head's item and whether it is worn: the mask's and the Lens of Truth's gestures */
         char head[64] = "";
-        oot_data_text(gw(), "PlayerStatus.EquipHeadArmor", head);
+        oot_data_text(gm(), "PlayerStatus.EquipHeadArmor", head);
         if (strstr(head, "Mask")) snprintf(last_mask, sizeof last_mask, "%s", head);
         if (!last_mask[0]) {   /* ((Triforce VR) none in the member since the load (the Lens of Truth there, or nothing): the mask he
                                   holds, the one with stock in the pouch (the Equipment page's single mask slot), checked twice a second */
@@ -677,7 +688,7 @@ static void vr_tick(Ctx *c, const MkwVkXr *x) {
                     char key[96];
                     int32_t stock = 0;
                     snprintf(key, sizeof key, "PouchData.%s.StockNum", masks[i]);
-                    const int ok = oot_data_int(gw(), key, &stock);
+                    const int ok = oot_data_int(gm(), key, &stock);
                     so += snprintf(stocks + so, sizeof stocks - so, " %s=%d", masks[i] + 17, ok ? stock : -1);
                     if (ok && stock > 0 && !last_mask[0])
                         snprintf(last_mask, sizeof last_mask, "%s", masks[i]), hos_log("vr: head: the mask held: %s", masks[i]);
@@ -863,7 +874,7 @@ void vr_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
         stick[2] = stick_aim[0], stick[3] = stick_aim[1];   /* ((Triforce VR) the pointed aim's stick: steer_aim */
         /* (the game's own camera inversions turned back: the steering pushes the way the pointer is) */
         int rev_x = 0, rev_y = 0;
-        oot_data_flag(gw(), "OptionData.IsCameraRightLeftReverse", &rev_x), oot_data_flag(gw(), "OptionData.IsCameraUpDownReverse", &rev_y);
+        oot_data_flag(gm(), "OptionData.IsCameraRightLeftReverse", &rev_x), oot_data_flag(gm(), "OptionData.IsCameraUpDownReverse", &rev_y);
         if (rev_x) stick[2] = stick[2] == INT32_MIN ? INT32_MAX : -stick[2];
         if (rev_y) stick[3] = stick[3] == INT32_MIN ? INT32_MAX : -stick[3];
     }
@@ -873,7 +884,7 @@ void vr_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
     {   /* ((Triforce VR) Immersive, aiming: the game's own horizontal camera inversion turned back, so the aim goes the way it is pushed */
         const int imm_aim = !rx_option(1, 0) && g_aiming && !strcmp(cfg_value("VR_VIEW"), "head") && !strcmp(cfg_value("VR_CAMERA"), "third");
         int reversed = 0;
-        if (imm_aim) oot_data_flag(gw(), "OptionData.IsCameraRightLeftReverse", &reversed);
+        if (imm_aim) oot_data_flag(gm(), "OptionData.IsCameraRightLeftReverse", &reversed);
         if (imm_aim && reversed) stick[2] = stick[2] == INT32_MIN ? INT32_MAX : -stick[2];
     }
     if (immersive) {   /* (Turn Speed, tenths: the orbit's push scaled, the stick's range kept) */

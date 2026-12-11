@@ -123,6 +123,10 @@ int extern_guarded_shader_module(const VkShaderModuleCreateInfo* ci, VkShaderMod
     return vkCreateShaderModule(dev.device, ci, nullptr, m);
 }
 void size_move(VkShaderModule, VkShaderModule) {}
+// ((Triforce, 12-03) prepare_modules.h's rule: the cache's loader is play's, never the preparation's pass, so every module is
+// made here, which is what this test counts. tests/test_prepare_modules.py has the pass)
+bool module_made_here() { return true; }
+std::atomic<int64_t> st_modules_left_out{0};
 // (Triforce, RX_VK_SPV_PACK: vk_shader.cpp's packing of a ready program's stages. Off here, as with RX_VK_SPV_PACK=0:
 // every stage keeps its module, which is what this test counts. tests/test_spv_store.py has the packing)
 void pack_note(VkShaderModule, const uint32_t*, size_t) {}

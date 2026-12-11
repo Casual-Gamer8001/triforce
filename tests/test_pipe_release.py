@@ -106,7 +106,8 @@ def check_source():
         raise SystemExit("vk_draw.cpp reaches into the pipeline table in a way this test does not know")
     tick = between(draw, "void pipelines_release_tick(uint64_t presents) {", "\n}\n")
     for need, why in (('getenv("RX_VK_PIPE_RELEASE")', "the switch"),
-                      ("pipe_release::due(memory_ram_short(), presents, last, every)", "the RAM's rule"),
+                      # ((Triforce, 12-03) the floor of what was made ahead: vk_memory.cpp ram_made_floor)
+                      ("pipe_release::due(memory_ram_short_made(), presents, last, every)", "the RAM's rule"),
                       ("ParLock lk;\n        std::lock_guard nl(note_mu);", "the table's two locks"),
                       ("!e.looked.load(std::memory_order_acquire) && e.ready.load(std::memory_order_acquire) &&\n"
                        "                   e.pipeline.load(std::memory_order_relaxed) && !e.fast.load(std::memory_order_relaxed);",

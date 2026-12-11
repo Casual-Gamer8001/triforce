@@ -361,6 +361,9 @@ struct Pooled {
     uint32_t memory_type = UINT32_MAX;
     bool dedicated = true;
     bool classed = false;   // (an allocation of a size class: in pool_by_class)
+    // ((Triforce, RX_VK_RECORDER_RETIRED) the recorder's ring when it came in: pool_take_memory's destroys wait unless the recorder
+    // is past it (rec::Retired)
+    uint64_t ring = UINT64_MAX;
 };
 std::mutex pool_mu;
 std::list<Pooled> pool_age;   // (every pooled image, the one that has waited longest at the front)
@@ -488,6 +491,7 @@ void pool_put(Dead& d) {
     pool_age.push_back(Pooled{d.pool_key, d.image, d.allocation, std::move(d.view_map), d.bytes, frame_no, fit.bytes, fit.offset,
                               fit.memory_type, fit.dedicated});
     target_pool[d.pool_key].push_back(std::prev(pool_age.end()));
+    pool_age.back().ring = rec::ring_mark();   // ((Triforce) every packet that names it was written before: rec::Retired)
     pool_bytes += d.bytes, pool_n++;
     if (reuse_memory_level() >= 1) {
         const auto node = std::prev(pool_age.end());
@@ -559,9 +563,13 @@ bool pool_take_memory(ImageNeed& need, VkImage& image, VmaAllocation& allocation
     }
     VkImage made = VK_NULL_HANDLE;
     if (!create_aliasing_image(*need.ci, best->allocation, made)) return st_pool_miss[(int)Miss::not_bound]++, false;
-    for (auto& kv : best->views)
-        if (kv.second) vkDestroyImageView(dev.device, kv.second, nullptr);
-    vkDestroyImage(dev.device, best->image, nullptr);
+    {
+        // ((Triforce, RX_VK_RECORDER_RETIRED=1) the recorder past what named them when it was pooled: no wait for it)
+        rec::Retired retired(best->ring);
+        for (auto& kv : best->views)
+            if (kv.second) vkDestroyImageView(dev.device, kv.second, nullptr);
+        vkDestroyImage(dev.device, best->image, nullptr);
+    }
     if (auto of = target_pool.find(best->key); of != target_pool.end()) {
         auto& q = of->second;
         if (auto at = std::find(q.begin(), q.end(), best); at != q.end()) q.erase(at);
@@ -3479,6 +3487,9 @@ void destroy_later(Texture& tex) {
             if (kv.second) d.views.push_back(kv.second);
     }
     d.memory = tex.sparse_chunks;
+    // ((Triforce) RX_VK_SPARSE_TEX_TIMELINE=1: a bind is waited for by the submissions after it, not by the CPU; one made after
+    // the texture's last submission, and before any other, may still be on the queue. At once when the GPU has passed it)
+    if (!d.memory.empty()) memory_sparse_texture_done(tex.sparse_tl);
     dead.push_back(std::move(d));
     texpack_gone(tex);   // ((Triforce, 11-24) Evil HD's texture pack: its image and views go with it)
     if (tex.twin3d) {   // (Triforce: its one-slice 3D copy goes with it)
@@ -5821,6 +5832,11 @@ VkImageView twin3d_view(Texture* tex, VkFormat f, uint32_t level0, uint32_t nlev
 // (texpack_pressure). RX_VK_TEX_PACK=0: no pack; RX_VK_TEX_PACK_LOG=1: each key looked
 // up, found or not (the lab's, to make a pack for a place). The folder: triforce_texpack in the game folder ----
 
+// ((Triforce, 12-08) vk_texture.h texture_pack_generation: moved with destroy_gen wherever the pack's images make views go stale,
+// and nowhere else; the ray tracing's cut-out bits are baked again by it, vk_rt_hit.cpp)
+std::atomic<uint64_t> pack_gen{0};
+uint64_t texture_pack_generation() { return pack_gen.load(std::memory_order_relaxed); }
+
 namespace texpack {
 // (whether the use is past the emergency line, texpack_pressure: no new image meanwhile)
 bool pressed = false;
@@ -6157,7 +6173,7 @@ void frame() {
         } else
             ++it;
     }
-    if (any) destroy_gen++;
+    if (any) destroy_gen++, pack_gen.fetch_add(1, std::memory_order_relaxed);
 }
 bool srgb(VkFormat f) {
     switch (f) {
@@ -6428,7 +6444,7 @@ void texpack_tick() {
             if (!now && kv.second->hd) texpack_gone(*kv.second), kv.second->pack_state = 3;
         }
         if (!now && before) logf("vk: texture pack: Evil HD off: its %llu MB of video memory let go", (unsigned long long)(before >> 20));
-        if (any) destroy_gen++;
+        if (any) destroy_gen++, pack_gen.fetch_add(1, std::memory_order_relaxed);
     }
     was = now;
 }
@@ -6851,6 +6867,10 @@ bool readback_submit_wait() {
     {
         std::lock_guard qk(dev.present_mu);   // (one queue: submits and presents take turns)
         queue_flush_locked();
+        // ((Triforce) RX_VK_SPARSE_TEX_TIMELINE=1: a sparse texture read back after its binds, as the replay's submissions are)
+        VkSemaphoreSubmitInfo bind_wait;
+        if (memory_sparse_texture_timeline() && memory_mirror_bind_wait(&bind_wait))
+            si.waitSemaphoreInfoCount = 1, si.pWaitSemaphoreInfos = &bind_wait;
         if (vkQueueSubmit2(dev.queue, 1, &si, rb_fence) != VK_SUCCESS) return false;
     }
     const VkResult r = vkWaitForFences(dev.device, 1, &rb_fence, VK_TRUE, 5000000000ull);
@@ -7420,35 +7440,46 @@ bool sparse_flush(Texture* tex) {
     bi.pImageBinds = &ib;
     bi.imageOpaqueBindCount = sparse_opaque.empty() ? 0 : 1;
     bi.pImageOpaqueBinds = &ob;
-    static VkFence fence = VK_NULL_HANDLE;
-    if (!fence) {
-        VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-        if (vkCreateFence(dev.device, &fi, nullptr, &fence) != VK_SUCCESS) {   // (never a bind waited on through a null fence)
-            fence = VK_NULL_HANDLE;
-            static int logged;   // (retried on the next write: capped like the other sparse messages)
-            if (logged++ < 8) logf("vk: sparse texture %#llx: no fence for its binds", (unsigned long long)tex->gpu);
-            sparse_unqueue(tex);
-            return false;
+    // (bound before any work that writes the blocks is submitted. And after the work submitted before is done: a sparse
+    // bind is not ordered with command buffers by their barriers, and one that landed while a pass sampled the image
+    // changed what the pass read part-way through its tiles. Opt-in, RX_VK_SPARSE_IDLE=1: MKW binds hundreds of blocks a
+    // race, and the replay's stalls at each made its other races worse)
+    static const bool no_idle = getenv("RX_VK_SPARSE_IDLE") == nullptr;
+    static int64_t binds;
+    VkResult res;
+    if (memory_sparse_texture_timeline()) {
+        // ((Triforce) RX_VK_SPARSE_TEX_TIMELINE=1: on the mirrors' binds timeline, which every submission of recordings after
+        // it waits for on the GPU (memory_mirror_bind_wait), not waited for here. The fence's wait below waited for the whole
+        // queue, on the recording thread, at each bind)
+        uint64_t signaled = 0;
+        res = memory_sparse_texture_bind(bi, !no_idle, &signaled);
+        if (res == VK_SUCCESS) tex->sparse_tl = signaled;
+        if (++binds % 200 == 0) logf("vk: %lld sparse binds", (long long)binds);
+    } else {   // (waited for here, on the recording thread)
+        static VkFence fence = VK_NULL_HANDLE;
+        if (!fence) {
+            VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+            if (vkCreateFence(dev.device, &fi, nullptr, &fence) != VK_SUCCESS) {   // (never a bind waited on through a null fence)
+                fence = VK_NULL_HANDLE;
+                static int logged;   // (retried on the next write: capped like the other sparse messages)
+                if (logged++ < 8) logf("vk: sparse texture %#llx: no fence for its binds", (unsigned long long)tex->gpu);
+                sparse_unqueue(tex);
+                return false;
+            }
+        }
+        {
+            std::lock_guard qk(dev.present_mu);
+            queue_flush_locked();
+            if (!no_idle) vkQueueWaitIdle(dev.queue);
+            res = vkQueueBindSparse(dev.queue, 1, &bi, fence);
+            if (++binds % 200 == 0) logf("vk: %lld sparse binds", (long long)binds);
+        }
+        if (res == VK_SUCCESS) {
+            vkWaitForFences(dev.device, 1, &fence, VK_TRUE, UINT64_MAX);
+            vkResetFences(dev.device, 1, &fence);
         }
     }
-    VkResult res;
-    {   // (bound before any work that writes the blocks is submitted: waited for here, on the recording thread. And
-        // after the work submitted before is done: a sparse bind is not ordered with command buffers by their
-        // barriers, and one that landed while a pass sampled the image changed what the pass read part-way through
-        // its tiles. Opt-in, RX_VK_SPARSE_IDLE=1: MKW binds hundreds of blocks a race, and the replay's stalls at
-        // each made its other races worse)
-        static const bool no_idle = getenv("RX_VK_SPARSE_IDLE") == nullptr;
-        static int64_t binds;
-        std::lock_guard qk(dev.present_mu);
-        queue_flush_locked();
-        if (!no_idle) vkQueueWaitIdle(dev.queue);
-        res = vkQueueBindSparse(dev.queue, 1, &bi, fence);
-        if (++binds % 200 == 0) logf("vk: %lld sparse binds", (long long)binds);
-    }
-    if (res == VK_SUCCESS) {
-        vkWaitForFences(dev.device, 1, &fence, VK_TRUE, UINT64_MAX);
-        vkResetFences(dev.device, 1, &fence);
-    } else {
+    if (res != VK_SUCCESS) {
         static int failed;   // (retried on the next write: capped like the other sparse messages)
         if (failed++ < 8) logf("vk: sparse texture %#llx: binding failed (%d)", (unsigned long long)tex->gpu, (int)res);
         sparse_unqueue(tex);
@@ -8576,6 +8607,23 @@ bool commit_now(uint64_t* avail, uint64_t* limit) {
     return false;
 #endif
 }
+/// ((Triforce, 12-04, AMD handheld) The textures' cap on an integrated GPU (texture_frame): 2560 MB, and 2048 MB on AMD's on
+/// Windows with under 20 GB of RAM (mem_parts.h's kSpareRamBytes, the capture spares' line). On the Ally X's 890M (16 GB for
+/// Windows) 2048 against 2560 in two A/Bs: the 1% low 27.50 against 26.24 (queue12 fp, N=5) and 30.77 against 29.09 (queue13
+/// ba, N=3), the frame-time spread -5%, 0.35 GB less VRAM and 0.4 GB less commit. Elsewhere 2560 MB, as before
+uint64_t integrated_texture_cap() {
+#ifdef _WIN32
+    static const uint64_t cap = [] {
+        MEMORYSTATUSEX ms{};
+        ms.dwLength = sizeof ms;
+        const bool under_20gb = GlobalMemoryStatusEx(&ms) && ms.ullTotalPhys && ms.ullTotalPhys < (20ull << 30);
+        return dev.props.vendorID == 0x1002 && under_20gb ? 2048ull << 20 : 2560ull << 20;
+    }();
+    return cap;
+#else
+    return 2560ull << 20;
+#endif
+}
 void texture_sweep(uint64_t completed, bool sweep, uint64_t budget, uint64_t evict_to, bool known, uint64_t used, uint64_t allowed,
                    bool dead_only, uint64_t hold_to, uint64_t rule_to);
 /// ((Triforce) RX_VK_GPU_WRITE_HISTORY) the GPU's buffer writes of the recordings done by `completed` published (each present, and
@@ -8846,10 +8894,16 @@ void texture_frame(uint64_t completed) {
     {   // (hookshot) an integrated GPU's "VRAM" is the system's RAM, which the game's own ~10 GB also needs: 70% of what the driver allows
         // was 5.3 GB of textures on a 16 GB laptop with a Radeon 780M, and the PC ran out of memory in Hyrule Field within minutes
         // (Discord, 2026-11-09). At most 2.5 GB there unless RX_VK_VRAM_MB says otherwise
+        // ((Triforce, 12-03, AMD handheld) the same with 8 GB set aside by the BIOS: RX_VK_VRAM_MB=4096 on the Ally X's 890M held
+        // 3.5-3.7 GB of textures and lost to 2560 MB, its 1% and 0.1% lows lower in all four scenes (queue10, tb_v4*))
+        // ((Triforce, 12-04, AMD handheld) and 2048 MB on AMD's on Windows with under 20 GB of RAM: integrated_texture_cap)
         static bool told;
-        if (!getenv("RX_VK_VRAM_MB") && dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU && own > (2560ull << 20)) {
-            own = 2560ull << 20;
-            if (!told) told = true, logf("vk: an integrated GPU shares the system's RAM: textures at most 2560 MB (RX_VK_VRAM_MB=<MB>: other)");
+        const uint64_t cap = integrated_texture_cap();
+        if (!getenv("RX_VK_VRAM_MB") && dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU && own > cap) {
+            own = cap;
+            if (!told)
+                told = true, logf("vk: an integrated GPU shares the system's RAM: textures at most %llu MB%s (RX_VK_VRAM_MB=<MB>: other)",
+                                  (unsigned long long)(cap >> 20), cap < (2560ull << 20) ? " (AMD's, on a PC under 20 GB of RAM)" : "");
         }
     }
     // (a smaller preset on a bigger card: the card's own; RX_VK_VRAM_MB and an integrated GPU's cap: preset_texture_budget)

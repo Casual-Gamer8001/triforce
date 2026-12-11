@@ -63,9 +63,12 @@ static SRWLOCK table_lock = SRWLOCK_INIT;
 static Obj **table;
 static uint64_t *table_keys;   /* each slot's object's key, beside it: a probe compares keys without visiting objects */
 static uint64_t cap, used;
-/* TICK-062 A4/B7, HOS_OBJ_PACK=1: the slot pointer and its key side by side (stride 2: {Obj *, key} pairs, 16 bytes) instead of
-   the pointer array and then the key array (stride 1): a probe touches one cache line, not two, before the object itself.
-   The same values at the same slot numbers, so every lookup answers as before. */
+/* TICK-062 A4/B7, HOS_OBJ_PACK=1 (off unless set): the slot pointer and its key side by side (stride 2: {Obj *, key} pairs,
+   16 bytes) instead of the pointer array and then the key array (stride 1): a probe touches one cache line, not two, before
+   the object itself. The same values at the same slot numbers, so every lookup answers as before. ((Triforce, 12-06, from the
+   AMD fixes package) exactly 0, or empty, is off: until then any value turned it on, 0 too.
+   The package's lab tour (RTX 5090, with HOS_EVENT_ATOMIC) put the two on at 221.8 fps against 220.6, 0.1% lows 89.6
+   against 84.9: not the default here yet) */
 static uint64_t tstride = 1;
 typedef struct Table {   /* (stride 1: the slots, then the keys, cap of each; stride 2: cap pairs) */
     uint64_t cap, stride;
@@ -199,7 +202,12 @@ static void insert_locked(Obj *o) {
     if (table && used * 2 >= cap && compact_on()) compact_locked();
     if (!table || used * 2 >= cap) {
         uint64_t ncap = cap ? cap * 2 : 1 << 16;
-        if (!cap) tstride = getenv("HOS_OBJ_PACK") ? 2 : 1;
+        if (!cap) {
+            const char *e = getenv("HOS_OBJ_PACK");
+            /* ((Triforce, 12-06) exactly 0, or empty: off, as unset. No call here: insert_locked is reached from WaitAny's
+               scan under mw_lock (tests/test_multiwait_wake.py allows no atoi) */
+            tstride = e && e[0] && !(e[0] == '0' && !e[1]) ? 2 : 1;
+        }
         const uint64_t ns = tstride;
         Table *t = (Table *)calloc(1, sizeof(Table) + ncap * (sizeof(Obj *) + sizeof(uint64_t)));
         Obj **nt = t->slot;
@@ -396,10 +404,13 @@ static Obj *obj_lookup(uint64_t key, int kind) {
     if (o && o->kind != kind) { __atomic_store_n(&o->kind, 0, __ATOMIC_RELEASE); o = NULL; }   /* memory reused for another kind of object */
     if (!o && (o = find_dead_locked(key))) {
         /* the same address initialized again (an object on a stack, every frame): its own tombstone, as new (the
-           lock and condition variable stay as they are: nothing holds them now) */
+           lock and condition variable stay as they are: nothing holds them now). ((Triforce, 12-04) All but mwait: a
+           thread still asleep on it (a game that initializes an event again while one waits) counts itself out on its
+           way out; zeroed, the next signal or unlock read no sleeper and woke none, and the sleeper slept for good) */
         free(o->q);
         free(o->links);
-        memset(&o->owner, 0, sizeof *o - offsetof(Obj, owner));
+        memset(&o->owner, 0, offsetof(Obj, mwait) - offsetof(Obj, owner));
+        memset((char *)o + offsetof(Obj, mwait) + sizeof o->mwait, 0, sizeof *o - offsetof(Obj, mwait) - sizeof o->mwait);
         __atomic_store_n(&o->kind, kind, __ATOMIC_RELEASE);
     }
     if (!o) {
@@ -478,15 +489,19 @@ static int mw_watched_at_locked(uint64_t key) {
 /* ((Triforce) HOS_EVENT_ATOMIC=1, off unless set: an event's state is one atomic word, set, taken and cleared without its
    lock, and a signal wakes only sleepers counted in (mwait), one where one sleeps; a change pokes the multi-waits only when
    the object's bucket of the watched keys below is not empty, without taking mw_lock. Measured elsewhere as part of a
-   series for the Market's frame stalls: workers waited on the event's lock and a virtual core behind every signal. Read once) */
+   series for the Market's frame stalls: workers waited on the event's lock and a virtual core behind every signal; on the
+   AMD fixes package's lab tour (NVIDIA, with HOS_OBJ_PACK, 12-04) +0.5% average fps, 0.1% lows 84.9 -> 89.6. Read once;
+   ((Triforce, 12-06) the line at the first event says which, once) */
 static volatile LONG event_atomic_on = -1;   /* (-1 until read: event_atomic; WaitAny's scan reads it as it stands, event_peek) */
 static int event_atomic(void) {
     LONG v = __atomic_load_n(&event_atomic_on, __ATOMIC_RELAXED);
     if (v < 0) {
         const char *e = getenv("HOS_EVENT_ATOMIC");
         v = e && *e && atoi(e) != 0;
-        __atomic_store_n(&event_atomic_on, v, __ATOMIC_RELAXED);
-        if (v) hos_log("sync: events set, taken and cleared without their lock (HOS_EVENT_ATOMIC=1)");
+        LONG unread = -1;   /* (two threads at once: the same answer, one line) */
+        if (__atomic_compare_exchange_n(&event_atomic_on, &unread, v, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+            hos_log(v ? "sync: events set, taken and cleared without their lock (HOS_EVENT_ATOMIC=1)"
+                      : "sync: events under their lock (HOS_EVENT_ATOMIC=1: without it)");
     }
     return (int)v;
 }
@@ -906,6 +921,38 @@ HLE(_ZN2nn2os12TryLockMutexEPNS0_9MutexTypeE) {
 HLE(_ZN2nn2os28IsMutexLockedByCurrentThreadEPKNS0_9MutexTypeE) {
     RET(__atomic_load_n(&obj(ARG(0), K_MUTEX)->owner, __ATOMIC_RELAXED) == hos_self());
 }
+/* ((Triforce, 12-08) A guest nn::os mutex locked and unlocked from host code as the game's own LockMutex and UnlockMutex do
+   it: the lookup's virtual-core checkpoint, recursive for the calling guest thread, the spin, the reservation for a woken
+   waiter, the wait with its HOS_MUTEX_TRACE, HOS_CHAIN and 10 s report. For a game fix that runs game code under a lock the
+   game forgot (host/oot_sound_queue.c: the sound stop queue's adder). c is the calling guest thread's context, whose x[30]
+   (the guest return address there) names the place in those lines and in HOS_MUTEX_WATCH's ("locked (host)", "unlock
+   (host)", once the mutex is held); guest is a mutex the game initialised. The lock answers 1 when its first attempt found
+   the mutex owned by another thread (it then waited for it), 0 when it was free, reserved for a woken waiter with no owner,
+   or this thread's own. tests/test_sound_queue_lock.py */
+int hos_guest_mutex_lock(Ctx *c, uint64_t guest) {
+    Obj *m = obj(guest, K_MUTEX);
+    HosThread *self = hos_self(), *seen = NULL;
+    if (__atomic_load_n(&m->owner, __ATOMIC_RELAXED) == self) {
+        m->count++;
+        m->relock_lr = c->x[30];
+    } else {
+        int took = 0;
+        if (__atomic_load_n(&m->reserved, __ATOMIC_SEQ_CST) <= 0) {   /* (mutex_take's attempt, keeping the owner it found) */
+            HosThread *none = NULL;
+            took = __atomic_compare_exchange_n(&m->owner, &none, self, 0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED);
+            if (!took) seen = none;
+        }
+        if (took) mutex_took(m, c);
+        else mutex_lock(m, guest, c);
+    }
+    if (watched(guest)) watch_log("locked (host)", guest, 0, c, m);
+    return seen != NULL;
+}
+void hos_guest_mutex_unlock(Ctx *c, uint64_t guest) {
+    Obj *m = obj(guest, K_MUTEX);
+    if (watched(guest)) watch_log("unlock (host)", guest, 0, c, m);
+    mutex_unlock(m, guest, c);
+}
 
 /* ---- condition variable ---------------------------------------------------------------------------------- */
 HLE(_ZN2nn2os27InitializeConditionVariableEPNS0_21ConditionVariableTypeE) { fresh(ARG(0), K_COND); }
@@ -968,8 +1015,17 @@ HLE(_ZN2nn2os21WaitConditionVariableEPNS0_21ConditionVariableTypeEPNS0_9MutexTyp
 static void event_init(uint64_t key, int signaled, int clear_mode) {
     Obj *e = fresh(key, K_EVENT);
     e->autoclear = clear_mode == 1;   /* EventClearMode_AutoClear = 1, ManualClear = 0 */
-    __atomic_store_n(&e->signaled, !!signaled, __ATOMIC_RELEASE);
-    (void)event_atomic();   /* (the switch read here, before any WaitAny can link the event: event_peek reads it as it stands) */
+    __atomic_store_n(&e->signaled, !!signaled, __ATOMIC_SEQ_CST);
+    /* (event_atomic: the switch read here too, before any WaitAny can link the event.) ((Triforce, 12-04) initialized set
+       while a thread still sleeps on it (initialized again while one waits: obj_lookup keeps the object): woken here, as a
+       signal does; it slept on, and with HOS_EVENT_ATOMIC the next signal found the event set and woke nobody. With the
+       switch on, only when a sleeper is counted in (mwait); the waits of the locked way are not counted) */
+    const int atomic = event_atomic();
+    if (signaled && (!atomic || __atomic_load_n(&e->mwait, __ATOMIC_SEQ_CST))) {
+        AcquireSRWLockExclusive(&e->lk);
+        WakeAllConditionVariable(&e->cv);
+        ReleaseSRWLockExclusive(&e->lk);
+    }
 }
 /* (HOS_EVENT_ATOMIC) set: taken (an auto-clear one cleared by the one compare-and-swap that wins it), for event_wait and
    WaitAny's scan alike; a manual one stays set until it is cleared */
@@ -1696,6 +1752,8 @@ static uint64_t wait_any(uint64_t multiwait, int64_t timeout_ns) {
     const int chain = timeout_ns != 0 && hos_chain_on;   /* ((Triforce) HOS_CHAIN; outside mw_lock) */
     if (chain) hos_chain_note(HOS_CHAIN_WAIT, multiwait, 0);
     if (timeout_ns) hos_wait_note("a multi-wait (WaitAny)", multiwait);   /* ((Triforce, 12-05) the stall reports; outside mw_lock */
+    (void)event_atomic();   /* ((Triforce, 12-04) the switch read before the scan, which reads it as it stands (event_peek): a
+                               WaitAny before the process's first event call took the locked way while signals took the other */
     AcquireSRWLockExclusive(&mw_lock);
     InterlockedIncrement(&mw_waiting);
     uint64_t found = 0, found_watch = 0;

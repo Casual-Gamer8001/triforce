@@ -84,6 +84,16 @@ def check_source(tex, dev):
         # (the VRAM line: the lab's scenario_report reads "textures N MB (budget N MB), N textures")
         'textures %llu MB (budget %llu "', '"MB), %zu textures%s%s"',
         "(press.live ? tex_pressure::shown(budget, total_bytes, pressure, allowed, press_pct) : budget) >> 20"])
+    # ((Triforce, 12-04, AMD handheld) an integrated GPU's cap: 2048 MB on AMD's on Windows under 20 GB of RAM, 2560 elsewhere,
+    # RX_VK_VRAM_MB over it; before the preset's budget)
+    cap = block(tex, "uint64_t integrated_texture_cap() {")
+    need("vk_texture.cpp integrated_texture_cap", cap, [
+        "ms.ullTotalPhys && ms.ullTotalPhys < (20ull << 30);",
+        "return dev.props.vendorID == 0x1002 && under_20gb ? 2048ull << 20 : 2560ull << 20;", "#else\n    return 2560ull << 20;"])
+    in_order("vk_texture.cpp texture_frame (the integrated GPU's cap, then the preset's budget)", frame, [
+        "const uint64_t cap = integrated_texture_cap();",
+        'if (!getenv("RX_VK_VRAM_MB") && dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU && own > cap) {',
+        "own = cap;", "uint64_t budget = preset_texture_budget("])
     in_order("vk_texture.cpp texture_frame (the line after the preset's budget and the pressure, before the 90% rule and the pass)",
              frame, ["uint64_t budget = preset_texture_budget(", "const uint64_t pressure = ",
                      "if (press.live) budget = tex_pressure::budget(", "if (known && pressure > allowed / 10 * 9) {",

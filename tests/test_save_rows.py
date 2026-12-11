@@ -151,12 +151,15 @@ def check_sources(menu, api, replay, readme):
     headings = set(re.findall(r'\{TAB_\w+, "([^"]+)", nullptr, 0, 0, 0, nullptr, nullptr, nullptr, false, true, -1, true\}', table))
     entries = [e for e in entries if e[1] not in headings]
     names = [e[1] for e in entries]
-    # ((Triforce, options_version 7) in their own group on the System tab, Saves & reports, after the Audio tab's rows)
-    at = names.index("Bottles")   # ((Triforce) 11-24: the Audio tab's last row, the Controller speaker group's last)
-    check(tuple(names[at + 1:at + 1 + len(ALL_ROWS)]) == ALL_ROWS, "the save rows do not stand directly after the Audio tab's rows: %r" % names[at + 1:at + 5])
-    check(table.index('MENU_HEADING(TAB_SYSTEM, "Saves & reports"),') < table.index('{TAB_SYSTEM, "%s"' % ALL_ROWS[0]),
-          "the save rows are not under their group's heading")
-    for tab, name, value in entries[at + 1:at + 1 + len(ALL_ROWS)]:
+    # ((Triforce, 12-06) on the System tab: Export save and Import a save in its Saves group after Save files, Bug capture (F8) and
+    # Export save for a bug report in its Problems group (options_version 7 had the four together, Saves & reports)
+    order = ("Save files", "Export save", "Import a save", "Bug capture (F8)", "Export save for a bug report")
+    at = names.index("Save files")
+    check(tuple(names[at:at + len(order)]) == order, "the save rows do not stand in the System tab's Saves and Problems groups: %r" % names[at:at + 5])
+    check(table.index('MENU_HEADING(TAB_SYSTEM, "Saves"),') < table.index('{TAB_SYSTEM, "Save files"') and
+          table.index('{TAB_SYSTEM, "Import a save"') < table.index('MENU_HEADING(TAB_SYSTEM, "Problems"),') <
+          table.index('{TAB_SYSTEM, "Bug capture (F8)"'), "the save rows are not under their groups' headings")
+    for tab, name, value in entries[at + 1:at + len(order)]:
         check(tab == "TAB_SYSTEM" and value == "nullptr", "%s is not a row of the System tab that acts on a press" % name)
     # ((Triforce, v0.5.2) Restart and Quit are no rows any more: the pause menu's Quit under Mods, its dialog draw_quit_ask)
     check("Restart" not in names and "Quit" not in names, "Restart or Quit is a row of the table again")

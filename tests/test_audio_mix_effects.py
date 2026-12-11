@@ -1,13 +1,12 @@
-"""Compile the actual mix effects (biquad filter, delay, plain reverb), the splitter destinations' biquad filters and
-their nn::audio setters from host/nn_audio.c around authored mixes and samples.
+"""Compile the splitter destinations' biquad filters and their nn::audio setter from host/nn_audio.c around authored mixes
+and samples.
 
-The "Volcano eruption audio bugged" ticket: the game's AddBiquadFilter, AddDelay and AddReverb on its sub mixes and
-SetSplitterBiquadFilterParameter were import stubs, so what it routes through them played unfiltered and too loud.
-Checked: a low pass passes a low tone and takes a high one down, a delay's echo lands at the delay time and decays by
-the feedback gain, the channel spread moves the echo to the other channel, the plain reverb adds a tail on top of the
-dry signal, a splitter destination's filter reaches the voice's mix through render_voice with a history of each
-voice's own (a second voice through the same splitter does not hear the first one's), and with
-HOS_AUDIO_EFFECTS=0 every sample is left as it was. No game, SDK or output device is used.
+The "Volcano eruption audio bugged" ticket: the game's SetSplitterBiquadFilterParameter was an import stub, so what it
+routes through them played unfiltered and too loud. Checked: a splitter destination's filter reaches the voice's mix
+through render_voice with a history of each voice's own (a second voice through the same splitter does not hear the
+first one's), and with HOS_AUDIO_EFFECTS=0 every sample is left as it was. No game, SDK or output device is used.
+((Triforce, 12-08) The mixes' reverb, delay and biquad filter, the console renderer's processing now, are checked by
+tests/test_audio_effects.py, with this check's low pass, echoes, spread, low pass amount and reverb tail among its cases.)
 """
 import argparse
 import importlib.util
@@ -43,7 +42,6 @@ def main():
     types = source[source.index("enum { K_VOICE"):source.index("static CRITICAL_SECTION lock;")]
     queue = source[source.index("enum { OP_VOICE_RELEASE"):source.index("static int64_t last_update_ns;")]
     effects = source[source.index("/* ---- I3DL2 reverb (on a sub mix"):source.index("/* ---- the mixer")]
-    setters = source[source.index("/* ---- I3DL2 reverb: AddI3dl2Reverb"):]
     actual = ["\n".join(constants), types, """
 static Voice voices[MAX_VOICES];
 static Mix mixes[MAX_MIXES];
@@ -69,7 +67,7 @@ static void speaker_voice(const Voice *v, float out[][FRAME], const int *pad) { 
 static float (*tv_stage(int mi))[FRAME] { (void)mi; return NULL; }""",
                    helper.block(source, "static void render_voice("),
                    helper.block(source, "static void set_split_biquad("),
-                   helper.block(source, "HLE(" + SPLIT_BIQUAD + ")"), setters])
+                   helper.block(source, "HLE(" + SPLIT_BIQUAD + ")")])
     flags = subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS if os.name == "nt" else 0
     with tempfile.TemporaryDirectory(prefix="audio-mix-effects-") as temporary:
         folder = Path(temporary)

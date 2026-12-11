@@ -30,6 +30,9 @@ inline bool is_dlss(int upscaler) { return upscaler == DLSS || upscaler == DLAA;
 inline bool is_fsr4(int upscaler) { return upscaler == FSR4 || upscaler == FSR4_AA; }
 inline bool is_fsr3(int upscaler) { return upscaler == FSR3 || upscaler == FSR3_AA; }
 inline bool is_xess(int upscaler) { return upscaler == XESS || upscaler == XESS_AA; }
+/// ((Triforce) DLSS 5 runs over these upscalers' pictures (vk_dlss.cpp dlss_nr_chain): NVIDIA DLSS and DLAA, AMD FSR 3.1 and
+/// FSR 4 at either size. Their inputs were checked for it; Intel XeSS's are not yet, nor are the game's own or Off
+inline bool supports_nr(int upscaler) { return is_dlss(upscaler) || is_fsr3(upscaler) || is_fsr4(upscaler); }
 /// The 3D drawn at full size, the upscaler anti-aliasing alone (DLAA, FSR 4's native AA, FSR 3.1's, XeSS's Native AA): the
 /// Render resolution row does not apply
 inline bool full_scale(int upscaler) { return upscaler == DLAA || upscaler == FSR4_AA || upscaler == FSR3_AA || upscaler == XESS_AA; }
@@ -229,12 +232,19 @@ enum { MODEL_K = 0, MODEL_M = 1, MODEL_L = 2, MODEL_DEFAULT = 3, kModels = 4 };
 /// 85 to 58 MB), with more ghosting on grass and thin objects at the smallest render sizes, and NVIDIA marks it deprecated.
 /// vram: the card's video memory in bytes; 0 when the rule is off (vk_dlss.cpp dlss_cnn_vram: RX_VK_DLSS_CNN_VRAM is not
 /// 1, the default) or the size is not known: K as chosen. M, L and NVIDIA's default stay as chosen, and RX_VK_DLSS_PRESET
-/// goes over all of it
+/// goes over all of it.
+/// ((Triforce, 12-08) quality: the feature is DLSS's Quality mode (NGX's MaxQuality, the Render resolution row's 67%, or Auto
+/// when its sizes are in Quality's range): there the line is 9 GB, so the 8 GB cards (RTX 3060 Ti, 3070, 4060, 4060 Ti 8G and
+/// the laptops) draw E in Quality and K in the other modes. Measured with 8 GB played on an RTX 5080 in Quality: +3.7% fps
+/// at 1080p, +11.7% at 4K, 0.3 and 0.8 ms less GPU a frame)
 constexpr unsigned kPresetE = 5;
 constexpr uint64_t kCnnVramBytes = 7ull << 30;
-inline bool cnn_for_vram(int model, uint64_t vram) { return model == MODEL_K && vram && vram < kCnnVramBytes; }
-inline unsigned model_preset(int model, uint64_t vram = 0) {
-    if (cnn_for_vram(model, vram)) return kPresetE;
+constexpr uint64_t kCnnQualityVramBytes = 9ull << 30;
+inline bool cnn_for_vram(int model, uint64_t vram, bool quality = false) {
+    return model == MODEL_K && vram && vram < (quality ? kCnnQualityVramBytes : kCnnVramBytes);
+}
+inline unsigned model_preset(int model, uint64_t vram = 0, bool quality = false) {
+    if (cnn_for_vram(model, vram, quality)) return kPresetE;
     switch (model) {
     case MODEL_M: return 13;
     case MODEL_L: return 12;
@@ -247,8 +257,8 @@ inline unsigned model_preset(int model, uint64_t vram = 0) {
 inline bool preset_env(const char* env) {
     return env && ((*env >= 'A' && *env <= 'Z') || (*env >= 'a' && *env <= 'z') || (env[0] == '0' && !env[1]));
 }
-inline unsigned dlss_preset(int model, const char* env, uint64_t vram = 0) {
-    if (!preset_env(env)) return model_preset(model, vram);
+inline unsigned dlss_preset(int model, const char* env, uint64_t vram = 0, bool quality = false) {
+    if (!preset_env(env)) return model_preset(model, vram, quality);
     if (*env == '0') return 0;
     return (unsigned)(*env >= 'a' ? *env - 'a' + 1 : *env - 'A' + 1);
 }

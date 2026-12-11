@@ -1,0 +1,49 @@
+# The launcher in Rust (docs/rust-launcher.md). One program, TriforceSetup.exe on Windows and triforce-launcher on Linux,
+# and triforce-tool, the build's file work done in parallel (nx2/make_game.py calls it when HOOKSHOT_NATIVE_TOOL names it).
+#   tf-gamefiles       launcher/Core/GameFiles: the game's files (.nup, zstd, BNTX, BFRES, ASTC, BWAV, Link's scene)
+#   tf-logic           launcher/Logic, the core: platform, settings, install, update, tools, game intake, build, play, saves
+#   tf-features        launcher/Logic, the pages' features: GameBanana mods, game options, texture pack, randomizer, Link
+#   triforce-launcher  launcher/App: the window, the page and its commands
+#   tf-native          triforce-tool: a romfs mirrored by hard links on every thread, a .nup's romfs unpacked
+[workspace]
+resolver = "2"
+members = ["crates/tf-native", "crates/tf-gamefiles", "crates/tf-logic", "crates/tf-features", "crates/triforce-launcher"]
+
+[workspace.package]
+edition = "2021"
+license = "GPL-3.0-or-later"   # (the repository's: LICENSE, docs/development.md)
+publish = false
+rust-version = "1.85"
+
+[workspace.dependencies]
+tf-gamefiles = { path = "crates/tf-gamefiles" }
+tf-logic = { path = "crates/tf-logic" }
+tf-features = { path = "crates/tf-features" }
+anyhow = "1"
+# (preserve_order: objects keep the order they were written in, as System.Text.Json.Nodes keeps it)
+serde_json = { version = "1", features = ["preserve_order"] }
+regex = "1"
+sha2 = "0.10"
+flate2 = "1"
+tar = "0.4"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+ureq = "3"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+uuid = { version = "1", features = ["v4"] }
+memmap2 = "0.9"
+zstd = { version = "0.13", default-features = false }
+libc = "0.2"
+windows-sys = { version = "0.61" }
+windows = { version = "0.62" }
+wry = "0.58"
+tao = "0.38"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+panic = "unwind"
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2

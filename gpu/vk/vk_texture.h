@@ -49,6 +49,7 @@ struct Texture {
     VkSparseImageMemoryRequirements sparse_req{};
     uint32_t sparse_type = 0;
     VkDeviceSize sparse_align = 0;
+    uint64_t sparse_tl = 0;   // ((Triforce) RX_VK_SPARSE_TEX_TIMELINE: the binds' timeline value its latest bind signals)
     VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
     bool cube = false;        // CUBE_COMPATIBLE
     bool astc = false;        // ASTC blocks decoded into RGBA8 (block_w x block_h)
@@ -231,6 +232,9 @@ uint64_t texture_destroy_generation();
 /// (Triforce) Changes at a frame's end when the frame left textures for later (a new texture's first upload, a new ASTC texture's
 /// placeholder): a look that resolved to the dummy for want of a texture goes stale, and nothing else does
 uint64_t texture_dummy_generation();
+/// ((Triforce) the ray tracing's cut-out bits, vk_rt_hit.cpp) Changes whenever Evil HD's texture pack's image of a texture becomes
+/// ready or is let go: a view texture_view_of resolved for its alpha may be another image's now
+uint64_t texture_pack_generation();
 /// (Triforce) The texture detail in effect: 0 full, 1 reduced, 2 low (tex_detail.h; chosen at the first call, which needs
 /// the device and its allocator). RX_VK_TEX_DETAIL, else the Insert menu's Texture detail row, else the video memory's
 int texture_detail_level();

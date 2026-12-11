@@ -33,7 +33,7 @@ def main():
     functions = [function(source, failure_helper)] if failure_helper in source else []
     functions.append(function(source, "void hos_display_start(void)"))
     create = source.index("hwnd = CreateWindowA(")
-    dpi = source.index("if (window_dpi(hwnd)", create)
+    dpi = source.index("theme_caption(hwnd);", create)   # ((12-08) the creation and its failure check: the sizing after it is the screen's)
     functions.append("static void create_window(void) {\n" + source[create:dpi] + "}\n")
     fixture = template.replace("/* ACTUAL_DISPLAY_STARTUP */", "\n".join(functions))
     with tempfile.TemporaryDirectory(prefix="hookshot-display-startup-") as temp:

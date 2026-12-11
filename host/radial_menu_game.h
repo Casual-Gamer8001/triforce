@@ -7,8 +7,15 @@
 
 #include "hos.h"
 
-/* nn_hid.c npad_states, the game's thread: the radial menus' part of a pad read (buttons, stick[0..1] left, [2..3] right) */
-void radial_menu_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]);
+/* nn_hid.c npad_states, the game's thread: the radial menus' part of a pad read (buttons, stick[0..1] left, [2..3] right). It
+   reads the game and queues what is to change in it */
+void hos_radial_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]);
+/* hos_main.c, at Link's update under the debug tools' lock: what the pad read queued made through the game's own setters */
+void hos_radial_player(Ctx *c);
+/* host/oot_menu.c: the pause menu's focus handler's screen and pane (its page, for the D-pad's puts), and a screen's update
+   (the HUD's: its D-pad icons off while the Assignable D-Pad is on) */
+void hos_radial_menu_focus(uint64_t screen, uint64_t pane);
+void hos_radial_screen_tick(Ctx *c, uint64_t screen);
 /* the sequence's open-screen (open 1) and close-screen (0) nodes, before they run (nx2/oot_patches.py): 1 when the screen is
    the item bar's (ShortCut_00; not its background) and the radial menus are on: the node is marked done, the screen left alone */
 int hos_radial_screen(Ctx *c, int open);

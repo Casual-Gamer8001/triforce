@@ -18,12 +18,29 @@
 #include "item_names.h"
 #include "radial_menu.h"
 #include "vk_api.h"
+#include "renderer_guard.h"   // (the table's functions behind cxx_escape's Entry)
 
-// the game data, read from the guest window (oot_game_data.h)
-static const uint8_t *gw() { return mkwvk::host ? mkwvk::host->guest_base() : nullptr; }
-static int dbg_flag_get(const char *name, int *on) { return oot_data_flag(gw(), name, on); }
-static int dbg_int_get(const char *name, int32_t *v) { return oot_data_int(gw(), name, v); }
-static int dbg_enum_get(const char *name, uint32_t *value_hash) { return oot_data_enum(gw(), name, value_hash); }
+// the game data, read from the guest window inside the ranges the host told at its last pad read (radial_menu_game_state,
+// oot_game_data.h): the game's heap and its program image, never anywhere else
+static std::atomic<uint64_t> g_heap_lo{0}, g_heap_hi{0}, g_image_lo{0}, g_image_hi{0};
+static OotDataMem mem() {
+    static std::atomic<const uint8_t *> base{nullptr};
+    const uint8_t *b = base.load(std::memory_order_relaxed);
+    if (!b && mkwvk::host && mkwvk::host->guest_base) base.store(b = mkwvk::host->guest_base(), std::memory_order_relaxed);
+    OotDataMem m;
+    m.base = b;
+    m.heap_lo = g_heap_lo.load(std::memory_order_relaxed), m.heap_hi = g_heap_hi.load(std::memory_order_relaxed);
+    m.image_lo = g_image_lo.load(std::memory_order_relaxed), m.image_hi = g_image_hi.load(std::memory_order_relaxed);
+    return m;
+}
+void radial_menu_game_state(uint64_t heap_lo, uint64_t heap_hi, uint64_t image_lo, uint64_t image_hi, int link_updating) {
+    (void)link_updating;
+    g_heap_lo.store(heap_lo, std::memory_order_relaxed), g_heap_hi.store(heap_hi, std::memory_order_relaxed);
+    g_image_lo.store(image_lo, std::memory_order_relaxed), g_image_hi.store(image_hi, std::memory_order_relaxed);
+}
+static int dbg_flag_get(const char *name, int *on) { const OotDataMem m = mem(); return oot_data_flag(&m, name, on); }
+static int dbg_int_get(const char *name, int32_t *v) { const OotDataMem m = mem(); return oot_data_int(&m, name, v); }
+static int dbg_enum_get(const char *name, uint32_t *value_hash) { const OotDataMem m = mem(); return oot_data_enum(&m, name, value_hash); }
 static uint32_t dbg_name_hash(const char *name) { return oot_data_hash(name); }
 
 #define ICON_DIR "UI/Tex/Icon/"
@@ -808,13 +825,15 @@ constexpr uint32_t kWornBoot = 0xa6719419u;   // (the boots' worn flag, host/rad
 // (f_80a98d40: IsEquipAgonyStone, then IsActiveAgonyStone)
 bool agony_on() {
     uint8_t got = 0, on = 0;
-    const uint64_t g = oot_data_entry(gw(), 0, 0x18, 0x58bda396u), a = oot_data_entry(gw(), 0, 0x18, 0x71426924u);
-    return g && a && oot_data_rd(gw(), g + 0x16, &got, 1) && oot_data_rd(gw(), a + 0x16, &on, 1) && (got & 1) && (on & 1);
+    const OotDataMem m = mem();
+    const uint64_t g = oot_data_entry(&m, 0, 0x18, 0x58bda396u), a = oot_data_entry(&m, 0, 0x18, 0x71426924u);
+    return g && a && oot_data_rd(&m, g + 0x16, &got, 1) && oot_data_rd(&m, a + 0x16, &on, 1) && (got & 1) && (on & 1);
 }
 bool boots_worn() {
-    const uint64_t e = oot_data_entry(gw(), 0, 0x18, kWornBoot);
+    const OotDataMem m = mem();
+    const uint64_t e = oot_data_entry(&m, 0, 0x18, kWornBoot);
     uint8_t b = 0;
-    return e && oot_data_rd(gw(), e + 0x16, &b, 1) && (b & 1);
+    return e && oot_data_rd(&m, e + 0x16, &b, 1) && (b & 1);
 }
 // (the cell's gear owned, its icon; *wearable at Link's age; NULL none owned)
 const char *n64_gear_owned(int cell, int *wearable) {
@@ -831,7 +850,8 @@ bool n64_gear_worn(int cell) {
         return true;   // (the child's tunic, his alone)
     char key[48], now[64] = "";
     snprintf(key, sizeof key, "PlayerStatus.%s", g.member);
-    if (!oot_data_text(gw(), key, now)) return false;
+    const OotDataMem m = mem();
+    if (!oot_data_text(&m, key, now)) return false;
     for (int i = 0; i < 3 && g.alt[i]; i++)
         if (!strcmp(now, g.alt[i])) return strcmp(g.member, "EquipBoot") || boots_worn();
     return false;
@@ -1302,14 +1322,14 @@ extern int64_t presents_now;                  // (vk_replay.cpp)
 
 // (in play: Link there, the world drawn (not a loading screen or a movie), no pause, no event (a cutscene, a conversation))
 static bool in_play() {
-    if (!gw() || !oot_data_player(gw())) return false;
+    const OotDataMem m = mem();
+    if (!m.base || !oot_data_player(&m)) return false;
     if (mkwvk::presents_now - mkwvk::world_drawn_at.load(std::memory_order_relaxed) > 3) return false;
     int on = 0;
     for (const char *f : {"Sequence_IsPause", "Sequence_IsPreGamePause", "Sequence_IsPostGamePause"})
         if (dbg_flag_get(f, &on) && on) return false;
     // (an event running: the event manager's singleton, main+0x4c7e090, its manager's +104)
-    const uint64_t singleton = oot_data_ptr(gw(), OOT_DATA_MAIN + 0x4c7e090), events = singleton ? oot_data_ptr(gw(), singleton) : 0;
-    return !(events && oot_data_ptr(gw(), events + 104));
+    return !oot_data_event(&m);
 }
 
 int radial_menu_dpad_hud(void) {
@@ -1406,13 +1426,15 @@ const char *radial_menu_gear_equip(int slot, const char **member) {
     return gear;
 }
 
-// the game's side's table (vk_api.h MkwVkRadialMenu)
+// the game's side's table (vk_api.h MkwVkRadialMenu), each function behind cxx_escape's Entry (renderer_guard.h): a C++ exception
+// out of one is said with its name and stops the game, not let into the host's C
 const MkwVkRadialMenu *radial_menu_table(void) {
-    static const MkwVkRadialMenu t = {radial_menu_pad,  radial_menu_used,  radial_menu_equip,
-                                      radial_menu_open, menu_item_overlay, radial_menu_dpad_equip,
-                                      radial_menu_menu_page, radial_menu_dpad_put_item, radial_menu_dpad_gear,
-                                      radial_menu_dpad_mode, radial_menu_gear_member, radial_menu_gear_equip, radial_menu_navi_advice,
-                                      radial_menu_save_slot, radial_menu_hud_moves
-};
+    static MkwVkRadialMenu t = {radial_menu_pad,  radial_menu_used,  radial_menu_equip,
+                                radial_menu_open, menu_item_overlay, radial_menu_dpad_equip,
+                                radial_menu_menu_page, radial_menu_dpad_put_item, radial_menu_dpad_gear,
+                                radial_menu_dpad_mode, radial_menu_gear_member, radial_menu_gear_equip, radial_menu_navi_advice,
+                                radial_menu_save_slot, radial_menu_hud_moves, radial_menu_game_state};
+    static std::once_flag guarded;
+    std::call_once(guarded, [] { mkwvk::guard_radial_menu(t); });
     return &t;
 }

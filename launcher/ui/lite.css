@@ -1,0 +1,23 @@
+/* ((Triforce, 12-08) The light look: the page on Linux (index.html's head puts "lite" on <html>).
+
+   The Linux launcher's WebKitGTK draws on the processor (AppRun's WEBKIT_DISABLE_DMABUF_RENDERER=1: its GPU path breaks on
+   NVIDIA's driver and under gamescope), and every change on the page was drawn again through the full-window blur(26-34px)
+   pictures, the film grain's blend and the snow's canvas: a tab took about a second to open, input lagged
+   (#bug-tracker "Linux launcher is very slow (WebKitGTK drawing on the CPU)", "Launcher extreme lag ... on Linux"). Here the
+   pictures behind are shown dimmed without the blur (app.js liteFilters drops the blur from the inline filters too), there
+   is no grain, nothing animates or eases (a tab, a sheet, a toast simply appear), and the season's snow is drawn once, still
+   (season.js). Windows is not touched. */
+.lite .grain { display: none !important; }
+.lite .bg { filter: saturate(1.15) brightness(.55) sepia(.18) !important; }
+.lite .glow, .lite .rlogo .aura, .lite .tint .rlogo .aura { filter: none !important; }
+.lite .brun .placebig { filter: brightness(.85) !important; }
+.lite .scene .img { filter: saturate(1.2) brightness(.78); }
+.lite .season-xmas .playrow::before, .lite .season-xmas .buildrow::before,
+.lite.season-xmas .playrow::before, .lite.season-xmas .buildrow::before { filter: none !important; }
+.lite *, .lite *::before, .lite *::after {
+  animation: none !important;
+  transition: none !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+.lite .sheet-bg { background: rgba(5, 4, 3, .78); }

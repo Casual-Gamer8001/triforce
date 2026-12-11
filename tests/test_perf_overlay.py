@@ -79,9 +79,9 @@ def check_source():
           "the row's values are not Off, On, Full (then the levels between On and Full)")
     check("show_fps" not in block(menu, "const char* ini_key(const Row& r) {"), "the row's key is no longer its name's")
     check(re.search(r"\n    int show_fps = 0;", menu_h) is not None, "the overlay is not off by default")
-    # ((Triforce, options_version 7) the Display tab's Overlay group, after RenoDX's rows)
-    check(menu.index('MENU_HEADING(TAB_DISPLAY, "Overlay")') < menu.index('{TAB_DISPLAY, "FPS counter"') <
-          menu.index('MENU_HEADING(TAB_GRAPHICS, "Upscaling")'), "the row is not in the Display tab's Overlay group")
+    # ((Triforce, options_version 7) the Display tab's Overlay group, after RenoDX's rows; ((12-06)) its Interface group's last
+    check(menu.index('MENU_HEADING(TAB_DISPLAY, "Interface")') < menu.index('{TAB_DISPLAY, "FPS counter"') <
+          menu.index('MENU_HEADING(TAB_DISPLAY, "Accessibility")'), "the row is not in the Display tab's Interface group")
     # (the counter itself for 1 and for 2: menu_record's `fps` is the row not 0; the FPS-only mode as it was)
     # (Full is NX2navi's panel alone, in the counter's place (its perf_draw: mode 2 draws perf_full_draw and returns), and under
     # an open menu (its BringWindowToDisplayBack): draw_menu draws it over its dim, before its pages; the game tab's header over

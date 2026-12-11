@@ -145,9 +145,12 @@ def check_writer(thread_c):
     if "_WIN32) && !defined(__EMSCRIPTEN__)\nstatic SRWLOCK log_lock" in thread_c:
         raise SystemExit("FAIL: host/hos_thread.c: the log's writer is Windows only")
     queue = block(writer, "static int log_queue(const char *line) {", "the writer")
-    order = [queue.find(n) for n in ('int on = !getenv("HOS_LOG_SYNC");', "CreateThread(NULL, 0, log_main, NULL, 0, NULL)",
-                                     "if (on) atexit(log_flush);", "#ifndef _WIN32", "if (on) at_quick_exit(log_flush);",
-                                     "#endif", "log_async = on;")]
+    # ((Triforce, 12-08) the writer handed its delay, read as the queue starts; the last flush on Linux closes the queue; the
+    # switch published with release)
+    order = [queue.find(n) for n in ('int on = !getenv("HOS_LOG_SYNC");',
+                                     "CreateThread(NULL, 0, log_main, (void *)(uintptr_t)log_batch_ms(), 0, NULL)",
+                                     "if (on) atexit(log_flush);", "#ifndef _WIN32", "if (on) at_quick_exit(log_close);",
+                                     "#endif", "__atomic_store_n(&log_async, on, __ATOMIC_RELEASE);")]
     if min(order) < 0 or order != sorted(order):
         raise SystemExit("FAIL: host/hos_thread.c log_queue: HOS_LOG_SYNC, the writer's start, atexit and (off Windows) "
                          "at_quick_exit are not there in that order (%r)" % (order,))
@@ -160,8 +163,9 @@ def check_writer(thread_c):
     code = re.sub(r"/\*.*?\*/", " ", writer, flags=re.S)
     code = re.sub(r'"(\\.|[^"\\])*"', '""', code)
     names = set(re.findall(r"\b(?:[A-Z][A-Za-z0-9]*[a-z][A-Za-z0-9]*|[A-Z][A-Z0-9_]{2,}|_strdup)\b", code)) - NOT_WIN32
+    # ((Triforce, 12-08) the writer known by a thread-local flag, not GetCurrentThreadId; its handle closed: CloseHandle)
     for must in ("SRWLOCK", "CONDITION_VARIABLE", "SleepConditionVariableSRW", "WakeConditionVariable", "CreateThread",
-                 "GetCurrentThreadId", "GetTickCount64", "WriteFile", "GetStdHandle", "SetUnhandledExceptionFilter",
+                 "CloseHandle", "GetTickCount64", "WriteFile", "GetStdHandle", "SetUnhandledExceptionFilter",
                  "TryAcquireSRWLockExclusive", "_strdup"):
         if must not in names:
             raise SystemExit("FAIL: the writer block was not read as expected (%s not found in it)" % must)

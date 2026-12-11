@@ -47,7 +47,7 @@
 #include <windows.h>
 int rx_option(int id, int otherwise);                                              /* rx_backend.c */
 uint8_t *hos_fs_rom_file(const char *rel, uint64_t most, uint64_t *size);   /* nn_fs.c */
-uint8_t *hos_rom_bank_sound(const char *rel, uint64_t most, uint64_t *size);   /* rom_bank.c: "<bank>#<entry>" */
+uint8_t *hos_rom_bank_sound(const char *rel, uint64_t most, uint64_t *size);   /* ((Triforce) rom_bank.c: "<bank>#<entry>" */
 static void load_all(void);
 static DWORD WINAPI load_main(void *arg) {
     (void)arg;

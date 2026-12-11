@@ -13,8 +13,9 @@ import tempfile
 
 RUN_ALL_ARGS = ["--cxx", "{cxx}"]
 ROOT = Path(__file__).resolve().parents[1]
-DRIVER_IDS = {"VK_DRIVER_ID_MESA_RADV": 3, "VK_DRIVER_ID_NVIDIA_PROPRIETARY": 4,   # (as the Vulkan headers number them)
-              "VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS": 5, "VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA": 6}
+DRIVER_IDS = {"VK_DRIVER_ID_AMD_PROPRIETARY": 1, "VK_DRIVER_ID_MESA_RADV": 3,   # (as the Vulkan headers number them)
+              "VK_DRIVER_ID_NVIDIA_PROPRIETARY": 4, "VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS": 5,
+              "VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA": 6}
 
 
 def block(text, marker, start=0):
@@ -41,10 +42,14 @@ def switch(cxx):
             raise SystemExit(f"table_loop_wanted is not given {needed}")
     mesa, windows = "VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA", "VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS"
     nvidia, radv = "VK_DRIVER_ID_NVIDIA_PROPRIETARY", "VK_DRIVER_ID_MESA_RADV"
+    amd = "VK_DRIVER_ID_AMD_PROPRIETARY"
     cases = [  # driver, dynamic indexing, RX_VK_GM_LOOP, wanted
         (mesa, True, None, True, "Intel, Mesa"),
         (mesa, False, None, False, "Intel, Mesa, without dynamic indexing"),
         (mesa, True, "0", False, "Intel, Mesa, RX_VK_GM_LOOP=0"),
+        (amd, True, None, True, "AMD, Windows driver (Triforce, 12-03)"),
+        (amd, False, None, False, "AMD, Windows driver, without dynamic indexing"),
+        (amd, True, "0", False, "AMD, Windows driver, RX_VK_GM_LOOP=0"),
         (windows, True, None, False, "Intel, Windows driver"),
         (nvidia, True, None, False, "NVIDIA"),
         (radv, True, None, False, "AMD, RADV"),

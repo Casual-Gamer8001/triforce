@@ -38,6 +38,7 @@
 #include "occ_lean.h"    // ((Triforce, 11-22, DESC-82) the occlusion proxies' census's line, status_tick
 #include "shaders/sim_gpu_burn_comp_spv.h"
 #include "vk_temporal.h"
+#include "vk_rt.h"   // ((Triforce, 12-08) the Ray tracing rows: once a present)
 #include "vk_fsr3_inputs.h"   // (the camera jitter while AMD FSR 3.1 upscales)
 #include "status_line.h"
 #include "stall_watch.h"   // (Triforce: the frame times and the stall lines, status_tick)
@@ -49,7 +50,7 @@
 #include "present_smooth.h"   // (Triforce: Frame pacing on the plain present, RX_VK_PACE_SMOOTH: present_image)
 #include "present_thread.h"   // (Triforce: the present thread, RX_VK_PRESENT_THREAD: present_image)
 #include "vk_xr.h"   // (Triforce VR: the renderer's table, the present's copy for the headset)
-#include "radial_menu.h"   // (Triforce: the radial menus' table)
+#include "radial_menu.h"   // ((Triforce) the radial menus' table: fill_replay_table
 #include "vk_reflex.h"
 #include "vk_antilag.h"
 #include "vk_draw.h"
@@ -98,6 +99,7 @@
 #include "submit_retry.h"   // (a submit refused for want of memory made again)
 #include "shader_recompiler/backend/spirv/mma_layout.h"   // ((Triforce) graphics_table_loads, mesh_fallback_pages: replay_start)
 #include "vk_programs.h"   // ((Triforce) the programs' life, RX_VK_LOAD=create
+#include "startup_guard.h"   // ((Triforce, 12-08) HOS_OPT_STARTUP_OVER: the title's guard, host/startup_guard.c
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
 namespace mkwvk {
@@ -487,15 +489,18 @@ int recording_index = 0;
 uint64_t rec_ticket[kRecordings];
 uint64_t rec_end_pos[kRecordings];
 
-/// (a recording slot's last submit done: before it is used again)
-void recording_wait(Recording& r) {
+/// (a recording slot's last submit done: before it is used again). ((Triforce, 12-03) Returns whether that use was submitted, so
+/// its commands ran, the timestamps' ring copy among them: gpu_time_collect asks this, since r.submitted is cleared here. Since
+/// v0.7.1 it read r.submitted after this, always false, and the ring was never read: the recordings' GPU time was 0 on every
+/// card, and with it the dynamic resolution's clock, the mirrors' demotion trials' baseline and the parallel replay's tuner)
+bool recording_wait(Recording& r) {
     // ((Triforce) RX_VK_RECORDER_PARTS: its end and submit made by the recorder, which set r.submitted and r.batch; the waits below
     // are on that submit's fence or batch, and need no more of the recorder: Settled. Without the hand-off: at once, as before)
     if (!rec::wait_part(rec_ticket[r.slot]))   // (unbounded, and never under a queue lock: met, or the replay cannot go on)
         rec::recorder_fatal("a recording slot reused before its part was submitted");
     rec_ticket[r.slot] = 0;
     rec::Settled settled;
-    if (!r.submitted) return;
+    if (!r.submitted) return false;
     if (r.batch) {
         {
             std::lock_guard lk(dev.present_mu);
@@ -508,11 +513,12 @@ void recording_wait(Recording& r) {
         vkWaitSemaphores(dev.device, &wi, UINT64_MAX);
         r.batch = 0;
         r.submitted = false;
-        return;
+        return true;
     }
     vkWaitForFences(dev.device, 1, &r.fence, VK_TRUE, UINT64_MAX);
     vkResetFences(dev.device, 1, &r.fence);
     r.submitted = false;
+    return true;
 }
 
 uint64_t completed() {
@@ -613,7 +619,13 @@ bool vk_timeline_wait_sent(uint64_t v) {
         if (completed() >= v) return true;
         VkSemaphoreWaitInfo wi{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
         wi.semaphoreCount = 1, wi.pSemaphores = &timeline, wi.pValues = &v;
-        if (vkWaitSemaphores(dev.device, &wi, 250000000ull) == VK_SUCCESS) return true;
+        const VkResult res = vkWaitSemaphores(dev.device, &wi, 250000000ull);
+        if (res == VK_SUCCESS) return true;
+        // ((Triforce, 12-06) as late_fix_part_wait: the lost device's exit here, and where it was met)
+        const bool lost = res == VK_ERROR_DEVICE_LOST;
+        if (lost) logf("vk: the GPU device was lost while write-back %llu was waited for (done %llu)", (unsigned long long)v,
+                       (unsigned long long)completed());
+        if (res == VK_ERROR_DEVICE_LOST) device_lost();
     }
     return completed() >= v;
 }
@@ -641,7 +653,13 @@ bool late_fix_part_wait() {
         wi.semaphoreCount = 1, wi.pSemaphores = &rec_timeline, wi.pValues = &seq;
         const VkResult res = vkWaitSemaphores(dev.device, &wi, 250000000ull);
         done = res == VK_SUCCESS;
-        if (res == VK_ERROR_DEVICE_LOST) break;
+        // ((Triforce, 12-06) a lost device ends the game here, with its report: it used to go on to the value's wait, which took
+        // the same answer four times and said "not done after 1 s", and the lost device was only met at the next submit, whose
+        // report then named that submission's first commands, not this wait)
+        const bool lost = res == VK_ERROR_DEVICE_LOST;
+        if (lost) logf("vk: the GPU device was lost while the late pages' write-back part %llu was waited for (done %llu)",
+                       (unsigned long long)seq, (unsigned long long)completed());
+        if (res == VK_ERROR_DEVICE_LOST) device_lost();
     }
     st_lq_part.fetch_add(1, std::memory_order_relaxed);
     st_lq_part_ns.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count(),
@@ -970,6 +988,12 @@ int64_t st_gpu_ns, st_gpu_max_ns;
 VkQueryPool ts_up_pool = VK_NULL_HANDLE;
 bool ts_up_pending[kRecordings];
 int64_t st_gpu_up_ns, st_gpu_up_max_ns;
+// ((Triforce, 12-03) two pairs a slot, used in turn with the ring below (ts_up_pair flips at each use; without the ring the first
+// pair alone): a use's upload command buffer resets and writes its pair, and the recording's command buffer of the slot's next use
+// copies the other one, the use before's, into the ring. The next use's upload command buffer runs before that copy on the queue,
+// but resets the other pair)
+uint8_t ts_up_pair[kRecordings];
+uint32_t ts_up_query(int slot) { return 4u * (uint32_t)slot + 2u * ts_up_pair[slot]; }
 // ---- (Triforce, 11-23) RX_VK_QUERY_RING: a recording's timestamps read from memory the GPU copied them into, not with
 // vkGetQueryPoolResults. On AMD's Windows driver that call cost about 0.6 ms a frame on the thread that replays the frame (two a
 // recording, ~25 recordings a frame: 7.7% of its running time in a profile of an RX 6700 XT), and with RX_VK_RECORDER=thread each
@@ -978,15 +1002,20 @@ int64_t st_gpu_up_ns, st_gpu_up_max_ns;
 // reset (query commands on one queue run in submission order), behind a transfer-to-host barrier; the next time the slot comes
 // round, its fence waited for again, the CPU reads them. So each recording's GPU time arrives one turn of the ring later (48
 // recordings, about two frames) and nothing waits for it: the dynamic resolution's clock and the overlay average over 30
-// presents anyway. Only the recording's own timestamps (ts_pool): the upload command buffer's (ts_up_pool) are reset in that
-// command buffer, which runs before the copy could, and stay read as before. Not without host-coherent memory for the ring (no
+// presents anyway. ((Triforce, 12-03) The upload command buffer's two (ts_up_pool) as well: they were read with
+// vkGetQueryPoolResults still, a call for each recording that had uploads (on AMD's driver, where the mirrors' syncs are copies
+// in that command buffer, most of them), since that command buffer resets them before the next use's copy could run. Now each slot
+// has two pairs used in turn (ts_up_pair), and the copy takes the use before's.) Not without host-coherent memory for the ring (no
 // invalidate, a boundary too). RX_VK_QUERY_RING=0: read with vkGetQueryPoolResults, as before. tests/test_query_ring.py
-constexpr int kRingWords = 8;   // (per slot: up to 3 timestamps, each a value and its availability word, 64 bytes a slot)
+// (per slot: up to 3 of the recording's timestamps from word 0, the upload command buffer's 2 from word kRingUpWord, each a value
+// and its availability word; 96 bytes a slot)
+constexpr int kRingWords = 12, kRingUpWord = 8;
 VkBuffer ts_ring = VK_NULL_HANDLE;
 VmaAllocation ts_ring_alloc = nullptr;
 const volatile uint64_t* ts_ring_map = nullptr;
 bool ts_ring_copied[kRecordings];   // (the slot's last use copied its use before's timestamps: read them when it comes round)
-int64_t st_ring_read, st_ring_unavailable;
+bool ts_ring_up_copied[kRecordings];   // ((Triforce, 12-03) and its use before's upload command buffer's)
+int64_t st_ring_read, st_ring_unavailable, st_ring_up_read;
 bool query_ring_on() {
     static const bool v = !(getenv("RX_VK_QUERY_RING") && atoi(getenv("RX_VK_QUERY_RING")) == 0);
     return v;
@@ -1152,12 +1181,26 @@ void sim_collect(const Recording& r, const uint64_t* t) {
     }
 }
 
-void gpu_time_collect(Recording& r) {
-    if (ts_up_pool && ts_up_pending[r.slot]) {
-        ts_up_pending[r.slot] = false;
+/// ran: the slot's last use was submitted (recording_wait's answer: r.submitted is cleared by then)
+void gpu_time_collect(Recording& r, bool ran) {
+    if (ts_up_pool) {
         uint64_t t[2] = {0, 0};
-        if (vkGetQueryPoolResults(dev.device, ts_up_pool, 2 * r.slot, 2, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS &&
-            t[1] > t[0]) {
+        bool got = false;
+        if (ts_ring_map) {   // ((Triforce, 12-03) the pair the slot's last use copied (its use before's), from memory)
+            if (ts_ring_up_copied[r.slot] && ran) {
+                const volatile uint64_t* w = ts_ring_map + (size_t)r.slot * kRingWords + kRingUpWord;
+                t[0] = w[0], t[1] = w[2];
+                got = w[1] != 0 && w[3] != 0;   // (each value's availability word)
+                st_ring_up_read++;
+            }
+            ts_ring_up_copied[r.slot] = false;
+            if (!ran) ts_up_pending[r.slot] = false;   // (the last use's upload command buffer never went out: nothing to copy)
+        } else if (ts_up_pending[r.slot]) {
+            ts_up_pending[r.slot] = false;
+            got = vkGetQueryPoolResults(dev.device, ts_up_pool, ts_up_query(r.slot), 2, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT) ==
+                  VK_SUCCESS;
+        }
+        if (got && t[1] > t[0]) {
             const int64_t ns = (int64_t)((t[1] - t[0]) * (double)dev.props.limits.timestampPeriod);
             gpu_busy_add(t[0], t[1]);   // (Triforce, 11-23)
             st_gpu_up_ns += ns;
@@ -1170,7 +1213,7 @@ void gpu_time_collect(Recording& r) {
     uint64_t t[3] = {0, 0, 0};
     bool got = false;
     if (ts_ring_map) {
-        if (!ts_ring_copied[r.slot] || !r.submitted) return;   // (nothing copied, or the copy never went to the GPU)
+        if (!ts_ring_copied[r.slot] || !ran) return;   // (nothing copied, or the copy never went to the GPU)
         ts_ring_copied[r.slot] = false;
         const volatile uint64_t* w = ts_ring_map + (size_t)r.slot * kRingWords;
         got = true;
@@ -1202,29 +1245,40 @@ void gpu_time_begin(Recording& r) {
         qi.queryCount = ts_count() * kRecordings;
         if (vkCreateQueryPool(dev.device, &qi, nullptr, &ts_pool) != VK_SUCCESS) ts_pool = VK_NULL_HANDLE;
         if (!ts_pool) return;
-        qi.queryCount = 2 * kRecordings;
+        qi.queryCount = 4 * kRecordings;   // ((Triforce, 12-03) two pairs a slot: ts_up_pair)
         if (vkCreateQueryPool(dev.device, &qi, nullptr, &ts_up_pool) != VK_SUCCESS) ts_up_pool = VK_NULL_HANDLE;
         query_ring_make();   // (Triforce, 11-23)
     }
     // ((Triforce, 11-23) RX_VK_QUERY_RING: the slot's last use's timestamps (done: its fence was waited for) into the ring, before the
-    // reset below, the command buffer just begun (no pass open); read when the slot comes round again, gpu_time_collect)
-    if (ts_ring_map && ts_pending[r.slot]) {
-        ts_pending[r.slot] = false;
-        vkCmdCopyQueryPoolResults(r.cmd, ts_pool, ts_count() * r.slot, ts_count(), ts_ring, (VkDeviceSize)r.slot * kRingWords * 8, 16,
-                                  VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+    // reset below, the command buffer just begun (no pass open); read when the slot comes round again, gpu_time_collect.
+    // ((12-03) its upload command buffer's pair too, before this use's turns to the other pair)
+    if (ts_ring_map && (ts_pending[r.slot] || ts_up_pending[r.slot])) {
+        if (ts_pending[r.slot]) {
+            ts_pending[r.slot] = false;
+            vkCmdCopyQueryPoolResults(r.cmd, ts_pool, ts_count() * r.slot, ts_count(), ts_ring, (VkDeviceSize)r.slot * kRingWords * 8,
+                                      16, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+            ts_ring_copied[r.slot] = true;
+        }
+        if (ts_up_pending[r.slot]) {
+            ts_up_pending[r.slot] = false;
+            vkCmdCopyQueryPoolResults(r.cmd, ts_up_pool, ts_up_query(r.slot), 2, ts_ring,
+                                      ((VkDeviceSize)r.slot * kRingWords + kRingUpWord) * 8, 16,
+                                      VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+            ts_ring_up_copied[r.slot] = true;
+        }
         VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
         mb.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT, mb.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
         mb.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT, mb.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
         VkDependencyInfo di{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
         di.memoryBarrierCount = 1, di.pMemoryBarriers = &mb;
         vkCmdPipelineBarrier2(r.cmd, &di);
-        ts_ring_copied[r.slot] = true;
     }
     vkCmdResetQueryPool(r.cmd, ts_pool, ts_count() * r.slot, ts_count());
     vkCmdWriteTimestamp2(r.cmd, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, ts_pool, ts_count() * r.slot);
     if (ts_up_pool) {   // (in the upload command buffer, begun just before)
-        vkCmdResetQueryPool(r.upload, ts_up_pool, 2 * r.slot, 2);
-        vkCmdWriteTimestamp2(r.upload, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, ts_up_pool, 2 * r.slot);
+        if (ts_ring_map) ts_up_pair[r.slot] ^= 1;   // ((Triforce, 12-03) this use's pair: the other one from the one copied above)
+        vkCmdResetQueryPool(r.upload, ts_up_pool, ts_up_query(r.slot), 2);
+        vkCmdWriteTimestamp2(r.upload, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, ts_up_pool, ts_up_query(r.slot));
     }
 }
 /// uploads: the upload command buffer goes to the queue (submit_recording); one that does not is never read
@@ -1234,7 +1288,7 @@ void gpu_time_end(Recording& r, bool uploads) {
     vkCmdWriteTimestamp2(r.cmd, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, ts_pool, ts_count() * r.slot + ts_count() - 1);
     ts_pending[r.slot] = true;
     if (ts_up_pool) {
-        vkCmdWriteTimestamp2(r.upload, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, ts_up_pool, 2 * r.slot + 1);
+        vkCmdWriteTimestamp2(r.upload, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT, ts_up_pool, ts_up_query(r.slot) + 1);
         ts_up_pending[r.slot] = uploads;
     }
 }
@@ -1880,9 +1934,9 @@ Recording& begin_recording(uint64_t value) {
     if (r.value) {
         PROF(PROF_SLOTWAIT);
         const auto t0 = std::chrono::steady_clock::now();
-        recording_wait(r);
+        const bool ran = recording_wait(r);
         st_wait_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
-        gpu_time_collect(r);
+        gpu_time_collect(r, ran);
         gprof_collect(r.slot);
     }
     texture_upload_pieces_free(r.pieces);   // ((Triforce) its last use's upload pieces: done with it, or never sent)
@@ -3057,6 +3111,42 @@ void mesh_ahead_note(const uint8_t* p, const uint8_t* end) {
 // ((Triforce VR) a command buffer walked again for the other eye: what it would do to the game's memory and synchronisation
 // a second time is left out (event signals and waits, counters, the early tail)
 bool second_eye = false;
+/// ((Triforce) RX_VK_FALLBACK_OVERLAP, fallback_overlap.h) The ops a batch of the mesh fallback's draws goes on through: state that
+/// each waiting draw has a copy of (vk_draw.cpp fallback_batch), and another mesh draw the batch has room for. Every other op
+/// draws the batch first (render targets, pools, uniform updates, draws, dispatches, copies, barriers, events, the stream's
+/// end): what it does or changes comes after the waiting draws, as in the stream. A counter's reset or report goes on too while
+/// its bookkeeping is the CPU's alone, in stream order (the replay writes the report as it passes it); with the occlusion
+/// queries on (occ_live, RX_VK_OCC_QUERY) the reset and the report record the queries' ends and resets into the command buffer,
+/// and the waiting draws are counted by the queries before them: the batch is drawn first. A render condition is read on the
+/// CPU, its answer in each draw's state
+bool fallback_batch_goes_on(uint32_t op, const uint8_t* a, uint32_t avail) {
+    static constexpr uint32_t kState[] = {
+        NOP_BEGIN, NOP_JUMP, NOP_CALL, NOP_UI_TAG, NOP_VIEWPORTS, NOP_SCISSOR, NOP_DEPTH_RANGE, NOP_BIND_PROGRAM, NOP_BIND_STATE,
+        NOP_BIND_VATTR, NOP_BIND_VSTREAM, NOP_BIND_VBUF, NOP_BIND_BUFS, NOP_BIND_UBO, NOP_BIND_SSBO, NOP_BIND_TEX, NOP_BIND_SAMP,
+        NOP_BIND_IMG, NOP_STENCIL, NOP_POLY_OFFSET, NOP_BLEND_COLOR, NOP_PRIMITIVE_RESTART, NOP_DEPTH_CLAMP, NOP_RASTER_DISCARD,
+        NOP_RENDER_ENABLE, NOP_COPY_STRIDE, NOP_PUSH_CONST, NOP_RENDER_COND};
+    for (const uint32_t k : kState)
+        if (op == k) return true;
+    if (op == NOP_RESET_COUNTER || op == NOP_REPORT_COUNTER) return !occ_live;
+    if (op != NOP_DRAW_MESH) return false;
+    const auto d = payload<nvn_p_draw_mesh>(a, avail);   // (an indirect one never: its records' count is the GPU's)
+    return fallback_batch_room(d.indirect || d.count_addr);
+}
+// (replay()'s two calls, the batch's branches kept out of it: the renderer's play profile matches a function by a hash of its
+// control flow (if, ?:, !, &&, ||), and a call added keeps it. A GPU that never batches the fallback's draws, mesh shaders' or a
+// mixed one's, asks nothing more an op)
+/// At the walk's end: a batch waiting is drawn, never past the stream's end
+void fallback_batch_end(VkCommandBuffer cmd) {
+    static const bool batches = fallback_batch_able();
+    if (batches && fallback_batch_pending()) fallback_batch_flush(cmd);
+}
+/// Before an op: a batch waiting is drawn first unless the op goes on through it (fallback_batch_goes_on)
+void fallback_batch_before(VkCommandBuffer cmd, const nvn_op_hdr& h, const uint8_t* p) {
+    static const bool batches = fallback_batch_able();
+    if (batches && fallback_batch_pending() && (h.size < 8 || !fallback_batch_goes_on(h.op, p + 8, h.size - 8)))
+        fallback_batch_flush(cmd);
+}
+
 void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* end = nullptr) {
     const Mode mode = rmode;
     const bool dry = mode == Mode::Dry, worker = mode == Mode::Worker;
@@ -3064,9 +3154,13 @@ void replay(VkCommandBuffer& cmd, NvnState& s, const uint8_t* p, const uint8_t* 
     const uint8_t* const cb_start = p;
     const bool span_probe = xr_span_wanted();
     for (;;) {
-        if (p == end) return;
+        if (p == end) {
+            fallback_batch_end(cmd);   // ((Triforce) RX_VK_FALLBACK_OVERLAP: the mesh fallback's draws waiting in a batch)
+            return;
+        }
         nvn_op_hdr h;
         std::memcpy(&h, p, sizeof h);
+        fallback_batch_before(cmd, h, p);   // ((Triforce) RX_VK_FALLBACK_OVERLAP: drawn first unless this op goes on through them)
         if (h.size < 8) {   // (Triforce-dev, diagnostics: an op that cannot be one: the stream was freed or written over)
             static int logged;
             if (logged++ < 20)
@@ -3981,6 +4075,9 @@ void maybe_split(VkCommandBuffer& cmd) {
              e && *e ? e : "");
         return v;
     }();
+    // ((Triforce) RX_VK_FALLBACK_OVERLAP: the mesh fallback's draws waiting in a batch go out in this part, before its end (none
+    // waiting: nothing; a call, no branch here, for the play profile's match above)
+    fallback_batch_flush(cmd);
     const bool open = in_pass && pass_carry_take();
     end_pass(cmd);
     // (the events' held writes before the part's end: its write-backs copy their words to the game's memory. Then no carry: the
@@ -4317,17 +4414,22 @@ bool par_temporal_on() {
 /// Whether the frame's draws have to be recorded on the replay thread alone, whatever the helper threads' setting: with
 /// those hooks on and RX_VK_PARALLEL_TEMPORAL=0. Asked for each command buffer, so the rows take effect as they are changed
 bool par_stream_order_only() {
+    // ((Triforce, 12-08) and with a Ray tracing row on (vk_rt.h): its parts keep a frame's state in the stream's order (the frame's
+    // view from its draws, the mesh draws' captures after the pre-pass draw that made them, the light mask's combine, the lit
+    // colour kept at the fog's composite) and are made for one recording thread: the replay thread alone while one is on)
     const bool hooks = par_temporal_hooks();
     const bool only = hooks && !par_temporal_on();
-    const int now = only ? 1 : hooks ? 2 : 0;
+    const bool rays = rt::on();
+    const int now = rays ? 3 : only ? 1 : hooks ? 2 : 0;
     static std::atomic<int> told{-1};
     if (par_threads_max() >= 2 && told.exchange(now, std::memory_order_relaxed) != now)
-        logf(now == 1 ? "vk: replay helper threads: not used while DLSS or FSR is on, for upscaling or frame generation "
-                        "(RX_VK_PARALLEL_TEMPORAL=0): the replay thread alone"
+        logf(now == 3 ? "vk: replay helper threads: not used while a Ray tracing row is on: the replay thread alone"
+             : now == 1 ? "vk: replay helper threads: not used while DLSS or FSR is on, for upscaling or frame generation "
+                          "(RX_VK_PARALLEL_TEMPORAL=0): the replay thread alone"
              : now == 2 ? "vk: replay helper threads: DLSS or FSR is on: the dry pass tells their hooks in stream order, and each "
                           "command buffer from the upscale (or the engine's point before the bloom) on is recorded in order"
                         : "vk: replay helper threads: neither DLSS nor FSR is on: they may be used");
-    return only;
+    return only || rays;
 }
 struct ParPool {
     std::mutex mu;
@@ -4377,8 +4479,8 @@ Recording& begin_segment_recording(uint64_t value) {
     recording_index = (recording_index + 1) % kRecordings;
     if (r.value) {
         PROF(PROF_SLOTWAIT);
-        recording_wait(r);
-        gpu_time_collect(r);
+        const bool ran = recording_wait(r);
+        gpu_time_collect(r, ran);
         gprof_collect(r.slot);
     }
     texture_upload_pieces_free(r.pieces);   // ((Triforce) its last use's upload pieces: done with it, or never sent)
@@ -4418,8 +4520,8 @@ Recording& begin_segment_slot(uint64_t value) {   // (begin_segment_recording wi
     recording_index = (recording_index + 1) % kRecordings;
     if (r.value) {
         PROF(PROF_SLOTWAIT);
-        recording_wait(r);
-        gpu_time_collect(r);
+        const bool ran = recording_wait(r);
+        gpu_time_collect(r, ran);
         gprof_collect(r.slot);
     }
     texture_upload_pieces_free(r.pieces);   // ((Triforce) its last use's upload pieces: done with it, or never sent)
@@ -4534,12 +4636,17 @@ int64_t record_segment(VkCommandBuffer& cmd, const Segment& g) {
 }
 
 /// (Triforce, 11-15) The frame just presented as the tuner sees it: its time and its parts since the last call (made at every
-/// present), from the replay's counters: replay_threads::Frame
+/// present), from the replay's counters: replay_threads::Frame. ((Triforce, 12-03) Its GPU time the recordings' intervals as one
+/// union (gpu_busy.h), as the dynamic resolution's clock reads it: the tuner's rule was set from NVIDIA's logs, where the union
+/// is the sum, and AMD's overlapping intervals summed came to about 1.9 times the card's time, which the rule would take for a
+/// GPU as slow as the replay and keep the helper threads off. Read at all only since recording_wait answers for the ring's
+/// copy: GPU time was 0 from v0.7.1. RX_VK_DYNRES_UNION=0: the sum, as before)
 replay_threads::Frame par_frame_now(double ms) {
     int64_t d = 0, sk = 0, di = 0, pl = 0, made = 0, left = 0;
     draw_stats(&d, &sk, &di, &pl);
     barrier_stats(&made, &left);
-    const int64_t v[15] = {prof_ns[PROF_SUBMIT], st_gpu_ns + st_gpu_up_ns, made, d + di, par_st.cut_work,
+    const int64_t gpu = ts_dyn_union() ? gpu_busy_ns() : st_gpu_ns + st_gpu_up_ns;
+    const int64_t v[15] = {prof_ns[PROF_SUBMIT], gpu, made, d + di, par_st.cut_work,
                            prof_ns[PROF_DRAW] + prof_ns[PROF_DISPATCH], par_st.segmented, par_st.dry_ns, par_st.setup_ns,
                            par_st.rec_ns, par_st.own_ns, par_st.wait_ns, par_st.submit_ns, par_st.first_ns, 0};
     static int64_t l[15];
@@ -8313,16 +8420,26 @@ void log_frame_stats() {
             logf("vk: a frame: the game's barriers by their NVN flags:%s", fl.c_str());
             st_barrier_flags.clear();
         }
-        static int64_t l_gpu, l_gpu_up;
+        static int64_t l_gpu, l_gpu_up, l_busy, l_up_ring;
         static uint64_t l_made;
+        // ((Triforce, 12-03) and how many of the uploads' timestamps came through the ring a frame: each a driver call before)
+        char up_ring[64] = "";
+        if (ts_ring_map) snprintf(up_ring, sizeof up_ring, "; %.1f of them a frame read from the ring", (st_ring_up_read - l_up_ring) / 120.0);
+        l_up_ring = st_ring_up_read;
         logf("vk: GPU time %.1f ms a frame (the longest submission %.1f ms); %.1f textures made a frame; (Triforce) the uploads' command "
-             "buffers %.1f ms a frame more (the longest %.1f ms)",
+             "buffers %.1f ms a frame more (the longest %.1f ms)%s",
              (st_gpu_ns - l_gpu) / 120.0 / 1e6, st_gpu_max_ns / 1e6, (texture_made() - l_made) / 120.0,
-             (st_gpu_up_ns - l_gpu_up) / 120.0 / 1e6, st_gpu_up_max_ns / 1e6);
+             (st_gpu_up_ns - l_gpu_up) / 120.0 / 1e6, st_gpu_up_max_ns / 1e6, up_ring);
         l_gpu_up = st_gpu_up_ns, st_gpu_up_max_ns = 0;
         {   // (issue 109: the movie networks too slow on this card: left out from now on, vk_draw.cpp movie_networks_slow)
             static const bool keep_all = getenv("RX_VK_NETWORK_KEEP") && !strcmp(getenv("RX_VK_NETWORK_KEEP"), "all");
-            const double gpu_ms = (st_gpu_ns - l_gpu) / 120.0 / 1e6, draws = (d - l_d) / 120.0;
+            // ((Triforce, 12-03) the card's busy time, not the intervals' sum: gpu_busy.h frame_ms. The union counts the uploads'
+            // command buffers too, as the clock's does)
+            const int64_t busy = gpu_busy_ns();
+            const double gpu_ms = ::mkwvk::gpu_busy::frame_ms((st_gpu_ns - l_gpu) / 120.0 / 1e6, (busy - l_busy) / 120.0 / 1e6,
+                                                              ts_dyn_union(), ts_gpu_limited, ts_ema_span_ns / 1e6);
+            const double draws = (d - l_d) / 120.0;
+            l_busy = busy;
             if (!keep_all && gpu_ms > 40.0 && draws < 40.0 && !movie_networks_slow.exchange(true))
                 logf("vk: %.0f ms of GPU time a frame for %.0f draws (a movie): its upscaler networks are left out from now on "
                      "(a linear upscale; RX_VK_NETWORK_KEEP=all keeps them)", gpu_ms, draws);
@@ -8806,6 +8923,11 @@ void do_present(const nvn_tex* t, const int crop[4]) {
     const bool was_held = held_last.load(std::memory_order_relaxed);
     const bool held = hold_step();
     after_hold_now.store(was_held && !held, std::memory_order_relaxed);
+    // ((Triforce, 12-08) the Ray tracing rows (vk_rt.h): the frame's notes end and what is unused goes; with every row off a while,
+    // the structures and their buffers let go; then the rows as the next frame takes them)
+    if (rt::on()) rt::scene_present(), rt::mask_present();
+    else rt::scene_idle();
+    rt::latch_mode();
     status_tick();   // (the status line, and the video-memory warning)
     reflex_present_begins();
     // (Triforce, NVIDIA DLSS frame generation, vk_dlssg.cpp: Streamline's Reflex sleeps there instead, and the next
@@ -8854,7 +8976,14 @@ void do_present(const nvn_tex* t, const int crop[4]) {
             logf("vk: present texture %#llx %ux%u format %#x: %s", (unsigned long long)(t ? t->gpu : 0),
                  t ? t->d.width : 0, t ? t->d.height : 0, t ? t->d.format : 0,
                  tex ? (tex->gpu_written ? "rendered" : "never rendered") : "no image");
+        // ((Triforce) RX_VK_RECORDER_RETIRED=1: every route below names its image in this recording, the blits after
+        // texture_frame's sweep: its last value waits for this present and past what the sweep reads as done, so the sweep cannot
+        // pool it (its destroys then let go by its ring mark, rec::Retired) or give its memory away ahead of them: a later
+        // present's does. Off, or the recorder broken: the sweep reads the GPU at its call, as before)
+        const bool retired = rec::retired_on();
+        const uint64_t swept_upto = retired ? completed() : 0;   // (the sweep's reading, below)
         if (tex) src = tex->image, sw = tex->width, sh = tex->height;
+        if (tex && retired) tex->last_value = std::max(tex->last_value, std::max(value, swept_upto + 1));
         // (Triforce) a held frame shows the held picture (taken at the hold's first frame), or nothing; no frame is made from it
         // by frame generation, and the one shown after a hold starts frame generation's history anew (framegen_new_history)
         if (held) {
@@ -8975,7 +9104,7 @@ void do_present(const nvn_tex* t, const int crop[4]) {
         interpolated = framegen_on() && tex && fg_inline && !held &&
                        framegen_record(r.cmd, retyped_view ? retyped_view : texture_view(tex, t, nullptr, VK_IMAGE_VIEW_TYPE_2D, ViewUse::Sample),
                                        sw, sh, crop);
-        texture_frame(completed());
+        texture_frame(retired ? swept_upto : completed());
         last_frame_work.store(frame_work.exchange(0, std::memory_order_relaxed), std::memory_order_relaxed);   // ((Triforce) tex_warm.h)
         full_barrier(r.cmd);
         presents++;
@@ -9758,6 +9887,9 @@ struct PresentOut {
     int64_t frame = 0;
     uint64_t gen = 0;
     VkFence done = VK_NULL_HANDLE;
+    // ((Triforce, 12-03) AMD Anti-Lag 2: the frame's index at the hand-over (antilag_frame; 0: none), which the present thread
+    // gives as the present stage's, the next frame's input stage being given by then (present_thread.h)
+    uint64_t antilag = 0;
 };
 present_thread::Handoff<PresentOut> present_hand;
 /// The presents' figures for the 120-present line (present_thread_line) and the stall line, counted from the start
@@ -9795,7 +9927,9 @@ bool present_thread_wanted() {
         return e && *e && atoi(e) == 0;
     }();
     const bool on = present_thread_on() || (!never && acquire_ahead_wanted());
-    return present_thread_use(on, smooth_mine, framegen_on(), dlssg::active(), antilag_running()) != 0;
+    // ((Triforce, 12-03) AMD Anti-Lag 2 keeps the presents here unless RX_VK_ANTILAG_THREAD=1: each then carries its frame's index)
+    static const bool antilag_off = present_thread_antilag_off(getenv("RX_VK_ANTILAG_THREAD")) != 0;
+    return present_thread_use(on, smooth_mine, framegen_on(), dlssg::active(), antilag_off && antilag_running()) != 0;
 }
 /// present_image's first step (present_image_mu held): the present handed over before this one out
 void present_thread_settle() {
@@ -9877,6 +10011,7 @@ void present_thread_main() {
     for (;;) {
         const PresentOut o = present_hand.take();
         smooth_mine = o.smooth;   // (smooth_wanted: this thread's own mark)
+        antilag_present_frame = o.antilag;   // ((Triforce, 12-03) AMD Anti-Lag 2: the present stage its frame's, not the next's)
         {
             std::unique_lock<QueueMutex> qk(dev.present_mu, std::defer_lock);
             present_out(o, qk, true);
@@ -10440,7 +10575,7 @@ void present_image(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkI
     if (res == VK_SUCCESS) vk_xr_captured(&xr_sig);   // ((Triforce VR) the copy is the newest for the headset)
     // ((Triforce) RX_VK_PRESENT_THREAD: a picture of the game's goes on from here on the present thread (present_thread.h), its
     // blit on the queue as before; this thread goes on to its next frame. Otherwise the rest here, as before)
-    const PresentOut out{index, smooth_mine, check_ticket, present_check_frame, dev.swap_generation, f.done};
+    const PresentOut out{index, smooth_mine, check_ticket, present_check_frame, dev.swap_generation, f.done, antilag_frame()};
     if (present_thread_wanted()) {
         qk.unlock();
         return present_thread_hand(out);
@@ -10597,9 +10732,26 @@ void vmap_changing(uint64_t gpu, uint64_t size) {
 }
 void write_texels(const nvn_tex* t, unsigned level, unsigned layer0, const NVNcopyRegion* r, const uint8_t* src,
                   uint64_t row, uint64_t img) {
-    finish();   // (after the submits before it read the texture)
+    // ((Triforce, 12-08) a stuck start's two loading threads sat in this call in every dump (WriteTexels, lr 0x809e9e58) with the
+    // replay thread on: a call of 50 ms or more says where its time went (the replay's queue emptied, the GPU's wait, the replay's
+    // lock, the copy), 40 lines at most)
+    using clk = std::chrono::steady_clock;
+    const auto t0 = clk::now();
+    wait_queue_empty();   // (after the submits before it read the texture: finish(), its two waits timed apart)
+    const auto t1 = clk::now();
+    wait_value(pushed.load());
+    const auto t2 = clk::now();
     std::lock_guard lk(replay_mu);
+    const auto t3 = clk::now();
     texture_read_texels(t, level, layer0, r, const_cast<uint8_t*>(src), row, img, true);
+    const auto t4 = clk::now();
+    static std::atomic<int64_t> calls{0}, told{0};
+    const int64_t n = ++calls;
+    const auto ms = [](clk::duration d) { return std::chrono::duration<double, std::milli>(d).count(); };
+    if (ms(t4 - t0) >= 50.0 && told.fetch_add(1) < 40)
+        logf("vk: WriteTexels #%lld took %.1f ms: the replay's queue emptied %.1f, the GPU's wait %.1f, the replay's lock %.1f, the "
+             "copy %.1f (%ux%u level %u; the replay thread %s)", (long long)n, ms(t4 - t0), ms(t1 - t0), ms(t2 - t1), ms(t3 - t2),
+             ms(t4 - t3), t ? t->d.width : 0, t ? t->d.height : 0, level, async_on() ? "on" : "off");
 }
 void stats(int64_t* draws, int64_t* skipped, int64_t* pipelines) {
     int64_t v[4] = {0, 0, 0, 0};
@@ -10649,6 +10801,7 @@ struct Job {
     std::vector<uint64_t> waits;   // ((Triforce) a submit: the events its command buffers wait for, when the host told them)
     bool waits_told = false;
     std::chrono::steady_clock::time_point queued;
+    uint64_t seq = 0;              // ((Triforce, 12-08) its place among every job handed over: q_seq_in, wait_queue_empty)
 };
 std::mutex q_mu;
 std::condition_variable q_cv, q_space, q_idle, q_done;
@@ -10656,6 +10809,10 @@ std::deque<Job> q_jobs;
 std::atomic<int> q_count{0};   // ((Triforce) q_jobs' size, for the replay thread's look before it sleeps: no lock)
 int q_presents = 0;
 bool q_busy = false;
+// ((Triforce, 12-08) the jobs handed over so far (each job's seq), the newest one taken off the queue, and the newest up to which
+// every job has been run (set as a job taken from the main loop ends: what it took for itself inside, a present's, ended in it);
+// all three q_mu's. wait_queue_empty waits for its own moment's jobs by them: see there)
+uint64_t q_seq_in = 0, q_popped_max = 0, q_done_upto = 0;
 std::unordered_map<uint64_t, uint64_t> q_last_async;   // (queue -> the value of its last submit handed over; q_mu)
 // (Triforce, async_rules.h 1) The submissions handed over and not replayed whole yet, with the events they wait for: a signal of
 // the CPU's takes its capture on the game's thread only when one of them may still wait for that event (event_signal_queued).
@@ -10776,6 +10933,7 @@ void run_job(Job& j) {
                         if (!q_cv.wait_until(lk, deadline, [] { return !q_jobs.empty(); })) break;
                         if (q_jobs.front().kind == JOB_PRESENT) break;
                         k = std::move(q_jobs.front()), q_jobs.pop_front();
+                        q_popped_max = std::max(q_popped_max, k.seq);
                         q_count.fetch_sub(1, std::memory_order_release);
                     }
                     run_job(k);
@@ -10873,6 +11031,7 @@ void replay_thread_main() {
             else
                 q_cv.wait(lk, [] { return !q_jobs.empty(); });
             if (!q_jobs.empty()) j = std::move(q_jobs.front()), q_jobs.pop_front(), have = true, q_count.fetch_sub(1, std::memory_order_release);
+            if (have) q_popped_max = std::max(q_popped_max, j.seq);
             q_busy = true;
         }
         if (blocked_n.load()) {   // (stopped ones: on now when another thread waits for the replay, or stopped too long)
@@ -10956,7 +11115,8 @@ void replay_thread_main() {
         std::lock_guard lk(q_mu);
         if (j.kind == JOB_PRESENT) q_presents--, q_space.notify_all();
         q_busy = false;
-        if (q_jobs.empty()) q_idle.notify_all();
+        q_done_upto = q_popped_max;   // ((Triforce, 12-08) every job up to here has run: wait_queue_empty's waiters look at it)
+        q_idle.notify_all();
         q_done.notify_all();
     }
 }
@@ -10975,6 +11135,7 @@ void enqueue(Job&& j) {
         q_presents++;
     }
     if (j.kind == JOB_SUBMIT || j.kind == JOB_PRESENT) j.value = ++q_values;
+    j.seq = ++q_seq_in;
     if (j.kind == JOB_SUBMIT && j.queue) q_last_async[j.queue] = j.value;
     if (j.kind == JOB_SUBMIT && wait_notes_on()) {   // ((Triforce) noted until it is replayed whole: async_wait_done)
         wait_notes.add(j.value, j.waits_told, j.waits.data(), (int)j.waits.size());
@@ -11007,7 +11168,16 @@ void wait_queue_empty() {
     }
     std::unique_lock lk(q_mu);
     if (async_unforced()) {   // (what was handed over, replayed as far as its waits allow: nothing made to go past one)
-        q_idle.wait(lk, [] { return q_jobs.empty() && !q_busy; });
+        // ((Triforce, 12-08) What was handed over BEFORE this call, by the jobs' places (q_seq_in), not a moment with the queue
+        // empty and the thread idle: at the title's black screen the game hands a frame over every few milliseconds, and such
+        // a moment came so rarely that the waiter, woken a moment late each time, found the next frame's job taken and slept
+        // again. The game's loading threads sat in WriteTexels this way for good (#bug-tracker "Black screen at start": the
+        // lab's stuck start, one call 30,006 ms in this wait, the queue empty and the GPU done whenever it was looked at),
+        // on PCs whose screen runs at 144 Hz or more mostly, and until a change of the window's pacing (Alt+Tab) left a gap.
+        // The queue empty still ends it as before. RX_VK_QUEUE_EMPTY_MOMENT=1: that moment alone, as before)
+        static const bool moment = getenv("RX_VK_QUEUE_EMPTY_MOMENT") && atoi(getenv("RX_VK_QUEUE_EMPTY_MOMENT")) != 0;
+        const uint64_t mine = q_seq_in;
+        q_idle.wait(lk, [mine] { return (q_jobs.empty() && !q_busy) || (!moment && q_done_upto >= mine); });
         return;
     }
     drain_waiters++;   // (stopped submissions go on now: replay_thread_main)
@@ -11464,6 +11634,48 @@ int jitter_option(int id) {
     const uint32_t d = temporal_jitter_size(axis);
     return (int)(d ? d : fsr3_inputs::jitter_size(axis));
 }
+// ((Triforce, 12-08) A stuck start's look at the replay (host/mkw_glue.c, with the boot stall's thread dump: HOS_OPT_REPLAY_LOG):
+// the jobs handed over and not run, and each queue stopped at a wait with the event it waits for and the value that event has
+// now. Taken with the locks only when they come free within 200 ms; a lock held that long is said instead
+void replay_state_log() {
+    int jobs = -1, presents_held = -1;
+    bool busy = false;
+    for (int k = 0; k < 200 && jobs < 0; k++) {
+        if (q_mu.try_lock()) {
+            jobs = (int)q_jobs.size(), presents_held = q_presents, busy = q_busy;
+            q_mu.unlock();
+        } else {
+            Sleep(1);
+        }
+    }
+    const double held_ms = blocked_n.load() ? std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - blocked_since).count() : 0;
+    logf("vk: the replay (a stuck start's look): the replay thread %s; jobs handed over and not run %d (presents among them %d)%s; "
+         "submissions handed out %llu, the GPU done up to %llu; queues stopped %d (for %.0f ms)", async_on() ? "on" : "off", jobs,
+         presents_held, busy ? ", one running" : "", (unsigned long long)q_values.load(), (unsigned long long)completed(),
+         blocked_n.load(), held_ms);
+    bool locked = false;
+    for (int k = 0; k < 200 && !locked; k++) {
+        locked = sync_order_mu.try_lock();
+        if (!locked) Sleep(1);
+    }
+    if (!locked) {
+        logf("vk: the replay (a stuck start's look): the order's lock was held 200 ms: its queues not read");
+        return;
+    }
+    for (const auto& [queue, q] : qruns) {
+        if (!q.blocked()) continue;
+        if (q.waiting && q.p) {
+            const nvn_p_wait_event w = wait_at(q.p);
+            logf("vk:   queue %#llx stopped at submission %llu (command buffer %d), waiting for event %#llx mode %u value %u (has %u); "
+                 "%zu submissions behind it", (unsigned long long)queue, (unsigned long long)q.value, q.cb, (unsigned long long)w.gpu,
+                 w.mode, w.value, event_value_in(ev_values, w.gpu), q.later.size());
+        } else {
+            logf("vk:   queue %#llx: %zu submissions behind an earlier stop, the oldest %llu", (unsigned long long)queue, q.later.size(),
+                 (unsigned long long)q.oldest());
+        }
+    }
+    sync_order_mu.unlock();
+}
 
 // ((Triforce, 11-27) the files still being written when the exit's wait ended (option_set's HOS_OPT_EXITING): the host asks
 // for it (option HOS_OPT_EXITING) and then ends the process without the libraries' unloading, host/hos_relaunch.c
@@ -11557,6 +11769,10 @@ void fill_replay_table(MkwVkRenderer& t) {
         if (id == HOS_OPT_FILES_ASK) return menu_take_file_ask();   // (Triforce: the save file chosen at the title's file select, host/save_files.c)
         if (id == HOS_OPT_SHADOW_RES) return std::clamp(opts.shadow_res, 0, 2);   // ((Triforce) 11-24: host/oot_shadow.c)
         if (id == HOS_OPT_FULLSCREEN_SCREEN) return std::max(opts.fs_screen, 0);   // ((Triforce) 11-24: host/display.c)
+        if (id == HOS_OPT_STARTUP_OVER) return startup_work_over.load() ? 1 : 0;   // ((Triforce, 12-08) host/startup_guard.c
+        if (id == HOS_OPT_REPLAY_LOG) return replay_state_log(), 1;   // ((Triforce, 12-08) the boot stall's look at the replay
+        if (id == HOS_OPT_THREADED_ANY) return threaded_on() ? 1 : 0;   // ((Triforce, 12-08) the title's guard's second step: any of
+                                                                       // Threaded rendering's threads (HOS_OPT_RENDER_THREAD: its replay thread alone)
         if (id == HOS_OPT_RENDER_THREAD) return async_on() ? 1 : 0;   // ((Triforce) Threaded rendering: host/rx_backend.c rx_async_replay)
         if (id == HOS_OPT_ACH_ON) return opts.achievements != 0;   // ((Triforce) the Achievements group's rows)
         if (id == HOS_OPT_ACH_NOTICES) return opts.achievement_notices != 0;
@@ -11567,6 +11783,11 @@ void fill_replay_table(MkwVkRenderer& t) {
         if (id == HOS_OPT_TEXT_WANTED) return menu_text_wanted();   // (Triforce: the Mods screen's search takes text, host/display.c)
         if (id == HOS_OPT_HELPERS_FORCE) return par_auto() ? par_threads_max() : 0;   // ((Triforce) 11-22: host/hos_bench.c)
         if (id == HOS_OPT_MOUSE_INVERT_X) return opts.mouse_invert_x != 0;   // ((Triforce) 11-24: the Controls tab's row)
+        if (id == HOS_OPT_MOUSE_ITEM_CHOICE) return opts.mouse_item_choice != 0;   // ((Triforce) Mouse turns items: host/nn_hid.c
+        if (id == HOS_OPT_MENU_FACE) return menu_face_option();   // ((Triforce, 12-06) A and B in the game's menus: host/nn_hid.c)
+        if (id == HOS_OPT_PAD_LAYOUT) return menu_pad_layout_option();   // ((Triforce) the Layout preset's Auto: host/nn_hid.c)
+        // ((Triforce, 12-07) the benchmark's running totals, and its live trials' word: host/hos_bench.c
+        if ((id >= HOS_OPT_BENCH_FRAMES && id <= HOS_OPT_BENCH_SHADER_US) || id == HOS_OPT_BENCH_SET_STATE) return menu_bench_option(id);
         if (id == HOS_OPT_HOLD_TOGGLE) {   // ((Triforce) 11-24: its Hold to toggle rows as one mask, 1 << HOS_SW_*)
             int mask = 0;
             for (int b = 0; b < 10; b++) mask |= (opts.toggle[b] != 0) << b;
@@ -11628,6 +11849,7 @@ void fill_replay_table(MkwVkRenderer& t) {
     t.nvn_program_released = program_released_locked;
     t.nvn_program_created = programs_created;   // ((Triforce) version 20: vk_programs.h)
     t.nvn_ahead_ok = ahead_ok;   // ((Triforce, 12-03) host/nvn_native.c HOS_SYNC_AHEAD_LR)
+    t.radial_menu = radial_menu_table;   // ((Triforce, version 27) the radial menus: radial_menu.cpp, host/radial_menu_game.c)
     programs_life_on();
     t.nvn_read_texels = read_texels;
     t.nvn_write_texels = write_texels;

@@ -93,7 +93,8 @@ def check_source():
          "vk_menu.cpp: the Texture detail at the start is not Evil HD's")
     need(menu, '{TAB_GRAPHICS, "Evil HD", &opts.evil_hd, 0, 1, 1, tx_onoff,', "vk_menu.cpp: no Evil HD row on the Graphics tab")
     graphics = menu.index("// ---- Graphics: the picture, top to bottom ----")
-    if not graphics < menu.index('{TAB_GRAPHICS, "Evil HD"') < menu.index('MENU_HEADING(TAB_GRAPHICS, "Upscaling")'):
+    # ((Triforce, 12-06) the Quality group's first row, before the Resolution group, since the options' rework)
+    if not graphics < menu.index('{TAB_GRAPHICS, "Evil HD"') < menu.index('MENU_HEADING(TAB_GRAPHICS, "Resolution")'):
         raise SystemExit("FAIL: vk_menu.cpp: the Evil HD row is not the Graphics tab's first")
     for note in ("Evil HD is on: SMAA Ultra", "Evil HD is on: 16x", "Evil HD is on: Full from the next start"):
         need(menu, note, "vk_menu.cpp: the note '" + note + "' is missing")
@@ -102,7 +103,7 @@ def check_source():
     need(menu, "GetAsyncKeyState(VK_F2) & 0x8000", "vk_menu.cpp: no F2 key for Evil HD")
     need(menu, "opts.evil_hd = opts.evil_hd ? 0 : 1;" + chr(10) + "            save();",
          "vk_menu.cpp: F2 does not turn the row's value and save it")
-    need(menu, "F2 turns it on and off.", "vk_menu.cpp: the Evil HD row's help does not name F2")
+    need(menu, "F2 switches it;", "vk_menu.cpp: the Evil HD row's help does not name F2")   # ((12-06) the help's words)
     print("PASS: Evil HD's row, its key and where it applies")
 
 

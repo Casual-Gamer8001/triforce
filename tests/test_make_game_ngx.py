@@ -112,16 +112,39 @@ class NgxRuntimeTests(unittest.TestCase):
 
 
 class FetchGateTests(unittest.TestCase):
-    def fetch(self, accept, sdk="sdk"):
+    def fetch(self, accept, sdk="sdk", failing=None):
         calls = []
-        ngx = SimpleNamespace(NOTICE="notice", fetch=lambda *a, **k: calls.append(a))
+
+        def get(*a, **k):
+            calls.append(a)
+            if failing:
+                raise failing
+        ngx = SimpleNamespace(NOTICE="notice", fetch=get)
         with mock.patch.object(make_game, "ngx_script", return_value=ngx), mock.patch.dict(os.environ, {"HOOKSHOT_NGX_SDK": sdk}), \
                 mock.patch("sys.stdout", io.StringIO()) as out:
             try:
-                make_game.fetch_ngx_sdk(SimpleNamespace(accept_nvidia_license=accept))
+                self.got = make_game.fetch_ngx_sdk(SimpleNamespace(accept_nvidia_license=accept))
             except SystemExit as e:
                 return calls, e.code, out.getvalue()
+            self.left = os.environ.get("HOOKSHOT_NGX_SDK")
         return calls, 0, out.getvalue()
+
+    def test_a_download_that_fails_leaves_dlss_out_and_the_build_goes_on(self):
+        # ((Triforce) a PC that cannot reach GitHub: before, the whole build stopped here)
+        for e in (OSError("curl failed"), ValueError("ngx-sdk: lib is not the file expected (SHA-256): not used")):
+            calls, code, out = self.fetch(True, failing=e)
+            self.assertEqual((len(calls), code, self.got), (1, 0, False))
+            self.assertIn("could not be downloaded", out)
+            self.assertIn("no NVIDIA DLSS", out)
+            self.assertNotIn("@@error", out)
+            self.assertIsNone(self.left)   # (the build then takes no SDK: nx2/build.py, place_ngx_runtime)
+
+    def test_streamline_goes_with_dlss(self):
+        main = (ROOT / "nx2" / "make_game.py").read_text(encoding="utf-8")
+        main = main[main.index("\ndef main(a=None):"):]
+        gate = main[main.index("if fetch_ngx_sdk(a):"):]
+        self.assertLess(gate.index("fetch_streamline_sdk(a)"), gate.index("else:"))
+        self.assertIn('os.environ.pop("HOOKSHOT_STREAMLINE_SDK", None)', gate[:gate.index("\n    if LINUX:")])
 
     def test_needs_the_license_accepted(self):
         calls, code, out = self.fetch(False)
@@ -137,7 +160,7 @@ class FetchGateTests(unittest.TestCase):
 
     def test_fetches_this_platforms_files_after_the_notice(self):
         calls, code, out = self.fetch(True)
-        self.assertEqual(code, 0)
+        self.assertEqual((code, self.got, self.left), (0, True, "sdk"))
         self.assertEqual(calls, [("sdk", make_game.ngx_platform())])
         self.assertTrue(out.startswith("notice"))
 

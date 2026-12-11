@@ -124,7 +124,7 @@ def checks(temporal, fsr4, menu):
     check("k.retry.is_off()" in function(temporal, "bool stood_in(int mode) {"), "stood_in does not read the retry state")
     check("retry.rearm()" in function(temporal, "void rearm_on_choice(int choice) {"), "a new choice does not re-arm")
     hint = function(menu, "const char* hn_upscaler(int v, int variant) {")
-    check("temporal_stood_in()" in hint and "The game's own stands in: %s failed four times in a row" in hint,
+    check("temporal_stood_in()" in hint and "The game's own is used for now: %s failed four times in a row" in hint,
           "the Upscaler's help does not say when the game's own stands in for FSR 4")
     # (the FSR 4 it names is the Upscaler row's, by its version: "AMD FSR 4.1")
     stood = hint[hint.index("static char fsr4_stood_in["):hint.index("const char* const stood_in[3] = {")]
@@ -194,7 +194,7 @@ MUTATIONS = [
     ("no provider check", "fsr4", "if (known && atoi(provider.versionName) < 4) {", "if (false) {"),
     ("the old frame time", "fsr4", "temporal_rules::frame_ms(!s.evals,", "(float)(!s.evals) + ("),
     ("the old name", "menu", "if (ur::is_fsr4(up)) return fsr4_name(up == ur::FSR4_AA);", ""),
-    ("the stand-in's old name", "menu", "it anew.\", fsr4_name(false));", "it anew.\", \"AMD FSR 4\");"),
+    ("the stand-in's old name", "menu", "retry.\", fsr4_name(false));", "retry.\", \"AMD FSR 4\");"),
 ]
 
 

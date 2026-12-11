@@ -29,9 +29,10 @@ def resource_fixture():
     """Execute the production cleanup lambdas against small resource stand-ins."""
     shaders = recoveries("gpu/vk/vk_shader.cpp")
     draw = recoveries("gpu/vk/vk_draw.cpp")
-    # ((Triforce) four in vk_draw.cpp: the graphics pipeline's two jobs (the libraries first, and the whole build first),
-    # the mesh fallback's compute pipelines and a dispatch's compute pipeline)
-    if len(shaders) != 2 or len(draw) != 4:
+    # ((Triforce) six in vk_draw.cpp: the graphics pipeline's three jobs ((12-08) a ray tracing lit variant's whole build,
+    # vk_rt_lit.cpp; the libraries first, and the whole build first), the mesh fallback's compute pipelines and ((12-08)) a lit
+    # variant's (fallback_pipelines_made_late), and a dispatch's compute pipeline)
+    if len(shaders) != 2 or len(draw) != 6:
         raise SystemExit("a shader or pipeline resource recovery callback is missing")
     cases = []
     for callback in shaders:
@@ -39,7 +40,7 @@ def resource_fixture():
                      "auto recover = " + callback + "; recover(); "
                      "check(p.ready.load(std::memory_order_acquire) && p.failed); }")
     # (an entry is left ready by the rule of a whole build that failed, gpl_rules.h: with the link it had, else with none)
-    for callback in draw[:2]:
+    for callback in draw[:3]:
         for pipeline in (0, 123):
             cases.append("{ PipeEntry e; e.pipeline = " + str(pipeline) + "; e.fast = " + str(pipeline) + "; "
                          "auto job = std::make_shared<Job>(); job->e = &e; "
@@ -47,14 +48,15 @@ def resource_fixture():
                          "check(e.ready.load(std::memory_order_acquire) && e.pipeline == " + str(pipeline) +
                          " && e.fast == " + str(pipeline) + "); }")
     # These two callbacks capture Program* directly rather than the translation/graphics Job.
-    cases.append("{ Program p; p.compute_state = 1; auto* job = &p; auto recover = " + draw[2] + "; recover(); "
-                 "check(p.compute_state.load(std::memory_order_acquire) == 2 && p.fallback_compute.empty()); }")
+    for fallback in (draw[3], draw[4]):   # (fallback_pipelines_ready's, fallback_pipelines_made_late's)
+        cases.append("{ Program p; p.compute_state = 1; auto* job = &p; auto recover = " + fallback + "; recover(); "
+                     "check(p.compute_state.load(std::memory_order_acquire) == 2 && p.fallback_compute.empty()); }")
     # (a dispatch's: a pipeline published before the exception stays and the program is not failed; none: failed)
     cases.append("{ Program p; p.compute_state = 1; p.compute_pipeline = 123; const auto* job = &p; "
-                 "auto recover = " + draw[3] + "; recover(); "
+                 "auto recover = " + draw[5] + "; recover(); "
                  "check(p.compute_state.load(std::memory_order_acquire) == 2 && !p.failed && p.compute_pipeline == 123); }")
     cases.append("{ Program p; p.compute_state = 1; const auto* job = &p; "
-                 "auto recover = " + draw[3] + "; recover(); "
+                 "auto recover = " + draw[5] + "; recover(); "
                  "check(p.compute_state.load(std::memory_order_acquire) == 2 && p.failed && !p.compute_pipeline); }")
     return """#include <atomic>
 #include <cstdint>

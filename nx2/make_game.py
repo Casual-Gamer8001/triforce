@@ -63,7 +63,9 @@ LINUX, CROSS = not _toolchain.windows(), _toolchain.windows() and os.name != "nt
 # (SDL2.dll is sdl2-compat: it loads SDL3.dll from beside the exe. Left out of bin\ since v2.0.0, it said "Failed loading SDL3
 # library" three times and no controller worked: Discord #bug-reporting, 11-08)
 # ((Triforce) renhdrum.dll, renhdrum.so: RenHDrum, when scripts/renhdrum.py built it (nx2/build.py copy_renhdrum); optional)
-BESIDE = ["triforce", "triforce_vk.so", "libSDL2-2.0.so.0", "renhdrum.so"] if LINUX else ["Triforce.exe", "triforce_vk.dll", "SDL2.dll", "SDL3.dll", "wgpu_native.dll", "renhdrum.dll"]
+# ((Triforce) triforce_nvngx.dll_nr.dll: DLSS 5's forwarder beside triforce_vk.dll, which loads it from its own folder; a Windows
+# build with NVIDIA DLSS makes it (nx2/build.py link_nr_forwarder); optional)
+BESIDE = ["triforce", "triforce_vk.so", "libSDL2-2.0.so.0", "renhdrum.so"] if LINUX else ["Triforce.exe", "triforce_vk.dll", "SDL2.dll", "SDL3.dll", "wgpu_native.dll", "renhdrum.dll", "triforce_nvngx.dll_nr.dll"]
 LANGUAGES = [("en-US", "English (US)"), ("en-GB", "English (UK)"), ("fr", "French (France)"), ("fr-CA", "French (Canada)"), ("de", "German"),
              ("it", "Italian"), ("es", "Spanish (Spain)"), ("es-419", "Spanish (Latin America)"), ("pt-BR", "Portuguese (Brazil)"), ("nl", "Dutch"),
              ("pl", "Polish"), ("ru", "Russian"), ("ja", "Japanese"), ("ko", "Korean"), ("zh-Hans", "Chinese (Simplified)"),
@@ -425,13 +427,14 @@ def stop_asked(p, stop, wait):
 
 
 def run(cmd, env=None, on_line=None, check=True, output=None, show=None, cwd=ROOT, base=None, silence=None, stop=None,
-        stop_wait=60, again=None, allow=()):
+        stop_wait=60, again=None, allow=(), name=None):
     """A step, its output printed as it comes. show: what of each line is printed (its None: nothing; on_line and a failure's
     reason still get the line itself). base: the environment it starts from (os.environ). silence: seconds without a line after
     which the step is stopped; it returns None then (with check, the build fails). stop: a file the step reads as a request to
     stop (the game's triforce_prepare.stop): on silence it is written first, and the step killed only if it has not ended
     stop_wait seconds later. again: asked before a step that failed fails the build; its True returns the status instead.
-    allow: exit statuses returned as they are, not a failure ((Triforce) build.py's KEPT_STALE)"""
+    allow: exit statuses returned as they are, not a failure ((Triforce) build.py's KEPT_STALE). name: what a failure calls
+    the step ((Triforce, 12-05) a program that is no script: triforce-tool), else the script it runs"""
     e = dict(os.environ if base is None else base, PYTHONIOENCODING="utf-8")
     e.update(env or {})
     p = subprocess.Popen(cmd, cwd=cwd, env=e, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
@@ -457,7 +460,7 @@ def run(cmd, env=None, on_line=None, check=True, output=None, show=None, cwd=ROO
     p.stdout.close()
     code = p.wait()
     if code and check and code not in allow and not (again and again()):
-        step = next((os.path.basename(c) for c in cmd[1:] if c.endswith(".py")), os.path.basename(cmd[-1]))   # (issue 154: not "-u")
+        step = name or next((os.path.basename(c) for c in cmd[1:] if c.endswith(".py")), os.path.basename(cmd[-1]))   # (issue 154: not "-u")
         status = "signal %d" % -code if os.name == "posix" and code < 0 else "exit status %d" % code
         fail("%s stopped (%s): %s" % (step, status, killed_reason() if os.name == "posix" and -code in (9, 15) else failure_reason(lines)))
     return code
@@ -1909,12 +1912,13 @@ def long_path(p):
     return "\\\\?\\UNC\\" + p[2:] if p.startswith("\\\\") else "\\\\?\\" + p
 
 
-def link_or_copy(src, dst):
+def link_or_copy(src, dst, progress=True):
     """the romfs by hard links where the disk allows: 26 GB not written twice
 
     (Triforce, 11-21, the performance audit's IO-41, after Source A's) One walk; each folder made once, not asked for at
     every file of it; and no os.path.exists before each link: os.link says FileExistsError itself for a file a retry left,
-    which is passed over. The staged copy, for a disk that cannot link, is as it was"""
+    which is passed over. The staged copy, for a disk that cannot link, is as it was. progress: the read's bar moved
+    ((Triforce, 12-05) not beside the lift, whose bar it is not: mirror_romfs)"""
     src, dst = long_path(src), long_path(dst)
     walked = [(d, fs) for d, _, fs in os.walk(src)]
     total, i = sum(len(fs) for _, fs in walked), 0
@@ -1944,9 +1948,44 @@ def link_or_copy(src, dst):
                                 os.chmod(staged, stat.S_IWRITE)
                             os.unlink(staged)
                         raise
-            if i % 500 == 0:
+            if progress and i % 500 == 0:
                 say("progress", "%.3f" % (i / max(1, total)))
             i += 1
+
+
+def native_tool():
+    """((Triforce, 12-05) The Rust launcher's triforce-tool (launcher-rs/crates/tf-native, the AMD fixes package's docs/rust-launcher.md S2), when
+    HOOKSHOT_NATIVE_TOOL names it: a romfs folder mirrored by hard links on every thread, as link_or_copy mirrors it
+    (the package's nx2/test_native_tool.py). None: link_or_copy, as before. (Its .nup unpack, nup.py's files byte for byte, is not used:
+    measured slower under Windows Defender, S1)"""
+    tool = os.environ.get("HOOKSHOT_NATIVE_TOOL", "")
+    return tool if tool not in ("", "0") and os.path.isfile(tool) else None
+
+
+def mirror_romfs(src, dst, jobs, beside=False):
+    """((Triforce, 12-05) The player's romfs folder in the game folder by hard links: triforce-tool's mirror on jobs threads
+    when there is one (native_tool), else link_or_copy. beside: run beside the lift (overlap_folder_mirror), so no progress
+    of its own, and below the lift's priority"""
+    tool = native_tool()
+    if not tool:
+        return link_or_copy(src, dst, progress=not beside)
+
+    def progress(line):
+        if not beside and line.startswith("progress "):
+            say("progress", line.split()[1])
+    run([tool, "mirror", long_path(src), long_path(dst), "--jobs", str(jobs)] + (["--background"] if beside else ["--progress"]),
+        on_line=progress, show=lambda line: None if line.startswith("progress ") else line, name="triforce-tool mirror")
+
+
+def overlap_folder_mirror(jobs, out, work):
+    """((Triforce, 12-05) The player's romfs folder mirrored beside the lift, as a large .nup's romfs is unpacked beside it
+    (overlap_package_read): the lift reads only the code. Not for a build of one job, a PC of two threads or fewer, or a work
+    or game folder on a hard drive. HOOKSHOT_OVERLAP_READ=0: never"""
+    if os.environ.get("HOOKSHOT_OVERLAP_READ", "1") == "0":
+        return False
+    if (jobs is not None and jobs <= 1) or (os.cpu_count() or 1) <= 2:
+        return False
+    return not any(spinning_disk(folder) for folder in (out, work))
 
 
 def shader_census_cmd(romfs, out):
@@ -2404,6 +2443,73 @@ class Prompts:
                 f.write(self.key + chr(10))
 
 
+SCENES_KEY = ".made_from"   # (in <out>/scenes: scenes_key of what that folder was made from)
+
+
+def scenes_key(romfs):
+    """((Triforce, 11-24) What the Foliage and Rain rows' files are made from, as one hash: the tool (nx2/scene_assets.py),
+    what serves them (host/scenes.c, host/scene_rules.h), the release these tools are, and the game's files the tool reads,
+    by content (the places' foliage settings, the two packs and the dictionaries' pack: about 300 KB). None when the tool's
+    names cannot be had: the files are made at every build"""
+    try:
+        import scene_assets
+    except Exception:
+        return None
+    names = [scene_assets.ZSDIC, scene_assets.FOLIAGE_PACK, scene_assets.ENV_PACK]
+    loose = os.path.join(long_path(romfs), *scene_assets.FOLIAGE_DIR.split("/"))
+    try:
+        names += [scene_assets.FOLIAGE_DIR + "/" + n for n in sorted(os.listdir(loose))]
+    except OSError:
+        pass
+    # (and the falling leaves' effect actors Foliage Off makes still: their packs, a few KB)
+    actors = os.path.join(long_path(romfs), *scene_assets.ACTOR_DIR.split("/"))
+    try:
+        names += [scene_assets.ACTOR_DIR + "/" + n for n in sorted(os.listdir(actors))
+                  if n.endswith(".pack.zs") and scene_assets.FALLING_LEAVES.match(n[:-len(".pack.zs")])]
+    except OSError:
+        pass
+    files = [("nx2/scene_assets.py", os.path.join(HERE, "scene_assets.py")),
+             ("host/scenes.c", os.path.join(ROOT, "host", "scenes.c")), ("host/scene_rules.h", os.path.join(ROOT, "host", "scene_rules.h"))]
+    files += [("release/" + n, os.path.join(ROOT, n)) for n in ("version.txt", "VERSION")]
+    files += [("romfs/" + n, os.path.join(long_path(romfs), *n.split("/"))) for n in names]
+    h = hashlib.sha1()
+    for name, path in files:
+        if os.path.isfile(path):
+            h.update(name.encode() + b"\n")
+            with open(path, "rb") as f:
+                h.update(f.read())
+    return h.hexdigest()
+
+
+def make_scenes(romfs, out):
+    """((Triforce, 11-24) The Graphics page's Foliage and Rain rows (host/scenes.c): nx2/scene_assets.py's lighter copies of
+    the game's settings of each place's plants and of the rainy weathers, made from the player's own files into
+    <out>/scenes (well under a second), or kept when made from the same tools and game files (scenes_key). Never a failed
+    build: without them the rows leave the game as it is, and the menu says Setup's next Update makes them"""
+    folder, new = os.path.join(out, "scenes"), os.path.join(out, "scenes.new")
+    key = scenes_key(romfs)
+    try:
+        with open(os.path.join(folder, SCENES_KEY), encoding="utf-8") as f:
+            if key and f.read().strip() == key:
+                print("the Foliage and Rain rows' files are as the last build made them (the same tools and game files): kept", flush=True)
+                return
+    except OSError:
+        pass
+    shutil.rmtree(new, ignore_errors=True)
+    try:
+        import scene_assets
+        scene_assets.make(long_path(romfs), new, log=lambda line: print(line, flush=True))
+        os.makedirs(new, exist_ok=True)
+        if key:
+            with open(os.path.join(new, SCENES_KEY), "w", encoding="utf-8") as f:
+                f.write(key + chr(10))
+        shutil.rmtree(folder, ignore_errors=True)
+        os.replace(new, folder)
+    except Exception as e:
+        shutil.rmtree(new, ignore_errors=True)
+        print("the Foliage and Rain rows' files were not made (%s: %s): those rows leave the game as it is" % (type(e).__name__, e), flush=True)
+
+
 # (Triforce) Files of nx2/ that are not the translator's and that the lift (nx2/lift.py, nx2/split_hot.py and what they
 # import) cannot read: this driver, the steps before and after the lift, the version, the button prompts, and the tests
 # kept in nx2/. They were part of the lift key, so an update that changed one of them, and every release changes the
@@ -2419,7 +2525,8 @@ LIFT_KEY_NOT = ("make_game.py", "build.py", "nup.py", "lift_store.py", "version.
                 "released_translation_stamp.json",
                 "cold_parts.py",   # ((Triforce, 11-22, LIFT-17) the compile's parts of a -O2 chunk: nx2/build.py's alone
                 "object_store.py",   # ((Triforce) HOOKSHOT_OBJ_STORE: the compiled objects shared between work folders, build.py's
-                "split_giants.py")   # ((Triforce) HOOKSHOT_SPLIT_GIANTS: the compile's copy of a chunk with its giants cut, build.py's
+                "split_giants.py",   # ((Triforce) HOOKSHOT_SPLIT_GIANTS: the compile's copy of a chunk with its giants cut, build.py's
+                "scene_assets.py")   # ((Triforce, 11-24) the Foliage and Rain rows' files, made at the finish: make_scenes
 
 
 def lift_key_file(rel):
@@ -2670,7 +2777,10 @@ def ngx_platform():
 def fetch_ngx_sdk(a):
     """--fetch-ngx-sdk (the Hookshot Builder's NVIDIA DLSS tick): NVIDIA's DLSS SDK into HOOKSHOT_NGX_SDK before the build, once
     NVIDIA's license was accepted (--accept-nvidia-license: the builder asked first). Only what is missing or not the file
-    expected is downloaded"""
+    expected is downloaded. ((Triforce) A download that fails leaves DLSS out of this build and says so, as AMD FSR 4's and
+    Streamline's do: HOOKSHOT_NGX_SDK is unset, so nx2/build.py builds the renderer without NVIDIA's SDK and place_ngx_runtime
+    places no runtime. Before, it stopped the whole build: a PC that cannot reach GitHub could not build at all with the DLSS
+    tick on. The tick stays on, so the next build with a connection gets it.) True when the SDK is there"""
     # ((Triforce, 11-24, after Source A's) without HOOKSHOT_NGX_SDK (a launcher asking through --cli has none) the folder is
     # work/ngx-sdk here, and the rest of the build, which reads the variable, finds the SDK there)
     sdk = os.environ.get("HOOKSHOT_NGX_SDK", "") or os.path.join(ROOT, "work", "ngx-sdk")
@@ -2683,7 +2793,11 @@ def fetch_ngx_sdk(a):
     try:
         ngx.fetch(sdk, ngx_platform(), say=lambda line: print(line, flush=True))
     except (OSError, ValueError) as e:
-        fail("NVIDIA's DLSS SDK could not be downloaded (%s). Check the connection and build again, or untick NVIDIA DLSS." % e)
+        print("NVIDIA's DLSS SDK could not be downloaded (%s): this build has no NVIDIA DLSS, nor its frame generation. Build "
+              "again with a connection to get it." % e, flush=True)
+        os.environ.pop("HOOKSHOT_NGX_SDK", None)
+        return False
+    return True
 
 
 def fsr_script():
@@ -2732,6 +2846,56 @@ def place_fsr_runtime(out, work, wanted):
         return []
     placed = fsr.install_runtime(fsr_runtime_dir(work), out)
     print("AMD FSR 4: %s (AMD's, MIT license)" % ", ".join(os.path.basename(p) for p in placed), flush=True)
+    return placed
+
+
+def openxr_script():
+    """(Triforce VR) scripts/openxr_loader.py: Khronos's OpenXR loader; None where the builder carries no scripts/"""
+    import importlib.util
+    path = os.path.join(ROOT, "scripts", "openxr_loader.py")
+    if not os.path.isfile(path):
+        return None
+    spec = importlib.util.spec_from_file_location("openxr_loader", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def openxr_loader_dir(work):
+    """Where the OpenXR loader is kept between builds: HOOKSHOT_OPENXR_LOADER, else the openxr-loader folder of the work folder"""
+    return os.environ.get("HOOKSHOT_OPENXR_LOADER", "") or os.path.join(work, "openxr-loader")
+
+
+def fetch_openxr_loader(work):
+    """(Triforce VR, Windows) Khronos's OpenXR loader into openxr_loader_dir, once: place_openxr_loader puts it beside the
+    exe at the end. A download that fails is said and the build goes on (VR off on a PC with no loader of its own)"""
+    oxr = openxr_script()
+    if LINUX or oxr is None or oxr.complete(openxr_loader_dir(work)):
+        return
+    print(oxr.NOTICE, flush=True)
+    try:
+        oxr.fetch(openxr_loader_dir(work), say=lambda line: print(line, flush=True))
+    except (OSError, ValueError) as e:
+        print("the OpenXR loader could not be downloaded (%s): VR needs a loader of its own on this PC. Build again "
+              "with a connection to get it." % e, flush=True)
+
+
+def place_openxr_loader(out, work):
+    """(Triforce VR, Windows) Khronos's OpenXR loader and its license text beside the exe, where gpu/vk/vk_xr.cpp opens it
+    first, so VR needs no loader installed by hand: what fetch_openxr_loader kept, nothing downloaded here. Returns what
+    was placed"""
+    oxr = openxr_script()
+    if LINUX or oxr is None:
+        return []
+    folder = openxr_loader_dir(work)
+    if not oxr.complete(folder):
+        return []
+    try:
+        placed = oxr.install_runtime(folder, out)
+    except OSError as e:   # (the game running from this folder holds the DLL: the one there stays)
+        print("the OpenXR loader was not put beside the game (%s)" % e, flush=True)
+        return []
+    print("VR: %s (Khronos's, Apache License 2.0)" % ", ".join(os.path.basename(p) for p in placed), flush=True)
     return placed
 
 
@@ -3037,10 +3201,13 @@ def main(a=None):
     lock_work(work, wait=10 if stopped else 0)
     drop_stale_objects(work)
     if getattr(a, "fetch_ngx_sdk", False):
-        fetch_ngx_sdk(a)
-        fetch_streamline_sdk(a)   # (DLSS frame generation's files, with the same tick)
+        if fetch_ngx_sdk(a):
+            fetch_streamline_sdk(a)   # (DLSS frame generation's files, with the same tick)
+        else:   # ((Triforce) DLSS left out: its frame generation with it)
+            os.environ.pop("HOOKSHOT_STREAMLINE_SDK", None)
     if LINUX:   # ((Triforce) every missing prerequisite at once, before the game is read: check_linux_prerequisites)
         check_windows_sdk(work)
+    fetch_openxr_loader(work)   # ((Triforce VR) the OpenXR loader, for the game folder: place_openxr_loader at the end)
     # (AMD FSR 4: the build's switch for nx2/build.py, and the folder's mark for the next --update)
     if fsr_wanted(a, out):
         os.environ["HOOKSHOT_FSR"] = "1"
@@ -3077,6 +3244,7 @@ def main(a=None):
     romfs = os.path.join(out, "romfs")
 
     remaining_assets = None   # ((Triforce, 11-24) the romfs still to read beside the lift: overlap_package_read)
+    stand_in_beside = True   # ((Triforce, 12-05) its damaged files stood in for after it: a .nup's, not the player's folder)
     seen_holder = [None]
     say("stage", "read", "Reading your game files")
     clear_folder(exefs)
@@ -3120,6 +3288,9 @@ def main(a=None):
             # ((Triforce, 11-24) a large first read: the code first, then the romfs beside the lift (overlap_package_read). The
             # same extractor and the same checks, only in two runs of it; the romfs is in place before the compile starts)
             overlap = overlap_package_read(a.jobs, st, out, work, kept, romfs)
+            # ((Triforce, 12-05) by nup.py, also where triforce-tool is (native_tool): its unpack, the same files, was slower
+            # under Windows Defender, which looks at what an unsigned program writes about nine times as long as at what
+            # python.exe writes (the AMD fixes package's docs/rust-launcher.md, S1)
             extract = PY + ["nx2/nup.py", a.nup, "--extract", game]
 
             def read_assets():
@@ -3170,7 +3341,14 @@ def main(a=None):
         refuse_dump_links(a.romfs)
         shutil.copytree(a.exefs, exefs)   # (unpacked in place: the user's copy stays as it is)
         run(PY + ["nx2/unpack.py", exefs])
-        link_or_copy(a.romfs, romfs)
+        # ((Triforce, 12-05) the romfs mirrored beside the lift, as a large .nup's is unpacked beside it: overlap_folder_mirror.
+        # Waited for at the finish, before the prompts, as that one is (romfs_in_place); the player's own folder never gets
+        # stand-ins)
+        if overlap_folder_mirror(a.jobs, out, work):
+            remaining_assets = lambda: mirror_romfs(a.romfs, romfs, a.jobs, beside=True)
+            stand_in_beside = False
+        else:
+            mirror_romfs(a.romfs, romfs, a.jobs)
         shutil.rmtree(kept, ignore_errors=True)
         shutil.copytree(exefs, kept)
     check_supported_build(exefs)
@@ -3314,10 +3492,33 @@ def main(a=None):
 
     translate()
 
-    if reading is not None:   # (the romfs in place, its damaged files stood in for, before the compile and the prompts)
-        reading.result()
-        stand_in_damaged_files(out, romfs, seen_holder[0])
-        prompts = start_prompts()
+    # ((Triforce, 12-05) the romfs read beside the lift goes on beside the compile, which reads none of it (build.py compiles the
+    # translated game and the program's own sources): the AMD fixes package's docs/rust-launcher.md S2. Once it is in place its damaged files are stood in
+    # for and the prompts, which read it, start; the finish waits for that before anything there reads the romfs (prompts_now).
+    # Before, the compile waited for it: a rebuild from a romfs folder whose translation was kept spent the whole mirror, more
+    # than a minute on an NVMe, before compiling anything)
+    in_place = None
+    if reading is not None:
+        def romfs_in_place():   # (the romfs in place, its damaged files stood in for, then the prompts)
+            reading.result()
+            if stand_in_beside:
+                stand_in_damaged_files(out, romfs, seen_holder[0])
+            return start_prompts()
+        import concurrent.futures
+        placing = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+        in_place = placing.submit(romfs_in_place)
+        placing.shutdown(wait=False)   # (a build that fails in the compile waits for it as it leaves, as for the read beside the lift)
+
+    def prompts_now():   # ((Triforce, 12-05) the prompts, once the romfs read beside the compile is in place: romfs_in_place)
+        return in_place.result() if in_place is not None else prompts
+
+    def stop_prompts():   # (a failed compile: its prompts stopped, those the read beside it started too, whatever that read did)
+        try:
+            p = prompts_now()
+        except BaseException:   # (the read's own failure: the compile's is the one the build reports)
+            return
+        if p is not None:
+            p.stop()
 
     # (the compile's timer: build.py reads the record of the earlier builds on this PC, says which files this run really
     # rebuilds and how long the rest will take, and reports each module's seconds; they go into the record below)
@@ -3452,7 +3653,7 @@ def main(a=None):
             forget_renderer_objects(work)
             print("the build failed after the game linked, in the renderer: the next one keeps the translation and the game's "
                   "objects, and compiles only the renderer again", flush=True)
-            prompts.stop()
+            stop_prompts()
             raise
         lift_kept = keep_lift_after_failure(said, work)
         key_file = os.path.join(work, "sa", "gen", LIFT_KEY)
@@ -3475,13 +3676,14 @@ def main(a=None):
             for sub in (os.path.join(work, "objcache"), os.path.join(work, "sa", "build", "obj")):
                 shutil.rmtree(sub, ignore_errors=True)
             print("the build failed: the next one translates and compiles the game again (nothing of this one is reused)", flush=True)
-        prompts.stop()
+        stop_prompts()
         raise
     with contextlib.suppress(OSError):   # ((Triforce, 11-22, LIFT-27) a build that compiled: no failure in a row any more)
         os.remove(os.path.join(work, "sa", LIFT_KEPT_ONCE))
     compile_seconds = time.time() - compile_started
 
     say("stage", "finish", "Putting the game folder together")
+    prompts = prompts_now()   # ((Triforce, 12-05) the romfs in place before anything here reads it: romfs_in_place)
     built = os.path.join(work, "sa", "build")
     # (the new files are copied in beside the old ones as <name>.new and swapped in only once all are complete: a build stopped while
     # copying, or a full disk, left a half-written 460 MB Triforce.exe and no game to play. The old game stays playable until the swap)
@@ -3569,6 +3771,7 @@ def main(a=None):
     place_ngx_runtime(out)
     place_dlssg_runtime(out)
     place_fsr_runtime(out, work, os.environ.get("HOOKSHOT_FSR") == "1")
+    place_openxr_loader(out, work)   # ((Triforce VR) the OpenXR loader beside the exe, every Windows build)
     # every shader of the game, for its first start to translate (gpu/vk/vk_shader.cpp seed_open). Without it the game still runs, compiling them
     # as it meets them: not worth stopping a finished build for
     # ((Triforce) made again only when the game's shader files, the census or the list itself changed: SHADER_LIST_NOTE)
@@ -3585,6 +3788,9 @@ def main(a=None):
     netplay_puppets(out, romfs)   # (after the added animations, before the texts: its size table between theirs)
     text_tweaks(out, romfs)   # ((Triforce) the gameplay features' texts, from the prompts' text archive: after them
     vr_texts(out, romfs)   # ((Triforce VR) VR's texts, from the prompts' text archive: after them
+    # ((Triforce, 11-24) the Graphics page's Foliage and Rain rows: lighter copies of the game's own settings files, made from
+    # the player's (host/scenes.c serves them). Without them those rows leave the game as it is
+    make_scenes(romfs, out)
     icon = os.path.join(ROOT, "assets", "triforce.png")
     if LINUX and os.path.exists(icon):   # (the window's icon: host/posix/display_sdl.c)
         copy_writable(icon, os.path.join(out, "triforce.png"))   # (a second build overwrites the first's)
@@ -3604,15 +3810,17 @@ def main(a=None):
                 tag = f.readline().strip()
             if tag:
                 break
-    if not tag and os.path.isdir(os.path.join(ROOT, ".git")):
-        # ((Triforce) a build from a checkout: the release its sources are on, the latest version tag before them, so the
-        # update offer neither offers that release again nor takes the folder for the one an AppImage once built it from)
-        try:
-            r = subprocess.run(["git", "-C", ROOT, "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*"],
-                               capture_output=True, text=True, timeout=20)
-            tag = r.stdout.strip() if r.returncode == 0 else ""
-        except (OSError, subprocess.SubprocessError):
-            tag = ""
+    if not tag:
+        # (a git checkout has neither file: the release name the AppImage is built with, appimage.sh's `git describe`, without
+        # --dirty, so local edits do not make a name the update check cannot compare with the latest release)
+        tag = os.environ.get("HOOKSHOT_VERSION", "").strip()
+        if not tag and os.path.exists(os.path.join(ROOT, ".git")):
+            try:
+                r = subprocess.run(["git", "-C", ROOT, "describe", "--tags", "--always", "--match", "v[0-9]*"],
+                                   capture_output=True, text=True, timeout=20)
+                tag = r.stdout.strip() if r.returncode == 0 else ""
+            except (OSError, subprocess.SubprocessError):
+                pass
     if tag:
         with open(os.path.join(out, "triforce_version.txt"), "w", encoding="utf-8", newline="\n") as f:
             f.write("version=%s\n" % tag)

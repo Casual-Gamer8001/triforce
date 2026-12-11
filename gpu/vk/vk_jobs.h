@@ -14,6 +14,9 @@ namespace mkwvk {
 /// A completion flag alone does not imply success: its resource must describe the failure too.
 void jobs_push(std::function<void()> fn, bool urgent = false, const std::atomic<bool>* flag = nullptr,
                std::function<void()> on_failure = {});
+/// (Triforce) Queues fn behind every job of jobs_push: a worker takes it only when none of those is queued (work no draw of the
+/// game's waits for: the Ray tracing rows' lit variants, vk_rt_lit.cpp). jobs_wait and jobs_wait_for find it as they find the others
+void jobs_push_late(std::function<void()> fn, const std::atomic<bool>* flag = nullptr, std::function<void()> on_failure = {});
 /// Queues fn for the one thread that runs such jobs one at a time, in order
 void jobs_push_serial(std::function<void()> fn, std::function<void()> on_failure = {});
 /// Waits until flag is set by a job (which calls jobs_notify after setting it)

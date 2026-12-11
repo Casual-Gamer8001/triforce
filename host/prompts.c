@@ -39,6 +39,7 @@ int hos_binding(int set, int button, int slot);   /* nn_hid.c */
 int hos_sdl_pads(uint64_t *buttons, int32_t stick[4]);   /* pad_sdl.c */
 void hos_sdl_pad_first_name(char *out, size_t cap);
 int hos_xinput_connected(void);   /* nn_hid.c */
+void hos_layout_auto_now(void);   /* nn_hid.c */
 int hos_input_last(void);   /* nn_hid.c: 0 none yet, 1 the keys or the mouse, 2 a controller */
 unsigned hos_input_uses(int device);   /* nn_hid.c: that device's uses so far */
 extern const char *hos_user_dir;   /* nn_fs.c: the saves' folder */
@@ -243,6 +244,17 @@ static unsigned cmap4_glyph(const uint8_t *st, size_t n, unsigned code) {
     return 0;
 }
 
+/* ((Triforce) the face of the first controller SDL has open, as Auto's (by its name, then its SDL type), HOS_PROMPT_*; -1 with
+   none: the Layout preset's Auto, host/nn_hid.c layout_auto_tick */
+int hos_prompts_first_pad_face(void) {
+    char name[128] = "";
+    hos_sdl_pad_first_name(name, sizeof name);
+    if (!name[0]) return -1;
+    int sdl = 0;
+    const int type = hos_sdl_pad_type_of(0, &sdl);
+    return typed_face(auto_face(name, 0, -1), name, sdl, type);
+}
+
 /* (Triforce) What a control is on (control: a Switch button, HOS_SW_*, or a movement key's place, HOS_KEY_*), as the
    face's icons are numbered: a controller's input (HOS_PAD_*; -1 none, and for what is no button), or on the keyboard and
    mouse face the first of the control's keys (its key code; 0 none: the blank cap), as NX2navi's showed the first key */
@@ -416,6 +428,43 @@ static int write_zstd_raw(const char *path, const uint8_t *data, size_t n) {
     return ok;
 }
 
+/* ((Triforce, 12-08) 1 when path already holds data as write_zstd_raw writes it: the same raw blocks, so the same bytes once
+   decoded. The button prompts' font is made again at each start (build_font) and comes out the same: read back (most often
+   from the system's cache) it needs no write, and on a slow disk (a microSD, a hard disk) a start no longer writes it. Its
+   length first: a file of another length is written without a read. Compared block by block as the file is read, against
+   the bytes zstd_head and zstd_block would write: no second copy, nothing decoded. HOS_PROMPTS_REWRITE=1: written every
+   start, as before. A regular file only: anything else is written over, as before */
+static int zstd_raw_same(const char *path, const uint8_t *data, size_t n) {
+    static int rewrite = -1;
+    if (rewrite < 0) {
+        const char *e = getenv("HOS_PROMPTS_REWRITE");
+        rewrite = e && *e && strcmp(e, "0") != 0;
+    }
+    if (rewrite || n >= 0xFFFFFFFFull) return 0;
+    const DWORD attr = GetFileAttributesA(path);
+    if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY)) return 0;
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    const long long blocks = n ? (long long)((n + 131071) / 131072) : 1;   /* (an empty data's one block) */
+    uint8_t *got = NULL, want[10];
+    int same = fseek(f, 0, SEEK_END) == 0 && _ftelli64(f) == 10 + 3 * blocks + (long long)n && fseek(f, 0, SEEK_SET) == 0 &&
+               (got = (uint8_t *)malloc(131072)) != NULL;
+    zstd_head(want, n);
+    same = same && fread(got, 1, 10, f) == 10 && !memcmp(got, want, 10);
+    size_t at = 0;
+    while (same) {
+        const size_t k = n - at < 131072 ? n - at : 131072;
+        const uint32_t bh = (uint32_t)(k << 3) | (at + k == n ? 1u : 0u);
+        want[0] = (uint8_t)bh, want[1] = (uint8_t)(bh >> 8), want[2] = (uint8_t)(bh >> 16);
+        same = fread(got, 1, 3, f) == 3 && !memcmp(got, want, 3) && fread(got, 1, k, f) == k && (!k || !memcmp(got, data + at, k));
+        at += k;
+        if (at == n) break;
+    }
+    fclose(f);
+    free(got);
+    return same;
+}
+
 static uint8_t *read_all(const char *path, const char *magic, long *n) {   /* (the whole file, if it starts with magic: NULL any) */
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
@@ -451,6 +500,7 @@ static int setup(char *dir, size_t cap, int *face) {
            setting did nothing, and the log said nothing of it) */
         else hos_log("prompts: no prompts folder beside the game: the game's own icons, whatever Button prompts is set to "
                      "(Setup's Update makes them)");
+        hos_layout_auto_now();   /* ((Triforce) the Layout preset's Auto: the controller looked for, before the bindings are read) */
         /* ((Triforce) the device used last followed, on Auto or with the keys' face: follow_main, which waits for this) */
         if (ok && (chosen_auto || f == HOS_PROMPT_KEYBOARD)) {
             HANDLE t = CreateThread(NULL, 0, follow_main, NULL, 0, NULL);
@@ -851,8 +901,10 @@ static int build_font(const char *dir, int face, const char *name, int pad, char
     for (long i = 8; i < n; i += 4) wr32le(b + i, rd32le(b + i) ^ key);
     snprintf(out, cap, "%sprompts/%s", dir, name);
     snprintf(path, sizeof path, "%s.new", out);
-    const int ok = pad ? write_zstd_raw(path, b, (size_t)n) && MoveFileExA(path, out, MOVEFILE_REPLACE_EXISTING)
-                       : write_zstd_raw(out, b, (size_t)n);
+    /* ((Triforce, 12-08) nothing written when the file holds these bytes already: zstd_raw_same) */
+    const int ok = zstd_raw_same(out, b, (size_t)n) ? 1
+                   : pad ? write_zstd_raw(path, b, (size_t)n) && MoveFileExA(path, out, MOVEFILE_REPLACE_EXISTING)
+                         : write_zstd_raw(out, b, (size_t)n);
     free(b);
     if (ok && !pad && face < LIVE_FACES) {   /* ((Triforce) the live part: the font the game loads; found by hos_prompts_glyph) */
         font.n = (uint32_t)n;

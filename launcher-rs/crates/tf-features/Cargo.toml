@@ -1,0 +1,39 @@
+[package]
+name = "tf-features"
+version = "0.1.0"
+description = "The launcher pages' features (launcher/Logic): GameBanana mods, game options, texture pack, randomizer, Link's colours"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+tf-gamefiles.workspace = true
+tf-logic.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+regex.workspace = true
+sha2.workspace = true
+flate2.workspace = true
+tar.workspace = true
+zip.workspace = true
+ureq.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+zstd.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
+
+# The randomizer's checks start OOTRR: the test program itself plays a stand-in OOTRR when it is copied in as ootrr(.exe)
+# (tests/randomizer/main.rs), so it has its own main.
+[[test]]
+name = "randomizer"
+path = "tests/randomizer/main.rs"
+harness = false
+
+# The Character page's checks apply colours, which starts OOTRR: the same kind of stand-in (tests/character/main.rs).
+[[test]]
+name = "character"
+path = "tests/character/main.rs"
+harness = false

@@ -1,0 +1,50 @@
+[package]
+name = "triforce-launcher"
+version = "0.1.0"
+description = "The Triforce launcher: the window, its page (launcher/ui) and the page's commands (launcher/App)"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+# (TriforceSetup.exe: every install, shortcut, Apps-list entry and built game's builder= line names it. Linux packaging
+# ships it as triforce-launcher)
+[[bin]]
+name = "TriforceSetup"
+path = "src/main.rs"
+
+[dependencies]
+tf-gamefiles.workspace = true
+tf-logic.workspace = true
+tf-features.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+# (the one HTTP agent of the release check and the downloads, as the C# App's one HttpClient)
+ureq.workspace = true
+chrono.workspace = true
+wry.workspace = true
+tao.workspace = true
+regex.workspace = true
+uuid.workspace = true
+# (the Character page's calibration name: SHA256.HashData)
+sha2.workspace = true
+# (the one-time keys of the questions whose yes cannot be undone: RandomNumberGenerator.GetBytes)
+getrandom = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_System_LibraryLoader", "Win32_UI_Shell", "Win32_System_Com"] }
+# (the WebView2 the window holds, reached as the C# WinHost reaches it: wry makes it, these talk to it)
+webview2-com = "0.39"
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_System_Com_StructuredStorage"] }
+windows-core = "0.62"
+rfd = { version = "0.15", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+# (the file chooser: GTK's own, from the gtk that tao links. rfd's gtk3 is gtk-sys 0.18, tao's 0.19, and only one package
+# may link libgtk-3)
+gtk = "0.19"
+
+[build-dependencies]
+png = "0.18"
+embed-resource = "3"

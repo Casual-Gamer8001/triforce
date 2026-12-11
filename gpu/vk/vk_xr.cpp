@@ -3264,6 +3264,23 @@ void run(void *) {
                             dy = views[1].pose.position.y - views[0].pose.position.y,
                             dz = views[1].pose.position.z - views[0].pose.position.z;
                 const float ipd = std::sqrt(dx * dx + dy * dy + dz * dz);
+                static bool eyes_said;   // ((Triforce VR) once a session's start: what the runtime gives for each eye, so a
+                if (!eyes_said) {        // headset's own (Quest over Link's asymmetric lenses ...) can be told from a log
+                    eyes_said = true;
+                    const float deg = 57.29578f;
+                    for (int e = 0; e < 2; e++) {
+                        const XrView &v = views[e];
+                        rt_log("vr: the runtime's %s eye: lens left %.1f right %.1f up %.1f down %.1f deg; at %.4f %.4f %.4f m "
+                               "from the space, turned %.4f %.4f %.4f %.4f (head at %.4f %.4f %.4f)", e ? "right" : "left",
+                               v.fov.angleLeft * deg, v.fov.angleRight * deg, v.fov.angleUp * deg, v.fov.angleDown * deg,
+                               v.pose.position.x, v.pose.position.y, v.pose.position.z, v.pose.orientation.x,
+                               v.pose.orientation.y, v.pose.orientation.z, v.pose.orientation.w, head.pose.position.x,
+                               head.pose.position.y, head.pose.position.z);
+                    }
+                    rt_log("vr: the eyes %.4f m apart (%s); the lens both cover: left %.1f right %.1f up %.1f down %.1f deg",
+                           ipd, ipd > 0.04f && ipd < 0.09f ? "taken" : "not taken: 0.064 kept", std::atan(eyes.l) * deg,
+                           std::atan(eyes.r) * deg, std::atan(eyes.u) * deg, std::atan(eyes.d) * deg);
+                }
                 std::lock_guard<std::mutex> lk(x.head_mu);
                 x.eyes = eyes;
                 if (ipd > 0.04f && ipd < 0.09f) x.ipd = ipd;
@@ -3414,6 +3431,24 @@ void run(void *) {
             v.fov.angleUp = std::atan(shown_drawn.lens.u), v.fov.angleDown = std::atan(shown_drawn.lens.d);
             v.subImage.swapchain = swapchain;
             v.subImage.imageRect = {{shown_drawn.stereo && e ? (int32_t)x.width : 0, 0}, {(int32_t)x.width, (int32_t)x.height}};
+        }
+        {   // ((Triforce VR) once a session, and again when the stereo kind changes: what each eye is told it is shown, beside
+            // the runtime's own above (a picture told at the wrong place shows as the eyes crossed or too far apart)
+            static int said_kind = -2;
+            const int kind = shown_drawn.stereo ? shown_drawn.eye : -2;
+            if (kind != said_kind) {
+                said_kind = kind;
+                const float deg = 57.29578f;
+                for (int e = 0; e < 2; e++)
+                    rt_log("vr: told the %s eye (%s): at %.4f %.4f %.4f m, turned %.4f %.4f %.4f %.4f; lens left %.1f right %.1f "
+                           "up %.1f down %.1f deg; its picture at x %d, %dx%d", e ? "right" : "left",
+                           !shown_drawn.stereo ? "one picture to both" : shown_drawn.eye < 0 ? "depth stereo" : "eyes drawn apart",
+                           pv[e].pose.position.x, pv[e].pose.position.y, pv[e].pose.position.z, pv[e].pose.orientation.x,
+                           pv[e].pose.orientation.y, pv[e].pose.orientation.z, pv[e].pose.orientation.w,
+                           pv[e].fov.angleLeft * deg, pv[e].fov.angleRight * deg, pv[e].fov.angleUp * deg,
+                           pv[e].fov.angleDown * deg, (int)pv[e].subImage.imageRect.offset.x,
+                           (int)pv[e].subImage.imageRect.extent.width, (int)pv[e].subImage.imageRect.extent.height);
+            }
         }
         XrCompositionLayerProjection proj{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
         proj.space = space;

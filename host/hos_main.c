@@ -41,6 +41,8 @@ const char *hos_version(void) { return HOOKSHOT_VERSION; }   /* (discord_rpc.c's
 #include <windows.h>   /* (linux: host/posix's) */
 #include <sys/mman.h>
 #ifdef __linux__
+#include <dirent.h>      /* ((Triforce, 12-08) shared_gpu_mb */
+#include <sys/ioctl.h>   /* ((Triforce, 12-08) amd_apu_node */
 #include <sys/prctl.h>
 #include <sys/sysinfo.h>
 #include <sys/stat.h>   /* ((Triforce) driver_env_choose) */
@@ -570,6 +572,19 @@ static int env_line_allowed(const char *name, const char *value) {
     const int drive = ((value[0] | 0x20) >= 'a' && (value[0] | 0x20) <= 'z' && value[1] == ':');
     return !strpbrk(value, "/\\") && !drive && value[0] != '~' && strcmp(value, ".") && strcmp(value, "..");
 }
+/* ((Triforce, 12-08) what triforce_env.txt set and left out, for the log: the file is read before the log opens (its notes on
+   stderr went to no file), so a player looking for a test line in triforce_log.txt found none and could not tell it was taken
+   (#bug-tracker 12-08, an Arc A750's "those lines are in my triforce_env.txt but I'm not seeing them in the log"). Each switch
+   set with its value (only the game's switches, no paths, are taken from the file), and the lines left out; said once the log
+   is open (env_note_log) */
+static char env_note[1024];
+static void env_note_add(const char *what) {
+    const size_t n = strlen(env_note);
+    if (n + strlen(what) + 3 < sizeof env_note) snprintf(env_note + n, sizeof env_note - n, "%s%s", n ? ", " : "", what);
+}
+static inline void env_note_log(void) {
+    if (env_note[0]) hos_log("env: triforce_env.txt: %s", env_note);
+}
 static void load_hookshot_env(void) {
     char path[MAX_PATH + 32];
     const char *other = getenv("HOS_ENV_FILE");
@@ -605,6 +620,9 @@ static void load_hookshot_env(void) {
             }
         if (!(other && *other) && !env_line_allowed(s, eq + 1)) {
             fprintf(stderr, "env: triforce_env.txt: %s left out (only the game's switches, and no paths, are taken from it)\n", s);
+            char what[96];
+            snprintf(what, sizeof what, "%.60s left out (not a game switch, or a path)", s);
+            env_note_add(what);
             continue;
         }
         /* ((Triforce, 11-24) a switch set for this launch (in the environment before the file was read: a script's, a launcher's,
@@ -614,10 +632,21 @@ static void load_hookshot_env(void) {
         for (int i = 0; i < set_n; i++) by_file |= !strcmp(set_names[i], s);
         if (!by_file && getenv(s)) {
             fprintf(stderr, "env: triforce_env.txt: %s left out (set for this launch already, which goes first)\n", s);
+            char what[96];
+            snprintf(what, sizeof what, "%.60s left out (set for this launch already)", s);
+            env_note_add(what);
             continue;
         }
         if (!by_file && set_n < (int)(sizeof set_names / sizeof *set_names) && strlen(s) < sizeof set_names[0])
             snprintf(set_names[set_n++], sizeof set_names[0], "%s", s);
+        {
+            char what[96];
+            /* (a folder's value (RX_VK_DLSS_DIR) may hold the player's user name: never written, as bug_capture.c's rule) */
+            const char *val = eq + 1;
+            const int pathlike = strpbrk(val, "\\/:") != NULL;
+            snprintf(what, sizeof what, "%.48s=%.32s", s, pathlike ? "(a folder)" : val);
+            env_note_add(what);
+        }
 #ifdef _WIN32
         *eq = '=';
         _putenv(s);
@@ -2605,6 +2634,12 @@ void hos_oot_lift_player(Ctx *c, uint64_t actor) {
     static SRWLOCK cheats_lock = SRWLOCK_INIT;
     if (!TryAcquireSRWLockExclusive(&cheats_lock)) return;
     oot_update_player_cheats(c, actor, components);
+    {   /* ((Triforce) the radial menus and the Assignable D-Pad: what the pad read asked of the game (an item on its item button,
+           a gear put on, the pouch told), through the game's own setters, here as the Inventory page's edits above; nothing
+           queued: one load (host/radial_menu_game.c) */
+        void hos_radial_player(Ctx *c);
+        hos_radial_player(c);
+    }
     void hos_oot_state_tap(uint64_t actor);   /* ((Triforce) the control bridge's copied snapshot and per-connection samples */
     hos_oot_state_tap(actor);
     /* ((Triforce) input recordings, host/input_movie.c) the marks and anchors, and a replay held to them: Link's position
@@ -2737,6 +2772,63 @@ static void occlusion_switch(void) {
    and no swap it closed before the title with no word of why, and adding swap let it play. Below that, the log says so and
    a message says it once at boot; the game starts anyway. The text, or 0 when there is enough */
 #define HOS_MEMORY_NEEDED_MB 10240ull
+/* unified GPU memory: begin */
+#if defined(__linux__) && !defined(_WIN32)
+/* ((Triforce, 12-08) An AMD APU (a BC-250, a handheld) shares its RAM with the GPU: the BIOS keeps a part of it for the GPU (its
+   "UMA frame buffer"), and Linux reports only the rest as RAM (a BC-250's player: 7.2 GiB of RAM with 8 GiB kept, the notice
+   below at every start although the game ran). That part is memory the board has, so it counts toward the floor; a discrete
+   card's own memory is not system memory and never counts. The kernel says which card is an APU through the amdgpu render
+   node's device-info query (Mesa's is_apu: AMDGPU_IDS_FLAGS_FUSION), and how much it keeps through sysfs
+   (mem_info_vram_total). Anything that can't be read counts for nothing: the warning stays. The query is written out here
+   (its layout checked against libdrm's header by tests/test_low_memory_notice.py where it is there) so the build needs no
+   libdrm */
+#ifndef HOS_DRM_SYSFS
+#define HOS_DRM_SYSFS "/sys/class/drm"
+#define HOS_DRM_DEV "/dev/dri"
+#define HOS_DRM_IOCTL ioctl
+#endif
+struct hos_amdgpu_info { uint64_t return_pointer; uint32_t return_size, query; uint32_t unused[4]; };   /* (drm_amdgpu_info) */
+#define HOS_AMDGPU_INFO_REQUEST _IOW('d', 0x40 + 0x05, struct hos_amdgpu_info)   /* (DRM_IOCTL_AMDGPU_INFO) */
+#define HOS_AMDGPU_DEV_INFO_QUERY 0x16   /* (AMDGPU_INFO_DEV_INFO) */
+#define HOS_AMDGPU_FLAGS_AT 136          /* (where drm_amdgpu_info_device's ids_flags is) */
+#define HOS_AMDGPU_FUSION 1ull           /* (AMDGPU_IDS_FLAGS_FUSION: an APU) */
+static int amd_apu_node(const char *node) {
+    char path[320];
+    snprintf(path, sizeof path, HOS_DRM_DEV "/%s", node);
+    const int fd = open(path, O_RDWR | O_CLOEXEC);
+    if (fd < 0) return 0;
+    unsigned char info[HOS_AMDGPU_FLAGS_AT + 8] = {0};   /* (the kernel copies what fits) */
+    struct hos_amdgpu_info request = {.return_pointer = (uintptr_t)info, .return_size = sizeof info, .query = HOS_AMDGPU_DEV_INFO_QUERY};
+    const int ok = HOS_DRM_IOCTL(fd, HOS_AMDGPU_INFO_REQUEST, &request) == 0;
+    close(fd);
+    uint64_t flags;
+    memcpy(&flags, info + HOS_AMDGPU_FLAGS_AT, sizeof flags);
+    return ok && (flags & HOS_AMDGPU_FUSION);
+}
+static unsigned long long drm_file_number(const char *node, const char *file, int base) {
+    char path[400], text[64] = "";
+    snprintf(path, sizeof path, HOS_DRM_SYSFS "/%s/device/%s", node, file);
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    if (!fgets(text, sizeof text, f)) text[0] = 0;
+    fclose(f);
+    return strtoull(text, NULL, base);
+}
+/* (MB: the largest the APUs keep, 0 when there is none) */
+static unsigned long long shared_gpu_mb(void) {
+    DIR *dir = opendir(HOS_DRM_SYSFS);
+    if (!dir) return 0;
+    unsigned long long best = 0;
+    for (const struct dirent *e; (e = readdir(dir));) {
+        if (strncmp(e->d_name, "renderD", 7) || drm_file_number(e->d_name, "vendor", 16) != 0x1002) continue;
+        const unsigned long long mb = drm_file_number(e->d_name, "mem_info_vram_total", 10) >> 20;
+        if (mb > best && amd_apu_node(e->d_name)) best = mb;
+    }
+    closedir(dir);
+    return best;
+}
+#endif
+/* unified GPU memory: end */
 static int memory_notice_text(unsigned long long ram_mb, unsigned long long swap_mb, char *out, size_t cap) {
     /* ((Triforce, 11-18) and no swap at all below 40 GB of memory: a player's PC of 32 GB with Windows' page file off
        crashed as every save loaded, 17 "commit ... failed (error 1455)" before it: the game's own memory and the
@@ -2774,7 +2866,7 @@ static int memory_notice_text(unsigned long long ram_mb, unsigned long long swap
 }
 #ifndef A64_MEM_ZERO
 static void memory_notice(void) {
-    unsigned long long ram = 0, swap = 0;   /* (MB) */
+    unsigned long long ram = 0, swap = 0, gpu = 0;   /* (MB; (Triforce, 12-08) gpu: what an APU keeps for itself, counted with the RAM) */
 #ifdef _WIN32
     MEMORYSTATUSEX m = {sizeof m};
     if (!GlobalMemoryStatusEx(&m)) return;
@@ -2784,6 +2876,7 @@ static void memory_notice(void) {
     struct sysinfo si;
     if (sysinfo(&si)) return;
     ram = ((unsigned long long)si.totalram * si.mem_unit) >> 20, swap = ((unsigned long long)si.totalswap * si.mem_unit) >> 20;
+    gpu = shared_gpu_mb();
 #else
     return;
 #endif
@@ -2817,17 +2910,24 @@ static void memory_notice(void) {
         }
     }
 #endif
-    char text[512];
-    if (!memory_notice_text(ram, swap, text, sizeof text)) {
-        hos_log("boot: %llu MB of memory, %llu MB of swap", ram, swap);
+    char text[768], counted[96] = "";
+    if (gpu) snprintf(counted, sizeof counted, ", %llu MB the GPU keeps for itself (counted)", gpu);
+    if (!memory_notice_text(ram + gpu, swap, text, sizeof text)) {
+        hos_log("boot: %llu MB of memory, %llu MB of swap%s", ram, swap, counted);
         return;
     }
-    if (swap == 0 && ram + swap >= HOS_MEMORY_NEEDED_MB)   /* ((Triforce, 11-18) memory_notice_text's no-swap case) */
-        hos_log("boot: NO PAGE FILE: %llu MB of memory, 0 MB of swap: loading a save can run out of memory (error 1455)", ram);
+    if (swap == 0 && ram + gpu + swap >= HOS_MEMORY_NEEDED_MB)   /* ((Triforce, 11-18) memory_notice_text's no-swap case) */
+        hos_log("boot: NO PAGE FILE: %llu MB of memory%s, 0 MB of swap: loading a save can run out of memory (error 1455)", ram, counted);
 #if defined(__linux__) && !defined(_WIN32)
-    else if (ram < HOS_MEMORY_NEEDED_MB)   /* ((Triforce, 11-24) memory_notice_text's Linux case: physical RAM, whatever the swap */
-        hos_log("boot: LOW MEMORY: %llu MB of memory, %llu MB of swap; below %llu MB of physical RAM: heavy swapping can make the "
-                "game and the desktop unresponsive (16 GB of RAM or more recommended)", ram, swap, HOS_MEMORY_NEEDED_MB);
+    else if (ram + gpu < HOS_MEMORY_NEEDED_MB) {   /* ((Triforce, 11-24) memory_notice_text's Linux case: physical RAM, whatever the swap */
+        if (gpu) {   /* ((Triforce, 12-08) what was counted, in the message too */
+            const size_t used = strlen(text);
+            snprintf(text + used, sizeof text - used, "\n\nThat counts the %.1f GB the integrated GPU keeps for itself (the BIOS's "
+                     "video memory setting) with the %.1f GB of RAM Linux reports.", gpu / 1024.0, ram / 1024.0);
+        }
+        hos_log("boot: LOW MEMORY: %llu MB of memory, %llu MB of swap%s; below %llu MB of physical RAM: heavy swapping can make the "
+                "game and the desktop unresponsive (16 GB of RAM or more recommended)", ram, swap, counted, HOS_MEMORY_NEEDED_MB);
+    }
 #endif
     else
         hos_log("boot: LOW MEMORY: %llu MB of memory, %llu MB of swap, below the ~%llu MB the game needs", ram, swap, HOS_MEMORY_NEEDED_MB);
@@ -3012,6 +3112,7 @@ static int game_main(int argc, char **argv) {
         } else hos_crash_record_prepare(NULL);   /* ((Triforce) a stderr given by whoever started the game: not the game's log */
     }
     hos_log("triforce %s", HOOKSHOT_VERSION);   /* (the log's first line: which build a report comes from) */
+    env_note_log();   /* ((Triforce, 12-08) and what triforce_env.txt set, read before the log was open */
     {   /* ((Triforce) this run's id: its crash records carry it (host/hos_crash_record.c), and the window after a crash finds
            the run's own log by it (host/hos_crash_dialog.c) */
         const char *hos_report_run_id(void);
@@ -3259,6 +3360,8 @@ static int game_main(int argc, char **argv) {
     timeBeginPeriod(1);   /* 1 ms timer resolution: the 60 Hz vsync and the game's frame pacing sleep in short steps */
     ws_floor();   /* ((Triforce) the game's memory kept in RAM under memory pressure: host/ws_floor.h) */
 #endif
+    void hos_startup_guard_start(void);   /* ((Triforce, 12-08) the title's guard: host/startup_guard.c, before the renderer */
+    hos_startup_guard_start();
     void hos_display_start(void);
     hos_display_start();  /* the game's window; HOS_HEADLESS=1 for none */
     /* nn::init::Start's order (sdk+0xfa060), with rtld's three callbacks done here: f1 only marks rtld initialized,
@@ -3353,6 +3456,17 @@ static int steam_shader_cache_path(const char *v) {
     low[n] = 0;
     return strstr(low, "steamapps/shadercache/") != NULL;
 }
+/* ((Triforce, 12-08) Steam's names for NVIDIA's cache files: steamapp_... (steamapp_shader_cache0), any case; a read-only name
+   may be a list (a;b), named by its start as Steam writes it */
+static int steam_shader_cache_name(const char *v) {
+    static const char prefix[] = "steamapp_";
+    if (!v) return 0;
+    for (size_t i = 0; i < sizeof prefix - 1; i++) {
+        const char ch = v[i];
+        if ((ch >= 'A' && ch <= 'Z' ? (char)(ch - 'A' + 'a') : ch) != prefix[i]) return 0;   /* (the end of v too) */
+    }
+    return 1;
+}
 static void steam_shader_cache_drop(void) {
     {   /* ((Triforce, 12-04) #bug-tracker "Crash when loading new area for the first time" (RTX 4070, v0.9.2, a Steam shortcut):
            "the fault's callers: VkLayer_steam_fossilize64.dll ..." seven times, and the crash beside it. Steam's Fossilize layer
@@ -3389,6 +3503,24 @@ static void steam_shader_cache_drop(void) {
         SetEnvironmentVariableA(names[i], NULL);
 #else
         unsetenv(names[i]);
+#endif
+    }
+    /* ((Triforce, 12-08) and Steam's names for NVIDIA's cache files in it: with the folder dropped, Steam's app name alone still
+       had NVIDIA's driver make a cold steamapp_shader_cache0.bin beside the warm file a start from the launcher uses (and the
+       read-only names point it at Steam's), so the two starts still kept two caches. A name of the player's own (not
+       steamapp_) is left */
+    static const char *const app_names[] = {"__GL_SHADER_DISK_CACHE_APP_NAME", "__GL_SHADER_DISK_CACHE_READ_ONLY_APP_NAME",
+                                            "__GL_SHADER_DISK_CACHE_READ_ONLY_APP_NAME_2"};
+    for (size_t i = 0; i < sizeof app_names / sizeof app_names[0]; i++) {
+        const char *v = getenv(app_names[i]);
+        if (!steam_shader_cache_name(v)) continue;
+        hos_log("boot: %s=%.200s is Steam's shader pre-caching name: dropped, so NVIDIA's driver keeps the one shader cache a "
+                "start from the launcher uses (HOS_KEEP_STEAM_SHADER_CACHE=1: kept)", app_names[i], v);
+#ifdef _WIN32
+        _putenv_s(app_names[i], "");
+        SetEnvironmentVariableA(app_names[i], NULL);
+#else
+        unsetenv(app_names[i]);
 #endif
     }
 }

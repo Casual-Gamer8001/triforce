@@ -952,13 +952,15 @@ const MkwVkXr *rx_xr(void) {
 /* ((Triforce, 11-22, N64 Classic) the cursor under its TV's curve: where the game's picture under it was drawn (vk_api.h
    screen_point); as it is without the renderer's answer */
 void rx_screen_point(int *x, int *y, int w, int h) { if (vk && vk->screen_point) vk->screen_point(x, y, w, h); }
-/* (Triforce) the renderer's radial menus' table (gpu/vk/radial_menu.cpp), for host/radial_menu_game.c; NULL without one */
-const MkwVkRadialMenu *rx_radial_menu(void) {
-    static const MkwVkRadialMenu *w;
-    if (!w && vk && vk->radial_menu) w = vk->radial_menu();
-    return w;
-}
 void rx_option_set(int id, int value) { if (vk && vk->option_set) vk->option_set(id, value); }
+/* ((Triforce, version 27) the renderer's radial menus' table (gpu/vk/radial_menu.cpp), for host/radial_menu_game.c; NULL with
+   the WebGPU renderer or before the back end starts */
+const MkwVkRadialMenu *rx_radial_menu(void) {
+    static const MkwVkRadialMenu *table;
+    const MkwVkRadialMenu *t = __atomic_load_n(&table, __ATOMIC_ACQUIRE);
+    if (!t && vk && vk->radial_menu) __atomic_store_n(&table, t = vk->radial_menu(), __ATOMIC_RELEASE);
+    return t;
+}
 /* ---- (Triforce) the control bridge (host/control.c, HOS_CONTROL): the Vulkan back end's, none with WebGPU (0) ---- */
 #include "control.h"
 int rx_control_frame_info(int64_t *presents, int64_t *draws, int *width, int *height) {

@@ -16,10 +16,16 @@
    the game queues for one frame is taken by phase 0's run of that frame, and held it was lost. At 144 fps the Lens of Truth's
    on and off sounds (xlink's GlassTruth_On and GlassTruth_Off, queued on the game thread) were often missing; with phase 0 run
    on every frame none of about 20 toggles was. Phase 0's second half (f_80435860) calls its modules in two loops (vt+0x28, then
-   vt+0x30), then the sound system's update; a run that skipped both loops on held frames still lost the sounds, so they run.
-   Two modules are skipped there (sound_module_held: nx2/oot_patches.py patch_sound_modules wraps the two calls): the music
-   manager (below), whose clock and change flags count the job's runs, and the song playbacks' note module (f_806aa3b0),
-   whose note flag the song cue counts by them. Both stay at 60 Hz, as with the job held.
+   vt+0x30), then the sound system's update; a run that skipped both loops on held frames still lost the sounds.
+   ((Triforce, 12-08) On a held frame only the one-frame cues' module (OOT_EVENT_CUE_VTABLE, whose vt+0x30 f_80ac6780 starts
+   the Lens's cues) is called (sound_module_held: nx2/oot_patches.py patch_sound_modules wraps the two calls), and the sound
+   system's update (f_8012f9c0) and the rest of f_80435860 are skipped (sound_system_held, the same patch's jump past them): the
+   cue it starts waits in the engine's queue for the next run. Everything else stays at 60 Hz, as with the job held: the music
+   manager (below), whose clock and change flags count the job's runs, the song playbacks' note module (f_806aa3b0), whose
+   note flag the song cue counts by them, and the sound system's update, which counts its own calls and hands work to the
+   audio thread. Updated on every frame (about 220 times a second at a cap of 240, against the renderer's 200 audio frames a
+   second), its finished voices stayed started for good within a minute or two: no new sound effect or voice played, then no
+   new music (a player at a cap of 240, about 200 to 220 fps).)
 
    The music manager (game::Bgm, its update f_83373400) runs inside that job, so at 60 Hz too, but it reads the frame step and
    the frame's seconds from the game's time object itself (+16 and +24), not from phase 0: held to 60 Hz and handed the
@@ -216,10 +222,25 @@ static inline uint32_t oot_sound_job_step(uint32_t step_bits, int held, int time
     return held ? 0u : oot_sound_step(step_bits, timed);
 }
 
-/* Whether phase 0 skips its call of a module: on a frame the gate held, the modules that count the job's runs (counts_runs:
-   the music manager, the song playbacks' note module) */
-static inline int oot_sound_module_held(int counts_runs, int held) {
-    return held && counts_runs;
+/* ((Triforce, 12-08) the vtables of three of phase 0's modules: the music manager (game::Bgm, vt+0x28 f_83373400) and the song
+   playbacks' note module (vt+0x30 f_806aa3b0), which count the job's runs, and the one-frame cues' module (vt+0x30 f_80ac6780,
+   which starts the cues the game queues for a frame: the Lens of Truth's on and off, the day's and night's start) */
+#define OOT_MUSIC_VTABLE 0x84bf67c8ull
+#define OOT_SONG_NOTE_VTABLE 0x84bf6df0ull
+#define OOT_EVENT_CUE_VTABLE 0x84bf6cb0ull
+
+/* Whether phase 0 skips its call of the module whose vtable is vtable: on a frame the gate held, every module but the one-frame
+   cues' (which takes a cue the game queued for that frame alone; the music manager and the song playbacks' note module, which
+   count the job's runs, are skipped with the rest) */
+static inline int oot_sound_module_held(uint64_t vtable, int held) {
+    return held && vtable != OOT_EVENT_CUE_VTABLE;
+}
+
+/* ((Triforce, 12-08) Whether phase 0 skips the sound system's update (f_8012f9c0) and the rest of f_80435860 after its module
+   loops: on a frame the gate held. The update counts its own calls and hands work to the audio thread; called on every frame
+   its finished voices stayed started for good, and no new sound played) */
+static inline int oot_sound_system_held(int held) {
+    return held;
 }
 
 /* The frame's seconds the music manager reads beside the step: a whole step's while the gate holds the job (with the step: the

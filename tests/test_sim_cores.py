@@ -206,7 +206,7 @@ def check_source():
     if 'sim_gpu::factor_of(getenv("RX_VK_SIM_GPU_SLOW"))' not in block(replay, "double sim_gpu_factor() {"):
         raise SystemExit("vk_replay.cpp: RX_VK_SIM_GPU_SLOW is not read through sim_gpu::factor_of")
     begin = block(replay, "void gpu_time_begin(Recording& r) {")
-    in_order(begin, ["qi.queryCount = ts_count() * kRecordings;", "qi.queryCount = 2 * kRecordings;",
+    in_order(begin, ["qi.queryCount = ts_count() * kRecordings;", "qi.queryCount = 4 * kRecordings;",
                      "vkCmdResetQueryPool(r.cmd, ts_pool, ts_count() * r.slot, ts_count());",
                      "vkCmdWriteTimestamp2(r.cmd, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, ts_pool, ts_count() * r.slot);"], "vk_replay.cpp gpu_time_begin")
     end = block(replay, "void gpu_time_end(Recording& r, bool uploads) {")
@@ -224,7 +224,7 @@ def check_source():
                        "const double o = sim_gpu::owed(slow.debt, work, added, sim_gpu_factor());", "slow.debt = sim_gpu::held(o);",
                        "if (plan) slow.ns_per_loop = sim_gpu::calibrated(slow.ns_per_loop, added, slow.loops[r.slot]);",
                        "std::chrono::seconds(10)"], "vk_replay.cpp sim_collect")
-    gather = block(replay, "void gpu_time_collect(Recording& r) {")
+    gather = block(replay, "void gpu_time_collect(Recording& r, bool ran) {")
     in_order(gather, ["const int tn = ts_count();", "vkGetQueryPoolResults(dev.device, ts_pool, tn * r.slot, tn, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT)",
                       "if (tn == 3) sim_collect(r, got ? t : nullptr);", "const int64_t ns = (int64_t)((t[tn - 1] - t[0])"],
              "vk_replay.cpp gpu_time_collect: the GPU time from the start to the end, the burn inside it")

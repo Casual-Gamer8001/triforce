@@ -13,16 +13,30 @@
    call. The maximum is left soft too (QUOTA_LIMITS_HARDWS_MAX_DISABLE): the working set grows past it as before.
 
    Default: a quarter of the RAM, at most 4096 MB. HOS_WS_FLOOR_MB=<MB>: that minimum (at most half the RAM); 0, off, no or
-   false: Windows' own minimum, as before. Anything else is the default. */
+   false: Windows' own minimum, as before. Anything else is the default.
+
+   ((Triforce, 12-04, AMD handheld) On a PC of 12 to 20 GB of RAM, half of it (kHalfFrom..kHalfBelow). There the PC is at its
+   commit limit through play (a ROG Xbox Ally X, 15,992 MB for Windows: 0.5 GB available, the page file growing) and Windows
+   trims the game first. Measured there (queue15, N=3 interleaved, the four scenes): 7996 MB against the 3998 of the quarter,
+   the average 46.86 -> 47.69 fps, the 1% low 28.87 -> 30.74, the 0.1% low 17.25 -> 18.09, the frame times' spread 3.70 ->
+   3.40 ms, the host's waits 6.07 -> 5.67 ms; and at the loads' arrivals the frames of 100 ms or more 22.7 -> 19.7 a run,
+   their sum 6.3 -> 5.1 s, the pools' imports in them 1.38 -> 0.78 s (their pages still in RAM). 6000 MB was between the
+   two. A PC with more RAM is not short in the same way; one with less keeps the quarter, so that its other programs keep
+   their RAM.) */
 #ifndef HOS_WS_FLOOR_H
 #define HOS_WS_FLOOR_H
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
+/* The RAM, in MB, from which (inclusive) and below which the default is half the RAM (above) */
+#define WS_FLOOR_HALF_FROM_MB 12288u
+#define WS_FLOOR_HALF_BELOW_MB 20480u
+
 /* The minimum in MB for a PC with ram_mb of RAM and the switch's value env (NULL or empty: not set); 0: none */
 static inline uint64_t ws_floor_mb(uint64_t ram_mb, const char *env) {
     uint64_t mb = ram_mb / 4 < 4096 ? ram_mb / 4 : 4096;
+    if (ram_mb >= WS_FLOOR_HALF_FROM_MB && ram_mb < WS_FLOOR_HALF_BELOW_MB) mb = ram_mb / 2;   /* ((Triforce, 12-04) above) */
     if (env && *env) {
         if (*env >= '0' && *env <= '9') mb = strtoull(env, NULL, 10);
         else if (!strcmp(env, "off") || !strcmp(env, "no") || !strcmp(env, "false")) mb = 0;

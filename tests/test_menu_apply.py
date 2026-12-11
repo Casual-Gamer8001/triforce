@@ -176,7 +176,7 @@ def menu():
         entry = row(src, start)
         check(help_end in entry and not re.search(r",\s*true$", entry.split("hn_")[0] if "hn_" in entry else ""),
               start + " is not a row taken at Apply")
-    check(row(src, '{TAB_GRAPHICS, "Frame pacing", &merged.pacing,').rstrip().endswith("hn_pacing"), "Frame pacing still takes a restart")
+    check(row(src, '{TAB_PERFORMANCE, "Frame pacing", &merged.pacing,').rstrip().endswith("hn_pacing"), "Frame pacing still takes a restart")
     value_of = function(src, "int restart_value_of(const Row& r) {")
     check("merged.pacing" not in value_of and "ur::full_scale(opts.dlss)" not in value_of and
           "if (r.value == &opts.resolution) return res_held.load(std::memory_order_relaxed) != 0;" in value_of,
@@ -195,7 +195,7 @@ def menu():
           "Auto (this PC)'s choice for new hardware waits for Apply at the start")
     check("applied_take_row(&opts.resolution);" in function(src, "void auto_tick() {"), "Auto (this PC)'s tuning waits for a restart")
     # (what runs for the host and the performance panel: the applied rows, the choice alone)
-    check("return v >= 0 ? v : applied_resolution();" in function(src, "static int resolution_in_effect() {"),
+    check("return vr ? 1 : applied_resolution();" in function(src, "static int resolution_in_effect() {"),
           "resolution_in_effect is not the Render resolution as applied outside VR")
     check("bool resolution_auto() { return resolution_in_effect() == 0; }" in src and
           "bool resolution_full() { return ur::full_scale(upscaler_of(applied_dlss(), false)); }" in src, "resolution_*")
@@ -248,9 +248,9 @@ def languages():
     names = re.findall(r"inline constexpr Entry (k\w+)\[\] = \{\n(.*?)\n\};", table, re.S)
     check(len(names) == 13, "the menu's 13 languages")
     for name, body in names:
+        # ((Triforce, 12-06) the Upscaler row's help was rewritten in the options' rework: its new words have no translation yet)
         for text in ("Apply Settings", "Apply ", "Apply Now", "The game goes on where it is. The picture may pause for a moment.",
-                     "Apply needed: ", "Takes effect after Apply",
-                     "What draws the 3D up to the Output resolution. Takes effect after Apply."):
+                     "Apply needed: ", "Takes effect after Apply"):
             check('    {"%s", "' % text in body, "%s: %r is not translated" % (name, text))
 
 

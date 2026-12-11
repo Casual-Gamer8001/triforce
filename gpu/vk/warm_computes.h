@@ -15,6 +15,12 @@
 // With no list yet (a first start: nothing has been played) every one is built, as before. Other GPUs as before.
 // RX_VK_WARM_COMPUTES=listed or all chooses on any GPU. No stamp holds it: the programs are translated as before, and the
 // pipeline cache only gains fewer entries.
+//
+// (Triforce, 12-03) AMD's too. On the ROG Xbox Ally X's Radeon 890M (16 threads, 8 preparation workers, AMD's Windows driver
+// 26.10.19.08) the pass's compute part was the first update's longest wait: samples of the translation phase were 95% in
+// amdvlk64.dll under the compute builds, and every program's 64 texture variants were compiled for the tenth that play
+// dispatches. Its driver compiles a compute pipeline in about as long as Intel's (seconds for the culling programs), so the
+// same rule pays; a program play first dispatches later is compiled then on a worker, as on Intel.
 #pragma once
 
 #include <cstdint>
@@ -23,13 +29,14 @@
 namespace warm_computes {
 
 inline constexpr uint32_t kIntel = 0x8086;
+inline constexpr uint32_t kAmd = 0x1002;
 
 /// Whether only the listed compute programs are built. asked: RX_VK_WARM_COMPUTES ("listed" or "all"; null when it is not
 /// set, anything else as not set); vendor: the GPU's vendor ID
 inline bool listed_only(const char* asked, uint32_t vendor) {
     if (asked && !strcmp(asked, "listed")) return true;
     if (asked && !strcmp(asked, "all")) return false;
-    return vendor == kIntel;
+    return vendor == kIntel || vendor == kAmd;
 }
 
 /// Whether a compute program's pipeline is built in the pass: always unless listed_only; with it, when the list is empty (no

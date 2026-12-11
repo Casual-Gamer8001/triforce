@@ -167,7 +167,7 @@ def checks(t):
     up = function(fsr3, "bool fsr3_upscale(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in, VkImageView in_view, Texture* out,")
     check("const int own = temporal_fsr3_motion(cmd, &f);" in up, "fsr3_upscale gives FSR 3.1 the camera's motion alone")
     check(up.index("fsr3_inputs::prepare(cmd, in, in_view, f, hdr)") < up.index("temporal_fsr3_motion(cmd, &f)") <
-          up.index("std::lock_guard lk(o.mu);") < up.index("fsr3::upscale(cmd, ai)"),
+          up.index("std::unique_lock lk(o.mu);") < up.index("fsr3::upscale(cmd, ai)"),   # ((Triforce) unique: let go for DLSS 5
           "fsr3_upscale's own motion is not drawn after its inputs, outside its lock and before its passes")
     check("if (upscaling || fg_own) (void)temporal_fsr3_motion(cmd, nullptr);" in up, "the frame's draws are kept when FSR 3.1's inputs were not made")
     stand = function(draw, "bool fsr3_stand_in(VkCommandBuffer cmd, const NvnState& s, const Program& p) {")
@@ -180,7 +180,7 @@ def checks(t):
     pre3 = function(temporal, "bool pre_fsr3(")
     check("take_captures()" not in pre3, "pre_fsr3 takes the frame's draws a second time and throws them away")
     check("s.skins.clear()" not in pre3, "pre_fsr3 throws the skinned draws away before the redraws")
-    check("fsr3_motion(cmd, f, captures)" in pre3 and "fsr3_pre(cmd, scene, view, ow, oh, &picture, own_motion)" in pre3,
+    check("fsr3_motion(cmd, f, captures)" in pre3 and "fsr3_pre(cmd, scene, view, ow, oh, &picture, own_motion, &inputs)" in pre3,   # ((Triforce) its inputs for DLSS 5
           "pre_fsr3 does not have the redraws draw into FSR's motion")
     pre = function(fsr3, "bool fsr3_pre(")
     check(pre.index("fsr3_inputs::prepare(cmd, scene, scene_view, f, true)") < pre.index("own_motion(f)") <
@@ -190,7 +190,8 @@ def checks(t):
     table = hints[:hints.index("};")]
     entries = [e for e in table.split('",\n') if e.strip()][:7]
     # ((Triforce, options_version 7) one line per engine: FSR 3.1's Native AA reads as FSR 3.1's, v = ur::engine(v))
-    fsr3_rows = [e for e in entries if "built from AMD's own shaders" in e]
+    # ((Triforce, 12-06) in a player's words since the options' rework: "AMD FSR 3.1: works on any graphics card.")
+    fsr3_rows = [e for e in entries if "AMD FSR 3.1: works on any graphics card" in e]
     check(len(fsr3_rows) == 1 and "v = ur::engine(v);" in hints, "hn_upscaler's FSR 3.1 line is not found")
     for e in fsr3_rows:
         check("trail" not in e, "the FSR 3.1 hint still says that what moves by itself can trail")
@@ -226,8 +227,8 @@ MUTATIONS = [
     ("the inputs' frame not the next before", "temporal", "keep{s, pieces, f.frame}", "keep{s, pieces, now}"),
     ("the stamp not set", "temporal", "c.frame = frame;", ""),
     ("the UI pieces paired by their address", "temporal", "s.ui_before.find(c.key)", "s.ui_before.find(c.address)"),
-    ("the old hint", "menu", "\"AMD's, on any graphics card, built from AMD's own shaders.\",",
-     "\"AMD's, on any graphics card, built from AMD's own shaders. Things that move by themselves can trail for now.\","),
+    ("the old hint", "menu", "\"AMD FSR 3.1: works on any graphics card.\",",
+     "\"AMD FSR 3.1: works on any graphics card. Things that move on their own can leave faint trails for now.\","),
 ]
 
 

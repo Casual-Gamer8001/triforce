@@ -34,8 +34,15 @@ def main():
     if "RX_VK_PUSH_STATE_OLD" not in bind:
         raise SystemExit("the old bookkeeping has no switch")
     full = bind[: bind.index("static thread_local std::vector<VkWriteDescriptorSet> changed")]
-    if "ps.words.clear(), ps.at.clear()" not in full or "ps.n = dwr.writes.size()" not in full:
+    if "pushed_words_store(ps.words, ps.at, dwr.writes)" not in full or "ps.n = dwr.writes.size()" not in full:
         raise SystemExit("a full push does not remember its words")
+    # ((Triforce) RX_VK_PUSH_WORDS_BULK: a full push's words sized once and filled, the same words as words_append's)
+    of = block(source, "inline size_t words_of(")
+    bulk = block(source, "inline void words_store_all(")
+    check = block(source, "[[gnu::noinline]] void push_words_bulk_check(")
+    store = block(source, "inline void pushed_words_store(")
+    if "if (mode == 1) return words_store_all(" not in store or "words_append(w, words)" not in store:
+        raise SystemExit("pushed_words_store does not take words_store_all at 1 and words_append otherwise")
     fixture = f'''#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -53,10 +60,69 @@ struct VkWriteDescriptorSet {{
 namespace depth_layouts {{
 inline uint64_t view_word(uint64_t view, int layout) {{ return layout == 1 ? view : view ^ ((uint64_t)(uint32_t)layout << 56); }}
 }}
+#include <atomic>
+#include <cstddef>
+#include <cstring>
+#include <random>
+static int g_mode = 1;
+static int push_words_bulk_mode() {{ return g_mode; }}
+static int logged = 0;
+#define logf(...) (logged++)
 {old}
+{of}
 {app}
 {same}
+{bulk}
+std::atomic<uint64_t> push_words_checks{{0}}, push_words_mismatches{{0}};
+{check}
+{store}
+// (a randomized push: buffers, images, texel views, writes of no descriptor, the info pointers mixed as a write may hold them)
+static void random_push(std::mt19937_64& r, std::vector<VkWriteDescriptorSet>& ws, std::vector<VkDescriptorBufferInfo>& bs,
+                        std::vector<VkDescriptorImageInfo>& is, std::vector<VkBufferView>& ts) {{
+    const size_t n = r() % 40;
+    ws.assign(n, VkWriteDescriptorSet{{}});
+    bs.assign(n * 40 + 1, {{}}), is.assign(n * 40 + 1, {{}}), ts.assign(n * 40 + 1, 0);
+    size_t bi = 0, ii = 0, ti = 0;
+    for (auto& w : ws) {{
+        w.dstBinding = (uint32_t)(r() % 64), w.descriptorType = (uint32_t)(r() % 11), w.descriptorCount = (uint32_t)(r() % 40);
+        const int kinds = (int)(r() % 8);   // (which of the three pointers are set: words_append takes the first set)
+        for (uint32_t k = 0; k < w.descriptorCount; k++) {{
+            bs[bi + k] = {{r(), r(), r()}};
+            is[ii + k] = {{r(), r(), (int)(r() % 3 == 0 ? 1 : r() % 8)}};
+            ts[ti + k] = r();
+        }}
+        if (kinds & 1) w.pBufferInfo = &bs[bi];
+        if (kinds & 2) w.pImageInfo = &is[ii];
+        if (kinds & 4) w.pTexelBufferView = &ts[ti];
+        bi += w.descriptorCount, ii += w.descriptorCount, ti += w.descriptorCount;
+    }}
+}}
 int main() {{
+    {{   // ((Triforce) RX_VK_PUSH_WORDS_BULK: words_store_all's words and offsets are words_append's, bit for bit)
+        std::mt19937_64 r(1208);
+        std::vector<VkWriteDescriptorSet> ws;
+        std::vector<VkDescriptorBufferInfo> bs;
+        std::vector<VkDescriptorImageInfo> is;
+        std::vector<VkBufferView> ts;
+        std::vector<uint64_t> ref, got{{7, 7, 7}};   // (leftover words: sized anew)
+        std::vector<uint32_t> ref_at, got_at{{9}};
+        for (int round = 0; round < 20000; round++) {{
+            random_push(r, ws, bs, is, ts);
+            ref.clear(), ref_at.clear();
+            for (const auto& w : ws) {{
+                ref_at.push_back((uint32_t)ref.size()), words_append(w, ref);
+                std::vector<uint64_t> one;
+                words_append(w, one);
+                CHECK(one.size() == words_of(w));
+            }}
+            words_store_all(ws.data(), ws.size(), got, got_at);
+            CHECK(got == ref && got_at == ref_at);
+            g_mode = round % 3;   // (the three modes, flipped between pushes: the same words each way)
+            pushed_words_store(got, got_at, ws);
+            CHECK(got == ref && got_at == ref_at);
+        }}
+        CHECK(push_words_mismatches.load() == 0 && push_words_checks.load() > 6000 && logged == 0);
+    }}
     VkDescriptorBufferInfo b[2] = {{{{1, 2, 3}}, {{4, 5, 6}}}};
     VkDescriptorImageInfo i[1] = {{{{7, 8, 1}}}};
     VkBufferView t[1] = {{9}};

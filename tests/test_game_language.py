@@ -151,7 +151,7 @@ void logf(const char* fmt, ...) { (void)fmt; logged++; }
 struct { int language = 0, other = 5; } opts;
 struct Row { int* value; int hi; };
 Row rows[] = {{&opts.other, 9}, {&opts.language, 0}, {nullptr, 0}};
-bool is_merged(const int*) { return false; }   /* ((Triforce, options_version 7) no merged row here */
+bool is_merged(const int*) { return false; } bool dlss5_unsaved(const int*) { return false; }   /* ((Triforce, options_version 7) no merged row here */
 /* ((Triforce) the menu's languages, vk_menu_i18n.cpp: each game language by its own name; the language the game runs in) */
 namespace mkwvk::i18n {
 const char* game_lang_name(int i) { return mkwvk::game_language::kOwnNames[i]; }
@@ -385,10 +385,12 @@ def main():
 
     # ---- the row, and where its choice is kept
     row = re.search(r'\{TAB_SYSTEM, "Game language", &opts\.language, 0, 0, 1, tx_language,.*?hn_language, true, true\},', menu, re.S)
-    check(row and "Applies after a restart" in row.group(0), "the Game language row is missing from the System tab, or takes no restart")
+    check(row and "Needs a restart." in row.group(0), "the Game language row is missing from the System tab, or takes no restart")   # ((12-06) the help's words)
     rows = menu[menu.index("Row rows[] = {"):]
-    check(rows.index('"Game language", &opts.language') < rows.index('"Game speed", &opts.realtime') < rows.index('"Discord status", &opts.discord'),
-          "the Game language row is not before Game speed (other rows are added after Discord status)")
+    # ((Triforce, 12-06) the System tab's Language group's first row, before Menu language and Discord status)
+    check(rows.index('MENU_HEADING(TAB_SYSTEM, "Language")') < rows.index('"Game language", &opts.language') <
+          rows.index('"Menu language", &opts.menu_lang') < rows.index('"Discord status", &opts.discord'),
+          "the Game language row is not the System tab's Language group's first")
     save = definition(menu, "void save")
     check("lang_store();" in save and "if (ini_row(r)) put(ini_key(r)" in save, "save() does not write the choice to language.txt, or writes the row's number to the options file")
     init = definition(menu, "void menu_init")

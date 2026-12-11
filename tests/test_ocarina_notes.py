@@ -72,6 +72,14 @@ typedef unsigned long DWORD;
 static LONG InterlockedExchange(volatile LONG *p, LONG v) { LONG o = *p; *p = v; return o; }
 static LONG InterlockedCompareExchange(volatile LONG *p, LONG v, LONG c) { LONG o = *p; if (o == c) *p = v; return o; }
 static void Sleep(int ms) { (void)ms; }
+/* ((Triforce) hos_bind's and the Layout preset's Auto's lock: one thread here */
+typedef int SRWLOCK;
+#define SRWLOCK_INIT 0
+static void AcquireSRWLockExclusive(SRWLOCK *l) { (void)l; }
+static void ReleaseSRWLockExclusive(SRWLOCK *l) { (void)l; }
+/* ((Triforce) the Layout preset's Auto: no controller here (nn_hid.c layout_auto_tick) */
+int hos_prompts_first_pad_face(void) { return -1; }
+int hos_xinput_pads(void) { return 0; }
 static void hos_log(const char *f, ...) { (void)f; }
 static int64_t oc_now = 0;
 static int64_t hos_now_ns(void) { return oc_now; }
@@ -88,6 +96,9 @@ static int key(int vk) { return held[vk & 255]; }
 static int oc_menu, oc_front = 1;   /* (oc_pad_word shares read_input's gates: the Insert menu, the window) */
 int rx_option(int id, int otherwise) { return id == 1 ? oc_menu : otherwise; }
 static int game_in_front(void) { return oc_front; }
+/* ((Triforce, 12-06) no game menu in front: A and B as bound (nn_hid.c menu_face) */
+int hos_oot_menu_front(void) { return 0; }
+static int tap_hold_off(const char *v) { (void)v; return 0; }
 """
 
 MAIN = r"""
@@ -265,6 +276,7 @@ class OcarinaNotesTests(unittest.TestCase):
         hid = (ROOT / "host" / "nn_hid.c").read_text(encoding="utf-8")
         code = [block(hid, "static int kmap_down("),
                 between(hid, "static const char *const bind_names[HOS_KEY_N]", "uint32_t hos_pad_raw("),
+                block(hid, "static void menu_face("),   # ((Triforce, 12-06) A and B in the game's menus
                 block(hid, "static uint64_t bound_pad_buttons("),
                 between(hid, "static int mouse_vk_slot(", "static int bound_down("),
                 block(hid, "static void oc_notes(int player)"),

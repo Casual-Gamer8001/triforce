@@ -66,7 +66,7 @@ def main():
     check("slot_actor(eu, k)" in rg and "holder + 0x40" not in rg, "read_gear reads a slot's holder without its number")
     check("hos_oot_worn_bits()" in rg and "kind == 7 && !(worn & 1)" in rg and "kind == 9 && !(worn & 2)" in rg,
           "read_gear sends our head piece or boots while their worn flags are off")
-    check(re.search(r"int hos_oot_worn_bits\(void\) \{\s*return worn_flag\(WORN_HEAD\) \| worn_flag\(WORN_BOOT\) << 1", radial),
+    check(re.search(r"int hos_oot_worn_bits\(void\) \{\s*const OotDataMem m = mem_now\(\);\s*return worn_flag\(&m, WORN_HEAD\) \| worn_flag\(&m, WORN_BOOT\) << 1", radial),
           "host/radial_menu_game.c has no hos_oot_worn_bits with the head's bit 1 and the boots' 2")
 
     frame = block(src, "void hos_netplay_frame(Ctx *c) {")

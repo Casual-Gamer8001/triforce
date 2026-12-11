@@ -94,6 +94,8 @@ static HosThread *threads[8];
 static int nthreads;
 static int hos_vcore_away(void) { return 0; }
 static void hos_vcore_back(void) {}
+/* ((Triforce, 12-08) the host's calls by address (host/hos_hostcall.c): one, for the thread in it */
+const char *hos_hostcall_name(uint64_t addr) { return addr == 0xC0FFEE0ULL ? "nvnTextureWriteTexels" : NULL; }
 @FIBERS@
 @ACCESSORS@
 @SNAPSHOT@
@@ -119,6 +121,8 @@ int main(void) {
     threads[0] = &main_t, threads[1] = &worker, threads[2] = &lost, nthreads = 3;
     /* the main thread: its own context, a chain of three frames */
     main_t.ctx.x[30] = 0x8042cde0, main_t.ctx.x[0] = 0x1234, main_t.ctx.x[29] = GUEST_BASE + 0x100;
+    main_t.ctx.x[8] = 0xC0FFEE0ULL;   /* ((Triforce, 12-08) in no wait of ours, inside a host call: named */
+    lost.ctx.x[8] = 0xC0FFEE0ULL;     /* (in a wait: the wait is said, not the call) */
     frame(GUEST_BASE + 0x100, GUEST_BASE + 0x200, 0x81000010);
     frame(GUEST_BASE + 0x200, GUEST_BASE + 0x300, 0x81000020);
     frame(GUEST_BASE + 0x300, 0, 0x81000030);
@@ -143,7 +147,8 @@ int main(void) {
     hos_thread_snapshot("a test");
     check(nlines == 4, "a header and a line a thread");
     has(lines[0], "threads: 3 guest threads (a test)");
-    has(lines[1], "sead::MainThread (id 0x51, host 100): lr 0x8042cde0 x0 0x1234, core 0; frames: 0x81000010 0x81000020 0x81000030");
+    has(lines[1], "sead::MainThread (id 0x51, host 100): lr 0x8042cde0 x0 0x1234, in nvnTextureWriteTexels (x8), core 0; frames: "
+                  "0x81000010 0x81000020 0x81000030");
     has(lines[2], "nn.npln.Worker (id 0x60, host 200) in guest fiber 0x100ac54230: lr 0x8504bf28 x0 0x100ac110c8, asleep in a "
                   "WaitAny, core -1; frames: 0x8504aa14");
     has(lines[3], "Porter (id 0x62, host 300): lr 0x82145b00 x0 0, waits on a semaphore 0x1009b0c0a8, asleep in a wait, core -1; "

@@ -26,6 +26,7 @@
 #include "vk_reactive.h"   // ((Triforce) RX_VK_REACTIVE: the reactive mask)
 #include "vk_n64.h"       // ((Triforce, N64 Classic) its 3D pass takes the gameplay upscale while it is on: fsr3_wanted)
 #include "vk_temporal.h"   // (temporal_env_chosen: RX_VK_DLSS / RX_VK_FSR4 over the row's FSR 3.1)
+#include "vk_dlss.h"       // ((Triforce) dlss_nr_active: DLSS 5 over FSR 3.1's picture, fsr3_upscale)
 #include "vk_texture.h"
 #include "sharpen_rules.h"   // ((Triforce, S1, S2) the Sharpness row as FSR's own: RCAS's constants, the boost below 3/4)
 #include "upscaler_rows.h"
@@ -998,7 +999,7 @@ bool fsr3_native() { return fsr3_native_of(applied_dlss(), true); }
 bool fsr3_pre_wanted() { return fsr3_wanted() && fsr3fi::frames_wanted() == 0; }
 
 bool fsr3_pre(VkCommandBuffer cmd, Texture* scene, VkImageView scene_view, uint32_t ow, uint32_t oh, VkImageView* picture,
-              const std::function<int(const fsr3_inputs::Frame&)>& own_motion) {
+              const std::function<int(const fsr3_inputs::Frame&)>& own_motion, fsr3_inputs::Frame* inputs) {
     if (!fsr3_pre_wanted() || !scene || !scene_view) return false;
     fsr3_inputs::Frame f;
     if (!fsr3_inputs::prepare(cmd, scene, scene_view, f, true)) return fail("its inputs could not be made", false);
@@ -1036,6 +1037,7 @@ bool fsr3_pre(VkCommandBuffer cmd, Texture* scene, VkImageView scene_view, uint3
                           "(jitter %+.3f %+.3f px, %u phases)", f.width, f.height, ow, oh, f.jitter[0], f.jitter[1],
                           ai.jitter_phases);
     *picture = fsr3::output_view();
+    if (inputs) *inputs = f;
     return true;
 }
 
@@ -1101,7 +1103,7 @@ bool fsr3_upscale(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in, Vk
     // draws that stored their positions. Before, FSR 3.1 had the camera's motion alone, and Link and the others trailed)
     const int own = temporal_fsr3_motion(cmd, &f);
     Out& o = out_state();
-    std::lock_guard lk(o.mu);
+    std::unique_lock lk(o.mu);
     own_noted(o, own, f.frame);
     const uint32_t ow = std::max(1u, out->width >> out_level), oh = std::max(1u, out->height >> out_level);
     const bool out_ok = hdr ? out->format == VK_FORMAT_R16G16B16A16_SFLOAT && temporal_scene_format(in->format)
@@ -1126,10 +1128,20 @@ bool fsr3_upscale(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in, Vk
     ai.sharpness = own_sharpness(f.width, ow);   // ((Triforce, S1) into the picture before the HUD is drawn over it)
     if (!fsr3::upscale(cmd, ai)) return fail("its passes could not be recorded");
     upscale_lod_note(f.width, f.height, ow);   // ((Triforce, S8) the texture LOD bias for the next frames' scene: vk_draw.cpp)
+    // ((Triforce) DLSS 5 over FSR's picture, before the HUD, as over an engine's (vk_temporal.h temporal_nr_over): with this
+    // lock let go, as the chain's lock is taken before it elsewhere (pre_fsr3). FSR's images stay: it drew this frame, and
+    // fsr3_idle lets them go only 120 frames after its last. Off with nothing of it made: one load, no lock let go.
+    // In an RGBA16F run the picture is the square root of HDR light, as in the LDR run's: the model is given it as it is)
+    VkImageView picture = fsr3::output_view();
+    if (dlss_nr_active()) {
+        lk.unlock();
+        picture = temporal_nr_over(cmd, f, fsr3::output_image(), picture, ow, oh);
+        lk.lock();
+    }
     {
         // (linear: 0 the plain pass squares into B10G11R11; 2 the -DHDR one squares into RGBA16F, dlss_out.comp)
         const int32_t pc[3] = {(int32_t)ow, (int32_t)oh, hdr ? 2 : 0};
-        const VkDescriptorImageInfo info[2] = {{o.point, fsr3::output_view(), VK_IMAGE_LAYOUT_GENERAL},
+        const VkDescriptorImageInfo info[2] = {{o.point, picture, VK_IMAGE_LAYOUT_GENERAL},
                                                {VK_NULL_HANDLE, out_view, VK_IMAGE_LAYOUT_GENERAL}};
         VkWriteDescriptorSet w[2]{{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}, {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET}};
         w[0].dstBinding = 0, w[0].descriptorCount = 1, w[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;

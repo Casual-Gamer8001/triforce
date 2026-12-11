@@ -202,8 +202,12 @@ bool readahead_computes_let_go(std::vector<VkPipeline>& out);
 size_t seed_open();
 std::string seed_path();   // (triforce_shaders.bin, beside the game)
 void seed_close();
-/// Program i of the seed, translated and kept for the default state (null: kept already, or it does not translate); its modules are yours
-std::unique_ptr<Program> seed_program(size_t i, int inputs = 0);
+/// Program i of the seed, translated and kept for the default state (null: kept already, or it does not translate); its modules are yours.
+/// ((Triforce, 12-03) pass: for the preparation's pass (prepare_run), where a graphics program's stages get no module (null), unless
+/// RX_VK_PREPARE_MODULES=1: prepare_modules.h)
+std::unique_ptr<Program> seed_program(size_t i, int inputs = 0, bool pass = false);
+/// ((Triforce, 12-03) prepare_modules.h: the graphics stages the preparation's pass translated without making their module, so far)
+int64_t prepare_modules_left_out();
 bool seed_is_compute(size_t i);
 /// (hookshot) Seed program i, a compute program, kept in triforce_programs.bin with every texture variant its questions can make (up
 /// to cap variants); made is given each variant not kept before
@@ -223,6 +227,18 @@ void program_cache_each(const std::function<void(const KeptProgram&)>& fn);
 void program_cache_borrow(uint64_t key, const std::function<void(Program&)>& fn);   // (made for fn, then let go; still kept)
 /// (hookshot) Every kept graphics and mesh program's key, in the file's order, no record read; *loaded: the variants in memory already
 std::vector<uint64_t> program_cache_keys(std::vector<Program*>* loaded);
+/// ((Triforce) the Ray tracing rows' lit variants and captures, vk_rt_lit.cpp, vk_rt_emit.cpp, vk_rt_scene.cpp) A graphics program's
+/// stage's SPIR-V again: its packed copy (RX_VK_SPV_PACK, the module as the driver was given it), else its record in the program
+/// cache's file (the translation: the module's rewrites are made again by make_program_module). false: not to be had (a program
+/// translated in this run that keeps its module, or one whose record is not listed). Any thread; reads the file under its lock
+bool program_cache_stage_code(const Program& prog, size_t stage, std::vector<uint32_t>& spirv);
+/// ((Triforce) the same) A module of a program's stage made from that SPIR-V (patched), as a translated stage's is (make_module's
+/// rewrites, the driver fault guard) but kept: never packed, its own to destroy with stage_module_destroy. program: its key, for
+/// the fault guard's quarantine. Null: not made
+VkShaderModule make_program_module(const std::vector<uint32_t>& spirv, uint64_t program);
+/// ((Triforce, 12-08) the ray tracing's captures of the fallback's records, vk_rt_scene.cpp) RX_VK_MESH_FB_LAYOUT as the translation
+/// takes it (vk_shader.cpp mesh_fallback_layout): the compute fallback's records, 0 record after record, 1 line after line (the default)
+uint32_t mesh_fallback_records_layout();
 const Program* program_find(uint64_t key, uint64_t variant);
 /// (hookshot) The pipeline state list's variants, the same on every GPU: the answers with their stages numbered without the mesh
 /// fallback's generated vertex stage, and their hash (a graphics or native mesh program's: its own); a loaded variant by that hash

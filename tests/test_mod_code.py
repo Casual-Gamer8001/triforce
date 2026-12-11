@@ -174,6 +174,7 @@ void hos_mod_cheats_add(const char *mod, const char *path) {
 }
 void hos_mod_cheats_ready(void) { printf("cheats: ready\n"); }
 int hos_prompts_romfs(const char *key, char *out, size_t cap) { (void)key, (void)out, (void)cap; return 0; }
+int hos_scenes_romfs(const char *key, char *out, size_t cap) { (void)key, (void)out, (void)cap; return 0; }
 int hos_prompts_font_file(const char *key, char *out, size_t cap) { (void)key, (void)out, (void)cap; return 0; }
 int main(void) {
     hos_mods_init(NULL);

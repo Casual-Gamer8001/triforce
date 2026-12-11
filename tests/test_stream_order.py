@@ -97,6 +97,12 @@ def check_temporal(temporal):
                       "for (size_t i = 0; i < skins.size(); i++) {"], "actor_motion")
     take = function(temporal, "std::vector<State::Captured> take_captures() {")
     check("stream_order::renumber(c," in take, "take_captures no longer puts the stored draws in stream order")
+    # ((Triforce, 12-04) the composite's look at every single-target draw: nothing pending answered before the lock, which
+    # the helper threads all took; then the locked test as before)
+    check("    std::atomic<bool> pre_pending{false};" in temporal, "State::pre_pending is no longer an atomic")
+    composite = function(temporal, "bool temporal_pre_composite(const Texture* color0, uint32_t width, uint32_t height, TemporalRetarget* k) {")
+    in_order(composite, ["if (!s.pre_pending.load(std::memory_order_acquire)) return false;", "std::lock_guard lk(s.mu);",
+                         "if (!s.pre_pending || s.pre_final || !pre_scene_alive(s)"], "temporal_pre_composite")
 
 
 def check_replay(replay, fixture):

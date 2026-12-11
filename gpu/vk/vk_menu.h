@@ -83,6 +83,23 @@ struct Options {
     // as before: the default Upscaler is the game's own, where any other value sharpens the HUD and text at the window and
     // runs that pass every present. A file that has the key keeps its value
     int sharpness = 0;
+    // ((Triforce) DLSS 5, NVIDIA's neural rendering after the upscaler (vk_menu.cpp: its rows, shown only with NVIDIA's
+    // nvngx_dlssnr.dll found; vk_dlss.cpp dlss_nr_chain). Its values at first are the Default preset's (vk_menu.cpp
+    // kDlss5Default); a row that shows 0 to 2 holds hundredths. Each saved as its own key: dlss5, dlss5_resolution, ...
+    int dlss5 = 0;                     // Off, On (RX_VK_DLSS_NR over it)
+    int dlss5_resolution = 65;         // the model's working size: 25 to 100 % of the picture, in fives
+    int dlss5_detail = 164;            // how far the picture moves to the model's, 0 to 200
+    int dlss5_colour = 126;            // how much of the model's colour comes too, 0 to 200
+    int dlss5_style = 2;               // 0 Standard, 1 Natural, 2 Cinematic
+    int dlss5_strengths = 2;           // 0 as in OptiScaler, 1 the model's defaults, 2 applied (the four below reach it)
+    int dlss5_intensity = 162;         // the model's own strength, 0 to 200
+    int dlss5_local_structure = 122;   // 0 to 200
+    int dlss5_local_tone = 114;        // 0 to 200
+    int dlss5_skin = 74;               // -100 follows the local structure, else 0 to 200
+    int dlss5_auto_mask = 1;           // the model's automatic skin mask: Off, On
+    int dlss5_highlight = 17;          // the most the model may brighten or darken a pixel: 10 to 80 tenths (1.7x)
+    int dlss5_model = 0;               // the file that runs it on an RTX 50 with both (dlss_nr_model.h): 0 Auto (NVIDIA's),
+                                       // 1 NVIDIA's, 2 the community FP16 one; after a restart (RX_VK_DLSS_NR_MODEL over it)
     int aa = 0;           // (Triforce) Anti-aliasing: 0 the game's own SMAA, as before the row; in its place 1 nothing, 2 FXAA, 3 SMAA at
                           // its Ultra preset (aa_rows.h, vk_aa.cpp; RX_VK_AA over it). Not applied while DLSS, DLAA or FSR
                           // upscales. Taken each frame. Saved as anti-aliasing
@@ -107,6 +124,17 @@ struct Options {
     // 2 3x, 3 4x (vk_draw.cpp grass_reach; RX_VK_GRASS_DISTANCE over it)
     int shadow_res = 0;
     int grass_distance = 0;
+    // ((Triforce, 12-08) [EXPERIMENTAL] the Graphics tab's Ray tracing row and its page's rows (gpu/vk/vk_rt*.cpp; rt_preset.h),
+    // every part off by default, each taken at the next present (vk_rt.h mode, latch_mode), offered only where the GPU traces
+    // (rt_offered.h). rt_preset: the row on the Graphics tab, 0 Off, 1 Low, 2 Medium, 3 High, 4 Custom (the rows match none),
+    // saved as ray_tracing_preset. The rows, saved under their own keys: rt_ao the ambient occlusion, 0 Off, 1 Low, 2 Medium,
+    // 3 High, 4 Ultra (rt_ambient_occlusion); rt_sun the sun's shadows (rt_sun_shadows), rt_lamps the lamps' shadows
+    // (rt_lamp_shadows), rt_gi the bounced light (rt_global_illumination), rt_lanterns the lantern lights, which need rt_gi
+    // (rt_lantern_lights), rt_refl the reflections (rt_reflections), each 0 Off or 1 On; rt_refl_rough the reflections' max
+    // roughness, 0 Low, 1 Medium, 2 High, 3 Max (rt_reflections_roughness). RX_VK_RT=<bits> over the six parts for a run
+    int rt_preset = 0;
+    int rt_ao = 0, rt_sun = 0, rt_lamps = 0, rt_gi = 0, rt_lanterns = 0, rt_refl = 0;
+    int rt_refl_rough = 1;
     // ((Triforce) Auto (this PC), the Graphics tab's first row (auto_settings.h, vk_menu.cpp auto_apply): 0 Off (default,
     // nothing set or tuned), 1 On: the Upscaler, Render resolution, Texture detail, Shadow resolution and Grass distance set
     // from the hardware when turned On (or at a start on new hardware), and tuned in play. A row it sets changed by hand turns
@@ -145,6 +173,7 @@ struct Options {
     int mouse_sens = 100; // the mouse's sensitivity in percent: 0.1 degrees a count at 100 with native look (host/nn_hid.c)
     int mouse_invert = 0; // the mouse's up and down swapped
     int mouse_invert_x = 0;   // ((Triforce) 11-24) the mouse's left and right swapped (HOS_OPT_MOUSE_INVERT_X, 190)
+    int mouse_item_choice = 1;   // ((Triforce) the mouse's motion steps the item carousel (HOS_OPT_MOUSE_ITEM_CHOICE, 451)
     // ((Triforce) 11-24) hold-to-toggle, a row for each of the Switch's buttons A to ZR, by HOS_SW_*: 1, a press holds the
     // button and the next lets it go. Saved one by one (toggle_a .. toggle_zr); the host reads them as one mask
     // (HOS_OPT_HOLD_TOGGLE, 191: host/nn_hid.c npad_states)
@@ -193,7 +222,13 @@ struct Options {
     int rstick_dead_zone = -1;   // (Triforce) the right stick's own
     int walk_key = 0;     // (Triforce) the key that makes the movement keys walk while it is held: 0 Off, 1 Caps Lock, 2 Shift, 3 Ctrl, 4 Tab (host/nn_hid.c walk_key_code)
     int walk_scale = 51;  // (Triforce) how far they push the left stick then, in hundredths of all the way: 20 to 90 (host/nn_hid.c walk_keys)
-    int pad_layout = 0;   // 0 Nintendo (default), 1 Xbox / PC, 2 Swap Face Buttons, 3 Custom
+    // 0 Nintendo, 1 Xbox / PC, 2 Swap Face Buttons, 3 Custom, (Triforce) 4 Auto: the first controller's own layout
+    // (host/nn_hid.c layout_auto_tick), a new profile's (menu_init: a file with a face button bound and no layout_preset
+    // line has its layout, found when the menu opens)
+    int pad_layout = 4;
+    // ((Triforce, 12-06) the last preset of the three, kept while the controls are Custom (triforce_options.ini
+    // pad_layout_base): the face buttons that confirm and go back in menus, vk_menu_keys.h preset_face, HOS_OPT_MENU_FACE)
+    int pad_layout_base = 0;
     int gyro = 1;         // motion controls from a pad's gyroscope (host/pad_sdl.c, host/hos_motion.h); on by default
     int gyro_sens_x = 100;   // the motion aim's horizontal sensitivity in percent
     int gyro_sens_y = 100;   // the motion aim's vertical sensitivity in percent
@@ -204,6 +239,8 @@ struct Options {
                           // (Triforce) 6 Keyboard & mouse
     int robust = 1;       // bounds-checked buffer access: 0 Auto (off), 1 Off (the default since 11-17, the owner's), 2 On (gpu/vk/vk_main.cpp; RX_VK_ROBUST)
     int mesh_mode = 0;    // (Triforce, 11-18) the game's mesh-shader draws: 0 Auto (vk_main.cpp's rule), 1 Compute fallback (RX_VK_TASK_MESH_FALLBACK over it)
+    int foliage = 0;      // (Triforce, 11-24) the places' plants: 0 Full, 1 Reduced, 2 Off (host/scenes.c serves nx2/scene_assets.py's files; HOS_FOLIAGE over it); read at the start
+    int rain = 0;         // (Triforce, 11-24) rainy weather's rain: 0 On, 1 Off (host/scenes.c; HOS_RAIN over it); read at the start
     int descriptor_reuse = 1;  // (on by default since options_version 4) a draw keeps its descriptors through other slots' registrations (gpu/vk/vk_draw.cpp; RX_VK_DESC_SLOTGEN)
     int sampler_cache = 1;     // (on by default since options_version 5) sampler ids answer their parameters without the registrations' lock (gpu/vk/vk_draw.cpp; RX_VK_SAMPLER_CACHE)
     int fast_pipeline_link = 1;   // (Triforce, the Debug tab; on by default since options_version 5) Fast pipeline link: a new pipeline is linked from its stage libraries first
@@ -367,6 +404,11 @@ int menu_take_share_ask();
 int menu_take_debug_ask();
 int menu_take_amiibo_ask();
 int menu_vibration_status_option();   // ((Triforce) 11-24) what plays the controller used last (HOS_OPT_VIBRATION_STATUS)
+int menu_face_option();   // ((Triforce, 12-06) the menus' confirm and back face buttons, confirm | back << 4 (HOS_OPT_MENU_FACE)
+int menu_pad_layout_option();   // ((Triforce) the Layout preset row's value, -1 before the options file is read (HOS_OPT_PAD_LAYOUT)
+/// ((Triforce, 12-07) The benchmark's reads (host/hos_bench.c): HOS_OPT_BENCH_FRAMES to HOS_OPT_BENCH_SHADER_US, the running
+/// totals cut to an int, and HOS_OPT_BENCH_SET_STATE, the live trials' word (vk_api.h). Any thread
+int menu_bench_option(int id);
 /// (Triforce) A cheat of a mod's cheat file the player switched on the System tab since the last call: (its row + 1) * 2, plus 1
 /// for on; 0 nothing (vk_api.h HOS_OPT_MODCHEAT_ASK, mod_cheat_rows.h)
 int menu_take_mod_cheat();

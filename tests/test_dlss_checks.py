@@ -37,11 +37,20 @@ def check_sources():
     # rule, before it asks whether the feature there is can be used: a preset stepped past makes no feature
     prepare = dlss[dlss.index("int prepare(VkCommandBuffer cmd"):]
     prepare = prepare[:prepare.index("\n}\n")]
-    assert prepare.count("wanted_preset()") == 1, "prepare: the row's preset read past the settle rule"
-    settle = ("const unsigned preset = s.settle.pick(wanted_preset(), s.feature_preset, s.feature != nullptr, texture_frame_no(), "
-              "settle_frames);")
+    # ((Triforce, 12-08) the row's value settled, not the preset: the K row's preset follows the feature's mode with
+    # RX_VK_DLSS_CNN_VRAM=1, upscaler_rows.h cnn_for_vram)
+    assert prepare.count("opts.dlss_model") == 1, "prepare: the row's value read past the settle rule"
+    settle = ("const unsigned model = s.settle.pick((unsigned)opts.dlss_model, s.feature_model, s.feature != nullptr, texture_frame_no(),\n"
+              "                                         settle_frames);")
     assert settle in prepare and prepare.index(settle) < prepare.index("const bool same_feature ="), \
-        "prepare: the preset is not the settle rule's, or is picked after the feature's reuse test"
+        "prepare: the row's value is not the settle rule's, or is picked after the feature's reuse test"
+    assert "const unsigned kept_preset = wanted_preset(model, s.feature_quality);" in prepare and \
+        "s.feature_preset == kept_preset" in prepare, "prepare: the feature there is not compared with its own mode's preset"
+    assert prepare.index("const bool quality = mode == NVSDK_NGX_PerfQuality_Value_MaxQuality;") < prepare.index("const uint64_t key =") and \
+        "const unsigned preset = wanted_preset(model, quality);" in prepare, "prepare: the new feature's preset is not its mode's"
+    assert ("NVSDK_NGX_Parameter_SetUI(s.params, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Quality, wanted_preset(model, true));"
+            in prepare), "prepare: Quality's hint is not Quality's preset"
+    assert "s.feature_model = model, s.feature_quality = quality;" in prepare, "prepare: the feature's row value and mode are not kept"
     assert 'dlss_checks::settle_frames(getenv("RX_VK_DLSS_MODEL_SETTLE"))' in prepare, "prepare: no RX_VK_DLSS_MODEL_SETTLE"
     assert "dlss_checks::PresetSettle settle;" in dlss, "vk_dlss.cpp: the settle rule's state is not kept with the feature"
     # ((Triforce) the quality mode the Render resolution row asks for: settled as the preset, before the reuse test, which a

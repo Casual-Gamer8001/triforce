@@ -74,7 +74,8 @@ struct Frame {
 bool wanted();
 
 /// A draw into a scene-sized target with the vertex stage's uniform buffer 3 at `camera`: what vk_temporal.cpp's
-/// temporal_note_scene_draw is given, read the same way (the largest such target of the frame is the scene)
+/// temporal_note_scene_draw is given, read the same way (the largest such target of the frame is the scene). ((Triforce)
+/// With RX_VK_FG_HOLD_2D and frame generation on, the scene's size is kept too, for scene_seen)
 void note_scene_draw(const Texture* color0, uint32_t width, uint32_t height, Texture* depth, uint64_t camera,
                      uint64_t camera_size);
 
@@ -87,6 +88,10 @@ bool scene_size(uint32_t width, uint32_t height);
 /// The texture is this frame's scene colour (the size of the scene's camera this frame): for a network of the gameplay
 /// upscale's shape that is not one of the known ones, as vk_temporal.cpp's temporal_upscale tells them apart
 bool is_scene(const Texture* in);
+/// ((Triforce) RX_VK_FG_HOLD_2D) The texture is the size of the scene note_scene_draw found this frame or the one before, kept
+/// for frame generation's hold while it is on (vk_framegen.h framegen_note_scene_upscale). Unlike is_scene, prepare never
+/// takes it: the gameplay upscale's dispatch may come after the inputs were made
+bool scene_seen(const Texture* in);
 
 /// At the gameplay upscale's dispatch: its input as the network samples it (in, in_view), this frame's camera and depth into
 /// FSR's inputs (shaders/fsr3_prep.comp). False when they cannot be made (no camera this frame, another size, ...): the

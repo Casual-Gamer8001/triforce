@@ -29,7 +29,10 @@ def main():
     p.add_argument("--cc", default="gcc")
     a = p.parse_args()
     main_c = (ROOT / "host" / "hos_main.c").read_text(encoding="utf-8")
-    fn = block(main_c, "static int env_line_allowed(") + "\n" + block(main_c, "static void load_hookshot_env(void) {")
+    fn = (block(main_c, "static int env_line_allowed(") + "\nstatic char env_note[1024];\n" +
+          block(main_c, "static void env_note_add(const char *what) {") + "\n" + block(main_c, "static void load_hookshot_env(void) {"))
+    if "env_note_log();   /* ((Triforce, 12-08) and what triforce_env.txt set" not in main_c:
+        raise SystemExit("host/hos_main.c no longer logs what triforce_env.txt set once the log is open")
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
@@ -92,6 +95,11 @@ int main(int argc, char **argv) {
     CHECK(is("DISABLE_T_TWO", NULL) && is("DISABLE_T_PATH", NULL) && is("DISABLE_T-DASH", NULL));
     CHECK(getenv("LD_PRELOAD") == NULL || strcmp(getenv("LD_PRELOAD"), "/x.so"));
     CHECK(getenv("PATH") == NULL || strcmp(getenv("PATH"), "C:\\x"));
+    /* ((Triforce, 12-08) what the file did, for the log: each switch with its value, a folder's never (a user name), the lines
+       left out named */
+    CHECK(strstr(env_note, "HOS_T_BESIDE=1") && strstr(env_note, "RX_VK_SKIP_CODE=2c56,ab"));
+    CHECK(strstr(env_note, "RX_VK_DLSS_DIR=(a folder)") && !strstr(env_note, "/opt/ngx"));
+    CHECK(strstr(env_note, "LD_PRELOAD left out") && strstr(env_note, "VK_ADD_LAYER_PATH left out") && !strstr(env_note, "/x.so"));
 
     clear();
     setenv("HOS_T_SHARED", "launch", 1);           /* ((Triforce) set for this launch: it goes over the file's line */
@@ -113,7 +121,7 @@ int main(int argc, char **argv) {
     setenv("HOS_ENV_FILE", argv[2], 1);            /* a file that is not there: nothing, not the player's switches */
     load_hookshot_env();
     CHECK(is("HOS_T_BESIDE", NULL) && is("HOS_T_OTHER", NULL) && is("HOS_T_SHARED", NULL));
-    printf("PASS: HOS_ENV_FILE replaces triforce_env.txt; unset or empty reads it as before; the player's file sets only the game's switches\n");
+    printf("PASS: HOS_ENV_FILE replaces triforce_env.txt; unset or empty reads it as before; the player's file sets only the game's switches, and the log is told which\n");
     return 0;
 }
 '''

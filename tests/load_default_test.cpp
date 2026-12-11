@@ -37,6 +37,9 @@ int main(int argc, char** argv) {
     // the PC where loads at create do not work: 2.5-4.7 s of waits, the marker at once
     CHECK(waits_verdict(2556.6, false) == Waits::kStart && waits_verdict(4733, false) == Waits::kStart);
     CHECK(waits_verdict(2000, false) == Waits::kStrike && waits_verdict(2000.1, false) == Waits::kStart);
+    // ((Triforce, 12-08) a long wait that ends with under 1536 MB of RAM available is not counted; one whose RAM is not known is)
+    CHECK(load_default::kShortRamMb == 1536 && load_default::ram_short(965) && load_default::ram_short(1535) &&
+          !load_default::ram_short(1536) && !load_default::ram_short(8800) && !load_default::ram_short(UINT64_MAX));
     {   // the strike: written, found once by the next start and taken away
         const std::string marker = std::string(argv[1]) + "/triforce_load_start.txt";
         CHECK(!load_default::strike_take(marker));

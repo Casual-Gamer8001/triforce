@@ -135,11 +135,13 @@ def check_source():
     check("availability_event = 0;" in body(nfp, FUNCTIONS[1]), "the game's event is kept after Finalize")
     check("enum { HOS_OPT_DEBUG_ASK = 115, HOS_OPT_DEBUG_TEXT, HOS_OPT_DEBUG_SAID, HOS_OPT_AMIIBO_ASK, HOS_OPT_AMIIBO_SAID };" in api,
           "gpu/vk/vk_api.h: the option ids 115 to 119")
-    # (the System tab's NFC group: the same Scan amiibo page for every player, not only with the Debug tab's tools on)
+    # (the Scan amiibo page for every player, not only with the Debug tab's tools on: ((12-06)) the Gameplay tab's amiibo group,
+    # its Scan amiibo row; the System tab's NFC group and its NFC tag row before)
     menu = (ROOT / "gpu/vk/vk_menu.cpp").read_text(encoding="utf-8")
-    if not re.search(r'MENU_HEADING\(TAB_SYSTEM, "NFC"\),\s*\{TAB_SYSTEM, kNfcTag, nullptr,', menu) or \
+    if not re.search(r'MENU_HEADING\(TAB_GAMEPLAY, "amiibo"\),(?:\s*//[^\n]*)*\s*\{TAB_GAMEPLAY, kNfcTag, nullptr,', menu) or \
+            'constexpr const char* kNfcTag = "Scan amiibo";' not in menu or \
             "else if (press[7] && r.name == kNfcTag) names_open(kNamesAmiibo)" not in menu:
-        raise SystemExit("FAIL: vk_menu.cpp: the System tab's NFC tag row does not open the Scan amiibo page")
+        raise SystemExit("FAIL: vk_menu.cpp: the Gameplay tab's Scan amiibo row does not open the Scan amiibo page")
     print("PASS: the SDK's functions answer as before until a figure is chosen, and no key is read")
 
 
@@ -186,7 +188,7 @@ int main(void) {
 
 def menu_row(menu, name):
     """vk_menu.cpp's row of that name: its text from the brace to its end"""
-    at = menu.index('{TAB_SYSTEM, "%s", ' % name)
+    at = menu.index('{TAB_GAMEPLAY, "%s", ' % name)
     return menu[at:menu.index("},\n", at) + 3]
 
 
@@ -228,21 +230,22 @@ def check_unlimited(cc):
         subprocess.run([cc, "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror", str(src), "-o", str(exe)], check=True)
         run = subprocess.run([str(exe)], capture_output=True, text=True)
         check(run.returncode == 0 and run.stdout.strip() == "ok", "the host's answer (Off: the game's own, On: not used today): " + run.stdout)
-    # the row: the System tab's NFC group, after NFC tag; Off by default; the renderer's answer; the launcher's copy
+    # the row: the Gameplay tab's amiibo group, after Scan amiibo (12-06; the System tab's NFC group before); Off by default;
+    # the renderer's answer; the launcher's copy
     menu = (ROOT / "gpu/vk/vk_menu.cpp").read_text(encoding="utf-8")
     row = menu_row(menu, "Unlimited amiibo uses")
-    check(row.startswith('{TAB_SYSTEM, "Unlimited amiibo uses", &opts.amiibo_unlimited, 0, 1, 1, tx_onoff,') and row.endswith("nullptr, false, true},\n"),
+    check(row.startswith('{TAB_GAMEPLAY, "Unlimited amiibo uses", &opts.amiibo_unlimited, 0, 1, 1, tx_onoff,') and row.endswith("nullptr, false, true},\n"),
           "vk_menu.cpp: the row is not an Off/On row of opts.amiibo_unlimited")
-    group = menu[menu.index('MENU_HEADING(TAB_SYSTEM, "NFC")'):menu.index('MENU_HEADING(TAB_SYSTEM, "Online")')]
-    check(group.index("{TAB_SYSTEM, kNfcTag, ") < group.index(row), "the row is not in the NFC group, after NFC tag")
+    group = menu[menu.index('MENU_HEADING(TAB_GAMEPLAY, "amiibo")'):menu.index('MENU_HEADING(TAB_GAMEPLAY, "Mod cheats")')]
+    check(group.index("{TAB_GAMEPLAY, kNfcTag, ") < group.index(row), "the row is not in the amiibo group, after Scan amiibo")
     header = (ROOT / "gpu/vk/vk_menu.h").read_text(encoding="utf-8")
     check(re.search(r"^\s*int amiibo_unlimited = 0;", header, re.M), "vk_menu.h: the row is not Off by default")
     replay = (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8")
     check("if (id == HOS_OPT_AMIIBO_UNLIMITED) return opts.amiibo_unlimited != 0;" in replay, "the renderer does not answer the row's option")
     helptext = "".join(re.findall(r'"((?:[^"\\]|\\.)*)"', row[row.index("tx_onoff,"):]))
     schema = (ROOT / "launcher/Logic/GameOptions/GameOptionsSchema.cs").read_text(encoding="utf-8")
-    check('Row(GameOptionTab.System, "NFC", "Unlimited amiibo uses", 0, 1, 1, 0, GameOptionKind.Choice, TxOnoff, false, true,\n'
-          '            "%s"),' % helptext in schema, "the launcher's copy of the row is not the menu's (NFC, Off, the same help)")
+    check('Row(GameOptionTab.Gameplay, "amiibo", "Unlimited amiibo uses", 0, 1, 1, 0, GameOptionKind.Choice, TxOnoff, false, true,\n'
+          '            "%s"),' % helptext in schema, "the launcher's copy of the row is not the menu's (amiibo, Off, the same help)")
     # the page sends a figure the game has read again (another touch); a figure's clock check never refuses here
     check("const bool away = (said == HOS_AMIIBO_WAITING || said == HOS_AMIIBO_ON_READER) && amiibo_chosen == name;" in menu,
           "the Scan amiibo page takes a figure off when it is chosen again after the game read it")

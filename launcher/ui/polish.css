@@ -1,0 +1,298 @@
+/* v5 (12-05): the polish the owner asked for (docs/rust-launcher.md, 5): depth and light, glass panels, the type's
+   hierarchy, the work screen's line and stages, one easing and one set of durations, the moving focus ring, and home's
+   art. Loaded last, over every other sheet; the layout, the screens and the focus model are as they were. Every colour is
+   the colour scheme's (theme.css: --gold-*-rgb, the ink and the stones), so a chosen colour recolours all of it, and
+   Triforce gold draws what is below. Nothing here moves when the system asks for less motion (the end of this file). */
+
+/* ---------------- a window, not a document ---------------- */
+/* ((12-05) the owner: nothing turns blue under a drag, a double click or Ctrl+A, and no picture is dragged away; what is
+   typed (search, names, seeds) is still selected as text is) */
+html, body { -webkit-user-select: none; user-select: none; }
+input, textarea, [contenteditable="true"] { -webkit-user-select: text; user-select: text; }
+img { -webkit-user-drag: none; }
+
+/* ---------------- one easing curve and one set of durations ---------------- */
+:root {
+  --ease: cubic-bezier(.2, .7, .2, 1);
+  --t-quick: .15s;   /* hover, press, the ring's fade */
+  --t-base: .25s;    /* screens, panels, the focus ring's move, the picker and the drawer (app.js times the picker by it) */
+  --t-slow: .6s;     /* what enters with a screen */
+  /* glass: the ground's dark under a breath of the colour, the screen blurred behind it */
+  --glass: linear-gradient(180deg, rgba(var(--gold-rgb), .07), rgba(var(--gold-rgb), .018) 45%, rgba(var(--gold-rgb), .01)), rgba(13, 11, 8, .7);
+  --glass-solid: linear-gradient(180deg, rgba(var(--gold-rgb), .075), rgba(var(--gold-rgb), .02) 45%, rgba(var(--gold-rgb), .01)), rgba(13, 11, 8, .93);
+  --glass-blur: blur(16px) saturate(1.25);
+  --hair: rgba(var(--gold-rgb), .42);
+  --hair-in: rgba(var(--gold-rgb), .12);
+  --lit: inset 0 1px 0 rgba(var(--gold-lit-rgb), .13);
+  /* layered shadows: a contact shadow, a near one and a far one */
+  --depth-1: 0 1px 2px rgba(0, 0, 0, .35), 0 8px 18px rgba(0, 0, 0, .3), 0 24px 50px rgba(0, 0, 0, .32);
+  --depth-2: 0 2px 4px rgba(0, 0, 0, .35), 0 16px 34px rgba(0, 0, 0, .42), 0 48px 100px rgba(0, 0, 0, .55);
+}
+
+/* ---------------- screens: the one coming in fades in on top, the one going stays whole under it until then ---------------- */
+/* (both used to fade at once, the later one in the page drawn over the other: half the changes showed the old screen over
+   the new one. A screen is opaque now, so the one under it never shows through.) */
+.screen { background: var(--ink); z-index: 0; transition: opacity 0s linear var(--t-base), visibility 0s linear var(--t-base); }
+.screen.on { z-index: 1; transition: opacity var(--t-base) var(--ease); }
+.screen.on .cont, .screen.on .center, .screen.on .welcome { animation: enter var(--t-slow) var(--ease) both; }
+.screen.on .found4, .screen.on .choices, .screen.on .buildrow, .screen.on .under { animation-duration: var(--t-slow); animation-timing-function: var(--ease); }
+@keyframes enter { from { opacity: 0; transform: translateY(8px); } }
+@keyframes breathe { from { opacity: .55; } to { opacity: 1; } }
+/* (the screens not shown hold their lights and sheens still: nothing repaints behind the one on screen, above all while
+   the game runs or builds) */
+.screen:not(.on) *, .screen:not(.on) *::before, .screen:not(.on) *::after { animation-play-state: paused !important; }
+
+/* ---------------- the focus ring: one ring that moves from item to item (app.js, ringTick) ---------------- */
+#ring { position: absolute; left: 0; top: 0; width: 0; height: 0; z-index: 35; pointer-events: none; opacity: 0;
+  border: 1px solid rgba(var(--gold-hi-rgb), .75);
+  box-shadow: 0 0 0 4px rgba(var(--gold-hi-rgb), .1), 0 0 22px rgba(var(--gold-glow-rgb), .3), inset 0 0 14px rgba(var(--gold-glow-rgb), .12);
+  transition: transform var(--t-base) var(--ease), width var(--t-base) var(--ease), height var(--t-base) var(--ease), border-radius var(--t-base) var(--ease), opacity var(--t-quick) linear; }
+/* its four corners, lit, as the drop area's */
+#ring::before { content: ''; position: absolute; inset: -4px; --c: rgb(var(--gold-lit-rgb));
+  background: linear-gradient(var(--c), var(--c)) 0 0 / 12px 2px, linear-gradient(var(--c), var(--c)) 0 0 / 2px 12px,
+    linear-gradient(var(--c), var(--c)) 100% 0 / 12px 2px, linear-gradient(var(--c), var(--c)) 100% 0 / 2px 12px,
+    linear-gradient(var(--c), var(--c)) 0 100% / 12px 2px, linear-gradient(var(--c), var(--c)) 0 100% / 2px 12px,
+    linear-gradient(var(--c), var(--c)) 100% 100% / 12px 2px, linear-gradient(var(--c), var(--c)) 100% 100% / 2px 12px;
+  background-repeat: no-repeat; filter: drop-shadow(0 0 4px rgba(var(--gold-glow-rgb), .8)); }
+#ring.round::before { display: none; }
+#ring.on { opacity: 1; }
+#ring.snap { transition: opacity var(--t-quick) linear; }
+#ring.cut { transition: none; opacity: 0; }
+body.kb .play.kf { filter: brightness(1.07) saturate(1.04); }
+
+/* ---------------- type: tighter display, a clear eyebrow / title / lead, figures that do not jump ---------------- */
+h1 { letter-spacing: -.016em; font-kerning: normal; text-rendering: optimizeLegibility; text-wrap: balance; }
+.center .lead, .welcome p, .sheet p { text-wrap: pretty; }
+.cont h1 { letter-spacing: -.01em; }
+.welcome h1 { letter-spacing: -.02em; line-height: .98; }
+.cont h1, .center h1 { text-shadow: 0 1px 1px rgba(0, 0, 0, .45), 0 4px 18px rgba(0, 0, 0, .6), 0 14px 44px rgba(0, 0, 0, .45); }
+.cont .eb, .center .eb { letter-spacing: .012em; text-shadow: 0 1px 10px rgba(0, 0, 0, .65); }
+.center .lead, .welcome p { line-height: 1.5; }
+.sheet h3, .benchcard h3, .sside h3, .chtop h3, .chget h3, .portal h2 { letter-spacing: -.006em; }
+/* the centred eyebrows between two gold hairlines */
+.center .eb:not(:empty)::before, .center .eb:not(:empty)::after { content: ''; display: inline-block; width: 42px; height: 1px; vertical-align: .3em;
+  background: linear-gradient(90deg, rgba(var(--gold-rgb), 0), rgba(var(--gold-rgb), .75)); }
+.center .eb:not(:empty)::before { margin-right: 14px; }
+.center .eb:not(:empty)::after { margin-left: 14px; transform: scaleX(-1); }
+/* times, sizes and percentages in figures of one width */
+#workTitle, .stepl span, .vrow span, .gval, .place span, .rec s, .rec strong, .brun .bline, #benchLast, .sc .t span, .sc .m, .meta, .ehpack .ehp-txt span,
+.rcard .rline, .chstate, .frame .cap, .found4, .choices small, .workfoot, .row-set > span, .links, .under, #doneLead, .whatsnew p, .state span {
+  font-variant-numeric: lining-nums tabular-nums; }
+
+/* ---------------- depth and light ---------------- */
+/* glass panels: the screen blurred behind, a gold hairline, a lit top edge, layered shadows */
+.fbox { background: var(--glass); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); border-color: var(--hair); box-shadow: var(--lit), var(--depth-1); }
+.fbox::before { border-color: var(--hair-in); }
+.qbtn { background: linear-gradient(180deg, rgba(var(--gold-rgb), .09), rgba(var(--gold-rgb), .025)), rgba(13, 11, 8, .5); border-color: rgba(var(--gold-rgb), .38);
+  box-shadow: var(--lit), 0 1px 2px rgba(0, 0, 0, .35), 0 6px 16px rgba(0, 0, 0, .28);
+  transition: background var(--t-quick) var(--ease), border-color var(--t-quick) var(--ease), box-shadow var(--t-quick) var(--ease), transform var(--t-quick) var(--ease); }
+.qbtn:hover { background: linear-gradient(180deg, rgba(var(--gold-rgb), .16), rgba(var(--gold-rgb), .05)), rgba(13, 11, 8, .5); border-color: rgba(var(--gold-rgb), .7);
+  box-shadow: var(--lit), 0 1px 2px rgba(0, 0, 0, .35), 0 8px 20px rgba(0, 0, 0, .3), 0 0 18px rgba(var(--gold-glow-rgb), .12); }
+.qbtn:active { transform: translateY(1px); }
+.lnk, .qlink, .ch { transition: color var(--t-quick) var(--ease); }
+
+/* the hall's light from above (work, done, playing), the first run's light, the reveal's: slow, soft, breathing */
+.hall::before { content: ''; position: absolute; left: 50%; top: 170px; width: 900px; height: 520px; transform: translate(-50%, -50%); pointer-events: none;
+  background: radial-gradient(closest-side, rgba(var(--gold-warm-rgb), .13), rgba(var(--gold-warm-rgb), .04) 55%, rgba(var(--gold-warm-rgb), 0));
+  animation: breathe 7s ease-in-out infinite alternate; }
+.stage::before { animation: breathe 8s ease-in-out infinite alternate; }
+.reveal::before { content: ''; position: absolute; left: 50%; top: 270px; width: 1000px; height: 600px; transform: translate(-50%, -50%); pointer-events: none;
+  background: radial-gradient(closest-side, rgba(var(--gold-warm-rgb), .12), rgba(var(--gold-warm-rgb), 0)); animation: breathe 7s ease-in-out infinite alternate; }
+.chglow { animation: breathe 8s ease-in-out infinite alternate; }
+/* the crest (no game yet) and the game's logo sit in that light */
+.mini img, .noart .mini { filter: drop-shadow(0 12px 26px rgba(0, 0, 0, .75)); }
+
+/* ---------------- the bar: the pill as a card, the tab's line lit ---------------- */
+.bar::before { content: ''; position: absolute; left: 0; right: 0; top: 0; height: 92px; z-index: -1; pointer-events: none;
+  background: linear-gradient(180deg, rgba(10, 9, 8, .5), rgba(10, 9, 8, .22) 55%, rgba(10, 9, 8, 0)); }
+.nav a { transition: color var(--t-quick) var(--ease); }
+.nav a::after { content: ''; position: absolute; left: 4px; right: 4px; bottom: 0; height: 2px; background: var(--gold);
+  box-shadow: 0 0 10px rgba(var(--gold-glow-rgb), .7); transform: scaleX(0); opacity: 0; transition: transform var(--t-base) var(--ease), opacity var(--t-base) var(--ease); }
+.nav a.on::after { transform: none; opacity: 1; }
+.nav a.on { box-shadow: none; text-shadow: 0 0 16px rgba(var(--gold-glow-rgb), .3); }
+.state { background: var(--glass); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); border-color: rgba(var(--gold-rgb), .32);
+  box-shadow: var(--lit), 0 1px 2px rgba(0, 0, 0, .35), 0 6px 16px rgba(0, 0, 0, .3); transition: border-color var(--t-quick) var(--ease); }
+.state[data-act]:hover { border-color: rgba(var(--gold-rgb), .65); }
+.dot { box-shadow: 0 0 0 2px rgba(10, 9, 8, .55), 0 0 9px var(--emerald); }
+.dot.amber { box-shadow: 0 0 0 2px rgba(10, 9, 8, .55), 0 0 9px var(--amber); }
+.dot.blue { box-shadow: 0 0 0 2px rgba(10, 9, 8, .55), 0 0 9px var(--sapphire); }
+.spk { background: var(--glass); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); box-shadow: var(--lit), 0 6px 16px rgba(0, 0, 0, .3);
+  transition: border-color var(--t-quick) var(--ease), color var(--t-quick) var(--ease); }
+.spk.on { box-shadow: var(--lit), 0 6px 16px rgba(0, 0, 0, .3), 0 0 0 3px rgba(var(--gold-rgb), .12), 0 0 14px rgba(var(--gold-glow-rgb), .18); }
+.wc span { transition: color var(--t-quick) var(--ease), background var(--t-quick) var(--ease); }
+
+/* ---------------- home: the art, its light and vignette, Play's lit edge, the news as a card ---------------- */
+/* the art behind moves a little with the pointer (app.js sets --px / --py, -1 to 1; nothing when less motion is asked) */
+#s-home .scene .img { transform: translate3d(calc(var(--px, 0) * -14px), calc(var(--py, 0) * -9px), 0) scale(1.08);
+  transition: transform 1.4s var(--ease), background-image .4s var(--ease); will-change: transform; }
+#s-home .grade::after { content: ''; position: absolute; inset: 0; pointer-events: none;
+  background: radial-gradient(140% 120% at 62% 42%, rgba(10, 9, 8, 0) 52%, rgba(10, 9, 8, .38) 82%, rgba(10, 9, 8, .62) 100%); }
+/* a slow light behind the save's picture and behind the game's logo */
+.frame::before { content: ''; position: absolute; left: -110px; right: -110px; top: -90px; bottom: -90px; pointer-events: none; mix-blend-mode: screen;
+  background: radial-gradient(closest-side, rgba(var(--gold-warm-rgb), .17), rgba(var(--gold-warm-rgb), .05) 60%, rgba(var(--gold-warm-rgb), 0));
+  animation: breathe 7s ease-in-out infinite alternate; }
+.logo::before { content: ''; position: absolute; left: -60px; right: -60px; top: -40px; bottom: -40px; pointer-events: none; mix-blend-mode: screen;
+  background: radial-gradient(closest-side, rgba(var(--gold-warm-rgb), .1), rgba(var(--gold-warm-rgb), 0)); }
+.frame .pic { box-shadow: 0 2px 6px rgba(0, 0, 0, .45), 0 24px 50px rgba(0, 0, 0, .55), 0 60px 120px rgba(0, 0, 0, .45); }
+.frame .edge { box-shadow: inset 0 1px 0 rgba(var(--gold-lit-rgb), .1); }
+.glow { animation: breathe 6s ease-in-out infinite alternate; }
+/* the files: a little lift, the chosen one lit */
+.f { box-shadow: 0 2px 4px rgba(0, 0, 0, .4), 0 8px 18px rgba(0, 0, 0, .35);
+  transition: transform var(--t-base) var(--ease), outline-color var(--t-quick) var(--ease), box-shadow var(--t-base) var(--ease); }
+.f:not(.on):hover { transform: translateY(-2px); }
+.f.on { box-shadow: 0 0 22px rgba(var(--gold-hi-rgb), .35), 0 12px 24px rgba(0, 0, 0, .5); }
+.f img { transition: filter var(--t-base) var(--ease); }
+/* what's new: a card at the dock's right (its text where it was) */
+.whatsnew { left: 846px; right: 48px; top: 20px; padding: 12px 16px 14px; background: var(--glass); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur);
+  border: 1px solid rgba(var(--gold-rgb), .3); box-shadow: var(--lit), var(--depth-1); }
+.whatsnew::after { content: ''; position: absolute; inset: 4px; border: 1px solid var(--hair-in); pointer-events: none; }
+.whatsnew:empty { display: none; }
+/* Evil HD and its textures as glass, in the frame's lines */
+.evilhd { background: var(--glass); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); box-shadow: var(--lit), var(--depth-1);
+  transition: border-color var(--t-base) var(--ease), box-shadow var(--t-base) var(--ease); }
+.evilhd.on { box-shadow: var(--lit), var(--depth-1), 0 0 30px rgba(var(--gold-glow-rgb), .18); }
+.evilhd .eh-sw { box-shadow: inset 0 1px 3px rgba(0, 0, 0, .65); transition: background var(--t-base) var(--ease), box-shadow var(--t-base) var(--ease); }
+.evilhd .eh-sw i { box-shadow: 0 1px 3px rgba(0, 0, 0, .55), inset 0 1px 0 rgba(var(--gold-lit-rgb), .25); transition: left var(--t-base) var(--ease), background var(--t-base) var(--ease); }
+.evilhd.on .eh-sw { box-shadow: inset 0 1px 0 rgba(var(--gold-lit-rgb), .6), 0 0 16px rgba(var(--gold-glow-rgb), .5); }
+.evilhd .eh-txt b { transition: color var(--t-base) var(--ease), text-shadow var(--t-base) var(--ease); }
+.ehpack { background: var(--glass); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); box-shadow: var(--lit), 0 8px 20px rgba(0, 0, 0, .3); }
+.ehpack .ehp-btn { box-shadow: var(--lit); transition: background var(--t-quick) var(--ease), color var(--t-quick) var(--ease), border-color var(--t-quick) var(--ease); }
+.ehpack .ehp-btn:hover, .ehpack .ehp-btn.kf { border-color: rgba(var(--gold-rgb), .85); }
+.ehpack .ehp-bar i { transition: width var(--t-base) var(--ease); }
+
+/* Play (and every polished bar): its edge lit all round the chamfers, the fill inside it, the sheen passing over it */
+/* (the bar's own background is the edge: lit at the top, dark at the foot; ::before is the fill a pixel inside it, under the
+   word; ::after is the sheen) */
+.play { background: linear-gradient(180deg, rgb(var(--gold-bar-lit-rgb)) 0%, rgb(var(--gold-bar-hi-rgb)) 38%, rgb(var(--gold-bar-low-rgb)) 72%, rgb(var(--gold-bar-deep-rgb)) 100%);
+  transition: filter var(--t-quick) var(--ease), transform var(--t-quick) var(--ease); }
+.play::before { inset: 1px; z-index: -1; box-shadow: none;
+  background: linear-gradient(rgba(var(--gold-bar-edge-rgb), .4), rgba(var(--gold-bar-edge-rgb), .4)) 0 3px / 100% 1px no-repeat,
+    linear-gradient(rgba(var(--gold-bar-edge-rgb), .4), rgba(var(--gold-bar-edge-rgb), .4)) 0 calc(100% - 3px) / 100% 1px no-repeat,
+    linear-gradient(180deg, rgb(var(--gold-bar-hi-rgb)) 0%, rgb(var(--gold-bar-rgb)) 50%, rgb(var(--gold-bar-low-rgb)) 100%); }
+.play::after { background-image: linear-gradient(100deg, rgba(var(--gold-bar-lit-rgb), 0) 42%, rgba(var(--gold-bar-lit-rgb), .55) 50%, rgba(var(--gold-bar-lit-rgb), 0) 58%),
+    linear-gradient(100deg, rgba(255, 255, 255, 0) 8%, rgba(255, 255, 255, .2) 16%, rgba(255, 255, 255, 0) 26%);
+  background-size: 300% 100%, 100% 100%; background-position: 110% 0, 0 0; background-repeat: no-repeat; }
+.play:not(.off):hover::after { animation: sweep .9s var(--ease); }
+.play[data-big]:not(.off)::after { animation: sweep 6s var(--ease) 1.2s infinite; }
+@keyframes sweep { 0% { background-position: 110% 0, 0 0; } 22%, 100% { background-position: -10% 0, 0 0; } }
+
+/* ---------------- the work screen: the line with a sheen and a lit head, the stages as a stepper, the time left large ---------------- */
+#workTitle { font-size: 64px; }
+.center h1 .num { display: inline-block; padding: 0 .03em; font-size: 1.12em; line-height: .9; text-shadow: none;
+  background: linear-gradient(180deg, rgb(var(--gold-w1-rgb)) 0%, rgb(var(--gold-w2-rgb)) 52%, rgb(var(--gold-w4-rgb)) 100%); -webkit-background-clip: text; background-clip: text; color: transparent;
+  filter: drop-shadow(0 2px 12px rgba(0, 0, 0, .55)) drop-shadow(0 0 22px rgba(var(--gold-glow-rgb), .25)); }
+.gline { background: rgba(var(--gold-rgb), .1); box-shadow: inset 0 1px 2px rgba(0, 0, 0, .75), 0 0 0 1px rgba(var(--gold-rgb), .08); }
+.gline i { overflow: hidden; box-shadow: 0 0 14px rgba(var(--gold-glow-rgb), .35); transition: width var(--t-base) var(--ease); }
+.gline i::after { content: ''; position: absolute; inset: 0; background: linear-gradient(100deg, rgba(var(--gold-lit-rgb), 0) 40%, rgba(var(--gold-lit-rgb), .85) 50%, rgba(var(--gold-lit-rgb), 0) 60%) 110% 0 / 250% 100% no-repeat;
+  animation: linesheen 2.6s var(--ease) infinite; }
+@keyframes linesheen { from { background-position: 110% 0; } to { background-position: -10% 0; } }
+.gline u { width: 14px; height: 14px; margin: -7px 0 0 -7px; transition: left var(--t-base) var(--ease);
+  box-shadow: 0 0 0 1px rgba(var(--gold-hi-rgb), .9), 0 0 10px 2px rgba(var(--gold-hi-rgb), .6), 0 0 28px 8px rgba(var(--gold-glow-rgb), .28); }
+.gline u::before { content: ''; position: absolute; left: 50%; top: 50%; width: 96px; height: 96px; margin: -48px 0 0 -48px; border-radius: 50%; pointer-events: none; mix-blend-mode: screen;
+  background: radial-gradient(closest-side, rgba(var(--gold-glow-rgb), .5), rgba(var(--gold-glow-rgb), .12) 50%, rgba(var(--gold-glow-rgb), 0)); animation: breathe 1.6s ease-in-out infinite alternate; }
+.gline::before, .gline::after { background: var(--ink); box-shadow: 0 0 8px rgba(var(--gold-glow-rgb), .25); }
+/* the stages: one line down through their diamonds; done (the emerald), now (gold, its ring going out), next (hollow) */
+.stepl div { position: relative; border-top: 0; padding: 12px 10px 12px 4px; transition: color var(--t-base) var(--ease), background-color var(--t-base) var(--ease);
+  background: linear-gradient(var(--line-soft), var(--line-soft)) 34px 0 / calc(100% - 34px) 1px no-repeat; }
+.stepl div:first-child { background: none; }
+.stepl div::before { content: ''; position: absolute; left: 13px; top: 0; bottom: 0; width: 1px; background: rgba(var(--gold-rgb), .18); }
+.stepl div:first-child::before { top: 50%; } .stepl div:last-child::before { bottom: 50%; } .stepl div:only-child::before { display: none; }
+.stepl .d::before { background: var(--emerald); opacity: .5; }
+.stepl .n::before { background: linear-gradient(180deg, rgba(var(--gold-hi-rgb), .7), rgba(var(--gold-rgb), .18) 50%); }
+.stepl .n:first-child::before { background: rgba(var(--gold-rgb), .18); }
+.stepl em { position: relative; z-index: 1; background: var(--ink); transition: background-color var(--t-base) var(--ease), border-color var(--t-base) var(--ease); }
+.stepl .d em { background: var(--emerald); border-color: var(--emerald); filter: drop-shadow(0 0 4px var(--emerald)); }
+.stepl .n em { background: rgb(var(--gold-hi-rgb)); border-color: rgb(var(--gold-lit-rgb)); animation: nowring 2s var(--ease) infinite; }
+@keyframes nowring { from { box-shadow: 0 0 10px rgba(var(--gold-hi-rgb), .7), 0 0 0 0 rgba(var(--gold-hi-rgb), .55); }
+  to { box-shadow: 0 0 10px rgba(var(--gold-hi-rgb), .7), 0 0 0 9px rgba(var(--gold-hi-rgb), 0); } }
+.stepl .n { color: var(--text);
+  background: linear-gradient(90deg, rgba(var(--gold-rgb), .11), rgba(var(--gold-rgb), .035) 55%, rgba(var(--gold-rgb), 0)),
+    linear-gradient(var(--line-soft), var(--line-soft)) 34px 0 / calc(100% - 34px) 1px no-repeat; }
+.stepl .n:first-child { background: linear-gradient(90deg, rgba(var(--gold-rgb), .11), rgba(var(--gold-rgb), .035) 55%, rgba(var(--gold-rgb), 0)); }
+.stepl .n b { font-weight: 650; }
+.stepl .n span { text-shadow: 0 0 14px rgba(var(--gold-glow-rgb), .45); }
+.path .now i { animation: nowring 2s var(--ease) infinite; }
+.path .done i { box-shadow: 0 0 8px rgba(var(--gold-glow-rgb), .45); }
+/* the failure: its lead may wrap to two lines; the way on starts under it */
+.workerr { top: 500px; }
+.drawer { background: var(--glass-solid); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); transition: height var(--t-base) var(--ease), box-shadow var(--t-base) var(--ease); }
+.drawer.open { box-shadow: var(--lit), 0 -18px 50px rgba(0, 0, 0, .5); }
+
+/* ---------------- sheets, the sound panel, toasts ---------------- */
+.sheet-bg { background: rgba(5, 4, 3, .6); -webkit-backdrop-filter: blur(3px) saturate(.85); backdrop-filter: blur(3px) saturate(.85); }
+.sheet-bg.open { animation: glowin var(--t-base) var(--ease) both; }
+.sheet { background: var(--glass-solid); box-shadow: var(--lit), var(--depth-2); }
+.sheet-bg.open .sheet { animation: sheetin var(--t-base) var(--ease) both; }
+@keyframes sheetin { from { opacity: 0; transform: translate(-50%, -48%) scale(.985); } to { opacity: 1; transform: translate(-50%, -50%); } }
+.opt { border-color: rgba(var(--gold-rgb), .16); background: rgba(13, 11, 8, .35);
+  transition: border-color var(--t-quick) var(--ease), background var(--t-quick) var(--ease); }
+.opt:not(.sel):hover { border-color: rgba(var(--gold-rgb), .4); background: rgba(var(--gold-rgb), .05); }
+.opt.sel { background: linear-gradient(90deg, rgba(var(--gold-rgb), .13), rgba(var(--gold-rgb), .05)); box-shadow: var(--lit), inset 2px 0 0 var(--gold-hi); }
+.vol { background: var(--glass-solid); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); box-shadow: var(--lit), var(--depth-2); transform-origin: 90% 0; }
+.vol::before { background: linear-gradient(rgba(var(--gold-rgb), .075), rgba(var(--gold-rgb), .075)), rgb(13, 11, 8); }
+.vol.open { animation: popin var(--t-base) var(--ease) both; }
+@keyframes popin { from { opacity: 0; transform: translateY(-6px) scale(.98); } }
+.toast { background: var(--glass-solid); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); border-color: rgba(var(--gold-rgb), .45);
+  box-shadow: var(--lit), var(--depth-2); animation: toastin var(--t-base) var(--ease) both; }
+@keyframes toastin { from { opacity: 0; transform: translate(-50%, -8px); } }
+
+/* ---------------- sliders (not the colour picker's hue bar, which keeps its own) ---------------- */
+.slider:not(.cp-hue) { background: rgba(var(--gold-rgb), .12); box-shadow: inset 0 1px 1px rgba(0, 0, 0, .65); }
+.slider i { box-shadow: 0 0 8px rgba(var(--gold-glow-rgb), .35); }
+.slider:not(.cp-hue) u { background: linear-gradient(135deg, rgb(var(--gold-lit-rgb)), rgb(var(--gold-hi-rgb)) 45%, rgb(var(--gold-rgb)));
+  box-shadow: 0 0 0 3px rgba(10, 9, 8, .9), 0 0 12px rgba(var(--gold-glow-rgb), .45); transition: transform var(--t-quick) var(--ease); }
+body.kb .slider.kf:not(.cp-hue) u { transform: rotate(45deg) scale(1.18); }
+
+/* ---------------- lists: settings, mods, the randomizer: the row under the pointer or the ring lit ---------------- */
+.row-set, .mod { transition: background-color var(--t-quick) var(--ease); }
+.row-set[data-f]:hover, body.kb .row-set.kf, .mod:hover, body.kb .mod.kf { background-color: rgba(var(--gold-rgb), .055); }
+.set h4, .chlist h4 { display: flex; align-items: center; gap: 14px; }
+.set h4::after, .chlist h4::after { content: ''; flex: 1; height: 1px; background: linear-gradient(90deg, rgba(var(--gold-rgb), .32), rgba(var(--gold-rgb), 0)); }
+.settabs span, .modtabs span { transition: color var(--t-quick) var(--ease); }
+.settabs span.on, .modtabs span.on { text-shadow: 0 0 16px rgba(var(--gold-glow-rgb), .3); box-shadow: inset 0 -2px 0 var(--gold), 0 6px 10px -8px rgba(var(--gold-glow-rgb), .9); }
+.search { background: var(--glass); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, .55), var(--lit); transition: border-color var(--t-quick) var(--ease), box-shadow var(--t-quick) var(--ease); }
+.search:focus-within { border-color: rgba(var(--gold-hi-rgb), .8); box-shadow: inset 0 1px 3px rgba(0, 0, 0, .55), 0 0 0 3px rgba(var(--gold-rgb), .1), 0 0 18px rgba(var(--gold-glow-rgb), .15); }
+.mod .mi { box-shadow: 0 2px 4px rgba(0, 0, 0, .45), 0 6px 14px rgba(0, 0, 0, .3); }
+.rbar { background: rgba(var(--gold-rgb), .08); box-shadow: inset 0 1px 2px rgba(0, 0, 0, .7); }
+.rbar i { background: linear-gradient(90deg, var(--gold-deep), var(--gold) 70%, var(--gold-lit)); box-shadow: 0 0 10px rgba(var(--gold-glow-rgb), .45); }
+
+/* ---------------- saves, the benchmark ---------------- */
+.sc { transition: transform var(--t-base) var(--ease); }
+.sc:hover, body.kb .sc.kf { transform: translateY(-2px); }
+.sc .p { box-shadow: 0 2px 4px rgba(0, 0, 0, .45), 0 14px 30px rgba(0, 0, 0, .45); transition: filter var(--t-quick) var(--ease); }
+.sc .p::after { box-shadow: inset 0 1px 0 rgba(var(--gold-lit-rgb), .08); transition: border-color var(--t-base) var(--ease), box-shadow var(--t-base) var(--ease); }
+.sc.on .p::after { box-shadow: 0 0 24px rgba(var(--gold-hi-rgb), .3), inset 0 1px 0 rgba(var(--gold-lit-rgb), .14); }
+.place { box-shadow: 0 2px 4px rgba(0, 0, 0, .4), 0 14px 30px rgba(0, 0, 0, .4); }
+.place::before { box-shadow: inset 0 1px 0 rgba(var(--gold-lit-rgb), .08); }
+.place span strong { letter-spacing: -.01em; }
+.brun .prog { background: rgba(var(--gold-rgb), .1); box-shadow: inset 0 1px 2px rgba(0, 0, 0, .7); }
+.brun .prog i { position: relative; overflow: hidden; background: linear-gradient(90deg, var(--gold-deep), var(--gold) 75%, var(--gold-lit)); box-shadow: 0 0 12px rgba(var(--gold-glow-rgb), .4); }
+.brun .prog i::after { content: ''; position: absolute; inset: 0; background: linear-gradient(100deg, rgba(var(--gold-lit-rgb), 0) 40%, rgba(var(--gold-lit-rgb), .8) 50%, rgba(var(--gold-lit-rgb), 0) 60%) 110% 0 / 250% 100% no-repeat;
+  animation: linesheen 2.6s var(--ease) infinite; }
+
+/* ---------------- first run: the drop area as glass, the reveal's choices as a glass band ---------------- */
+.portal { background: var(--glass); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); box-shadow: var(--lit), var(--depth-2); }
+.portal::before { transition: border-color var(--t-base) var(--ease), box-shadow var(--t-base) var(--ease); }
+.portal .ic { box-shadow: 0 0 24px rgba(var(--gold-glow-rgb), .14), inset 0 1px 0 rgba(var(--gold-lit-rgb), .15); }
+.portal .c { filter: drop-shadow(0 0 4px rgba(var(--gold-glow-rgb), .55)); }
+/* ((12-05) the owner: the bar ran past its right edge with a long folder. A grid cell is at least as wide as what is in it
+   and a folder's name never wraps, so the middle column took the last one's room: each cell now keeps its share, and a
+   folder too long for it is shortened in the middle, app.js fitPath) */
+.choices > div { min-width: 0; }
+.choices { background: var(--glass); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); box-shadow: var(--lit), var(--depth-1); }
+
+/* ---------------- the character page ---------------- */
+.chseg { background: var(--glass); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); box-shadow: var(--lit), 0 6px 16px rgba(0, 0, 0, .3); }
+.chseg span.on { box-shadow: inset 0 1px 0 rgba(var(--gold-bar-lit-rgb), .9), inset 0 -1px 0 rgba(var(--gold-bar-edge-rgb), .35); text-shadow: 0 1px 0 rgba(var(--gold-emboss-rgb), .45); }
+.chlooks span { transition: border-color var(--t-quick) var(--ease), color var(--t-quick) var(--ease), background var(--t-quick) var(--ease); }
+.chlooks span.on { box-shadow: var(--lit), 0 0 14px rgba(var(--gold-glow-rgb), .15); }
+
+/* ---------------- less motion: nothing moves ---------------- */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+  #s-home .scene .img { transform: scale(1.06); will-change: auto; }
+  /* (what an animation drew is drawn still: the music's bars at rest, the busy bar whole and dim) */
+  .eq i { height: 8px; } .eq i:nth-child(2) { height: 12px; } .eq i:nth-child(3) { height: 6px; } .eq i:nth-child(4) { height: 10px; }
+  .rbar.busy i { width: 100%; opacity: .45; }
+}

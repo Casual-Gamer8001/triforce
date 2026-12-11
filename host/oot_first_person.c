@@ -252,7 +252,8 @@ int oot_names_aim(const char *names, int item) {
 }
 static uint32_t assigned_item(void) {
     uint32_t item = 0;
-    oot_data_enum((const uint8_t *)GP(0), oot_game_childhood() ? "PlayerStatus.AssignableItem.Child" : "PlayerStatus.AssignableItem.Adult", &item);
+    const OotDataMem m = oot_data_host_mem();
+    oot_data_enum(&m, oot_game_childhood() ? "PlayerStatus.AssignableItem.Child" : "PlayerStatus.AssignableItem.Adult", &item);
     return item;
 }
 int oot_aim_boomerang(void) { return assigned_item() == oot_data_hash("Boomerang"); }

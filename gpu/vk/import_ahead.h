@@ -12,6 +12,7 @@
 #pragma once
 
 #include <algorithm>
+#include <concepts>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -108,6 +109,20 @@ inline std::vector<char> text(const std::vector<Range>& list) {
     return out;
 }
 
+/// Whether a pool of pools (sorted by lo) reaches into [lo, hi). ((Triforce) The pools may overlap: the last one starting
+/// below hi may be a short one inside a long one, ending before lo while the long one reaches in. vk_memory.cpp's GuestPool
+/// has the linked lookup for that, GuestPool::overlapping, taken when the pools have it; a plain {lo, hi} list: the last one)
+template <class Pools>
+bool reaches_into(const Pools& pools, uint64_t lo, uint64_t hi) {
+    using P = typename Pools::value_type;
+    if constexpr (requires { { P::overlapping(pools, lo, hi) } -> std::convertible_to<bool>; }) {
+        return P::overlapping(pools, lo, hi);
+    } else {
+        auto g = std::lower_bound(pools.begin(), pools.end(), hi, [](const auto& p, uint64_t v) { return p.lo < v; });
+        return g != pools.begin() && std::prev(g)->hi > lo;
+    }
+}
+
 /// The ranges of list that the game's pools (sorted by lo) reach now and wanted(range) allows (nothing imported over it,
 /// nothing under way in it), at most n of them
 template <class Pools, class Wanted>
@@ -115,8 +130,7 @@ std::vector<Range> due(const std::vector<Range>& list, const Pools& pools, size_
     std::vector<Range> out;
     for (const Range& r : list) {
         if (out.size() >= n) break;
-        auto g = std::lower_bound(pools.begin(), pools.end(), r.hi, [](const auto& p, uint64_t v) { return p.lo < v; });
-        if (g == pools.begin() || std::prev(g)->hi <= r.lo) continue;   // (no pool starting below its end reaches into it)
+        if (!reaches_into(pools, r.lo, r.hi)) continue;   // (no pool reaches into it)
         if (wanted(r)) out.push_back(r);
     }
     return out;

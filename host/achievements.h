@@ -92,7 +92,7 @@ typedef int (*AchProbe)(void *ctx, int kind, const char *what);
     "[Something's Buzzing]\nabout: Receive the Stone of Agony.\nicon: gem silver\nitem Item_AgonyStone\n" \
     "[Fashion Victim]\nabout: Own both tunics and both pairs of boots.\nicon: shield red\nitem Armor_Adult_Goron\nitem Armor_Adult_Zora\n" \
     "item Armor_Adult_HeavyBoot\nitem Armor_Adult_HoverBoot\n" \
-    "[Jack]\nabout: Carry 10 Magic Beans at once.\nicon: star green\nitem Item_MagicBean 10\n" \
+    "[Jack]\nabout: Carry 10 Magic Beans at once (only ten are sold: buy them all before you plant one).\nicon: star green\nitem Item_MagicBean 10\n" \
     "[Going Nuts]\nabout: Carry 40 Deku Nuts.\nicon: star orange\nitem Item_DekuNut 40\n" \
     "[Demolition Permit]\nabout: Carry 40 Bombs and 40 Bombchus.\nicon: shield orange\nitem Item_Bomb 40\nitem Item_Bombchu 40\n" \
     "[Three Goddesses]\nabout: Receive Din's Fire, Farore's Wind and Nayru's Love.\nicon: gem yellow\nitem Item_DinFire\n" \

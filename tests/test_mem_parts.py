@@ -270,8 +270,29 @@ def check_source():
     if "jobs_push_serial" in mem:
         raise SystemExit("vk_memory.cpp puts work on the serial job thread, whose queue builds compute pipelines")
     if "ram_short_looks.store(short_looks, std::memory_order_relaxed);\n    if (short_looks >= 2) pcache_let_go(avail);" \
-            not in watch or "mem_parts::short_now(avail) ? ram_short_looks.load(std::memory_order_relaxed) + 1 : 0;" not in watch:
+            not in watch or "short_floor ? avail < short_floor : mem_parts::short_now(avail);" not in watch or \
+            "short_avail ? ram_short_looks.load(std::memory_order_relaxed) + 1 : 0;" not in watch:
         raise SystemExit("the pipeline cache is let go at a single short look, or never")
+    # ((Triforce, 12-03, AMD handheld) what was made ahead has a floor of its own, also at two looks: 128 MB on AMD's
+    # integrated GPUs, RX_VK_RAM_SHORT_MADE_MB over it, elsewhere the short floor's)
+    made = between(mem, "static uint64_t ram_made_floor(uint64_t short_floor) {", "\n}\n")
+    for need in ('ram_floor_env("RX_VK_RAM_SHORT_MADE_MB")',
+                 "dev.props.vendorID != 0x1002 || dev.props.deviceType != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) return 0;",
+                 "constexpr uint64_t kAmdIntegrated = 128ull << 20;",
+                 "std::min<uint64_t>(short_floor ? short_floor : mem_parts::kShortBytes, kAmdIntegrated)"):
+        if need not in made:
+            raise SystemExit("vk_memory.cpp ram_made_floor lacks: " + need)
+    if "const bool made_avail = made_floor ? avail < made_floor : short_avail;" not in watch or \
+            "ram_short_made_looks.store(made_avail ? ram_short_made_looks.load(std::memory_order_relaxed) + 1 : 0," not in watch:
+        raise SystemExit("memory_ram_watch: what was made ahead does not go by its own floor at two looks")
+    if "bool memory_ram_short_made() { return ram_short_made_looks.load(std::memory_order_relaxed) >= 2; }" not in mem:
+        raise SystemExit("vk_memory.cpp memory_ram_short_made is not two looks")
+    shader = (ROOT / "gpu/vk/vk_shader.cpp").read_text(encoding="utf-8")
+    # (nothing more read ahead under the short floor; given back only under the made-ahead one)
+    if "!memory_ram_low() && !memory_ram_short();" not in between(shader, "bool ahead_more_locked() {", "\n}\n"):
+        raise SystemExit("vk_shader.cpp ahead_more_locked reads more ahead under the short floor")
+    if "const bool short_now = memory_ram_short_made();" not in between(draw, "void warm_let_go() {", "\n}\n"):
+        raise SystemExit("vk_draw.cpp warm_let_go does not go by the floor of what was made ahead")
     line = between(mem, "void memory_parts_line() {", "\n}\n")
     for call in ("sample_parts(&p, &c);", "program_module_stats(", "pipeline_parts(", "vma_system_blocks()",
                  'getenv("RX_VK_MEM_PARTS")'):
@@ -316,6 +337,10 @@ def check_source():
             spare.index('getenv("RX_VK_CAP_SPARE_MB")') > spare.index("ram_now("):
         raise SystemExit("the capture's spares are not held to 32 MB on a PC short of RAM, or RX_VK_CAP_SPARE_MB no longer "
                          "decides first")
+    # ((Triforce, 12-03, AMD handheld) AMD's discrete cards keep their spares; its integrated GPUs go by the RAM like any other)
+    if "const bool amd_discrete = dev.props.vendorID == 0x1002 && dev.props.deviceType != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;" \
+            not in spare or "if (!ram_now(&avail, &total) || amd_discrete) total = 0;" not in spare:
+        raise SystemExit("the capture's spares on AMD: not by the RAM on its integrated GPUs, or not kept on its discrete cards")
     imports = between(mem, "void imports_give_back() {", "\n}\n")
     if 'static const bool ram_rule = getenv("RX_VK_IMPORT_RAM") && atoi(getenv("RX_VK_IMPORT_RAM")) != 0;' not in imports or \
             "if (ram_rule && calls % 256 == 0) {" not in imports:

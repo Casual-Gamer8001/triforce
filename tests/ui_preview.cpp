@@ -30,8 +30,14 @@
 #include "vk_dlss.h"
 #include "vk_fsr4.h"
 #include "upscaler_rows.h"   // ((Triforce, 11-26) fsr3_wanted_of's values)
+#include "vk_xess.h"        // ((Triforce, 12-06) XessWhy, for its stand-in)
+#include <array>
+#include <atomic>
+
+#include "radial_menu.h"        // ((Triforce, 12-06) the radial menus: no overlay and no sound in the pictures)
 
 // ---- what vk_menu.cpp takes from the rest of the back end: stand-ins ----
+extern "C" int radial_menu_take_put_sound(void) { return 0; }
 namespace mkwvk {
 Device dev;
 std::vector<std::string> gpu_device_names = {"NVIDIA GeForce RTX 4070 SUPER", "Intel(R) UHD Graphics 770"};
@@ -45,7 +51,8 @@ static int binding_fn(int set, int button, int slot) {
                                       HOS_PAD_RIGHT, HOS_PAD_DOWN};
     static const int keys[HOS_KEY_N] = {'E', VK_SPACE, 'Q', 'F', 'C', 'V', '1', '2', VK_SHIFT, VK_LBUTTON, VK_RETURN, VK_TAB, VK_LEFT, VK_UP,
                                         VK_RIGHT, VK_DOWN, 'W', 'S', 'A', 'D', 'I', 'K', 'J', 'L'};
-    if (set == HOS_BIND_PAD) return button >= 0 && button < HOS_SW_N ? pad[button] : -1;
+    // ((Triforce, 12-06) Input 2 unset, as out of the box: the Controls page's Secondary column)
+    if (set == HOS_BIND_PAD) return slot == 0 && button >= 0 && button < HOS_SW_N ? pad[button] : -1;
     return slot == 0 && button >= 0 && button < HOS_KEY_N ? keys[button] : 0;
 }
 static void bind_fn(int, int, int, int) {}
@@ -102,7 +109,7 @@ int64_t prof_ns[PROF_COUNT];
 int display_refresh_mhz() { return 144000; }
 int swapchain_present_mode() { return 1; }
 int texture_detail_auto() { return 1; }
-bool renodx_built() { return false; }
+bool renodx_built() { return getenv("UI_PREVIEW_RENODX") != nullptr; }   // ((Triforce, 12-06) UI_PREVIEW_RENODX=1: a build with RenoDX's shaders, for its rows' pictures)
 bool fsr3_native() { return false; }
 void memory_trial_orderly_end() {}
 uint32_t temporal_jitter_size(int) { return 0; }
@@ -149,6 +156,72 @@ void limiter_text(char* out, size_t n) { snprintf(out, n, "the game's own wait")
 // (the Anti-aliasing row, vk_aa.cpp: no switch over it, nothing drawing)
 int aa_env_choice() { return -1; }
 int aa_state() { return 0; }
+// ((Triforce, 12-06) what vk_menu.cpp has come to ask of the back end since the stand-ins above (the harness no longer linked):
+// no N64 Classic, no Intel XeSS, no texture pack, no ReShade runtime, the Simulated turf page's values alone, frame
+// generation the renderer's own; the menu's languages are vk_menu_i18n.cpp's own, linked in)
+int64_t presents_now = 0;
+std::atomic<bool> present_native_pq{false};
+bool texpack_prepare_text(char*, size_t) { return false; }
+bool framegen_ngx_failed() { return false; }
+bool framegen_ngx_makes() { return false; }
+int framegen_maker() { return 0; }
+int framegen_multiplier() { return 1; }
+int framegen_row_now() { return opts.framegen; }
+namespace fsr3fi {
+bool capable() { return true; }
+}
+bool fsr4_lite_available() { return false; }
+int fsr4_model_env() { return -1; }
+bool xess_built() { return false; }
+XessWhy xess_why() { return (XessWhy)1; }
+void xess_probe() {}
+uint64_t dlss_cnn_vram() { return 0; }
+uint64_t device_vram_bytes() { return 8ull << 30; }
+bool temporal_scene_format(VkFormat) { return false; }
+void draw_stats2(int64_t* passes, int64_t* mesh, double* pipeline_ms) { *passes = 120, *mesh = 0, *pipeline_ms = 0; }
+void menu_debug_rows(int, int) {}
+int n64_preset() { return opts.n64_classic; }
+bool n64_env_set() { return false; }
+int n64_in_front() { return 0; }
+bool n64_tv_now(bool) { return false; }
+bool n64_screen_place(uint32_t*, uint32_t*, uint32_t*, uint32_t*, uint32_t*, uint32_t*) { return false; }
+void n64_screen_point(int*, int*, int, int) {}
+namespace sim_turf_settings {
+int global = 0;
+std::array<int, 4> multipliers{10, 10, 10, 10};
+std::array<int, 4> values{};
+}
+void sim_turf_init(const std::string&) {}
+bool sim_turf_tick(int64_t) { return false; }
+void sim_turf_flush() {}
+bool sim_turf_ready() { return false; }
+bool sim_turf_can_reset() { return false; }
+bool sim_turf_reset() { return false; }
+void sim_turf_area_byte(int) {}
+void sim_turf_area_end(int) {}
+const char* sim_turf_text_multiplier(int) { return "1.0x"; }
+const char* sim_turf_text_fade(int) { return "0"; }
+const char* sim_turf_text_count(int) { return "0"; }
+const char* sim_turf_text_power(int) { return "0"; }
+const char* sim_turf_area_note() { return ""; }
+namespace reshade {
+void select(int) {}
+void preview_bypass(bool) {}
+void preview_select(int, std::string) {}
+void preview_end(int) {}
+void select_user(std::string) {}
+std::vector<std::string> user_presets() { return {}; }
+std::string user_selection() { return {}; }
+std::string status() { return {}; }
+}
+namespace ui {
+VkImageView record_layer(VkCommandBuffer, uint32_t, uint32_t, uint32_t, uint32_t) { return VK_NULL_HANDLE; }
+void record_rest(VkCommandBuffer, uint32_t, uint32_t, uint32_t) {}
+void logo_box(float box[4], const char** season) {
+    box[0] = box[1] = box[2] = box[3] = 0;
+    if (season) *season = nullptr;
+}
+}
 } // namespace mkwvk
 
 // ---- (Triforce) the Debug tab's name pages: stand-ins for the game's files and for the game's side ----
@@ -316,6 +389,22 @@ void init() {
     fonts_.menu = add_font(reader, "CetraDisplayPro-Regular", true);
     fonts_.number = add_font(reader, "NinDev-Number", false);
     if (!getenv("UI_PREVIEW_NO_GLYPHS")) fonts_.glyph = add_font(reader, "External", false);
+    // ((Triforce, 12-06) UI_PREVIEW_PROMPTS=<a game folder's prompts/External.bfotf.zs>: a controller's own icons, as the game
+    // reads them (vk_imgui.cpp read_glyphs), with an icon per pad input at U+F700 + HOS_PAD_* for the Controls page)
+    if (const char* prompts = getenv("UI_PREVIEW_PROMPTS")) {
+        std::vector<unsigned char> packed, raw;
+        if (game_font::read_file(prompts, packed) && game_font::unzstd(packed, nullptr, raw)) {
+            std::vector<unsigned char> bytes = game_font::bfotf_font(raw);
+            if (!bytes.empty()) {
+                void* font = IM_ALLOC(bytes.size());
+                memcpy(font, bytes.data(), bytes.size());
+                ImFontConfig cfg;
+                snprintf(cfg.Name, sizeof cfg.Name, "%s", "External");
+                fonts_.glyph = ImGui::GetIO().Fonts->AddFontFromMemoryTTF(font, (int)bytes.size(), 18.0f, &cfg);
+            }
+        }
+        if (!fonts_.glyph) fprintf(stderr, "UI_PREVIEW_PROMPTS: %s was not read\n", prompts);
+    }
     if (!fonts_.body || !fonts_.strong || !fonts_.heading || !fonts_.menu) {
         fprintf(stderr, "the game's fonts were not read\n");
         exit(2);
