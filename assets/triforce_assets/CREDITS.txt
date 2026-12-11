@@ -5,7 +5,8 @@ Majora's Mask (majora_mask.bin, majora_alb.png, majora_emc.png)
 
 The Happy Mask Salesman himself is not in these files: Triforce reads his model and animations from your own game files.
 
-N64 item menu pages (n64_select_item_frame.png, n64_equipment_frame.png)
+N64 item menu pages and name boxes (n64_select_item_frame.png, n64_equipment_frame.png, n64_name_box_select_item.png,
+  n64_name_box_equipment.png)
   Painted for Triforce over the photo texture "Grey rough granite rock seamless stone surface texture" by Sisters.seamless,
   https://commons.wikimedia.org/wiki/File:Grey_rough_granite_rock_seamless_stone_surface_texture.jpg
   Licence: CC0 1.0 Universal (public domain dedication), https://creativecommons.org/publicdomain/zero/1.0/
