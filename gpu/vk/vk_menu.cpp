@@ -3048,39 +3048,6 @@ Row rows[] = {
      "Lets the controller keep playing while another window is in front.", hn_background},
 
     // ---- Gameplay: the game's own rules (12-06: from System) ----
-    // ((Triforce) the gameplay features: how Link plays (host/oot_*.c, gpu/vk/radial_menu.cpp)
-    MENU_HEADING(TAB_GAMEPLAY, "Mechanics"),
-    {TAB_GAMEPLAY, "Item menu overlay", &opts.radial_menus, 0, 2, 1, tx_item_overlay,   // ((Triforce) radial_menu.cpp, vk_xr.cpp)
-     "The quick inventory menu on L and R. Item Bar: the game's default inventory bar, in the style of Breath of the Wild "
-     "and Tears of the Kingdom. Radial Menu: inspired by Twilight Princess, with separate menus on L and R: L for "
-     "equipment, R for items (works with the DPad Mode's Assignable modes and the R Stick Mode's C Buttons). N64: a cartoon "
-     "recreation of the N64's Equipment and Select Item menus.",
-     nullptr, false, true},
-    {TAB_GAMEPLAY, "Projectile Aim Style", &opts.aim_view, 0, 1, 1, tx_aim_view,   // ((Triforce) host/oot_first_person.c aim_fp_camera)
-     "First person: N64 style first person aiming. Third person: NX2 style over-the-shoulder aiming.", nullptr, false, true,
-     -1, false, "aim_view"},
-    {TAB_GAMEPLAY, "Right handed Link", &opts.right_handed, 0, 1, 1, tx_onoff,
-     "Link holds his sword (main hand) and what he uses in his right hand, and his shield (off hand) on his left arm: his "
-     "moves and stances are mirrored, his body is not.", nullptr, false, true},
-    {TAB_GAMEPLAY, "Ledge Jump", &opts.ledge_jump, 0, 1, 1, tx_ledge_jump,   // ((Triforce) host/oot_ledge_jump.c)
-     "Auto: running off a ledge jumps by itself, as on the N64; walking or rolling off still drops. Off: the game's own, "
-     "only the Jump button jumps.", nullptr, false, true},
-    {TAB_GAMEPLAY, "N64 Shield", &opts.shield_button, 0, 1, 1, tx_onoff,   // ((Triforce) host/oot_shield_button.c)
-     "A dedicated shield button. Off: the game's default target/shield combo controls. On: Shield is separated to ZR, "
-     "mimicking the R-based shield mechanics of the N64 edition of the game.",
-     nullptr, false, true},
-    {TAB_GAMEPLAY, "Shield crouch", &opts.shield_crouch, 0, 1, 1, tx_onoff,
-     "Optional: Link crouches behind his shield as in the N64 version, or stays standing as in the NX2 version.", nullptr,
-     false, true},
-    {TAB_GAMEPLAY, "R Stick Mode", &opts.rstick_mode, 0, 1, 1, tx_rstick_mode,
-     "Camera: the game's default right stick behavior. C Buttons: the N64's C button scheme, trading free camera movement "
-     "for extra item buttons within easy reach. First person and item aiming use the left stick alone, as on the N64. Not "
-     "active in VR.", nullptr, false, true},
-    {TAB_GAMEPLAY, "DPad Mode", &opts.radial_dpad, 0, 3, 1, tx_radial_dpad,   // ((Triforce) radial_menu.cpp)
-     "Default: the remake's own D-pad shortcuts. Off: disables the D-pad and hides its HUD. Assignable: four assignable "
-     "D-pad slots, which work with the alternative inventory overlays. Assignable+Navi: used without the C Buttons, gives "
-     "Navi's slot back on D-pad up, making the D-pad a non-destructive extension of the N64's C buttons.",
-     nullptr, false, true, -1, false, "dpad"},
     MENU_HEADING(TAB_GAMEPLAY, "Game"),
     // (host/nn_vi.c realtime_step, hos_vi_native_interval: Per frame is the console's, paced to the game's own interval)
     {TAB_GAMEPLAY, "Game speed", &opts.realtime, 0, 1, 1, tx_speed,
@@ -3177,6 +3144,39 @@ Row rows[] = {
     {TAB_VRPAGE, "Pointing angle", &opts.vr_aim_tilt, 0, 60, 1, tx_degrees,
      "Motion: how far below the controller's own pointing line your aim goes. Raise it if the aim sits above where you "
      "point, lower it if below.", nullptr, false, true, -1, false, "vr_aim_tilt"},
+    // ((Triforce) the gameplay features: how Link plays (host/oot_*.c, gpu/vk/radial_menu.cpp)
+    MENU_HEADING(TAB_GAMEPLAY, "Mechanics"),
+    {TAB_GAMEPLAY, "Item menu overlay", &opts.radial_menus, 0, 2, 1, tx_item_overlay,   // ((Triforce) radial_menu.cpp, vk_xr.cpp)
+     "The quick inventory menu on L and R. Item Bar: the game's default inventory bar, in the style of Breath of the Wild "
+     "and Tears of the Kingdom. Radial Menu: inspired by Twilight Princess, with separate menus on L and R: L for "
+     "equipment, R for items (works with the DPad Mode's Assignable modes and the R Stick Mode's C Buttons). N64: a cartoon "
+     "recreation of the N64's Equipment and Select Item menus.",
+     nullptr, false, true},
+    {TAB_GAMEPLAY, "Projectile Aim Style", &opts.aim_view, 0, 1, 1, tx_aim_view,   // ((Triforce) host/oot_first_person.c aim_fp_camera)
+     "First person: N64 style first person aiming. Third person: NX2 style over-the-shoulder aiming.", nullptr, false, true,
+     -1, false, "aim_view"},
+    {TAB_GAMEPLAY, "Right handed Link", &opts.right_handed, 0, 1, 1, tx_onoff,
+     "Link holds his sword (main hand) and what he uses in his right hand, and his shield (off hand) on his left arm: his "
+     "moves and stances are mirrored, his body is not.", nullptr, false, true},
+    {TAB_GAMEPLAY, "Ledge Jump", &opts.ledge_jump, 0, 1, 1, tx_ledge_jump,   // ((Triforce) host/oot_ledge_jump.c)
+     "Auto: running off a ledge jumps by itself, as on the N64; walking or rolling off still drops. Off: the game's own, "
+     "only the Jump button jumps.", nullptr, false, true},
+    {TAB_GAMEPLAY, "N64 Shield", &opts.shield_button, 0, 1, 1, tx_onoff,   // ((Triforce) host/oot_shield_button.c)
+     "A dedicated shield button. Off: the game's default target/shield combo controls. On: Shield is separated to ZR, "
+     "mimicking the R-based shield mechanics of the N64 edition of the game.",
+     nullptr, false, true},
+    {TAB_GAMEPLAY, "Shield crouch", &opts.shield_crouch, 0, 1, 1, tx_onoff,
+     "Optional: Link crouches behind his shield as in the N64 version, or stays standing as in the NX2 version.", nullptr,
+     false, true},
+    {TAB_GAMEPLAY, "R Stick Mode", &opts.rstick_mode, 0, 1, 1, tx_rstick_mode,
+     "Camera: the game's default right stick behavior. C Buttons: the N64's C button scheme, trading free camera movement "
+     "for extra item buttons within easy reach. First person and item aiming use the left stick alone, as on the N64. Not "
+     "active in VR.", nullptr, false, true},
+    {TAB_GAMEPLAY, "DPad Mode", &opts.radial_dpad, 0, 3, 1, tx_radial_dpad,   // ((Triforce) radial_menu.cpp)
+     "Default: the remake's own D-pad shortcuts. Off: disables the D-pad and hides its HUD. Assignable: four assignable "
+     "D-pad slots, which work with the alternative inventory overlays. Assignable+Navi: used without the C Buttons, gives "
+     "Navi's slot back on D-pad up, making the D-pad a non-destructive extension of the N64's C buttons.",
+     nullptr, false, true, -1, false, "dpad"},
     // (Triforce, after NX2navi's Cheats tab: the cheats of the mods' cheat files, a row each once the host has named them)
     MENU_HEADING(TAB_GAMEPLAY, "Mod cheats"),   // (kModCheatHeading)
     MOD_CHEAT_ROWS8(0) MOD_CHEAT_ROWS8(8) MOD_CHEAT_ROWS8(16) MOD_CHEAT_ROWS8(24) MOD_CHEAT_ROWS8(32) MOD_CHEAT_ROWS8(40)
