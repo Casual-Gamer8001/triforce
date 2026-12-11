@@ -636,10 +636,10 @@ static void dungeon_sets(void) {
     NpmObj *t = obj(&cop, theirs);
     CHECK(t && t->want && !t->actor && t->role == NPM_COPY && t->owner == 1 && t->maker == 1 && t->placed == K1);
     NpmWant w[4];
-    CHECK(npm_wants(&cop, w, 4) == 0);   /* (no sample of it yet: no place to make it at) */
+    CHECK(npm_wants(&cop, 30 * MS, w, 4) == 0);   /* (no sample of it yet: no place to make it at) */
     NpObjPose p = posed(7.0f, 0.0f, 6, 1, "Wait", 0.0f);
     made_event(&cop, 1, NP_EV_OBJ_SAMPLE, K1, 1, 0, 0, &p, sizeof p, 40 * MS);
-    CHECK(npm_wants(&cop, w, 4) == 1 && w[0].key == theirs && w[0].placed == K1 && w[0].maker == 1 && w[0].pos[0] == 7.0f);
+    CHECK(npm_wants(&cop, 40 * MS, w, 4) == 1 && npm_wants(&cop, 40 * MS + NPM_STALE_NS + 1, w, 4) == 0 && npm_wants(&cop, 40 * MS, w, 4) == 1 && w[0].key == theirs && w[0].placed == K1 && w[0].maker == 1 && w[0].pos[0] == 7.0f);
     for (long long t2 = 50 * MS; t2 <= 1000 * MS; t2 += 250 * MS) {   /* (our walks, none of it on them: kept, not forgotten) */
         r = rd(0.0f, 4, 1, "Wait"), r.maker = 2, r.placed = K1;
         walk1(&cop, ours, A1, r, t2);
@@ -654,7 +654,7 @@ static void dungeon_sets(void) {
         walk(&cop, 2, keys, actors, rr, 1100 * MS);
     }
     t = obj(&cop, theirs);
-    CHECK(t && !t->want && t->actor == A2 && t->role == NPM_COPY && npm_wants(&cop, w, 4) == 0);
+    CHECK(t && !t->want && t->actor == A2 && t->role == NPM_COPY && npm_wants(&cop, 1100 * MS, w, 4) == 0);
     made_event(&cop, 1, NP_EV_OBJ_SAMPLE, K1, 1, 0, 0, &p, sizeof p, 1150 * MS);
     p.seq = 2;
     made_event(&cop, 1, NP_EV_OBJ_SAMPLE, K1, 1, 0, 0, &p, sizeof p, 1200 * MS);
@@ -669,12 +669,34 @@ static void dungeon_sets(void) {
         npm_tick(&cop, 1500 * MS, 0, 1, &out);
         CHECK(out.n_damages == 1 && entry_of(out.damages[0]).key == K1 && entry_of(out.damages[0]).kind == 1 && entry_of(out.damages[0]).maker == 1);
     }
+    /* (our copy gone from our game, not by its death (its room left behind for us): wanted again, made again where its samples say) */
+    npm_set_lost(&cop, theirs);
+    t = obj(&cop, theirs);
+    CHECK(t && t->want && !t->actor && npm_wants(&cop, 1500 * MS, w, 4) == 1 && w[0].key == theirs);
+    {
+        const uint64_t keys[2] = {ours, theirs}, actors[2] = {A1, A2};
+        NpmRead rr[2] = {rd(0.0f, 4, 1, "Wait"), rd(7.0f, 6, 1, "Wait")};
+        rr[0].maker = 2, rr[0].placed = K1, rr[1].maker = 1, rr[1].placed = K1;
+        walk(&cop, 2, keys, actors, rr, 1550 * MS);
+    }
+    CHECK(obj(&cop, theirs) && obj(&cop, theirs)->actor == A2 && !obj(&cop, theirs)->want);
+    npm_set_lost(&cop, ours);   /* (never ours) */
+    CHECK(obj(&cop, ours)->actor == A1);
     /* (its maker's set left the map: the server's REMOVE gone takes our copy away, then it is forgotten) */
     NpObjWhere where;
     memset(&where, 0, sizeof where);
     made_event(&cop, NP_SERVER_ID, NP_EV_OBJ_REMOVE, K1, 1, 0, NP_REMOVE_GONE, &where, sizeof where, 1600 * MS);
     npm_tick(&cop, 1650 * MS, 0, 1, &out);
     CHECK(out.n_deletes == 1 && out.deletes[0].key == theirs && out.deletes[0].actor == A2 && !obj(&cop, theirs) && obj(&cop, ours));
+    /* (one of our set off our walk (asleep, its room unloaded): listed 30 s, not 2, so the others' copies of it stay) */
+    npm_reset(&cop, SCENE, VARIANT, 2);
+    r = rd(0.0f, 4, 1, "Wait"), r.maker = 2, r.placed = K1;
+    walk1(&cop, ours, A1, r, 0);
+    made_event(&cop, NP_SERVER_ID, NP_EV_OBJ_OWNER, K1, 2, 0, 2, NULL, 0, 10 * MS);
+    for (long long t3 = 250 * MS; t3 <= 1000 * MS; t3 += 250 * MS) walk(&cop, 0, NULL, NULL, NULL, t3);
+    CHECK(obj(&cop, ours) && obj(&cop, ours)->away_until > 20000 * MS);
+    npm_tick(&cop, 10000 * MS, 0, 1, &out);
+    CHECK(out.here && listed(&out, K1));
     /* (NPM_SET_COPIES of the others' wanted at most) */
     npm_reset(&cop, SCENE, VARIANT, 2);
     for (uint64_t k = 1; k <= NPM_SET_COPIES + 5; k++) made_event(&cop, NP_SERVER_ID, NP_EV_OBJ_OWNER, k * 0x100ULL, 1, 0, 1, NULL, 0, 0);

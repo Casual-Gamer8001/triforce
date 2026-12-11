@@ -56,6 +56,7 @@
 #define NPM_FRAME_SLACK 3.0f           /* (frames a copy's play may be off its owner's) */
 #define NPM_START_WINDOW 20.0f         /* (a playing frame is a place in its animation only near its start) */
 #define NPM_SET_COPIES 32              /* (the others' set enemies a map's copies are made of at most) */
+#define NPM_SET_AWAY_NS 30000000000LL  /* (one of our set off our walk (asleep, its room unloaded): listed 30 s more, not 2) */
 
 enum { NPM_NONE, NPM_OWNER, NPM_COPY };   /* (our role: no owner known, ours, another's) */
 
@@ -249,14 +250,17 @@ void npm_life_done(NpmSync *s, uint64_t key, int ok, uint64_t print, int64_t now
 void npm_life_copy(NpmSync *s, uint64_t key, const uint32_t copy[NPM_TAKEN]);
 /* the frame: the copies shown, and those let go */
 void npm_frame(NpmSync *s, int64_t now, NpmFrame *f);
-/* the others' set enemies a copy of ours is to be made of (a dungeon's: told us by the server, a sample of it come, none walked
-   yet): each one's key, its placement's, its maker and where its maker's is; at most cap, how many */
+/* the others' set enemies a copy of ours is to be made of (a dungeon's: told us by the server, a sample of it within
+   NPM_STALE_NS, none walked now): each one's key, its placement's, its maker and where its maker's is; at most cap, how many */
 typedef struct {
     uint64_t key, placed;
     uint8_t maker;
     float pos[3];
 } NpmWant;
-int npm_wants(const NpmSync *s, NpmWant *out, int cap);
+int npm_wants(const NpmSync *s, int64_t now, NpmWant *out, int cap);
+/* our copy of another's set enemy gone from our game but not by its death (its room unloaded for us, or taken away by us): one
+   to make again when it is near us once more */
+void npm_set_lost(NpmSync *s, uint64_t key);
 /* every copy shown let go (their keys and actors into out, at most cap; how many) */
 int npm_release_all(NpmSync *s, NpmActor *out, int cap);
 /* the bosses' and their parts' copies whose Life the Life step's hooks hold (host/netplay_mobs_hooks.c S, P and R): each with

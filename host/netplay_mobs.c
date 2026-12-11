@@ -348,26 +348,37 @@ static int never_set(const char *name) {
     return 0;
 }
 static int in_set(const char *name, uint64_t actor, int boss) { return in_dungeon && !boss && !counted(actor) && !never_set(name); }
-/* (each placement's enemy name in this map, as our walk met it: another's set enemy's copy is made under it) */
+/* (each placement's enemy name in this map, as our walk met it, and when it last met it: another's set enemy's copy is made
+   under that name, while our own of it is on our walk (its room loaded for us)) */
 static struct {
     uint64_t placed;
     char name[NPM_NAME];
+    int64_t seen_at;
 } names[NPM_MOST];
 static int n_names;
-static void name_seen(uint64_t placed, const char *name) {
+static void name_seen(uint64_t placed, const char *name, int64_t now) {
     for (int i = 0; i < n_names; i++)
-        if (names[i].placed == placed) return;
-    if (n_names < NPM_MOST) names[n_names].placed = placed, snprintf(names[n_names].name, NPM_NAME, "%s", name), n_names++;
+        if (names[i].placed == placed) {
+            names[i].seen_at = now;
+            return;
+        }
+    if (n_names < NPM_MOST) names[n_names].placed = placed, snprintf(names[n_names].name, NPM_NAME, "%s", name), names[n_names].seen_at = now, n_names++;
 }
 static const char *name_for(uint64_t placed) {
     for (int i = 0; i < n_names; i++)
         if (names[i].placed == placed) return names[i].name;
     return NULL;
 }
+static int placed_here(uint64_t placed, int64_t now, int64_t within) {   /* (our own of that placement on our walk lately) */
+    for (int i = 0; i < n_names; i++)
+        if (names[i].placed == placed) return now - names[i].seen_at <= within;
+    return 0;
+}
+#define SET_ROOM_NS 5000000000LL   /* (our own of a placement off our walk this long: our copy of another's of it taken away) */
 /* (our copies of the others' set enemies: asked of the create, then live under that key while their actor is that one) */
 enum { SC_FREE, SC_ASKED, SC_LIVE };
 typedef struct {
-    int phase, present;
+    int phase, present, dying;
     uint64_t key, placed, actor;
     uint32_t actor_id;
     uint8_t maker;
@@ -754,15 +765,15 @@ static void set_copies_step(Ctx *c, int64_t now, int probe) {
         }
     }
     NpmWant w[NPM_SET_COPIES];
-    const int n = npm_wants(&sync, w, NPM_SET_COPIES);
+    const int n = npm_wants(&sync, now, w, NPM_SET_COPIES);
     for (int j = 0, asks = 0; j < n && asks < 2; j++) {
         int have = 0, slot = -1;
         for (int i = 0; i < NPM_SET_COPIES; i++) {
             if (set_copies[i].phase != SC_FREE && set_copies[i].key == w[j].key) have = 1;
             if (set_copies[i].phase == SC_FREE && slot < 0) slot = i;
         }
-        const char *name = have || slot < 0 || set_off(w[j].key) ? NULL : name_for(w[j].placed);
-        if (!name) continue;   /* (one asked or live already, no room, failed, or its placement not met by our walk yet) */
+        const char *name = have || slot < 0 || set_off(w[j].key) || !placed_here(w[j].placed, now, SCAN_NS * 4) ? NULL : name_for(w[j].placed);
+        if (!name) continue;   /* (one asked or live already, no room, failed, or our own of its placement not on our walk now) */
         SetCopy *k = &set_copies[slot];
         memset(k, 0, sizeof *k);
         k->key = w[j].key, k->placed = w[j].placed, k->maker = w[j].maker, k->asked_at = now;
@@ -874,7 +885,7 @@ void hos_netplay_mobs_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsi
                     if (!key || key == ~0ULL) continue;
                     read_enemy(a, &r);
                     if (!r.has_life && !boss) continue;
-                    name_seen(key, name);
+                    name_seen(key, name, now);
                     const uint64_t placed = key;
                     if (session && in_set(name, a, boss)) r.maker = (uint8_t)self, r.placed = key, key = npm_set_key(key, (uint8_t)self);   /* (ours in our set) */
                     if (session) npm_walk_seen(&sync, key, a, name, &r, now);
@@ -897,11 +908,20 @@ void hos_netplay_mobs_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsi
                     if (up && !k->present) k->present = 1, k->actor_id = ld32(k->actor + 0x458);
                     if (!up || ld32(k->actor + 0x458) != k->actor_id) {
                         if (!k->present && now - k->made_at < SET_COMING_NS) continue;   /* (not present yet: a second at most) */
-                        k->phase = SC_FREE;   /* (gone in our game) */
+                        const uint64_t lv = up ? life_value(k->actor, 0x1c10) : 0;
+                        if (!k->dying && !(lv && (int32_t)ld32(lv) <= 0)) npm_set_lost(&sync, k->key);   /* (gone in our game, not by its death) */
+                        k->phase = SC_FREE;
                         continue;
                     }
                     NpmRead r;
                     read_enemy(k->actor, &r);
+                    k->dying = r.has_life && r.life <= 0;
+                    if (!placed_here(k->placed, now, SET_ROOM_NS)) {   /* (our own of its placement long off our walk: its room left behind) */
+                        call(c, DELETE_FN, k->actor, 0);
+                        npm_set_lost(&sync, k->key);
+                        k->phase = SC_FREE;
+                        continue;
+                    }
                     r.maker = k->maker, r.placed = k->placed;
                     npm_walk_seen(&sync, k->key, k->actor, k->name, &r, now);
                 }

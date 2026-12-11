@@ -285,8 +285,8 @@ void npm_walk_end(NpmSync *s, int64_t now) {
         }
         const int deleted = o->deleted_at && now - o->deleted_at <= NPM_GONE_NS;
         if (!deleted && ++o->missed < NPM_MISSED) continue;
-        if (!deleted && !dead(o) && o->role != NPM_NONE) {   /* (alive, owned, no delete asked: away, listed a while) */
-            o->away_until = now + NPM_AWAY_NS;
+        if (!deleted && !dead(o) && o->role != NPM_NONE) {   /* (alive, owned, no delete asked: away, listed a while; one of our set 30 s) */
+            o->away_until = now + (o->maker && o->maker == s->self ? NPM_SET_AWAY_NS : NPM_AWAY_NS);
             continue;
         }
         if (s->verbose) note(s, "%s %016llx gone (%s)", o->name, hex(o->key), deleted ? "its game deleted it" : dead(o) ? "dead" : "nobody's");
@@ -807,15 +807,23 @@ void npm_frame(NpmSync *s, int64_t now, NpmFrame *f) {
     }
 }
 
-int npm_wants(const NpmSync *s, NpmWant *out, int cap) {
+int npm_wants(const NpmSync *s, int64_t now, NpmWant *out, int cap) {
     int n = 0;
     for (int i = 0; i < s->n && n < cap; i++) {
         const NpmObj *o = &s->o[i];
-        if (!o->want || o->actor || o->gone_due || o->role != NPM_COPY || !o->rx_n || o->dead_at || !finite_n(o->rx_last.pos, 3)) continue;
+        if (!o->want || o->actor || o->gone_due || o->role != NPM_COPY || !o->rx_n || o->dead_at || now - o->rx_at > NPM_STALE_NS ||
+            !finite_n(o->rx_last.pos, 3))
+            continue;
         out[n].key = o->key, out[n].placed = o->placed, out[n].maker = o->maker;
         memcpy(out[n].pos, o->rx_last.pos, sizeof out[n].pos), n++;
     }
     return n;
+}
+void npm_set_lost(NpmSync *s, uint64_t key) {
+    const int i = npm_find(s, key);
+    if (i < 0 || !s->o[i].maker || s->o[i].maker == s->self || s->o[i].dead_at) return;
+    NpmObj *o = &s->o[i];
+    o->actor = 0, o->want = 1, o->showing = 0, o->has_read = 0, o->away_until = 0, o->missed = 0, o->hit_sum = 0, o->hurt_until = 0;
 }
 
 int npm_release_all(NpmSync *s, NpmActor *out, int cap) {
