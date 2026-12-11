@@ -140,6 +140,7 @@ typedef struct {
     /* deaths */
     int64_t dead_at;                     /* (its owner said it died: killed here, deleted NPM_DEAD_NS on) */
     int dead_said, dead_due, delete_asked;
+    int before_came;                     /* (that word came before any owner or sample of it: killed before we came, taken away) */
     /* a boss's (NpmSync.bosses: host/netplay_bosses.h) */
     int boss;                            /* (npb_kind: NPB_ROOT a boss, NPB_PART a part its game made as it loaded; NPB_NONE) */
     uint64_t root, root_sent;            /* (the root it follows, as the last walk grouped it, and as GROUP said it last: 0 none) */
