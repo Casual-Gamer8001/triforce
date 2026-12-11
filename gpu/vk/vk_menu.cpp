@@ -9527,8 +9527,9 @@ static N64Geom n64_geom(const ui::Ctx& c, bool gear = false) {
     return g;
 }
 /// ((Triforce) a page's painted art, <game folder>/triforce_assets/<name>.png (assets/triforce_assets, shipped beside the game by
-/// nx2/make_game.py ship_triforce_assets; 0 the Equipment page's, 1 Select Item's): the frame, its field and what is painted on
-/// them, drawn over A to B in place of the drawn ones. Read and decoded once on a thread of its own; nullptr until then, or
+/// nx2/make_game.py ship_triforce_assets): 0 the Equipment page's, 1 Select Item's (the frame, its field and what is painted on
+/// them, drawn over A to B in place of the drawn ones); 2 Select Item's name box (and the Swap prompt's), 3 Equipment's (drawn in
+/// nine parts, n64_box). Read and decoded once on a thread of its own; nullptr until then, or
 /// without the file (the drawn page then)
 struct N64Art {
     std::atomic<int> state{0};   // (0 not asked, 1 reading, 2 ready, 3 none)
@@ -9537,8 +9538,8 @@ struct N64Art {
     ImTextureData* t = nullptr;
 };
 static ImTextureData* n64_art(int which) {
-    static N64Art art[2];
-    static const char* const names[] = {"n64_equipment_frame", "n64_select_item_frame"};
+    static N64Art art[4];
+    static const char* const names[] = {"n64_equipment_frame", "n64_select_item_frame", "n64_name_box_select_item", "n64_name_box_equipment"};
     N64Art& a = art[which];
     int st = a.state.load(std::memory_order_acquire);
     if (st == 0) {
@@ -9570,6 +9571,17 @@ static ImTextureData* n64_art(int which) {
         std::vector<unsigned char>().swap(a.rgba);
     }
     return a.t;
+}
+/// ((Triforce) a painted box over a to b in nine parts: its corners and edges, 54 of the picture's pixels in from each side (18 of
+/// the layout's units at 4K), kept their size; its middle and edges stretched to the box
+static void n64_box(ImDrawList* d, ImTextureData* tex, ImVec2 a, ImVec2 b, float u) {
+    const float W = (float)tex->Width, H = (float)tex->Height, mu = 54.0f / W, mv = 54.0f / H;
+    const float m = std::min(18 * u, std::min((b.x - a.x) * 0.5f, (b.y - a.y) * 0.5f));
+    const float xs[4] = {a.x, a.x + m, b.x - m, b.x}, ys[4] = {a.y, a.y + m, b.y - m, b.y};
+    const float us[4] = {0, mu, 1 - mu, 1}, vs[4] = {0, mv, 1 - mv, 1};
+    for (int j = 0; j < 3; j++)
+        for (int i = 0; i < 3; i++)
+            d->AddImage(tex->GetTexRef(), ImVec2(xs[i], ys[j]), ImVec2(xs[i + 1], ys[j + 1]), ImVec2(us[i], vs[j]), ImVec2(us[i + 1], vs[j + 1]));
 }
 /// the frame both pages share: its stone (blue, the Equipment's green), its title, the black field, and the tab of the page the
 /// other is on: ZL at the items' left, ZR at the Equipment's right
@@ -9619,9 +9631,13 @@ static void n64_name(ui::Ctx& c, const N64Geom& g, const char* label, bool gear 
     const ImVec2 ts = ui::size_of(strong, px, label);
     const float w = std::max(260 * u, ts.x + 70 * u);
     const ImVec2 a(g.mid.x - w * 0.5f, g.B.y - 16 * u), b(g.mid.x + w * 0.5f, g.B.y + 34 * u);
-    // (steel blue on Select Item, stone gray on Equipment)
-    c.d->AddRectFilled(a, b, gear ? ui::rgba(120, 118, 112, 252) : ui::rgba(92, 120, 166, 252), 6 * u);
-    c.d->AddRect(a, b, gear ? ui::rgba(52, 50, 46, 255) : ui::rgba(30, 44, 90, 255), 6 * u, 0, 2.5f * u);
+    // (steel blue on Select Item, stone gray on Equipment; ((Triforce) or the page's painted box)
+    if (ImTextureData* box = n64_art(gear ? 3 : 2)) {
+        n64_box(c.d, box, a, b, u);
+    } else {
+        c.d->AddRectFilled(a, b, gear ? ui::rgba(120, 118, 112, 252) : ui::rgba(92, 120, 166, 252), 6 * u);
+        c.d->AddRect(a, b, gear ? ui::rgba(52, 50, 46, 255) : ui::rgba(30, 44, 90, 255), 6 * u, 0, 2.5f * u);
+    }
     ui::text_mid_centre(c, strong, px, g.mid.x, (a.y + b.y) * 0.5f, ui::rgba(250, 250, 250, 255), label);
 }
 /// the swap's prompt: the shoulder that swaps (the triggers' icons while the hand controllers play) and "Swap", in a steel box
@@ -9638,8 +9654,12 @@ static void n64_swap_prompt(ui::Ctx& c, const N64Geom& g) {
     const ImVec2 gr = c.f.glyph ? ui::size_of(c.f.glyph, 30 * u, icon_r) : ImVec2(0, 0), ts = ui::size_of(strong, px, "Swap");
     const float w = gl.x + gr.x + ts.x + 56 * u;
     const ImVec2 a(g.mid.x - w * 0.5f, g.B.y + 42 * u), b(g.mid.x + w * 0.5f, g.B.y + 80 * u);
-    c.d->AddRectFilled(a, b, ui::rgba(92, 120, 166, 252), 6 * u);
-    c.d->AddRect(a, b, ui::rgba(30, 44, 90, 255), 6 * u, 0, 2.5f * u);
+    if (ImTextureData* box = n64_art(2)) {   // ((Triforce) Select Item's painted name box
+        n64_box(c.d, box, a, b, u);
+    } else {
+        c.d->AddRectFilled(a, b, ui::rgba(92, 120, 166, 252), 6 * u);
+        c.d->AddRect(a, b, ui::rgba(30, 44, 90, 255), 6 * u, 0, 2.5f * u);
+    }
     const float y = (a.y + b.y) * 0.5f;
     float x = a.x + 20 * u;
     if (c.f.glyph) {
