@@ -9528,8 +9528,8 @@ static N64Geom n64_geom(const ui::Ctx& c, bool gear = false) {
 }
 /// ((Triforce) a page's painted art, <game folder>/triforce_assets/<name>.png (assets/triforce_assets, shipped beside the game by
 /// nx2/make_game.py ship_triforce_assets): 0 the Equipment page's, 1 Select Item's (the frame, its field and what is painted on
-/// them, drawn over A to B in place of the drawn ones); 2 Select Item's name box (and the Swap prompt's), 3 Equipment's (drawn in
-/// nine parts, n64_box). Read and decoded once on a thread of its own; nullptr until then, or
+/// them, drawn over A to B in place of the drawn ones); 2 Select Item's name box (and the Swap prompt's), 3 Equipment's (each at
+/// its own size, n64_box). Read and decoded once on a thread of its own; nullptr until then, or
 /// without the file (the drawn page then)
 struct N64Art {
     std::atomic<int> state{0};   // (0 not asked, 1 reading, 2 ready, 3 none)
@@ -9572,16 +9572,11 @@ static ImTextureData* n64_art(int which) {
     }
     return a.t;
 }
-/// ((Triforce) a painted box over a to b in nine parts: its corners and edges, 54 of the picture's pixels in from each side (18 of
-/// the layout's units at 4K), kept their size; its middle and edges stretched to the box
-static void n64_box(ImDrawList* d, ImTextureData* tex, ImVec2 a, ImVec2 b, float u) {
-    const float W = (float)tex->Width, H = (float)tex->Height, mu = 54.0f / W, mv = 54.0f / H;
-    const float m = std::min(18 * u, std::min((b.x - a.x) * 0.5f, (b.y - a.y) * 0.5f));
-    const float xs[4] = {a.x, a.x + m, b.x - m, b.x}, ys[4] = {a.y, a.y + m, b.y - m, b.y};
-    const float us[4] = {0, mu, 1 - mu, 1}, vs[4] = {0, mv, 1 - mv, 1};
-    for (int j = 0; j < 3; j++)
-        for (int i = 0; i < 3; i++)
-            d->AddImage(tex->GetTexRef(), ImVec2(xs[i], ys[j]), ImVec2(xs[i + 1], ys[j + 1]), ImVec2(us[i], vs[j]), ImVec2(us[i + 1], vs[j + 1]));
+/// ((Triforce) a painted box at its own size (its picture's pixels at 4K: a third of them in the layout's units), centred on mid;
+/// h0 > 0: at that height instead, its shape kept
+static void n64_box(ImDrawList* d, ImTextureData* tex, ImVec2 mid, float u, float h0 = 0) {
+    const float h = h0 > 0 ? h0 : tex->Height / 3.0f * u, w = h * (float)tex->Width / (float)tex->Height;
+    d->AddImage(tex->GetTexRef(), ImVec2(mid.x - w * 0.5f, mid.y - h * 0.5f), ImVec2(mid.x + w * 0.5f, mid.y + h * 0.5f));
 }
 /// the frame both pages share: its stone (blue, the Equipment's green), its title, the black field, and the tab of the page the
 /// other is on: ZL at the items' left, ZR at the Equipment's right
@@ -9624,7 +9619,7 @@ static void n64_frame(ui::Ctx& c, const N64Geom& g, bool green, const char* titl
     }
 }
 /// the name in a steel blue box over the frame's bottom edge
-static void n64_name(ui::Ctx& c, const N64Geom& g, const char* label, bool gear = false) {
+static void n64_name(ui::Ctx& c, const N64Geom& g, const char* label, bool gear = false, ImU32 ink = ui::rgba(250, 250, 250, 255)) {
     ImFont* strong = c.f.strong ? c.f.strong : c.f.body;
     if (!label || !strong) return;
     const float u = g.u, px = 28 * u;
@@ -9633,12 +9628,12 @@ static void n64_name(ui::Ctx& c, const N64Geom& g, const char* label, bool gear 
     const ImVec2 a(g.mid.x - w * 0.5f, g.B.y - 16 * u), b(g.mid.x + w * 0.5f, g.B.y + 34 * u);
     // (steel blue on Select Item, stone gray on Equipment; ((Triforce) or the page's painted box)
     if (ImTextureData* box = n64_art(gear ? 3 : 2)) {
-        n64_box(c.d, box, a, b, u);
+        n64_box(c.d, box, ImVec2(g.mid.x, (a.y + b.y) * 0.5f), u);
     } else {
         c.d->AddRectFilled(a, b, gear ? ui::rgba(120, 118, 112, 252) : ui::rgba(92, 120, 166, 252), 6 * u);
         c.d->AddRect(a, b, gear ? ui::rgba(52, 50, 46, 255) : ui::rgba(30, 44, 90, 255), 6 * u, 0, 2.5f * u);
     }
-    ui::text_mid_centre(c, strong, px, g.mid.x, (a.y + b.y) * 0.5f, ui::rgba(250, 250, 250, 255), label);
+    ui::text_mid_centre(c, strong, px, g.mid.x, (a.y + b.y) * 0.5f, ink, label);
 }
 /// the swap's prompt: the shoulder that swaps (the triggers' icons while the hand controllers play) and "Swap", in a steel box
 /// under the name's
@@ -9654,8 +9649,8 @@ static void n64_swap_prompt(ui::Ctx& c, const N64Geom& g) {
     const ImVec2 gr = c.f.glyph ? ui::size_of(c.f.glyph, 30 * u, icon_r) : ImVec2(0, 0), ts = ui::size_of(strong, px, "Swap");
     const float w = gl.x + gr.x + ts.x + 56 * u;
     const ImVec2 a(g.mid.x - w * 0.5f, g.B.y + 42 * u), b(g.mid.x + w * 0.5f, g.B.y + 80 * u);
-    if (ImTextureData* box = n64_art(2)) {   // ((Triforce) Select Item's painted name box
-        n64_box(c.d, box, a, b, u);
+    if (ImTextureData* box = n64_art(2)) {   // ((Triforce) Select Item's painted name box, at the prompt's height
+        n64_box(c.d, box, ImVec2(g.mid.x, (a.y + b.y) * 0.5f), u, b.y - a.y);
     } else {
         c.d->AddRectFilled(a, b, ui::rgba(92, 120, 166, 252), 6 * u);
         c.d->AddRect(a, b, ui::rgba(30, 44, 90, 255), 6 * u, 0, 2.5f * u);
@@ -9748,7 +9743,10 @@ static void draw_n64_gear(ui::Ctx& c, const N64Geom& g, int picked) {
         if (ImTextureData* t = wheel_icon(s.main))
             d->AddImage(t->GetTexRef(), ImVec2(p.x - icon * 0.5f, p.y - icon * 0.5f), ImVec2(p.x + icon * 0.5f, p.y + icon * 0.5f));
     }
-    if (picked == 99) return n64_cursor(c, ImVec2(g.B.x + 5 * u, g.mid.y), 32 * u, 32 * u, u);   // ((Triforce) on its ZR tab
+    if (picked == 99) {   // ((Triforce) on its ZR tab: where it goes, in yellow
+        n64_cursor(c, ImVec2(g.B.x + 5 * u, g.mid.y), 32 * u, 32 * u, u);
+        return n64_name(c, g, "To Select Item", true, ui::rgba(255, 214, 40, 255));
+    }
     if (picked < 0 || picked >= RADIAL_MENU_N64_GEAR) return;
     n64_cursor(c, g.gear_centre(picked % 3, picked / 3), g.gw * 0.46f, g.ch * 0.46f, u);
     if (radial_menu_n64_gear(picked, &s, &worn)) n64_name(c, g, s.label, true);
@@ -9802,7 +9800,10 @@ void draw_n64_items(ui::Ctx& c, int picked) {
         n64_icons(c, s, p, icon, cell);
         wheel_count(c, s.count, s.max, ImVec2(p.x + icon * 0.5f, p.y + icon * 0.5f), icon * 0.28f, true);
     }
-    if (picked == 99) return n64_cursor(c, ImVec2(g.A.x - 5 * u, g.mid.y), 32 * u, 32 * u, u);   // ((Triforce) on its ZL tab
+    if (picked == 99) {   // ((Triforce) on its ZL tab: where it goes, in yellow
+        n64_cursor(c, ImVec2(g.A.x - 5 * u, g.mid.y), 32 * u, 32 * u, u);
+        return n64_name(c, g, "To Equipment", false, ui::rgba(255, 214, 40, 255));
+    }
     if (picked < 0 || picked >= RADIAL_MENU_N64_CELLS) return;
     n64_cursor(c, centre(picked % RADIAL_MENU_N64_COLS, picked / RADIAL_MENU_N64_COLS), cw * 0.46f, ch * 0.46f, u);
     if (radial_menu_n64_cell(picked, &s)) n64_name(c, g, s.label);
