@@ -348,7 +348,7 @@ enum { HOS_OPT_RES_HELD = 431 };
    in play (the comparison opens over the game), 3 the menus did not close (it opens where it is). gpu/vk/vk_menu.cpp. No new
    function: MKWVK_API_VERSION stays */
 enum { HOS_OPT_COMPARE_PLAY = 432 };
-/* ((Triforce) HOS_OPT_SHIELD_BUTTON: the Shield button row (0 none, 1 ZR), host/oot_shield_button.c) */
+/* ((Triforce) HOS_OPT_SHIELD_BUTTON: the Gameplay tab's N64 Shield row (0 off, 1 on: ZR), host/oot_shield_button.c) */
 enum { HOS_OPT_SHIELD_BUTTON = 460 };
 /* ((Triforce) HOS_OPT_SHIELD_CROUCH: the Shield crouch row under it (0 off, 1 on): the shield alone crouches) */
 enum { HOS_OPT_SHIELD_CROUCH = 461 };

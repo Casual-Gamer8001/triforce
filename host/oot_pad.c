@@ -169,7 +169,7 @@ int hos_oot_jump_test_b(Ctx *c) { return test_with_zl(c, 0x8081bbb0ULL); }
    it in his held buttons (bit 2 of [component 107 +0x50]), which his Z stance follows (LockOnWait, LockOnMove: the sword and
    shield out, the strafe), and, each frame it is held, in his lock-on component's flags (component 43, his [components
    +0x158], +0x1bc bit 3: the lock-on's button), whose update (f_80608d00, this hook at its head: nx2/oot_patches.py
-   patch_lock_button) locks on, holds and lets go from it. With the split on (oot_zl_split: the Shield button row's ZR,
+   patch_lock_button) locks on, holds and lets go from it. With the split on (oot_zl_split: the N64 Shield row's ZR,
    host/oot_shield_button.c, a gamepad's ZL the lock-on and ZR the shield), bit 3 is the lock-on button's (oot_lock_button),
    so ZL without it is the stance alone, nothing locked on; held together they are ZL as before. While neither is held bit 3
    stays as the game set it. Found on a flat screen (12-01, a withered Deku Baba ahead): bit 3 set alone locked on (component
