@@ -87,18 +87,20 @@ def main():
           "vk_menu.h: Options's n64_rem is not n64_rules.h kSpec's defaults, one for each Row")
 
     # ---- the rows ----
-    # ((Triforce, 11-24) the Simulated turf page after it, then the hidden rows)
-    check("TAB_N64 = TAB_PAGE + 1," in menu and "TAB_SIM_TURF = TAB_N64 + 1," in menu and "TAB_HIDDEN = TAB_SIM_TURF + 1" in menu,
-          "TAB_N64 is not a page of its own after the Controls page and before the Simulated turf page and the hidden rows")
-    in_order(menu, ['MENU_HEADING(TAB_GRAPHICS, "Anti-aliasing"),', 'MENU_HEADING(TAB_GRAPHICS, "N64 Classic"),',
+    # ((Triforce, 11-24) the Simulated turf page after it, ((12-06)) then the pages of kSubPages, then the hidden rows)
+    check("TAB_N64 = TAB_PAGE + 1," in menu and "TAB_SIM_TURF = TAB_N64 + 1," in menu and "TAB_TONE = TAB_SIM_TURF + 1," in menu,
+          "TAB_N64 is not a page of its own after the Controls page and before the Simulated turf page and the other pages")
+    check('{TAB_N64, TAB_GRAPHICS, "Remembered settings", ' in menu, "kSubPages: Remembered settings does not open TAB_N64 under Graphics")
+    # ((Triforce, 12-06) the Graphics tab's Looks group since the options' rework, after Detail and before Advanced)
+    in_order(menu, ['MENU_HEADING(TAB_GRAPHICS, "Detail"),', 'MENU_HEADING(TAB_GRAPHICS, "Looks"),',
                     '{TAB_GRAPHICS, "N64 Classic", &opts.n64_classic, 0, n64_rules::kPresets - 1, 1, tx_n64,',
                     '{TAB_GRAPHICS, "Remembered settings", nullptr, 0, 0, 0, nullptr,',
-                    'MENU_HEADING(TAB_GRAPHICS, "Frame generation"),'],
-             "the N64 Classic row and Remembered settings are not after the Anti-aliasing on the Graphics tab")
+                    'MENU_HEADING(TAB_GRAPHICS, "Advanced"),'],
+             "the N64 Classic row and Remembered settings are not in the Graphics tab's Looks group")
     row = menu[menu.index('{TAB_GRAPHICS, "N64 Classic", &opts.n64_classic'):]
     row = row[:row.index("},") + 2]
-    check("hn_n64, false, true}," in row and "F7" in row and "Changes at once" in row,
-          "the N64 Classic row: its help says F7 and at once, its hint is hn_n64, it takes no restart")
+    check("hn_n64, false, true}," in row and "F7" in row and "restart" not in row,
+          "the N64 Classic row: its help says F7 and no restart, its hint is hn_n64, it takes no restart")
     macro = menu[menu.index("#define N64_ROW(row, title, text, help)"):]
     macro = macro[:macro.index("false, true}") + 12]
     for part in ("{TAB_N64, title, &opts.n64_rem[n64_rules::row],", "n64_rules::kSpec[n64_rules::row].lo",
@@ -162,17 +164,16 @@ def main():
 
     # ---- the keys ----
     tick = block(menu, "void menu_tick() {")
-    in_order(tick, ["else if (press[7] && is_motion_row(r)) cur_tab = TAB_MOTION",
-                    "else if (press[7] && is_n64_page_row(r)) cur_tab = TAB_N64, tab_selected[TAB_N64] = 0, press[7] = false, changed = true;",
+    # ((Triforce, 12-06) every page's row opens its page the one way, kSubPages: Motion's, Remembered settings, the new pages')
+    in_order(tick, ["else if (press[7] && page_of_row(r) >= 0) {",
+                    "cur_tab = to, tab_selected[to] = 0, press[7] = false, changed = true;",
                     "else if (press[7] && n64_action(r)) n64_act(n64_action(r)), changed = true;",   # ((11-22) its press the sound's)
                     "else if (press[7] && !r.value && can_bind()) page = 1"],
              "menu_tick: Remembered settings and the page's actions are not taken before a row with no value opens the Controls page")
-    for need in ("if (press[5] && cur_tab == TAB_N64) cur_tab = TAB_GRAPHICS, press[5] = false, changed = true;",
-                 "else if (press[5] && cur_tab == TAB_N64) cur_tab = TAB_GRAPHICS, press[5] = false, changed = true;",
-                 "if ((tab_left || tab_right) && cur_tab == TAB_N64) cur_tab = TAB_GRAPHICS;",
-                 "if (press[5] && cur_tab == TAB_MOTION) cur_tab = TAB_CONTROLS, press[5] = false, changed = true;",
-                 "if ((tab_left || tab_right) && cur_tab == TAB_MOTION) cur_tab = TAB_CONTROLS;"):
+    for need in ("if (press[5] && is_sub_page(cur_tab)) cur_tab = strip_tab(cur_tab), press[5] = false, changed = true;",
+                 "if ((tab_left || tab_right) && is_sub_page(cur_tab)) cur_tab = strip_tab(cur_tab);"):
         check(need in tick, "menu_tick: %s is gone" % need)
+    check('{TAB_MOTION, TAB_CONTROLS, "Motion", ' in menu, "kSubPages: the Motion page is not under Controls")
     f7 = tick[tick.index("static bool f7_held = false;"):tick.index("f7_held = f7_down;")]
     in_order(f7, ["opts.n64_last = opts.n64_classic;", "const bool f7_down = mine && (GetAsyncKeyState(VK_F7) & 0x8000) != 0;",
                   "if (f7_down && !f7_held && !n64_env_set()) {", "toggle.last = opts.n64_last;",
@@ -181,18 +182,17 @@ def main():
              "F7: the last preset kept, a press turns the row (not with RX_VK_N64), saves it and says so")
 
     # ---- the page drawn, its slots ----
-    check("draw_tabs(c, cur_tab == TAB_MOTION ? TAB_CONTROLS : cur_tab == TAB_N64 || cur_tab == TAB_SIM_TURF ? TAB_GRAPHICS : cur_tab, embed_open, true);" in menu,
-          "the Remembered page is not drawn under Graphics")
+    # ((Triforce, 12-06) every page under its tab by kSubPages: strip_tab)
+    check("draw_tabs(c, strip_tab(cur_tab), embed_open, true);" in menu, "the Remembered page is not drawn under Graphics")
     check('if (n64_action(selr)) prompt_list[0] = {ui::kConfirm, "Apply"};' in menu and
-          'if (cur_tab == TAB_N64) prompt_list[1] = {ui::kBack, "Back"}, prompts_n = 2;' in menu,
+          'if (is_sub_page(cur_tab)) prompt_list[1] = {ui::kBack, "Back"}, prompts_n = 2;' in menu,
           "the Remembered page's guides do not say Apply and Back")
-    check("s.tab = motion ? (int)TAB_CONTROLS : cur_tab == TAB_N64 || cur_tab == TAB_SIM_TURF ? (int)TAB_GRAPHICS : cur_tab;" in menu and
-          "cur_tab == TAB_MOTION ? TAB_CONTROLS : cur_tab == TAB_N64 || cur_tab == TAB_SIM_TURF ? TAB_GRAPHICS : cur_tab;" in block(menu, "void tab_move(int dir) {"),
+    check("s.tab = strip_tab(cur_tab);" in menu and "strip_tab(cur_tab);" in block(menu, "void tab_move(int dir) {"),
           "the sounds or the tab step do not take the Remembered page as Graphics")
-    # ((Triforce, 11-24) the Simulated turf page's slot after it)
-    for arr in ("int tab_selected[TAB_SIM_TURF + 1]", "float scroll_at[TAB_SIM_TURF + 1];", "int wheel_rows[TAB_SIM_TURF + 1];",
-                "int scrolled_to[TAB_SIM_TURF + 1] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1};", "float scroll_want[TAB_SIM_TURF + 1];",
-                'static_assert(TAB_SIM_TURF + 1 == 10,'):
+    # ((Triforce, 11-24) the Simulated turf page's slot after it; ((12-06)) a slot for every tab and page, kTabSlots)
+    for arr in ("int tab_selected[kTabSlots]", "float scroll_at[kTabSlots];", "int wheel_rows[kTabSlots];",
+                "int scrolled_to[kTabSlots];", "float scroll_want[kTabSlots];", "static_assert(kTabSlots == 21,",   # ((Triforce) and the Ray tracing and DLSS 5 pages
+                "constexpr int kTabSlots = TAB_HIDDEN;"):
         check(arr in menu, "a slot array has no slot for the Remembered page: %s" % arr)
 
     # ---- vk_n64.cpp, the readme, the guide ----
@@ -208,7 +208,7 @@ def main():
                  "Colour saturation", "Copy Faithful",
                  "Reset to defaults", "`RX_VK_N64=0`"):
         check(need in entry, "readme.md: the N64 Classic row does not say %s" % need)
-    check("Upscaling, Anti-aliasing, N64 Classic, Frame generation" in readme, "readme.md: the Graphics tab's groups leave N64 Classic out")
+    check("Looks (N64 Classic and ReShade)" in readme, "readme.md: the Graphics tab's groups leave N64 Classic out")
     docs = (ROOT / "docs" / "development.md").read_text(encoding="utf-8")
     check("over the Insert menu's N64 Classic row and its Remembered page" in docs, "docs/development.md: RX_VK_N64 is not said to go over the row")
     print("PASS: N64 Classic's row, the Remembered page, F7, and the rows it stands in front of")

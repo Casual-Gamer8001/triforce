@@ -50,6 +50,8 @@ if [ "${TRIFORCE_CLASSIC:-0}" != "1" ] && [ -x "$LAUNCHER" ]; then
     export TRIFORCE_APPRUN="$HERE/AppRun"
     "$LAUNCHER" "$@"
     code=$?
-    [ "$code" -ne 4 ] && exit "$code"
+    # (4: the launcher's own check found a library missing. 127: the system could not load it at all: the Rust launcher
+    # links WebKitGTK 4.1 and GTK 3 when it starts, so without them it never runs to say 4)
+    [ "$code" -ne 4 ] && [ "$code" -ne 127 ] && exit "$code"
 fi
 exec "$PY" -I "$HOOKSHOT_TOOLS/builder/linux/hookshot_builder.py" "$@"

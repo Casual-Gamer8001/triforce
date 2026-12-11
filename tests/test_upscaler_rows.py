@@ -31,11 +31,13 @@ def main():
     # ((Triforce, options_version 7) the Graphics tab's groups: Upscaling (the Upscaler, the DLSS model, the Render resolution,
     # Upscale before bloom, Sharpness), Anti-aliasing, Frame generation, Frame rate & latency; the Output resolution is the
     # Display tab's Screen group's, before them all. The Window scaling filter is gone: the sizes choose it)
-    order = ['"Output resolution", &opts.output_res', 'MENU_HEADING(TAB_GRAPHICS, "Upscaling")', '"Upscaler", &opts.dlss',
-             '"DLSS model", &opts.dlss_model', '"Render resolution", &opts.resolution', '"Upscale before bloom", &opts.upscale_pre',
-             '"Sharpness", &opts.sharpness', 'MENU_HEADING(TAB_GRAPHICS, "Frame generation")', '"Frame generation", &merged.fg_method',
-             '"Frame generation multiplier", &merged.fg_mult',
-             'MENU_HEADING(TAB_GRAPHICS, "Frame rate & latency")', '"Frame pacing", &merged.pacing', '"Low latency", &merged.latency']
+    # ((Triforce, 12-06) the Graphics tab's Resolution group, then the Performance tab's Frame rate and Frame generation groups)
+    order = ['"Output resolution", &opts.output_res', 'MENU_HEADING(TAB_GRAPHICS, "Resolution")', '"Render resolution", &opts.resolution',
+             '"Upscaler", &opts.dlss', '"DLSS model", &opts.dlss_model', '"Sharpness", &opts.sharpness',
+             '"Upscale before bloom", &opts.upscale_pre',
+             'MENU_HEADING(TAB_PERFORMANCE, "Frame rate")', '"Frame pacing", &merged.pacing', '"Low latency", &merged.latency',
+             'MENU_HEADING(TAB_PERFORMANCE, "Frame generation")', '"Frame generation", &merged.fg_method',
+             '"Frame generation multiplier", &merged.fg_mult']
     at = [menu.find(row) for row in order]
     if -1 in at:
         raise SystemExit("vk_menu.cpp: a scaling row is missing: " + order[at.index(-1)])
@@ -64,8 +66,10 @@ def main():
     # DLSS's values that Sharpness sharpens their 3D before the HUD ((Triforce, S7) no longer "set Sharpness to around 80%",
     # which was the window's sharpening, the HUD with it)
     upscaler = function(menu, "const char* hn_upscaler(int v, int variant) {")
-    for why in ("not in this build", "RX_VK_DLSS=0", "NVIDIA RTX GPU", "newer NVIDIA driver", "runtime was not found",
-                "(int)dlss_why()", "RX_VK_FSR4=0", "AMD's files were not found", "no FSR 4 for this GPU", "(int)fsr4_why()"):
+    # ((Triforce, 12-06) in a player's words: no switch's name, the card or the file to get)
+    for why in ("not in this build", "turned off by a launch setting", "NVIDIA RTX graphics card", "newer NVIDIA driver",
+                "its files weren't found", "(int)dlss_why()", "AMD's files weren't found", "Radeon RX 6000, 7000 or 9000",
+                "(int)fsr4_why()"):
         if why not in upscaler:
             raise SystemExit("hn_upscaler: the help no longer says why DLSS or FSR is not offered (%s)" % why)
     # ((Triforce, options_version 7) no upscaler's line tells the player what to set Sharpness to: that is the Sharpness row's.
@@ -73,11 +77,12 @@ def main():
     resolution = function(menu, "const char* hn_resolution(int v, int variant) {")
     if "Sharpness to" in upscaler or "Sharpness to" in resolution or "80%" in upscaler or "upscaler()" not in resolution:
         raise SystemExit("hn_upscaler or hn_resolution: a line still asks for a Sharpness, or not for the Upscaler shown")
-    # ((Triforce) and Intel XeSS's line, which goes through the same RCAS)
-    if upscaler.count("Sharpness sharpens its 3D before the HUD") != 2 or "v = ur::engine(v);" not in upscaler:
-        raise SystemExit("hn_upscaler: NVIDIA DLSS (and DLAA, its engine's line) does not say that Sharpness sharpens its 3D "
-                         "before the HUD")
-    measure = function(menu, "float measure_help(ui::Ctx& c, float width) {")
+    # ((Triforce) and Intel XeSS's line, which goes through the same RCAS; ((12-06)) said once, by the Sharpness row's own line
+    # while an upscaler sharpens: hn_sharpness)
+    sharp = function(menu, "const char* hn_sharpness(int v, int variant) {")
+    if "sharpens the 3D before the HUD" not in sharp or "temporal_sharpens_3d()" not in sharp or "v = ur::engine(v);" not in upscaler:
+        raise SystemExit("hn_sharpness: the Sharpness row's line does not say that the upscaler sharpens its 3D before the HUD")
+    measure = function(menu, "float measure_help(ui::Ctx& c, float width, int tab) {")   # ((12-06) a tab's or a page's rows)
     if "r.hint(v, k)" not in measure:
         raise SystemExit("measure_help leaves the values' lines out: the help's room would jump as a value changes")
     for row, hint in (('"Upscaler", &opts.dlss', "hn_upscaler"), ('"DLSS model", &opts.dlss_model', "hn_dlss_model"), ('"Render resolution", &opts.resolution', "hn_resolution"),
@@ -99,28 +104,36 @@ def main():
         raise SystemExit("present_image: the start-up screen's frames (no src) count as the game's picture for the filter row")
     dlss = (ROOT / "gpu" / "vk" / "vk_dlss.cpp").read_text(encoding="utf-8")
     feature = function(dlss, "int prepare(")
-    if "wanted_preset()" not in feature or "s.feature_preset == preset" not in feature:
+    # ((Triforce, 12-08) the preset of the feature's own mode: the K row's E under 9 GB in Quality alone, cnn_for_vram)
+    if ("wanted_preset(model, s.feature_quality)" not in feature or "s.feature_preset == kept_preset" not in feature
+            or "wanted_preset(model, quality)" not in feature):
         raise SystemExit("vk_dlss.cpp: DLSS's feature is not made again for another DLSS model")
-    if "upscaler_rows::dlss_preset(opts.dlss_model" not in function(dlss, "unsigned wanted_preset() {"):
+    wanted = function(dlss, "unsigned wanted_preset(unsigned model, bool quality) {")
+    if "upscaler_rows::dlss_preset((int)model" not in wanted:
         raise SystemExit("vk_dlss.cpp: the DLSS model row (and RX_VK_DLSS_PRESET over it) is not the preset asked for")
-    # ((Triforce, 11-22, the performance audit's PRESENT-36) the K row's CNN preset on a card under 7 GB: DLSS's preset and the
-    # menu's row ask the same function for the card's memory, which is 0 (K as chosen) unless RX_VK_DLSS_CNN_VRAM=1
-    wanted = function(dlss, "unsigned wanted_preset() {")
+    # ((Triforce, 11-22, the performance audit's PRESENT-36) the K row's CNN preset on a card under 7 GB (12-08: under 9 GB in
+    # Quality's mode): DLSS's preset and the menu's row ask the same functions for the card's memory, which is 0 (K as chosen)
+    # unless RX_VK_DLSS_CNN_VRAM=1, and for the feature's mode
     if ("const uint64_t vram = dlss_cnn_vram();" not in wanted
-            or "upscaler_rows::dlss_preset(opts.dlss_model, env && *env ? env : nullptr, vram)" not in wanted):
+            or "upscaler_rows::dlss_preset((int)model, env && *env ? env : nullptr, vram, quality)" not in wanted):
         raise SystemExit("vk_dlss.cpp: wanted_preset does not ask dlss_cnn_vram() for the card's memory")
     text = function(menu, "const char* tx_dlss_model(int v) {")
-    if 'if (ur::cnn_for_vram(v, dlss_cnn_vram())) return "CNN (E)";' not in text or text.index("dlss_preset_env()") > text.index("dlss_cnn_vram()"):
+    if ('if (ur::cnn_for_vram(v, dlss_cnn_vram(), dlss_feature_quality())) return "CNN (E)";' not in text
+            or text.index("dlss_preset_env()") > text.index("dlss_cnn_vram()")):
         raise SystemExit("vk_menu.cpp: the DLSS model row does not read CNN (E) where DLSS draws with it, after RX_VK_DLSS_PRESET")
     hint = function(menu, "const char* hn_dlss_model(int v, int variant) {")
-    if ("ur::cnn_for_vram(v, dlss_cnn_vram()) ? 2 : 0" not in hint or "if (variant == 2) return v == ur::MODEL_K ? cnn : nullptr;" not in hint
-            or "under 7 GB" not in hint):
+    if ("ur::cnn_for_vram(v, dlss_cnn_vram()) ? 2" not in hint or "ur::cnn_for_vram(v, dlss_cnn_vram(), dlss_feature_quality()) ? 3 : 0" not in hint
+            or "if (variant == 2) return v == ur::MODEL_K ? cnn : nullptr;" not in hint
+            or "if (variant == 3) return v == ur::MODEL_K ? cnn_quality : nullptr;" not in hint
+            or "under 7 GB" not in hint or "under 9 GB" not in hint):
         raise SystemExit("vk_menu.cpp: the DLSS model row's help does not say why it reads CNN (E)")
+    if "bool dlss_feature_quality() { return false; }" not in dlss[dlss.index("#else  // (no NGX SDK in this build"):]:
+        raise SystemExit("vk_dlss.cpp: dlss_feature_quality is not in a build without DLSS")
     vram = function(dlss, "uint64_t dlss_cnn_vram() {")
     if ('static const bool on = env_switch("RX_VK_DLSS_CNN_VRAM") == 1;' not in vram or "return on ? device_vram_bytes() : 0;" not in vram
             or dlss.index("uint64_t dlss_cnn_vram() {") < dlss.index("#else  // (no NGX SDK in this build")):
         raise SystemExit("vk_dlss.cpp: dlss_cnn_vram is not off unless RX_VK_DLSS_CNN_VRAM=1, or not in a build without DLSS")
-    if "NVSDK_NGX_DLSS_Hint_Render_Preset_E == 5" not in feature:
+    if "NVSDK_NGX_DLSS_Hint_Render_Preset_E == upscaler_rows::kPresetE" not in feature:
         raise SystemExit("vk_dlss.cpp: preset E's number is not checked against NVIDIA's")
     if "uint64_t device_vram_bytes();" not in (ROOT / "gpu" / "vk" / "vk_internal.h").read_text(encoding="utf-8"):
         raise SystemExit("vk_internal.h does not declare device_vram_bytes")

@@ -32,4 +32,18 @@ struct Union {
     }
 };
 
+// (Triforce, 12-03) The GPU's time a frame for the settings that read it every 120 presents (vk_replay.cpp log_frame_stats:
+// Auto (this PC)'s tuning and the movie networks' cut), in ms. They read the recordings' intervals summed, which on AMD's
+// driver came to about 1.9 times the card's busy time: on a card half idle the tuning stepped the Grass distance, the Shadow
+// resolution and then the Render resolution down where frames were missed for the processor's sake, and never found the
+// processor the limit. Now the clock's rule: the union of the intervals, and while the card is not the frame's limit (the host
+// does not wait for it: ts_gpu_limited) at most the replay's span between the frame's timestamp reports (when the game writes
+// them: span_ms > 0), for a recording that waits on the GPU for an event the CPU sets later counts that wait in the union too.
+// union_on false (RX_VK_DYNRES_UNION=0): the sum, as before. Where recordings do not overlap (NVIDIA's driver) the union is the sum
+inline double frame_ms(double sum_ms, double union_ms, bool union_on, bool gpu_limited, double span_ms) {
+    if (!union_on) return sum_ms;
+    if (!gpu_limited && span_ms > 0 && union_ms > span_ms) return span_ms;
+    return union_ms;
+}
+
 }  // namespace mkwvk::gpu_busy

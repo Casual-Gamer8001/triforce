@@ -138,6 +138,8 @@ int hos_oot_options_front(void) { return options_front; }
 /* (the sprint button, which takes its press out of the buttons while Link plays: off here; and the pipeline crawl's
    lines of a live script, which no case writes) */
 void hos_oot_sprint_pad(uint64_t *buttons) { (void)buttons; }
+/* ((Triforce) host/radial_menu_game.c: the radial menus' part of the pad read, both rows off here: the pad as it is */
+void hos_radial_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) { (void)c, (void)buttons, (void)stick; }
 void hos_oot_live_crawl(const char *line) { (void)line; CHECK(!"unexpected crawl line"); }
 void hos_hid_tap(const char *press) { CHECK(options_front && "unexpected tap of the game's Back"); snprintf(tapped, sizeof tapped, "%s", press); }
 void rx_request_frame_dump(void) { commands++; }

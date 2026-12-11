@@ -19,8 +19,10 @@
 // cannot be read, is never short by the sum: not known is not short. The program modules are let go by the program pack
 // already (vk_shader.cpp), so the hold has no valve for them.
 //
-// RX_VK_SWAP_RESERVE_MB=<MB>: the reserve; 0 or not set: no hold at all, as before. Source A's is 2560; it is off here until
+// RX_VK_SWAP_RESERVE_MB=<MB>: the reserve; 0: no hold at all, as before. Source A's is 2560; it is off here until
 // a Steam Deck run has shown it. RX_VK_TEST_SWAP_MB=<n> plays that much swap free, as RX_VK_TEST_AVAIL_MB plays MemAvailable.
+// ((Triforce, 12-06, after Casual Gamer's #dev-fixes post) Not set, on the Steam Deck: 2560 (reserve_with_default), measured
+// there with the pipeline cache's letting go (pcache_gate.h let_go_wanted); everywhere else not set is still no hold.
 #pragma once
 
 #include <algorithm>
@@ -46,6 +48,16 @@ constexpr uint64_t kBudgetBack = 256 * kMB;        // (the cut comes back this m
 inline uint64_t reserve_of(const char* e) {
     const long long mb = e && *e ? atoll(e) : 0;
     return mb > 0 ? (uint64_t)mb * kMB : 0;
+}
+
+/// ((Triforce, 12-06, after Casual Gamer's #dev-fixes post) The reserve with the Steam Deck's default: RX_VK_SWAP_RESERVE_MB's
+/// when it is set (0: no hold, as reserve_of), else Source A's on the Steam Deck's APU (deck: vk_memory.cpp memory_on_deck,
+/// gpu_clock.h deck_apu) and none elsewhere. Measured on a Steam Deck LCD (16 GB, v0.9.3.1, the official benchmark, Desktop
+/// Mode): with the pipeline cache's letting go (pcache_gate.h let_go_wanted), the time in frames over 250 ms 19-30% -> 1-6%
+/// of the four scenes; either alone, no clear change
+inline uint64_t reserve_with_default(const char* e, bool deck) {
+    if (e && *e) return reserve_of(e);
+    return deck ? kSourceReserve : 0;
 }
 
 /// What /proc/meminfo said. A field that is not there is not known (has_*), never 0

@@ -42,6 +42,7 @@ static struct {
     void *GetGamepads, *GetGamepadID, *Free;   /* (SDL3) */
     void *NumJoysticks, *IsGameController, *DeviceInstanceID, *GetJoystick, *JoystickInstanceID;   /* (SDL2; GetJoystick SDL3's too, for the log) */
     void *JoystickGUID, *PadMapping;   /* ((Triforce) optional, for the log of a controller's connection: no serial number, no device path) */
+    void *JoystickVirtual;             /* ((Triforce) optional, for the same log: a virtual joystick SDL made up */
     void *JoyTypeOf, *PadNameOf;   /* ((Triforce) 11-20, optional: a controller's type and name before it is opened: pad_kind.h) */
 } f;
 #define CALL(type, fn) ((type)f.fn)
@@ -111,6 +112,7 @@ static int get_all(HMODULE m, int three) {
     /* ((Triforce) a controller's hardware GUID and its active mapping, for the log: hos_sdl_pad_log_connection) */
     *(FARPROC *)&f.JoystickGUID = GetProcAddress(m, three ? "SDL_GetJoystickGUID" : "SDL_JoystickGetGUID");
     *(FARPROC *)&f.PadMapping = GetProcAddress(m, three ? "SDL_GetGamepadMapping" : "SDL_GameControllerMapping");
+    *(FARPROC *)&f.JoystickVirtual = GetProcAddress(m, three ? "SDL_IsJoystickVirtual" : "SDL_JoystickIsVirtual");
     *(FARPROC *)&f.StartTextInput = GetProcAddress(m, "SDL_StartTextInput");
     *(FARPROC *)&f.StopTextInput = GetProcAddress(m, "SDL_StopTextInput");
     *(FARPROC *)&f.GetClipboardText = GetProcAddress(m, "SDL_GetClipboardText");
@@ -1010,7 +1012,15 @@ const char *hos_sdl_pad_name(void *pad) {
    a serial number) and the mapping in use. The mapping may be SDL's database's, the driver's or the user's own: SDL does
    not say which, and none is not a sign that it chose a default. Its string is SDL's allocator's */
 typedef struct { uint8_t data[16]; } HosSdlGuid;
-void hos_sdl_pad_log_connection(void *pad, int motion) {
+void hos_sdl_pad_log_connection(void *pad, int motion, const HosSdlPadDiag *diag) {
+    /* ((Triforce) and what is known of it already: its id and this run's count of openings, its USB vendor and product, its
+       link (wired, wireless), whether SDL made it up, its SDL type and its kind of vibration (host/vibration.h): a report of a
+       pad that drops or a virtual pad beside the real one reads them from the log) */
+    char meta[160] = "";
+    if (diag)
+        snprintf(meta, sizeof meta, "; id=%d; serial=%u; vid:pid=%04x:%04x; transport=%s; virtual=%d; type=%d; vib_kind=%d",
+                 (int)diag->id, (unsigned)diag->serial, (unsigned)diag->vendor, (unsigned)diag->product,
+                 hos_sdl_pad_transport(diag->wireless), diag->virtual_pad != 0, diag->type, diag->vib_kind);
     char guid[33] = "unavailable";
     if (f.GetJoystick && f.JoystickGUID) {
         void *joystick = CALL(void *(*)(void *), GetJoystick)(pad);
@@ -1038,8 +1048,8 @@ void hos_sdl_pad_log_connection(void *pad, int motion) {
     int mapping_len = 0;
     if (mapping)
         while (mapping_len < 1024 && mapping[mapping_len]) mapping_len++;
-    hos_log("hid: controller \"%.128s\" connected (SDL)%s; guid=%s; mapping=%s; mapping-name=\"%.*s\"", hos_sdl_pad_name(pad),
-            motion ? ", with a gyroscope" : "", guid, status, name_len, name);
+    hos_log("hid: controller \"%.128s\" connected (SDL)%s%s; guid=%s; mapping=%s; mapping-name=\"%.*s\"", hos_sdl_pad_name(pad),
+            motion ? ", with a gyroscope" : "", meta, guid, status, name_len, name);
     /* (a log line holds 1024 bytes: the mapping whole, in parts of 512 with their number) */
     for (int at = 0; at < mapping_len; at += 512) {
         const int n = mapping_len - at < 512 ? mapping_len - at : 512;
@@ -1047,6 +1057,11 @@ void hos_sdl_pad_log_connection(void *pad, int motion) {
                 at + n == mapping_len && mapping[mapping_len] ? " (cut)" : "");
     }
     if (mapping) CALL(void (*)(void *), Free)(mapping);
+}
+int hos_sdl_pad_virtual(int32_t id, int open_index) {
+    if (!f.JoystickVirtual) return 0;
+    if (version == 3) return CALL(_Bool (*)(uint32_t), JoystickVirtual)((uint32_t)id);
+    return CALL(int (*)(int), JoystickVirtual)(open_index) != 0;
 }
 int32_t hos_sdl_pad_id(void *pad) {
     return version == 3 ? (int32_t)CALL(uint32_t (*)(void *), GetGamepadID)(pad)

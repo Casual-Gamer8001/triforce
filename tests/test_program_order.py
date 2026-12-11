@@ -100,7 +100,8 @@ def check_source():
             'program_order::on(getenv("RX_VK_PROGRAM_ORDER_KEEP"))' not in function(shader, "bool order_keep_all() {"):
         raise SystemExit("vk_shader.cpp order_load_locked: the order's rules are not set from RX_VK_PROGRAM_ORDER_KEEP before it loads")
     for needle, why in (
-            ("} else if (listed && !made.empty() && order_on() && !memory_ram_short() && ra_ahead.keep(k)) {",
+            # ((Triforce, 12-03) under the floor of what was made ahead: vk_memory.cpp ram_made_floor)
+            ("} else if (listed && !made.empty() && order_on() && !memory_ram_short_made() && ra_ahead.keep(k)) {",
              "an ask's read of a program the order names is not kept with the order's"),
             ("if (order_on()) ahead_ram_let_go_locked();", "the RAM short does not let the order's kept programs go"),
             ("cold = ra_ahead.is_cold(k);", "a read beyond the pipelines' warm's window is not told cold"),
@@ -114,7 +115,7 @@ def check_source():
     if worker.index("ra_ahead.keep(k)") > worker.index("ra_park_order.push_back(k)"):
         raise SystemExit("vk_shader.cpp readahead_main: an ask's read the order names goes to the shelf first")
     short = function(shader, "void ahead_ram_let_go_locked() {")
-    if "memory_ram_short()" not in short or "ra_ahead.let_go_all(gone);" not in short or "readahead_drop(" not in short:
+    if "memory_ram_short_made()" not in short or "ra_ahead.let_go_all(gone);" not in short or "readahead_drop(" not in short:
         raise SystemExit("vk_shader.cpp ahead_ram_let_go_locked: the kept programs do not go when the RAM is short")
     if "RX_VK_PROGRAM_ORDER_KEEP" not in dev:
         raise SystemExit("docs/development.md: RX_VK_PROGRAM_ORDER_KEEP is not in the switches table")

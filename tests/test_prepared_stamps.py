@@ -177,8 +177,11 @@ int main(int argc, char** argv) {
     # ((Triforce) and the pipeline cache's <file>.own, which names it (pcache_own_stamp: what a file of the part's own holds,
     # warm_checkpoint.h); nothing there says the part is made)
     own = 'uint64_t pcache_own_stamp() { return libraries_stamp(gpl_wanted() && !getenv("RX_VK_NO_WARM")); }'
+    # ((Triforce, 12-03) and the libraries left behind the title, warm_fore.h: recorded against the part's stamp with them)
+    rest = 'uint64_t warm_rest_stamp() { return libraries_stamp(true); }'
     if "const uint64_t warmed = libraries_stamp(libraries);" not in prepare or "libraries_stamp(" in draw.replace(
-            "uint64_t libraries_stamp(", "").replace("const uint64_t warmed = libraries_stamp(libraries);", "").replace(own, ""):
+            "uint64_t libraries_stamp(", "").replace("const uint64_t warmed = libraries_stamp(libraries);", "").replace(
+            own, "").replace(rest, ""):
         raise SystemExit("the driver's part's stamp (libraries_stamp) is used past prepare_run, or prepare_run does not use it")
     carry = prepare.index("warm_skip_carry(warming + \".skip\", libraries, warmed);")
     if carry > prepare.index("gpl_skip_set(gpl_rules::skip_read(warming + \".skip\", warmed));"):

@@ -30,7 +30,7 @@ def sources():
     backend = (ROOT / "host/rx_backend.c").read_text(encoding="utf-8")
     assert re.search(r'\{TAB_AUDIO, "Output device", &output_pick,', menu), "no Output device row"
     assert re.search(r'\{TAB_AUDIO, "Audio output", &opts\.audio_output, 0, 3,', menu), "the Audio output row changed"
-    assert "&& r.value != &output_pick; }" in menu, "the Output device row's number is saved"
+    assert "&& r.value != &output_pick &&" in menu, "the Output device row's number is saved"   # ((Triforce) and DLSS 5's preset: not saved
     assert 'put("audio_output_device_id", output_want);' in menu and 'put("audio_output_device_name", output_saved_name);' in menu
     tick = menu[menu.index("void menu_tick() {"):]
     assert tick.count("refresh_outputs();") == 1 and "if (open_now.load()) refresh_outputs();" in tick, \

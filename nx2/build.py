@@ -625,6 +625,31 @@ def renodx_folder(folder):
 RENODX = renodx_folder(os.environ.get("HOOKSHOT_RENODX", ""))
 
 
+NR_FORWARDER = "triforce_nvngx.dll_nr.dll"   # ((Triforce) DLSS 5's forwarder: link_nr_forwarder)
+
+
+def link_nr_forwarder(out, cc):
+    """((Triforce) DLSS 5's forwarder, a library of its own beside triforce_vk.dll: the renderer calls the community FP16 model
+    through it (gpu/vk/vk_dlss.cpp NrDirect; the model refuses a caller whose module name lacks "nvngx.dll"). Its one C file,
+    gpu/vk/dlss_nr_forwarder.c, compiled and linked in one command, again only when that command or the file changed
+    (run_link). Only a Windows build with NVIDIA's NGX SDK makes it: the direct path that loads it is under HOOKSHOT_NGX.
+    /Brepro: no time stamp in it, so the same source makes the same bytes (make_game.py's finish passes an unchanged one
+    over). It never changes a setting of Windows and turns off no check of NVIDIA's: it only makes the model's four calls.
+    0, or 1 with the failure said"""
+    dst = os.path.join(out, NR_FORWARDER)
+    src = os.path.normpath(os.path.join(GPU, "vk", "dlss_nr_forwarder.c"))
+    cmd = [cc] + toolchain.native_target() + toolchain.native_link() + ["-shared", "-O2", "-g0", "-o", dst, src,
+                                                                       toolchain.link_opt("/Brepro")]
+    t = time.time()
+    r = run_link(cmd, dst)
+    if r.returncode:
+        print("%s link FAILED" % NR_FORWARDER)
+        print((r.stdout + r.stderr)[-3000:])
+        return 1
+    print("linked %s: %d KB (%.1fs)" % (dst, os.path.getsize(dst) >> 10, time.time() - t))
+    return 0
+
+
 def ngx_link(sdk, mingw):
     """What triforce_vk.dll's link adds for NVIDIA DLSS on Windows: NVIDIA's library and the registry calls it makes; with
     llvm-mingw, not Microsoft's C++ runtime it names (libcpmt: vk_ngx_msvc_rt.cpp has what it needs of it, and the other
@@ -1080,7 +1105,12 @@ def giants_counted():
     return _giants
 
 
-def mem_need(src):
+# ((Triforce, 12-05, the AMD fixes package's docs/rust-launcher.md S3) a lifted file compiled with its giants cut (mem_need's cut): 100 MB + 62 MB per
+# MB of C, and at least 1.2 GB for a hot piece and for a file whose giants were cut)
+CUT_BASE_MB, CUT_MB_PER_MB, CUT_FLOOR_MB = 100, 62, 1200
+
+
+def mem_need(src, cut=None):
     """What compiling a file takes at its peak, in MB, a little over. Measured on a cold build (clang 23, x86-64): a chunk of lifted
     code 0.4 GB + 50 MB per MB of C + 250 MB per MB of its largest function (1.5 GB for 24 MB of small functions, 2.2 GB for a 6 MB
     function alone); a hot piece 0.8-1.3 GB whatever its size (-O2, the profile, inlining); the runtime's C files ~0.2 GB, the C++
@@ -1092,7 +1122,16 @@ def mem_need(src):
     more now adds GIANT_MB for each MB squared, in a chunk and in a hot piece: of the 76 game files measured none is then
     under by more than 250 MB, which the gate's reserve covers. Counted too low, such a file was started beside the others
     on a PC without the memory for it, where Windows pages and Linux stops the compiler. Only on a PC short of memory:
-    giants_counted."""
+    giants_counted.
+    ((Triforce, 12-05, the AMD fixes package's docs/rust-launcher.md S3) cut: what the compiler is given when the build cuts the giants into pieces
+    (compile_one, HOOKSHOT_SPLIT_GIANTS, on by default): the lifted file itself, or its copy with the giants cut. Measured
+    with HOOKSHOT_MEM_LOG on a cold build of v0.9.2 (clang 23, Windows, 16 threads, 32 GB), the 76 game files so compiled
+    took 60 to 62 MB per MB of C whatever their functions, and the formula above counted them 350 MB over at the median:
+    the hot pieces 1.5 GB where they took 0.55 to 1.05, the 24 MB chunks 1.65 to 1.85 where they took 1.3 to 1.5, and the
+    gate ran ~10 compilers of 16 on that count. Counted by what they took (CUT_BASE_MB + CUT_MB_PER_MB per MB, at least
+    CUT_FLOOR_MB for a hot piece and a file whose giants were cut: two such took 1.0 and 1.17 GB at 6 and 10 MB), none of
+    the 76 is under, by 27 MB at the least and 220 at the median. Only where memory is not short (giants_counted: there as
+    before), and only when every giant of the file was cut: one left whole (split_giants refuses some) is counted as before"""
     name = os.path.basename(src)
     if name.startswith("code_"):
         with open(src, "rb") as f:
@@ -1101,6 +1140,17 @@ def mem_need(src):
         # ((Triforce, 11-22, the performance audit's IO-40) lifted_c.definitions: HEAD_BYTES's matches, found by jumps)
         starts = [m.start() - 1 for m in lifted_c.definitions(text)] + [len(text)]
         sizes = [b - a for a, b in zip(starts, starts[1:])]
+        if cut is not None and not giants_counted():
+            import split_giants
+            giants = [m.group(1) for m, s in zip(lifted_c.definitions(text), sizes) if s >= split_giants.MIN_KB << 10]
+            pieces = b""
+            if giants and cut != src:
+                with open(cut, "rb") as f:
+                    pieces = f.read()
+            # (a giant cut has its pieces s_<addr>_<n> in the copy: split_giants.split_function)
+            if all(b"uintptr_t s_" + g[2:] + b"_0(" in pieces for g in giants):
+                need = CUT_BASE_MB + CUT_MB_PER_MB * len(text) / (1 << 20)
+                return int(max(need, CUT_FLOOR_MB) if giants or name.startswith("code_hot") else need)
         giant = GIANT_MB * sum((s / (1 << 20)) ** 2 for s in sizes if s >= GIANT_BYTES) if giants_counted() else 0
         if name.startswith("code_hot"):
             return int(COMPILER_MB + giant)
@@ -1135,8 +1185,9 @@ class MemoryGate:
         self.reserve = float(os.environ.get("HOOKSHOT_MEM_RESERVE_GB") or 1.5) * 1024
         self.floor = max(1, min(4, (os.cpu_count() or 2) // 2)) if os.name == "nt" else 1
 
-    def enter(self, src):
-        need = mem_need(src)
+    def enter(self, src, need=None):
+        """need: the compile's own count (compile_one's mem_need with what the compiler is given), else mem_need(src)"""
+        need = mem_need(src) if need is None else need
         with self.cv:
             while not self.stopped and len(self.running) >= self.floor:
                 free = free_mb()
@@ -1344,8 +1395,8 @@ def a64_rt_flags(fl, opt):
 # -opt-disable; LLVM skips only passes it marks optional, so the code stays correct). Measured elsewhere on single chunks:
 # -21..-34% compile time, +3..5% code, the same peak memory; -O1's inliner barely inlines lifted code (the same call counts),
 # but the few helpers it did inline (third_party/a64-kit's VFPX_HEADER a64_v_* helpers, VSET_HEADER's and FPX_FZ_HEADER's
-# fallbacks) became real calls there (+4.6% game CPU) until they were made always_inline in the lifter: that lifter change is
-# not made here, so measure with it. A chunk with a function of HOOKSHOT_LIGHT_PASSES_KB (1024) KB of C or more keeps every
+# fallbacks) became real calls there (+4.6% game CPU) until they were made always_inline in the lifter: ((Triforce, 12-04))
+# VFPX_HEADER's seven are made so here by nx2/fastvec.py (A64_V_INLINE; the others already were). A chunk with a function of HOOKSHOT_LIGHT_PASSES_KB (1024) KB of C or more keeps every
 # pass: without the module passes a giant function's later passes blow up (3.25-4.7 GB, 8x the time). The hot pieces (code_hot*)
 # keep theirs (-O2 and the profile). The flags are part of each object's key (object_key), so a light object and a full one are
 # never taken for each other. opt-bisect-verbose=false: without it the option prints a line for every pass on every function
@@ -1836,11 +1887,14 @@ def compile_one(job):
                           "happening, check the drive for errors and test the memory"
                           % (src, data.count(b"\n", 0, at) + 1, at - data.rfind(b"\n", 0, at)))
     del data   # (not held while the compiler runs: a 26 MB file per job)
-    c_src = src
+    c_src, cut = src, None
     if any(f.startswith("-DHOOKSHOT_SPLIT_GIANTS=") for f in fl):   # ((Triforce) HOOKSHOT_SPLIT_GIANTS: a copy with the giants cut, if any)
         import split_giants
-        c_src = split_giants.compile_copy(src, obj, fl)
-    lease = GATE.enter(src) if GATE else None   # (the whole file's need: the pieces' is less)
+        c_src = cut = split_giants.compile_copy(src, obj, fl)
+    # ((Triforce, 12-05, the AMD fixes package's docs/rust-launcher.md S3) counted by what the compiler is given: a file compiled with its giants cut
+    # by what such files took (mem_need's cut), any other by the whole file's need, as before)
+    need = mem_need(src, cut) if GATE or MEM_LOG else 0
+    lease = GATE.enter(src, need) if GATE else None
     t = time.time()
     peak = [0]
     try:
@@ -1857,7 +1911,7 @@ def compile_one(job):
         if c_src != src and os.path.exists(c_src):
             os.remove(c_src)
     if MEM_LOG:
-        print("@@mem %s %d %d %.1f" % (os.path.basename(src), peak[0], mem_need(src), time.time() - t), flush=True)
+        print("@@mem %s %d %d %.1f" % (os.path.basename(src), peak[0], need, time.time() - t), flush=True)
     r = subprocess.CompletedProcess(p.args, p.returncode, out, err)
     if r.returncode:
         failure = r.stderr or r.stdout or "Compiler exited with status %d without diagnostics." % r.returncode
@@ -2515,6 +2569,9 @@ def main():
         if LINUX and not check_vk_symbols(vdll):
             return 1
         print("linked %s: %d MB (%.0fs)" % (vdll, os.path.getsize(vdll) >> 20, time.time() - t))
+        # ((Triforce) DLSS 5's forwarder beside it, in a Windows build with NVIDIA DLSS: link_nr_forwarder)
+        if NGX_SDK and not LINUX and link_nr_forwarder(out, cc):
+            return 1
     if a.dll and not a.only:
         dll = os.path.join(out, "hookshot_game.dll")   # (+ hookshot_game.map: crash offsets -> f_<guest address>)
         t = time.time()

@@ -70,6 +70,11 @@ typedef unsigned long DWORD;
 static LONG InterlockedExchange(volatile LONG *p, LONG v) { LONG o = *p; *p = v; return o; }
 static LONG InterlockedCompareExchange(volatile LONG *p, LONG v, LONG c) { LONG o = *p; if (o == c) *p = v; return o; }
 static void Sleep(int ms) { (void)ms; }
+/* ((Triforce) hos_bind's and the Layout preset's Auto's lock: one thread here */
+typedef int SRWLOCK;
+#define SRWLOCK_INIT 0
+static void AcquireSRWLockExclusive(SRWLOCK *l) { (void)l; }
+static void ReleaseSRWLockExclusive(SRWLOCK *l) { (void)l; }
 static void hos_log(const char *f, ...) { (void)f; }
 static const char *ini_dir;
 /* (the separator the system's own path has: nn_hid.c looks for a backslash first, so a mixed path finds the wrong folder) */
@@ -82,6 +87,16 @@ static DWORD GetModuleFileNameA(void *m, char *b, DWORD n) { (void)m; return (DW
 #define hos_game_path_a(b,n) GetModuleFileNameA(0,b,n)
 static int held[256];
 static int key(int vk) { return held[vk & 255]; }
+/* ((Triforce, 12-06) the game's menus in front (host/oot_menu.c hos_oot_menu_front) and the renderer's HOS_OPT_MENU_FACE: the
+   Nintendo preset's A on the right, B at the bottom, unless a check sets another */
+static int menu_front_now, menu_face_now = HOS_PAD_EAST | HOS_PAD_SOUTH << 4;
+int hos_oot_menu_front(void) { return menu_front_now; }
+/* ((Triforce) the Layout preset row's value (HOS_OPT_PAD_LAYOUT): -1, the menu has not read its file, unless a check sets it */
+static int layout_row_now = -1;
+int rx_option(int id, int otherwise) {
+    return id == HOS_OPT_MENU_FACE ? menu_face_now : id == HOS_OPT_PAD_LAYOUT ? layout_row_now : otherwise;
+}
+static int tap_hold_off(const char *v) { return v && (!strcmp(v, "0") || !strcmp(v, "off") || !strcmp(v, "no") || !strcmp(v, "false")); }
 """
 
 MAIN = r"""
@@ -163,6 +178,28 @@ int main(int argc, char **argv) {
     CHECK(hos_binding(HOS_BIND_PAD, HOS_SW_A, 1) == -1 && bound_pad_buttons(paddle) == 1ULL << HOS_SW_B && bound_pad_buttons(face) == a);
     hos_bind(HOS_BIND_PAD, HOS_SW_B, 1, -1);
     CHECK(bound_pad_buttons(paddle) == 0 && bound_pad_buttons(face) == a);
+    {   /* ((Triforce, 12-06) his "if you change the A button to right trigger, you can no longer press A to select things in the
+           title menu": A on ZR and X on the right face button. In play the bindings rule; in a game menu the preset's right
+           face button is A (not X) and the bottom one B, and A's own trigger still presses A there */
+        const int a0 = hos_binding(HOS_BIND_PAD, HOS_SW_A, 0), x0 = hos_binding(HOS_BIND_PAD, HOS_SW_X, 0);
+        const uint64_t rt = 1ULL << HOS_PAD_RTRIGGER, east = 1ULL << HOS_PAD_EAST, south = 1ULL << HOS_PAD_SOUTH;
+        const uint64_t b_ = 1ULL << HOS_SW_B, x = 1ULL << HOS_SW_X;
+        hos_bind(HOS_BIND_PAD, HOS_SW_A, 0, HOS_PAD_RTRIGGER);
+        hos_bind(HOS_BIND_PAD, HOS_SW_X, 0, HOS_PAD_EAST);
+        CHECK(bound_pad_buttons(rt) == a && bound_pad_buttons(east) == x && bound_pad_buttons(south) == b_);
+        menu_front_now = 1;
+        CHECK(bound_pad_buttons(east) == a && bound_pad_buttons(rt) == a && bound_pad_buttons(south) == b_);
+        CHECK(bound_pad_buttons(east | south) == (a | b_));
+        menu_face_now = HOS_PAD_SOUTH | HOS_PAD_EAST << 4;   /* (the Xbox / PC preset: A at the bottom, B on the right) */
+        CHECK(bound_pad_buttons(south) == a && bound_pad_buttons(east) == b_);
+        menu_face_now = HOS_PAD_EAST | HOS_PAD_EAST << 4;   /* (no two face buttons: the bindings, as in play) */
+        CHECK(bound_pad_buttons(east) == x && bound_pad_buttons(rt) == a);
+        menu_front_now = 0, menu_face_now = HOS_PAD_EAST | HOS_PAD_SOUTH << 4;
+        CHECK(bound_pad_buttons(east) == x);
+        hos_bind(HOS_BIND_PAD, HOS_SW_X, 0, x0);
+        hos_bind(HOS_BIND_PAD, HOS_SW_A, 0, a0);
+        CHECK(bound_pad_buttons(face) == a);
+    }
     hos_bind(HOS_BIND_PAD, HOS_SW_A, 1, HOS_PAD_RPADDLE1);
     const int y0 = hos_binding(HOS_BIND_PAD, HOS_SW_Y, 0);   /* (another button's only input into an empty Input 2: refused) */
     hos_bind(HOS_BIND_PAD, HOS_SW_B, 1, y0);
@@ -227,6 +264,7 @@ class BoundKeysTests(unittest.TestCase):
         hid = (ROOT / "host" / "nn_hid.c").read_text(encoding="utf-8")
         code = [block(hid, "static int kmap_down("),
                 between(hid, "static const char *const bind_names[HOS_KEY_N]", "\nvoid hos_bind("),   # (its definition: the live input declares it)
+                block(hid, "static void menu_face("),   # ((Triforce, 12-06) A and B in the game's menus
                 block(hid, "static uint64_t bound_pad_buttons("),
                 between(hid, "static int mouse_vk_slot(", "static int bound_down("),
                 block(hid, "static int key_is_a_control(int vk) {"),   # ((Triforce, 11-30) the sensitivity keys' rule
@@ -249,6 +287,93 @@ class BoundKeysTests(unittest.TestCase):
             self.assertEqual(build.returncode, 0, build.stderr)
             run = subprocess.run([str(binary), str(tmp)], text=True, capture_output=True, timeout=30)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+    def test_layout_auto(self):
+        """((Triforce) The Layout preset's Auto (host/nn_hid.c layout_auto_tick): a new profile's face buttons follow the first
+        controller, a Switch pad's on the right, any other's at the bottom; a file with a layout or a face button bound keeps
+        them; the row's choice wins once the menu has read the file; a binding made since is never put back; with no controller
+        the faces stay; the face buttons' defaults are Auto's while it has put a PC pad's on"""
+        compiler = shutil.which("gcc") or shutil.which("clang")
+        if not compiler:
+            self.skipTest("no C compiler")
+        hid = (ROOT / "host" / "nn_hid.c").read_text(encoding="utf-8")
+        code = "\n".join([between(hid, "static const char *const bind_names[HOS_KEY_N]", "\nvoid hos_bind("),
+                          between(hid, "int hos_binding_is_default(", "int hos_rebind_control("),
+                          block(hid, "static void layout_auto_tick(")])
+        code = code.replace("GetModuleFileNameA(NULL,", "GetModuleFileNameA(0,")
+        stand_ins = r"""
+static int pad_face = -1, xinput_now;   /* (the first SDL controller's face, HOS_PROMPT_*, -1 none; XInput has one) */
+int hos_prompts_first_pad_face(void) { return pad_face; }
+int hos_xinput_pads(void) { return xinput_now; }
+static int64_t clock_ns = 1000000000LL;
+static int64_t hos_now_ns(void) { return clock_ns += 300000000LL; }   /* (past the tick's quarter second each time) */
+"""
+        main = r"""
+static int fails;
+#define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); fails++; } } while (0)
+static int faces(int a, int b, int x, int y) {
+    return hos_binding(HOS_BIND_PAD, HOS_SW_A, 0) == a && hos_binding(HOS_BIND_PAD, HOS_SW_B, 0) == b &&
+           hos_binding(HOS_BIND_PAD, HOS_SW_X, 0) == x && hos_binding(HOS_BIND_PAD, HOS_SW_Y, 0) == y;
+}
+#define NINTENDO HOS_PAD_EAST, HOS_PAD_SOUTH, HOS_PAD_NORTH, HOS_PAD_WEST
+#define PC HOS_PAD_SOUTH, HOS_PAD_EAST, HOS_PAD_WEST, HOS_PAD_NORTH
+static void tick(void) { layout_auto_tick(hos_now_ns(), 0); }
+int main(int argc, char **argv) {
+    ini_dir = argv[1];
+    const int auto_file = argv[2][0] == 'a';
+    binds_load();
+    const int was[4] = {hos_binding(HOS_BIND_PAD, HOS_SW_A, 0), hos_binding(HOS_BIND_PAD, HOS_SW_B, 0),
+                        hos_binding(HOS_BIND_PAD, HOS_SW_X, 0), hos_binding(HOS_BIND_PAD, HOS_SW_Y, 0)};
+    pad_face = HOS_PROMPT_XBOX, tick();
+    if (!auto_file) {   /* (a file with a layout, or a face button bound: nothing moves by itself) */
+        CHECK(faces(was[0], was[1], was[2], was[3]));
+        return fails != 0;
+    }
+    CHECK(faces(PC));
+    CHECK(hos_binding_is_default(HOS_SW_A) && hos_binding_is_default(HOS_SW_Y));   /* (Auto's are the defaults now) */
+    pad_face = -1, tick();
+    CHECK(faces(PC));   /* (the pad unplugged: the faces stay) */
+    pad_face = HOS_PROMPT_SWITCH, tick();
+    CHECK(faces(NINTENDO));   /* (a Pro Controller: A on the right) */
+    pad_face = -1, xinput_now = 1, tick();
+    CHECK(faces(PC));   /* (XInput alone: an Xbox layout) */
+    xinput_now = 0, pad_face = HOS_PROMPT_PS5;
+    hos_bind(HOS_BIND_PAD, HOS_SW_ZL, 0, HOS_PAD_SOUTH);   /* (a binding of the player's since: ZL on the bottom, A takes ZL's) */
+    tick();
+    CHECK(hos_binding(HOS_BIND_PAD, HOS_SW_ZL, 0) == HOS_PAD_SOUTH);   /* (the same kind of pad: nothing put back) */
+    CHECK(hos_binding(HOS_BIND_PAD, HOS_SW_A, 0) == HOS_PAD_LTRIGGER);
+    CHECK(hos_reset_binding(HOS_SW_ZL) == 0);   /* (A has ZL's default: a reset takes nothing) */
+    hos_bind(HOS_BIND_PAD, -1, 0, 0);   /* (Reset to defaults on Auto with a PC pad: its faces) */
+    CHECK(faces(PC) && hos_binding(HOS_BIND_PAD, HOS_SW_ZL, 0) == HOS_PAD_LTRIGGER);
+    layout_row_now = 0, tick();   /* (the menu read the file, the row is Nintendo now: Auto off, the defaults the Switch's) */
+    CHECK(faces(PC) && !hos_binding_is_default(HOS_SW_A));
+    pad_face = HOS_PROMPT_SWITCH, tick();
+    CHECK(faces(PC));
+    layout_row_now = 4, tick();   /* (Auto chosen on the row: at once) */
+    CHECK(faces(NINTENDO) && hos_binding_is_default(HOS_SW_A));
+    return fails != 0;
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="triforce-layout-auto-") as tmp:
+            tmp = Path(tmp)
+            (tmp / "t.c").write_text(PRELUDE + stand_ins + code + main, encoding="utf-8")
+            binary = tmp / ("t.exe" if sys.platform == "win32" else "t")
+            build = subprocess.run([compiler, "-std=gnu11", "-Wall", "-Wno-unused-function", "-I", str(ROOT / "gpu" / "vk"),
+                                    "-I", str(ROOT / "gpu"), str(tmp / "t.c"), "-o", str(binary)], text=True, capture_output=True)
+            self.assertEqual(build.returncode, 0, build.stderr)
+            files = {"new profile": ("key_move_up=90,0\n", "auto"), "no file": (None, "auto"),
+                     "Auto saved": ("layout_preset=4\npad_a=1\npad_b=0\n", "auto"),
+                     "a layout saved": ("layout_preset=0\n", "fixed"), "a face bound": ("pad_a=0\npad_b=1\n", "fixed"),
+                     "Custom saved": ("layout_preset=3\npad_a=0\n", "fixed")}
+            for name, (text, kind) in files.items():
+                with self.subTest(name):
+                    ini = tmp / "triforce_options.ini"
+                    if ini.exists():
+                        ini.unlink()
+                    if text is not None:
+                        ini.write_text(text, encoding="utf-8")
+                    run = subprocess.run([str(binary), str(tmp), kind], text=True, capture_output=True, timeout=30)
+                    self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
 
 if __name__ == "__main__":

@@ -17,8 +17,9 @@
 // Later keeps the saved settings for the next start and is not asked again until they change; Restart now saves and
 // closes the window as the player would, and the game starts again (WM_APP + 9: host/hos_relaunch.c).
 // (Triforce, 11-10) The menu is drawn as the game's own Options screen (SystemOption_00 of its layout archive): the System
-// screens' header with the options' categories across it as the pause menu has its own (Display, Graphics, Audio, Controls,
-// System; L and R, Q and E), the rows on the game's plates in its list column, the caption plate at the right, the guides at
+// screens' header with the options' categories across it as the pause menu has its own (Display, Graphics, Performance,
+// Audio, Controls, Gameplay, System, Debug since 12-06; L and R, Q and E), the rows on the game's plates in its list column, the
+// caption plate at the right, the guides at
 // the foot, in the game's fonts and with its button icons (vk_ui.h, vk_game_tex.h, vk_imgui.cpp: all read from the player's
 // game files at run time). The Debug tab is always shown (11-15, the owner: "make debug on by default and remove the alt+g
 // shortcut"; Alt+G unlocked it before). The Menu size row is gone: the game's menus have one size. The FPS counter is a HUD counter (the
@@ -63,6 +64,7 @@
 #include "vk_ui.h"
 #include "vk_menu_keys.h"   // (which gamepad buttons confirm and go back: those A and B are bound to)         // (how it looks: Dear ImGui, vk_imgui.h)
 #include "vk_dlss.h"
+#include "dlss_nr_support.h"   // ((Triforce) DLSS 5's reasons, the DLSS 5 row's line (hn_dlss5): translated here
 #include "dlss_checks.h"   // ((Triforce) 12-02) dlssg_offered's rule
 #include "vk_fsr3.h"      // (the Upscaler row: whether AMD FSR 3.1 runs on this GPU)
 #include "vk_fsr3fi.h"    // (the Frame generation row: whether FSR 3.1 makes the frame)
@@ -93,6 +95,9 @@
 #include "vk_aa.h"          // (...RX_VK_AA over it, and whether the game's pass was there to replace)
 #include "vk_n64.h"         // ((Triforce, N64 Classic, step 4) its TV in the window filter's place)
 #include "evil_hd.h"         // ((Triforce, 11-23) the Evil HD row: what it puts over the rows below it)
+#include "rt_preset.h"       // ((Triforce, 12-08) the Ray tracing row: its presets over the Ray tracing settings page's rows
+#include "rt_offered.h"      // (...and whether this GPU is offered them: row_shown)
+#include "vk_rt.h"           // (...rt::scene_supported, whether the device traces)
 #include "tex_detail.h"     // (the Texture detail row: the levels' names, RX_VK_TEX_DETAIL)
 #include "fps_cap.h"        // (the Game frame rate cap row's Monitor's rate)
 #include "ultrawide_rows.h" // ((Triforce) the Ultrawide row's shapes, and its old Monitor's shape read before options_version 6)
@@ -108,6 +113,7 @@
 #include "achievement_rows.h"   // (Triforce: the achievements the host names, their notice and their page)
 #include "save_file_rows.h"     // (Triforce: the save files the host names, and the title's file select)
 #include "menu_sound_events.h"   // (Triforce: the options' own sounds: which one a tick asks for, and their queue to the host)
+#include "radial_menu.h"        // ((Triforce) the radial menus and the Assignable D-Pad: their rows, their sounds, their drawing
 #include "title_tabs.h"          // ((Triforce) the title's Mods and Save Select tabs at the picture's top left: where they are)
 #include "mods_entry_anim.h"     // ((Triforce, 11-19) the Mods entry under the title's list: the game's entries' animations)
 #include "focus_anim.h"          // ((Triforce, 11-19) Mods and Quit under the System list, Quit's dialog: the game's buttons' and dialogs')
@@ -154,14 +160,20 @@ namespace {
 
 // (Triforce) The tabs across the Options screen's header, as the pause menu's categories: a kind of option each. Debug is the
 // last, always shown (debug_shown)
+// ((Triforce, 12-06, the owner: "the way we have things laid out kind of isn't intuitive. And the descriptions are not
+// helpful") Eight tabs: Performance (the frame rate's rows and frame generation, from Graphics) and Gameplay (the game's own
+// rules, achievements, amiibo and the mods' cheats, from System) are new; the long groups went onto pages of their own
+// (kSubPages): Color & tone and HUD layout under Display, the DualSense's speaker under Audio, Hold to toggle under Controls)
 enum MenuTab {
     TAB_DISPLAY = 0,
     TAB_GRAPHICS = 1,
-    TAB_AUDIO = 2,
-    TAB_CONTROLS = 3,
-    TAB_SYSTEM = 4,
-    TAB_DEBUG = 5,   // (the OoT debug tools of #785 and the developer's rows, a tab of their own)
-    TAB_COUNT = 6,
+    TAB_PERFORMANCE = 2,
+    TAB_AUDIO = 3,
+    TAB_CONTROLS = 4,
+    TAB_GAMEPLAY = 5,
+    TAB_SYSTEM = 6,
+    TAB_DEBUG = 7,   // (the OoT debug tools of #785 and the developer's rows, a tab of their own)
+    TAB_COUNT = 8,
     TAB_MOTION = TAB_COUNT,   // (hookshot: not a tab of the strip, the Motion page that the Controls tab's Motion row
                               // opens: one past the strip's tabs, so a tab added before TAB_COUNT moves it along)
     TAB_VRPAGE = TAB_MOTION + 1,   // ((Triforce VR) the VR Controls page that the Controls tab's VR Controls row opens)
@@ -173,8 +185,17 @@ enum MenuTab {
     TAB_SIM_TURF = TAB_N64 + 1,   // ((Triforce, 11-24) the Simulated turf page that the Graphics tab's Simulated turf row opens:
                                   // no tab shows it. Its values are each area's, in sim_turf_settings.ini, read after the options
                                   // file: the options file's lines of its rows are the last ones shown, read by nothing)
-    TAB_HIDDEN = TAB_SIM_TURF + 1    // ((Triforce, options_version 7) saved values a merged row stands for: never shown, merged_rows.h)
+    // ((Triforce, 12-06) the pages a row of a tab opens, as the Motion page: kSubPages has which row and which tab)
+    TAB_TONE = TAB_SIM_TURF + 1,      // (Display's Color & tone: the tone mapper and RenoDX's grading rows)
+    TAB_HUD = TAB_TONE + 1,           // (Display's HUD layout: HUD placement and Custom's nine rows)
+    TAB_PADAUDIO = TAB_HUD + 1,       // (Audio's DualSense speaker & headphones: the speaker, the jack and each kind of sound)
+    TAB_TOGGLES = TAB_PADAUDIO + 1,   // (Controls' Hold to toggle: a row for each button)
+    TAB_RT = TAB_TOGGLES + 1,         // ((Triforce, 12-08) Graphics' Ray tracing settings: a row for each ray-traced part)
+    TAB_DLSS5 = TAB_RT + 1,           // ((Triforce) Graphics' DLSS 5 settings: the DLSS 5 model's tuning rows, dlss5_shown)
+    TAB_HIDDEN = TAB_DLSS5 + 1    // ((Triforce, options_version 7) saved values a merged row stands for: never shown, merged_rows.h)
 };
+/// (a slot for every tab and page that shows rows: tab_selected, and the rows' scrolling, scroll_at and its kin)
+constexpr int kTabSlots = TAB_HIDDEN;
 
 struct Row {
     MenuTab tab;
@@ -204,6 +225,63 @@ const char* hint_in(const char* const* t, int n, int lo, int v, int variant) {
         static const char* const t[] = {__VA_ARGS__};                                                                        \
         return hint_in(t, (int)(sizeof t / sizeof t[0]), lo, v, variant);                                                    \
     }
+// ((Triforce, 12-06) The pages a row of a tab opens (the Motion page's way, now for every one): the row's name on its tab,
+// and the page, a MenuTab no strip shows, whose rows follow that row in the table. Confirm on the row (or a click) opens
+// the page; Back, L or R leave it for its tab, which the strip shows lit meanwhile (strip_tab). The Controls row is not one:
+// it opens the bindings' grid, page 1, with its own rows (TAB_PAGE)
+constexpr char kToneRow[] = "Color & tone";
+constexpr char kHudRow[] = "HUD layout";
+constexpr char kPadAudioRow[] = "DualSense speaker";   // ((12-06) not "& headphones": it ran into its value box)
+constexpr char kTogglesRow[] = "Hold to toggle";
+constexpr char kRtRow[] = "Ray tracing settings";   // ((Triforce, 12-08))
+constexpr char kDlss5Row[] = "DLSS 5 settings";   // ((Triforce) the Graphics tab's row that opens the DLSS 5 page)
+struct SubPage {
+    MenuTab page, tab;
+    const char* row;     // (the row that opens it, on tab)
+    const char* title;   // (its name where a page's is shown: the tuning bar)
+};
+constexpr SubPage kSubPages[] = {
+    {TAB_MOTION, TAB_CONTROLS, "Motion", "Motion"},
+    {TAB_N64, TAB_GRAPHICS, "Remembered settings", "N64 Classic"},
+    {TAB_SIM_TURF, TAB_GRAPHICS, "Simulated turf", "Simulated turf"},   // ((11-30) its row is gone: nothing opens it)
+    {TAB_TONE, TAB_DISPLAY, kToneRow, kToneRow},
+    {TAB_HUD, TAB_DISPLAY, kHudRow, kHudRow},
+    {TAB_PADAUDIO, TAB_AUDIO, kPadAudioRow, "DualSense"},
+    {TAB_TOGGLES, TAB_CONTROLS, kTogglesRow, kTogglesRow},
+    {TAB_RT, TAB_GRAPHICS, kRtRow, "Ray tracing"},
+    {TAB_DLSS5, TAB_GRAPHICS, kDlss5Row, kDlss5Row},
+    {TAB_VRPAGE, TAB_CONTROLS, "VR Controls", "VR Controls"},   // ((Triforce VR) its rows: the hand controllers'
+    {TAB_3DPAGE, TAB_DISPLAY, "3D Settings", "3D Settings"},    // ((Triforce VR) Display's 3D Style: flat screen 3D's
+    {TAB_VRSET, TAB_DISPLAY, "VR Settings", "VR Settings"},     // ((Triforce VR) Display's 3D Style: the headset's view
+};
+/// The strip's tab a tab or page is shown under: a page's tab (the Controls page's rows, TAB_PAGE: Controls), else itself
+int strip_tab(int t) {
+    if (t == TAB_PAGE) return TAB_CONTROLS;
+    for (const SubPage& p : kSubPages)
+        if (p.page == t) return p.tab;
+    return t;
+}
+/// Whether t is one of kSubPages' pages (Back leaves it for its tab)
+bool is_sub_page(int t) {
+    for (const SubPage& p : kSubPages)
+        if (p.page == t) return true;
+    return false;
+}
+/// The page a row opens, -1 none (a heading of the same name opens nothing)
+int page_of_row(const Row& r) {
+    if (r.value || r.heading || r.cheat >= 0) return -1;
+    for (const SubPage& p : kSubPages)
+        if (r.tab == p.tab && !strcmp(r.name, p.row)) return p.page;
+    return -1;
+}
+/// A tab's or a page's name, as the strip and the tuning bar show it
+const char* tab_title(int t) {
+    static const char* const strip[TAB_COUNT] = {"Display", "Graphics", "Performance", "Audio", "Controls", "Gameplay", "System", "Debug"};
+    if (t >= 0 && t < TAB_COUNT) return strip[t];
+    for (const SubPage& p : kSubPages)
+        if (p.page == t) return p.title;
+    return "";
+}
 const char* tx_framegen(int v) {
     // (Triforce: the last is AMD's frame generation library, vk_fsr4.h fsr4fg. A saved AMD FSR 4 on a PC where the library
     // cannot make the frames shows what runs there, 2x: framegen_rows.h shown. (FG-1) Named by the version AMD's library makes
@@ -301,9 +379,9 @@ const char* tx_dlssg(int v) { return v == 1 ? "2x" : v == 2 ? "3x" : v == 3 ? "4
 /// (what runs in this session, or why not: vk_dlssg.cpp. Variant 0 stands for the longest line, for the menu's height)
 const char* hn_dlssg(int v, int variant) {
     if (variant > 0) return nullptr;
-    if (variant == 0) return "Not on this graphics card or driver: it needs an RTX 40 or 50 card.";
+    if (variant == 0) return "Not on this graphics card or driver: it needs an NVIDIA RTX 40 or 50 series card.";
     if (!v) return "Off.";
-    return mkwvk::dlssg::asked() ? mkwvk::dlssg::status() : "Starts with the next start of the game.";
+    return mkwvk::dlssg::asked() ? mkwvk::dlssg::status() : "Starts the next time the game starts.";
 }
 const char* tx_menu_shortcut(int v) {
     // (F1 is never turned off: the menu is always one key away. Esc as well, as a PC game's pause menu)
@@ -320,18 +398,19 @@ const char* tx_hdr_mode(int v) { return v == mr7::HDR_RENODX ? "Native + RenoDX"
 /// create_swapchain): the player is told what to change, not sent to a setting that is already right. Variants: the
 /// value's own line, then each reason
 const char* hn_hdr_mode(int v, int variant) {
+    // ((Triforce, 12-06) in a player's words: what each value looks like, and what to do where HDR does not come)
     static const char* const t[] = {
-        "The usual SDR picture.",
-        "The game's SDR picture shown on an HDR display: its white at Paper white, its highlights up to Peak brightness.",
-        "The game's own HDR, told your display's Paper white and Peak brightness.",
-        ("The game's own HDR with RenoDX's tone mapping, eye adaptation and color grading in place of the game's (the RenoDX "
-         "rows below). RenoDX is by Carlos Lopez (clshortfuse), under the MIT license.")};
+        "The usual picture, without HDR.",
+        "The game's usual picture shown in HDR: white at Paper white, highlights up to Peak brightness.",
+        "The game's own HDR, set to your screen's Paper white and Peak brightness: the best HDR picture.",
+        ("The game's own HDR with RenoDX's tone mapping and color controls (Color & tone, below). RenoDX is by Carlos Lopez "
+         "(clshortfuse), under the MIT license.")};
     static const char* const why[] = {
-        "The picture stays SDR: the graphics driver offers no HDR output (no VK_EXT_swapchain_colorspace).",
-        "The picture stays SDR: HDR is off for this display in Windows' display settings.",
-        ("The picture stays SDR: Windows has HDR on, but the graphics driver offers the game no HDR output. Reinstall the "
-         "driver with a clean install, then restart the PC."),
-        "The picture stays SDR: the display offers no HDR output. Is HDR on in the display settings?"};
+        "Still SDR: your graphics driver offers no HDR output.",
+        "Still SDR: HDR is off for this screen in Windows' display settings.",
+        ("Still SDR: Windows has HDR on, but your graphics driver doesn't offer it to the game. Reinstall the driver with a "
+         "clean install, then restart the PC."),
+        "Still SDR: this screen offers no HDR output. Is HDR on in its display settings?"};
     const int reasons = hdr_sdr_count - 1;   // (every HdrSdrWhy but hdr_sdr_none)
     static_assert(sizeof why / sizeof *why == hdr_sdr_count - 1, "hn_hdr_mode: a line for each HdrSdrWhy but hdr_sdr_none");
     if (v < 0 || v >= (int)(sizeof t / sizeof *t)) return nullptr;
@@ -366,11 +445,12 @@ const char* tx_pacing(int v) {
     static const char* const t[] = {"Off", "Even", "Steady, any rate", "Steady, refresh steps"};
     return t[std::clamp(v, 0, 3)];
 }
-MENU_HINTS(hn_pacing, 0, "Each frame as soon as it is ready.", "Frames at an even interval: less stutter, at up to a frame of delay.",
-           "The game paced to a rate this PC holds here, under the Frame rate cap, each frame shown evenly: for a display with "
-           "G-SYNC or FreeSync, or VSync off.",
-           "As Steady, any rate, kept to whole divisions of the refresh rate (at 240 Hz: 120, 80, 60): for VSync without G-SYNC or "
-           "FreeSync.")   // ((Triforce, 11-26) both at once now: host/nn_vi.c steady_mode follows the row each present
+MENU_HINTS(hn_pacing, 0, "Each frame is shown as soon as it's ready.",
+           "Frames are shown at even intervals: less stutter, for up to a frame more delay.",
+           "Holds a frame rate your PC keeps up here, under the cap, with frames shown evenly. Best with G-SYNC, FreeSync or "
+           "VSync off.",
+           "As Steady, any rate, but only at even fractions of the refresh rate (at 240 Hz: 120, 80, 60). Best with VSync "
+           "and no G-SYNC or FreeSync.")   // ((Triforce, 11-26) both at once now: host/nn_vi.c steady_mode follows the row each present
 // (Triforce) The VSync row (opts.vsync; present_mode.h has what On and Off ask for): the line under its help says what the
 // choice came to on this driver, by the present mode of the swapchain there is, or which switch decides for the run.
 // Variants (every one): each mode the value can come to, then the two switches
@@ -379,18 +459,19 @@ const char* tx_vsync(int v) { return v == 2 ? "Every refresh" : tx_onoff(v); }
 const char* hn_vsync(int v, int variant) {
     static const char* const on[] = {
         "Each frame waits for the screen's next refresh: no tearing.",
-        "The newest finished frame at each refresh of the screen: no tearing, and nothing held back.",
-        "This driver has no tear-free mode that does not hold the frame rate down: frames are shown at once, as with Off.",
+        "The newest frame is shown at each refresh: no tearing, and no frame held back.",
+        "Your driver has no tear-free mode here that keeps the frame rate up: frames are shown at once, as with Off.",
     };
     static const char* const off[] = {
-        "This graphics driver cannot show frames at once here: as On.",
-        "This graphics driver cannot show frames at once here: as On.",
-        "Each frame is shown the moment it is ready: a little less delay, and the picture can tear.",
+        "Your graphics driver can't show frames at once here: it works as On.",
+        "Your graphics driver can't show frames at once here: it works as On.",
+        "Each frame is shown as soon as it's ready: a little less delay, but the picture can tear.",
     };
-    static const char* const fifo_env = "Set for this run by RX_VK_FIFO: each frame waits for the screen's next refresh.";
-    static const char* const immediate_env = "RX_VK_IMMEDIATE asks for frames shown at once in this run, whatever is chosen here.";
-    static const char* const every = "Each frame waits for the screen's next refresh (FIFO): no tearing, at most the screen's rate, "
-                                     "and a frame late for one refresh waits for the next.";
+    // ((Triforce, 12-06) the two switches, unnamed: a player meets them only when something set them for the run)
+    static const char* const fifo_env = "A launch setting makes each frame wait for the screen's next refresh in this run.";
+    static const char* const immediate_env = "A launch setting shows frames at once in this run, whatever is chosen here.";
+    static const char* const every = "Each frame waits for the screen's next refresh: no tearing, at most your refresh rate, and "
+                                     "a late frame waits for the next refresh.";
     if (variant < 0) {
         static const bool fifo = getenv("RX_VK_FIFO") != nullptr, immediate = getenv("RX_VK_IMMEDIATE") != nullptr;
         if (fifo || immediate) return fifo ? fifo_env : immediate_env;
@@ -436,11 +517,11 @@ const char* tx_latency(int v) {
 /// through Streamline with DLSS frame generation (4)
 const char* hn_latency(int v, int variant) {
     static const char* const nv[] = {"Off.", "NVIDIA Reflex: each frame starts as late as it can, for less input delay.",
-                                     "As On, and the graphics card's clocks are kept up as well."};
+                                     "As On, and the graphics card's clocks are kept high too."};
     static const char* const amd[] = {"Off.", "AMD Anti-Lag 2: each frame starts as late as it can, for less input delay. Not "
                                               "used with frame generation."};
-    static const char* const sl = "With DLSS frame generation Reflex runs through NVIDIA Streamline and stays on, as frame "
-                                  "generation needs it. On + Boost keeps the graphics card's clocks up as well.";
+    static const char* const sl = "With DLSS frame generation Reflex stays on, as frame generation needs it. On + Boost keeps "
+                                  "the graphics card's clocks high too.";
     if (variant < 0) {
         if (mkwvk::dlssg::reflex_on()) return sl;
         return latency_vendor() == mr7::LATENCY_AMD ? amd[std::clamp(v, 0, 1)] : nv[std::clamp(v, 0, 2)];
@@ -488,64 +569,60 @@ const char* hn_upscaler(int v, int variant) {
         // ((Triforce, options_version 7) one line per engine: an engine's native AA is the Render resolution's Native (100%),
         // whose own line says so, and its value reads as its engine here (v = ur::engine(v) below). (S7) DLSS's line, DLAA's
         // too, names AMD's RCAS before the HUD; (FSR3-03) FSR 3.1 gives what moves by itself its own motion: no trails said)
+        // ((Triforce, 12-06) in a player's words, the reasons below short: the box keeps the height of the tallest line)
         "The game's own upscaler.",
-        "NVIDIA's, on RTX graphics cards. Sharpness sharpens its 3D before the HUD, with AMD's RCAS. Things that move by "
-        "themselves can trail for now.",
+        "NVIDIA DLSS, on RTX graphics cards: a sharp, steady picture. Things that move on their own can leave faint trails "
+        "for now.",
         nullptr,
-        "AMD's, on any graphics card, built from AMD's own shaders.",
-        "AMD's machine-learned upscaler, with AMD's files beside the game. Things that move by themselves can trail for now.",
+        "AMD FSR 3.1: works on any graphics card.",
+        "AMD FSR 4, AMD's machine-learning upscaler. Things that move on their own can leave faint trails for now.",
         nullptr,
         nullptr,
         // ((Triforce) 11-24)
-        "No upscaler, not even the game's network: the 3D stretched to the output with a plain filter. The fastest, and the "
-        "roughest picture: softer below 100%.",
+        "No upscaler: the 3D is simply stretched to the output. The fastest, and the roughest picture.",
         // ((Triforce) Intel XeSS, its Native AA the Render resolution's Native (100%) as the others')
-        "Intel's machine-learned upscaler, with Intel's libxess.dll beside the game. Sharpness sharpens its 3D before the HUD, "
-        "with AMD's RCAS. Things that move by themselves can trail for now.",
+        "Intel XeSS, Intel's machine-learning upscaler. Things that move on their own can leave faint trails for now.",
         nullptr,
     };
     static const char* const dlss_no[DLSS_WHY_COUNT] = {
         nullptr,
-        "DLSS and DLAA: not in this build (built without NVIDIA's DLSS SDK, see the readme).",
-        "DLSS and DLAA: off for this run (RX_VK_DLSS=0).",
-        "DLSS and DLAA: need an NVIDIA RTX GPU.",
-        "DLSS and DLAA: need a newer NVIDIA driver.",
-        "DLSS and DLAA: DLSS's runtime was not found (the game folder's ngx folder, see the readme).",
-        "DLSS and DLAA: NVIDIA's NGX on Linux loads DLSS's runtime only from a folder named in ASCII (see the readme).",
-        "DLSS and DLAA: NVIDIA's NGX started but gave DLSS nothing to work with (see the log).",
+        "DLSS: not in this build.",
+        "DLSS: turned off by a launch setting.",
+        "DLSS: needs an NVIDIA RTX graphics card.",
+        "DLSS: needs a newer NVIDIA driver.",
+        "DLSS: its files weren't found in the game folder.",
+        "DLSS: on Linux, the game folder's path must be plain ASCII letters.",
+        "DLSS: NVIDIA's driver started, but gave DLSS nothing to work with (the log says more).",
         // ((Triforce) NGX did not start, or did not load the runtime that is there, for a reason it did not say is the GPU)
-        "DLSS and DLAA: NVIDIA's NGX could not start DLSS (the log says why).",
+        "DLSS: NVIDIA's driver couldn't start it (the log says why).",
     };
     static const char* const fsr_no[FSR_WHY_COUNT] = {
         nullptr,
-        "AMD FSR 4: not in this build (see the readme).",
-        "AMD FSR 4: off for this run (RX_VK_FSR4=0).",
-        "AMD FSR 4: AMD's files were not found beside the game (see the readme).",
-        "AMD FSR 4: AMD's files have no FSR 4 for this GPU and driver: it needs a Radeon RX 6000, 7000 or 9000 and AMD's "
-        "driver 26.10.1 or newer.",
+        "FSR 4: not in this build.",
+        "FSR 4: turned off by a launch setting.",
+        "FSR 4: AMD's files weren't found in the game folder.",
+        "FSR 4: needs a Radeon RX 6000, 7000 or 9000 and AMD's driver 26.10.1 or newer.",
     };
     // ((Triforce) why Intel XeSS is not offered (vk_xess.h XessWhy). Its library missing is said on an Intel GPU alone: on
     // another, the line would be on every PC without Intel's file)
     static const char* const xess_no[XESS_WHY_COUNT] = {
         nullptr,
-        "Intel XeSS: Windows only (Intel makes no XeSS library for Linux).",
-        "Intel XeSS: off for this run (RX_VK_XESS=0).",
-        "Intel XeSS: Intel's libxess.dll was not found beside the game (see the readme).",
-        "Intel XeSS: the GPU or its Vulkan driver lacks what XeSS needs (the log says what).",
-        "Intel XeSS: Intel's library does not run on this GPU or driver.",
+        "XeSS: Windows only.",
+        "XeSS: turned off by a launch setting.",
+        "XeSS: Intel's libxess.dll wasn't found in the game folder.",
+        "XeSS: this graphics card or its driver lacks what XeSS needs (the log says what).",
+        "XeSS: Intel's library doesn't run on this graphics card or driver.",
     };
     // ((Triforce, FSR4-1) the engine chosen, off after failing again and again: the game's own stands in for it. FSR 4 by the
     // version AMD's library ran, as the Upscaler row names it (fsr4_name: "AMD FSR 4.1"; "AMD FSR 4" until it was asked).
     // (The reasons above are for an FSR 4 that does not run here, whose version no library has given: its plain name)
     static char fsr4_stood_in[160];
-    snprintf(fsr4_stood_in, sizeof fsr4_stood_in, "The game's own stands in: %s failed four times in a row (the log says "
-             "why). Set the Upscaler again to try it anew.", fsr4_name(false));
+    snprintf(fsr4_stood_in, sizeof fsr4_stood_in, "The game's own is used for now: %s failed four times in a row (the log "
+             "says why). Choose it again to retry.", fsr4_name(false));
     const char* const stood_in[3] = {
-        "The game's own stands in: NVIDIA DLSS failed four times in a row (the log says why). Set the Upscaler again to try "
-        "it anew.",
+        "The game's own is used for now: NVIDIA DLSS failed four times in a row (the log says why). Choose it again to retry.",
         fsr4_stood_in,
-        "The game's own stands in: Intel XeSS failed four times in a row (the log says why). Set the Upscaler again to try "
-        "it anew.",
+        "The game's own is used for now: Intel XeSS failed four times in a row (the log says why). Choose it again to retry.",
     };
     // (now: the value shown and what runs here, with every engine's reasons; every one: as said above, then ((Triforce)
     // XeSS's reasons and its stand-in line after them)
@@ -592,25 +669,31 @@ const char* tx_dlss_model(int v) {
         return b;
     }
     // ((Triforce, 11-22, the performance audit's PRESENT-36, after Source A's) with RX_VK_DLSS_CNN_VRAM=1 the K row on a card
-    // under 7 GB draws with NVIDIA's CNN model, preset E, and says so: what DLSS asks for, vk_dlss.cpp wanted_preset)
-    if (ur::cnn_for_vram(v, dlss_cnn_vram())) return "CNN (E)";
+    // under 7 GB draws with NVIDIA's CNN model, preset E, and says so: what DLSS asks for, vk_dlss.cpp wanted_preset.
+    // ((Triforce, 12-08) under 9 GB while DLSS's feature is of its Quality mode)
+    if (ur::cnn_for_vram(v, dlss_cnn_vram(), dlss_feature_quality())) return "CNN (E)";
     return t[std::clamp(v, 0, ur::kModels - 1)];
 }
 /// The DLSS model: the value chosen; variant 1: set for this run by RX_VK_DLSS_PRESET. ((Triforce, options_version 7) The row
 /// shows only while NVIDIA DLSS is the Upscaler: row_shown)
 const char* hn_dlss_model(int v, int variant) {
     static const char* const t[] = {
-        "NVIDIA's transformer model: the one tested most here.",
-        "NVIDIA's second-generation transformer, its pick for Performance: sharper, at a little more GPU time.",
-        "The second-generation transformer as NVIDIA tuned it for Ultra Performance, the smallest Render resolutions.",
-        "Lets DLSS's runtime pick for each mode: what it picks can change with a runtime update.",
+        "NVIDIA's transformer model: the most tested here.",
+        "NVIDIA's newer transformer model, its pick for Performance: sharper, at a little more graphics card time.",
+        "The newer transformer model as NVIDIA tuned it for Ultra Performance, the lowest render resolutions.",
+        "Lets NVIDIA's DLSS files pick for each mode: their pick can change with an update.",
     };
-    static const char* const env = "Set for this run by RX_VK_DLSS_PRESET.";
+    static const char* const env = "Set for this run by a launch setting.";
     // ((Triforce, 11-22, PRESENT-36) variant 2, the K row's alone: preset E for this card (RX_VK_DLSS_CNN_VRAM=1))
-    static const char* const cnn = "Chosen for this card's video memory (under 7 GB): less GPU time than K.";
-    if (variant < 0) variant = dlss_preset_env() ? 1 : ur::cnn_for_vram(v, dlss_cnn_vram()) ? 2 : 0;
+    static const char* const cnn = "Chosen for this card's smaller video memory (under 7 GB): lighter than K.";
+    // ((Triforce, 12-08) a card of 7 to 9 GB: E in DLSS's Quality mode alone, upscaler_rows.h cnn_for_vram)
+    static const char* const cnn_quality = "Chosen for this card's smaller video memory (under 9 GB): lighter than K.";
+    if (variant < 0)
+        variant = dlss_preset_env() ? 1 : ur::cnn_for_vram(v, dlss_cnn_vram()) ? 2
+                                        : ur::cnn_for_vram(v, dlss_cnn_vram(), dlss_feature_quality()) ? 3 : 0;
     if (variant == 1) return env;
     if (variant == 2) return v == ur::MODEL_K ? cnn : nullptr;
+    if (variant == 3) return v == ur::MODEL_K ? cnn_quality : nullptr;
     return variant == 0 ? t[std::clamp(v, 0, ur::kModels - 1)] : nullptr;
 }
 /// ((Triforce) The FSR 4 model row (opts.fsr4_model): AMD's own pick for this GPU, or the smaller INT8 Lite network
@@ -618,11 +701,10 @@ const char* tx_fsr4_model(int v) { return v ? "Lite (INT8)" : "Auto (AMD's)"; }
 /// The FSR 4 model: the value chosen; variant 1: set for this run by RX_VK_FSR4_MODEL
 const char* hn_fsr4_model(int v, int variant) {
     static const char* const t[] = {
-        "AMD's own choice for this GPU: FP8 on RDNA 4, full INT8 on RDNA 3 and Strix Halo, the Navi 2 INT8 model on RX 6000, "
-        "Lite on Strix Point and Van Gogh.",
-        "AMD's smaller FSR 4 network. On a GPU AMD already runs Lite on, this setting does nothing.",
+        "AMD picks the model that suits your graphics card best.",
+        "AMD's smaller, faster model. On a card AMD already gives it to, this changes nothing.",
     };
-    static const char* const env = "Set for this run by RX_VK_FSR4_MODEL.";
+    static const char* const env = "Set for this run by a launch setting.";
     if (variant < 0) variant = fsr4_model_env() >= 0 ? 1 : 0;
     if (variant == 1) return env;
     return variant == 0 ? t[std::clamp(v, 0, ur::kFsr4Models - 1)] : nullptr;
@@ -647,10 +729,9 @@ const char* tx_tex_detail(int v) {
 }
 /// ((Triforce, 11-23) the Evil HD row, evil_hd.h: what each value does here
 MENU_HINTS(hn_evil_hd, 0,
-           "Off: the picture as the rows below are set.",
-           "On: SMAA Ultra, 16x filtering and ambient occlusion now; every texture whole from the next start. A little more GPU "
-           "time and video memory: a card with less than 12 GB can run out. With DLSS or FSR it is their own edges, and no "
-           "ambient occlusion.")
+           "Off: the picture follows the settings below.",
+           "On: smoother edges, 16x filtering and ambient occlusion now; every texture at full size from the next start. Uses "
+           "more video memory: a card under 12 GB can run out. With DLSS or FSR, their own edges and no ambient occlusion.")
 /// ((Triforce, 11-23) the Texture filtering row: nothing for its value; while Evil HD is on, that it is 16x whatever is chosen
 const char* hn_aniso(int, int variant) {
     static const char* const evil = "Evil HD is on: 16x, whatever is chosen here.";
@@ -660,17 +741,16 @@ const char* hn_aniso(int, int variant) {
 /// The Texture detail: the value chosen; variant 1: set for this run by RX_VK_TEX_DETAIL; ((Triforce) 4: Evil HD on)
 const char* hn_tex_detail(int v, int variant) {
     static const char* const t[] = {
-        "By this graphics card's video memory: Full from 12 GB (never on integrated graphics), Reduced on 8 and 10 GB cards, "
-        "Low under that. The value shows what it gives here.",
-        "Every texture whole. On a card with less than 12 GB the video memory can run out, and the frame rate then falls to a "
-        "fraction.",
-        "The game's large textures at half their size each way, a quarter of their video memory. Text, icons and the HUD stay "
-        "whole.",
-        "As Reduced, and the largest textures at a quarter of their size each way.",
+        "Picked by your card's video memory: Full from 12 GB (never on integrated graphics), Reduced on 8 and 10 GB cards, "
+        "Low below that. The value shows the pick.",
+        "Every texture at full size. On a card under 12 GB the video memory can run out, and the frame rate then drops "
+        "sharply.",
+        "Large textures at half size, a quarter of the video memory. Text, icons and the HUD stay sharp.",
+        "As Reduced, and the largest textures at a quarter size.",
     };
-    static const char* const env[] = {"Full for this run (RX_VK_TEX_DETAIL=full), whatever is chosen here.",
-                                      "Reduced for this run (RX_VK_TEX_DETAIL=reduced), whatever is chosen here.",
-                                      "Low for this run (RX_VK_TEX_DETAIL=low), whatever is chosen here."};
+    static const char* const env[] = {"Full for this run, set by a launch setting, whatever is chosen here.",
+                                      "Reduced for this run, set by a launch setting, whatever is chosen here.",
+                                      "Low for this run, set by a launch setting, whatever is chosen here."};
     static const char* const evil = "Evil HD is on: Full from the next start, whatever is chosen here.";
     if (variant < 0) variant = tex_detail_env() >= 0 ? 1 + tex_detail_env() : opts.evil_hd ? 4 : 0;
     if (variant == 0) return t[(unsigned)v < sizeof t / sizeof t[0] ? v : 0];
@@ -682,10 +762,9 @@ const char* tx_shadow_res(int v) {
     static const char* const t[] = {"Game's", "High", "Highest"};
     return t[(unsigned)v < 3 ? v : 0];
 }
-MENU_HINTS(hn_shadow_res, 0, "1600 pixels a side, the console's. About 31 MB of video memory.",
-           "2200 pixels a side. About 58 MB of video memory.",
-           "3072 pixels a side, the game's own highest, and the shadows near you shimmer less while the camera moves. About "
-           "113 MB of video memory.")
+MENU_HINTS(hn_shadow_res, 0, "The console's size. About 31 MB of video memory.",
+           "Larger: smoother shadows near you. About 58 MB of video memory.",
+           "The largest, and the shadows near you shimmer less while the camera moves. About 113 MB of video memory.")
 // ((Triforce) 11-24) Colour vision correction (opts.colour_vision; colour_vision.h): the finished picture's colours moved onto
 // an axis the player sees. Off is the default: the picture as the game makes it
 const char* tx_colour_vision(int v) {
@@ -701,8 +780,22 @@ const char* tx_grass_distance(int v) {
     static const char* const t[] = {"Game's", "2x", "3x", "4x"};
     return t[(unsigned)v < 4 ? v : 0];
 }
-MENU_HINTS(hn_auto_pc, 0, "The rows are as you set them.",
-           "Set for this PC: the log says what was chosen and why. A new graphics card chooses again.")
+// ((Triforce, 12-08) the Ray tracing row and its page's (rt_preset.h): the preset (Custom: the rows match none), the ambient
+// occlusion's steps, the reflections' max roughness)
+const char* tx_rt_preset(int v) {
+    static const char* const t[] = {"Off", "Low", "Medium", "High", "Custom"};
+    return t[(unsigned)v < 5 ? v : 0];
+}
+const char* tx_rt_ao(int v) {
+    static const char* const t[] = {"Off", "Low", "Medium", "High", "Ultra"};
+    return t[(unsigned)v < 5 ? v : 0];
+}
+const char* tx_rt_rough(int v) {
+    static const char* const t[] = {"Low", "Medium", "High", "Max"};
+    return t[(unsigned)v < 4 ? v : 1];
+}
+MENU_HINTS(hn_auto_pc, 0, "The settings stay as you set them.",
+           "Set for this PC (the log says what and why). A new graphics card sets them again.")
 /// (Triforce) Opaque textures as BC1 (opts.tex_bc1, tex_bc1.h): nothing about the value itself; variants 0 and 1:
 /// RX_VK_TEX_BC1 decides for this run, off or on
 const char* hn_tex_bc1(int, int variant) {
@@ -720,8 +813,9 @@ const char* hn_tex_bc1(int, int variant) {
 // or the Microphone row is Off (mic_test_tick)
 constexpr const char* kTestMic = "Test microphone";
 // ((Triforce) 11-24) The System tab's NFC group: the Scan amiibo page (host/nn_nfp.c, the game folder's amiibo folder) for every
-// player, not only with the Debug tab's tools on. The same page as the Debug tab's row, which stays (names_open)
-constexpr const char* kNfcTag = "NFC tag";
+// player, not only with the Debug tab's tools on. The same page as the Debug tab's row, which stays (names_open). ((12-06) The
+// Gameplay tab's amiibo group now; the row was "NFC tag", which said nothing to a player: no key, it has no value)
+constexpr const char* kNfcTag = "Scan amiibo";
 bool mic_testing = false;
 int mic_levels[2] = {}, mic_test_state = 0;
 /// The Test microphone row's line under its help: what the meter shows, and what is wrong when something is
@@ -733,7 +827,7 @@ const char* mic_test_line() {
          : !(mic_test_state & HOS_MIC_TEST_FRESH) ? "Waiting for the microphone's sound."
          : (mic_test_state & HOS_MIC_TEST_CLIP) ? "Too loud: the sound is clipped. Lower the Microphone gain."
                                                  : "The first figure is the microphone's level, the second after the gain.";
-    if (mic_test_state & HOS_MIC_TEST_STANDIN) line += " The default microphone stands in for the one chosen.";
+    if (mic_test_state & HOS_MIC_TEST_STANDIN) line = text_of("%s The default microphone stands in for the one chosen.", line.c_str());
     return line.c_str();
 }
 const char* tx_percent(int v) {
@@ -963,10 +1057,10 @@ std::string output_label(const OutEntry& x) {
     if (!x.size.h) return x.id == OUTPUT_SCREEN ? "Screen (not known)" : "Custom (not set)";
     if (x.id == merged_rows::kHandheldOutput) return "1536x864 (handheld)";
     const std::string size = std::to_string(x.size.w) + "x" + std::to_string(x.size.h);
-    if (x.id == OUTPUT_CUSTOM && !x.native.h) return "Custom (" + size + ")";
+    if (x.id == OUTPUT_CUSTOM && !x.native.h) return text_of("Custom (%s)", size.c_str());
     if (x.id == 0) return size;   // (the game's own: no screen's size, output_entries)
     const std::string names = screen_names(x.size);
-    return names.empty() ? (x.id == OUTPUT_SCREEN ? "Screen (" + size + ")" : size) : size + " (" + names + ")";
+    return names.empty() ? (x.id == OUTPUT_SCREEN ? text_of("Screen (%s)", size.c_str()) : size) : size + " (" + names + ")";
 }
 /// One choice down or up the row (dir -1 or 1): false at its end. With apply the options take it: its value, and a
 /// screen's size as Custom's
@@ -1038,7 +1132,7 @@ const char* hn_resolution(int v, int variant) {
     const int p = ur::percent(ur::snap(up, v));   // ((Triforce) 11-24: as tx_resolution shows it)
     if (up == ur::DLSS) {
         switch (p) {
-        case 0: return "The game lowers it when the GPU is busy, and DLSS follows.";
+        case 0: return "The game lowers it while the graphics card is busy, and DLSS follows.";
         case 67: return "DLSS's Quality mode: its sharpest from a smaller 3D.";
         case 58: return "DLSS's Balanced mode, between Quality and Performance.";
         case 50: return "DLSS's Performance mode: faster, and softer.";
@@ -1048,7 +1142,7 @@ const char* hn_resolution(int v, int variant) {
     }
     if (up == ur::FSR3 || up == ur::FSR4) {   // (the same modes, AMD's ratios)
         switch (p) {
-        case 0: return "The game lowers it when the GPU is busy, and FSR follows.";
+        case 0: return "The game lowers it while the graphics card is busy, and FSR follows.";
         case 67: return "FSR's Quality mode, 1.5x: its sharpest.";
         case 58: return "FSR's Balanced mode, 1.7x.";
         case 50: return "FSR's Performance mode, 2x: faster, and softer.";
@@ -1058,7 +1152,7 @@ const char* hn_resolution(int v, int variant) {
     }
     if (up == ur::XESS) {   // ((Triforce) each step under the XeSS preset whose range holds it: xess_rules.h)
         switch (p) {
-        case 0: return "The game lowers it when the GPU is busy, and XeSS follows.";
+        case 0: return "The game lowers it while the graphics card is busy, and XeSS follows.";
         case 67: return "XeSS's Ultra Quality mode, 1.5x: its sharpest from a smaller 3D.";
         case 58: return "Between XeSS's Quality and Balanced, under its Balanced mode, 2x.";
         case 50: return "XeSS's Balanced mode, 2x: faster, and softer.";
@@ -1066,9 +1160,9 @@ const char* hn_resolution(int v, int variant) {
         default: return nullptr;   // (not one of its steps: the row moves to one)
         }
     }
-    if (!p) return "The game lowers it when the GPU is busy.";
+    if (!p) return "The game lowers it while the graphics card is busy.";
     if (p == 100) return "The 3D at the output's full size: the sharpest, and the slowest.";
-    return "A steady size: lower is faster, and softer.";
+    return "A fixed size: lower is faster, and softer.";
 }
 /// (Triforce) The Anti-aliasing row (aa_rows.h, vk_aa.h): its choice, RX_VK_AA's for the run over it; while DLSS or FSR
 /// draws, whose anti-aliasing the picture has instead
@@ -1086,21 +1180,19 @@ const char* tx_aa(int v) {
 const char* hn_aa(int v, int variant) {
     static const char* const t[aa_rows::kValues] = {
         "The game's own SMAA, as on the console.",
-        "None: the 3D's edges as they were drawn. The sharpest, with stair steps on edges and shimmer on thin things.",
-        "FXAA in place of the game's SMAA: a fast smoothing of the finished 3D's edges, a little softer on fine detail.",
-        "SMAA at its highest preset in place of the game's own: long and diagonal edges smoother, for more GPU time."};
+        "None: the edges as drawn. The sharpest, with jagged edges and shimmer on thin things.",
+        "FXAA in place of the game's SMAA: fast, and a little softer on fine detail.",
+        "SMAA at its highest setting in place of the game's: smoother long and diagonal edges, for more graphics card time."};
     static const char* const own[2] = {
-        "NVIDIA DLSS and DLAA smooth the 3D's edges themselves, from frames the game's SMAA has not been over: nothing to set "
-        "here. The choice is kept for the game's own upscaler.",
-        "AMD FSR smooths the 3D's edges itself, from frames the game's SMAA has not been over: nothing to set here. The choice "
-        "is kept for the game's own upscaler."};
-    static const char* const env = "Set for this run by RX_VK_AA, whatever is chosen here.";
+        "NVIDIA DLSS smooths the edges itself: nothing to set here. Your choice is kept for the game's own upscaler.",
+        "AMD FSR smooths the edges itself: nothing to set here. Your choice is kept for the game's own upscaler."};
+    static const char* const env = "Set for this run by a launch setting, whatever is chosen here.";
     static const char* const missing =
-        "No frame of the last minute had the game's own anti-aliasing pass to replace (a screen without the 3D, or another "
-        "version of the game): the picture is the game's.";
+        "No frame of the last minute had the game's own anti-aliasing to replace (a screen without 3D, or another version "
+        "of the game): the picture is the game's.";
     static const char* const n64 =   // ((Triforce, N64 Classic) variant 5)
-        "N64 Classic draws the 3D on its own grid, which smooths the edges: nothing to set here while it is on. The choice is "
-        "kept for when it is off.";
+        "N64 Classic draws the 3D on its own grid, which smooths the edges: nothing to set here while it's on. Your choice "
+        "is kept for when it's off.";
     if (variant < 0) {
         const int up = upscaler();
         const bool asked = aa_rows::chosen(evil_hd::aa(opts.evil_hd, v), aa_env_choice()) != aa_rows::GAME;
@@ -1115,8 +1207,7 @@ const char* hn_aa(int v, int variant) {
     case 4: return missing;
     case 5: return n64;
     case 6:   // ((Triforce) Intel XeSS)
-        return "Intel XeSS smooths the 3D's edges itself, from frames the game's SMAA has not been over: nothing to set here. "
-               "The choice is kept for the game's own upscaler.";
+        return "Intel XeSS smooths the edges itself: nothing to set here. Your choice is kept for the game's own upscaler.";
     case 7: return "Evil HD is on: SMAA Ultra, whatever is chosen here.";   // ((Triforce, 11-23) evil_hd.h)
     default: return nullptr;
     }
@@ -1130,10 +1221,10 @@ const char* tx_n64(int v) { return n64_rules::name(n64_env_set() ? n64_preset() 
 const char* hn_n64(int v, int variant) {
     static const char* const t[n64_rules::kPresets] = {
         "The remake as it is.",
-        "The 1998 cartridge on a TV of then: the 3D on 240 lines with 16-bit colour and its dither, blurry textures, scanlines "
-        "and a curved screen, at 20 frames a second. Always the same.",
-        "How you remember it: sharper and richer than the real thing. Set it to your taste in Remembered settings."};
-    static const char* const env = "Set for this run by RX_VK_N64, whatever is chosen here.";
+        "The 1998 cartridge on a TV of then: low-resolution 3D in 16-bit color, blurry textures, scanlines and a curved "
+        "screen, at 20 frames a second. Not adjustable.",
+        "As you remember it: sharper and richer than the real thing. Adjust it in Remembered settings."};
+    static const char* const env = "Set for this run by a launch setting, whatever is chosen here.";
     if (variant < 0) variant = n64_env_set() ? 1 : 0;
     if (variant == 0) return t[v >= 0 && v < n64_rules::kPresets ? v : 0];
     return variant == 1 ? env : nullptr;
@@ -1178,9 +1269,8 @@ int n64_rem_row(const int* value) {
     return value && value >= first && value < first + n64_rules::kRows ? (int)(value - first) : -1;
 }
 /// The Graphics tab's row that opens the Remembered page (the TAB_N64 rows), as the Motion row opens the Motion page
-bool is_n64_page_row(const Row& r) { return r.tab == TAB_GRAPHICS && !r.value && !strcmp(r.name, "Remembered settings"); }
-/// ((Triforce, 11-24) the Graphics tab's row that opens the Simulated turf page (the TAB_SIM_TURF rows), and the page's action
-bool is_sim_turf_page_row(const Row& r) { return r.tab == TAB_GRAPHICS && !r.value && !strcmp(r.name, "Simulated turf"); }
+bool is_n64_page_row(const Row& r) { return page_of_row(r) == TAB_N64; }
+/// ((Triforce, 11-24) the Simulated turf page's action (the row that opened the page is gone: kSubPages keeps its place)
 bool is_sim_turf_reset_row(const Row& r) { return r.tab == TAB_SIM_TURF && !r.value && !strcmp(r.name, "Reset current area"); }
 /// (the page's rows by Use global multipliers: on, the four multipliers of every area's own values; off, this area's own four
 /// values and its Reset)
@@ -1209,6 +1299,7 @@ void n64_act(int action) {
     std::copy(std::begin(to.v), std::end(to.v), opts.n64_rem);
     save();
 }
+bool dlss5_fixed(const int* value);   // ((Triforce) DLSS 5's rows, below
 /// A row with nothing else to choose here: shown without its arrows, Left and Right leave it (and the saved value) alone
 bool vr_row_locked(const int* value);   // ((Triforce VR) below
 bool row_fixed(const int* value) {
@@ -1224,6 +1315,8 @@ bool row_fixed(const int* value) {
            (value == &opts.dlss && ur::upscaler_fixed(upscalers_available())) ||
            (value == &opts.dlss_model && ur::model_fixed(upscaler(), dlss_preset_env() != nullptr)) ||
            (value == &opts.fsr4_model && ur::fsr4_model_fixed(upscaler(), fsr4_model_env() >= 0)) ||   // ((Triforce))
+           // ((Triforce) DLSS 5 with RX_VK_DLSS_NR set for the run; its four model strengths unless Model strengths is Applied)
+           dlss5_fixed(value) ||
            // ((Triforce, 11-22, N64 Classic) the Upscaler and the Anti-aliasing while its 3D pass draws in their place; its own
            // row with RX_VK_N64 set for the run; a Remembered row with nothing to do (n64_rules.h row_fixed)
            ((value == &opts.dlss || value == &opts.aa) && n64_in_front() != n64_rules::OFF) ||
@@ -1451,24 +1544,24 @@ const char* tx_output_device(int v) {
 }
 const char* hn_output_device(int, int variant) {
     if (variant > 0) return nullptr;
-    if (variant < 0) return "Where the game plays its sound. A change restarts only the sound, at once.";
-    if (output_forced()) return "HOS_AUDIO_DEVICE chooses the device for this run. The row's choice is kept.";
+    if (variant < 0) return "A change takes effect at once: only the sound restarts.";
+    if (output_forced()) return "A launch setting picks the device for this run. Your choice here is kept.";
     const int state = can_outputs() ? host->audio_output_state() : 0;
-    if (state & HOS_OUTPUT_UNAVAILABLE) return "No device could be opened. The game keeps trying.";
+    if (state & HOS_OUTPUT_UNAVAILABLE) return "No sound device could be opened. The game keeps trying.";
     if (output_missing || (state & HOS_OUTPUT_FALLBACK))
-        return "The default plays for now. The chosen device is kept and tried again while the game runs.";
+        return "The default device plays for now. The one you chose is kept and tried again while the game runs.";
     return output_pick ? "This device, whatever the system's default is." : "The system's default playback device, as it changes.";
 }
 /// The Microphone row: Off, the default, a microphone of the list, or the chosen one while it is unplugged (variant 1)
 const char* hn_mic(int v, int variant) {
-    if (v <= 0) return variant <= 0 ? "The game hears silence." : nullptr;
+    if (v <= 0) return variant <= 0 ? "The game hears nothing." : nullptr;
     if (v == 1)
-        return variant <= 0 ? "The system's default recording device. On Windows, desktop apps must be allowed to use the "
+        return variant <= 0 ? "Your system's default microphone. On Windows, desktop apps must be allowed to use the "
                               "microphone (Settings, Privacy & security)."
                             : nullptr;
     const bool missing = variant < 0 ? mic_missing && v == 2 + mic_listed : variant == 1;
     if (variant > 1) return nullptr;
-    return missing ? "Not plugged in: Default stands in until it is back." : "This microphone, by its name. A change applies at once.";
+    return missing ? "Not plugged in: the default microphone is used until it's back." : "This microphone. A change takes effect at once.";
 }
 // (Triforce) The Game language row. The game's language is the host's to read, once, at the start: language.txt in the
 // game folder (host/nn_applet.c desired_language), which Setup writes at a build and which lists the game's languages;
@@ -1479,6 +1572,7 @@ namespace gl = game_language;
 int lang_entries[gl::kCount];   // (the row's entries: places in gl::kLanguages, in its order)
 int lang_count = 0;
 int lang_saved = -1;            // (the entry language.txt chooses now: as read at the start, or as last written)
+int game_run_lang = gl::kDefault;   // ((Triforce) the language the game runs in this run (lang_load): the radial menus' names
 bool lang_failed = false;       // (the last choice could not be written: the row is back on the file's)
 const char* tx_language(int v) {   // ((Triforce) each by its own name: Deutsch, Русский, 日本語, in any menu language)
     return lang_count > 0 ? i18n::game_lang_name(lang_entries[std::min(std::max(v, 0), lang_count - 1)]) : "";
@@ -1486,8 +1580,8 @@ const char* tx_language(int v) {   // ((Triforce) each by its own name: Deutsch,
 /// The Game language: nothing about the value itself; variant 0: HOS_LANGUAGE decides for this run; variant 1: the choice
 /// could not be written
 const char* hn_language(int, int variant) {
-    static const char* const env = "This run's language is set by HOS_LANGUAGE. The choice here is for runs without it.";
-    static const char* const failed = "language.txt in the game folder could not be written: the language stays as it was.";
+    static const char* const env = "A launch setting sets this run's language. Your choice here is for the runs without it.";
+    static const char* const failed = "language.txt in the game folder couldn't be written: the language stays as it was.";
     if (variant < 0) {
         static const bool by_env = getenv("HOS_LANGUAGE") != nullptr;
         return lang_failed ? failed : by_env ? env : nullptr;
@@ -1515,24 +1609,29 @@ std::atomic<int> vibration_status_cache{0};   // (no controller until the host r
 int vibration_says() { return vibration_status_cache.load(std::memory_order_relaxed) % 16; }
 const char* vibration_why(int s) {
     static const char* t[] = {
-        "No controller is connected.", "Vibration is Off.", "Its two motors play the game's vibration.",
-        "Its own HD rumble plays the game's vibration as it is.",
-        "Its voice coils play the game's fine vibration, through its USB cable.",
-        "Its voice coils play the game's fine vibration over Bluetooth.",
-        "All four of its motors play, the triggers' too.",
-        "RenHDrum makes its HD rumble.",
-        "Its fine haptics play through the sound card it has on a USB cable, which was not found: its motors play "
-        "meanwhile.",
-        "Its fine haptics need RenHDrum beside the game (renhdrum.dll, or renhdrum.so on Linux), which is not there: its "
+        // ((Triforce, 12-06) what plays the controller used last, as a player names it)
+        "No controller is connected.", "Vibration is Off.", "Your controller's two motors play the game's vibration.",
+        "Your controller's own HD rumble plays the game's vibration.",
+        "Your DualSense's voice coils play the game's fine vibration, over its USB cable.",
+        "Your DualSense's voice coils play the game's fine vibration, over Bluetooth.",
+        "All four of your controller's motors play, the triggers' too.",
+        "RenHDrum makes your controller's HD rumble.",
+        "Its fine haptics need its USB sound, which wasn't found: its motors play for now.",
+        "Its fine haptics need RenHDrum beside the game (renhdrum.dll, or renhdrum.so on Linux), which isn't there: its "
         "motors play.",
-        "Its Bluetooth connection can't be written to here, so its motors play; on a USB cable, its voice coils play the "
-        "game's fine vibration.",
+        "Over Bluetooth only its motors can play here; on a USB cable its voice coils play the game's fine vibration.",
         "Its grips play the game's fine vibration. Experimental: made from one person's measurements of the controller."};
     return (unsigned)s < sizeof t / sizeof t[0] ? t[s] : nullptr;
 }
 // ((Triforce) 11-24) the Controller speaker rows (host/pad_speaker.c): where each kind of sound plays, the sync, the headphones
 const char* tx_pad_speaker(int v) { return v == 1 ? "Controller only" : v == 2 ? "Controller + TV" : "Off"; }
 const char* tx_pad_headphones(int v) { return v == 1 ? "Controller sounds" : v == 2 ? "All sound" : "Off"; }
+// ((Triforce, 12-06) what each of a kind of sound's three values does, once for the twelve rows: the line under their help)
+MENU_HINTS(hn_pad_speaker, 0, "Plays with the rest of the game's sound.", "Plays on the controller's speaker alone, not on the TV.",
+           "Plays on both the controller's speaker and the TV.")
+MENU_HINTS(hn_pad_headphones, 0, "The headphones are left out: the controller's speaker plays.",
+           "Only the sounds sent to the controller play in the headphones.",
+           "The whole game plays in the headphones, and the TV is silent, as on the console.")
 const char* tx_pad_sync(int v) {   // (above 0 the controller waits, below 0 the TV's copy of its sounds does)
     static char b[48];
     if (v < 0) snprintf(b, sizeof b, "TV waits %d ms", -v);
@@ -1602,6 +1701,10 @@ MENU_HINTS(hn_compile_shaders, 0,
            "and the compute pipelines no list names: a shorter first preparation, and a short hitch where play first needs "
            "one of those.")
 const char* tx_mesh(int v) { return v == 1 ? "Compute fallback" : "Auto"; }   // ((Triforce, 11-18) opts.mesh_mode, vk_main.cpp)
+// ((Triforce, 11-24) The Foliage and Rain rows (opts.foliage, opts.rain): host/scenes.c reads them at the start and serves the
+// lighter settings files Setup's build makes from the player's own (nx2/scene_assets.py, <game>/scenes))
+const char* tx_foliage(int v) { return v == 1 ? "Reduced" : v == 2 ? "Off" : "Full"; }
+const char* tx_rain(int v) { return v == 1 ? "Off" : "On"; }
 // (Triforce) The Debug tab's Replay helper threads row (opts.replay_threads; vk_replay.cpp par_threads_max): Off, or the
 // parallel replay tried on 2 to 8 threads as RX_VK_PARALLEL_AUTO=<n> does. The switches go over the row for a run
 const char* replay_threads_env() {
@@ -1630,7 +1733,7 @@ const char* hn_replay_threads(int v, int variant) {
     }
     return variant < 2 || (variant == 2 && automatic) ? t[variant] : nullptr;
 }
-MENU_HINTS(hn_gpu, 0, "The best dedicated GPU.")
+MENU_HINTS(hn_gpu, 0, "Picks the best dedicated graphics card.")
 /// (Triforce) The Frame generation row's AMD FSR 4 (framegen_rows.h FSR4): what makes the frame, or, for a choice saved
 /// where it could, why AMD's library cannot here (fsr4fg::why) and what makes the frame in its place. Variants: every line
 /// it can show
@@ -1644,21 +1747,21 @@ const char* hn_framegen_fsr4(int variant) {
     // HDR Native or RenoDX's RGBA16F scene holds it from every present (fsr4fg::held, not the HDR row alone: HDR Native
     // without an HDR display is no pause, and RenoDX's scene stays for the run whatever the row says now). There the
     // renderer's own makes the frame, as at 2x (framegen_rows.h held_made). The last variant is that pause)
-    static const char* const ok = "One made frame between each two of the game's, by AMD's frame generation library (its version "
-                                  "is on the row) from the scene's depth and motion, the HUD kept where the game drew it.";
-    static const char* const native = "Paused with HDR Native on an HDR screen: AMD's needs the picture without the HUD, which only "
-                                      "the game encodes there. The renderer's own makes the frame; HDR Expanded keeps AMD's.";
-    static const char* const renodx = "Paused in this run by RenoDX's HDR: AMD's needs the picture without the HUD. The renderer's own "
+    static const char* const ok = "One generated frame between each two of the game's, by AMD's frame generation (its version is "
+                                  "on the row) from the scene's depth and motion; the HUD stays where the game drew it.";
+    static const char* const native = "Paused with HDR Native on an HDR screen: AMD's needs the picture without the HUD. Triforce's "
+                                      "own makes the frame; HDR Expanded keeps AMD's.";
+    static const char* const renodx = "Paused in this run by RenoDX's HDR: AMD's needs the picture without the HUD. Triforce's own "
                                       "makes the frame; HDR Expanded keeps AMD's after a restart.";
     static const char* const no[framegen_rows::FG_WHY_COUNT] = {
         nullptr,
-        "AMD FSR is not in this build: the renderer's own makes the one frame, as at 2x.",
-        "AMD's frame generation is switched off for this run (RX_VK_FSR4_FG=0 or RX_VK_FSR4=0): the renderer's own makes the frame.",
-        "Not known yet: asked of AMD's library once the game's picture is up.",
-        "AMD's files were not found beside the game: the renderer's own makes the one frame, as at 2x.",
-        "AMD's frame generation library was not found beside the game: the renderer's own makes the frame.",
-        "AMD's library has no frame generation for this GPU and driver: the renderer's own makes the frame.",
-        "AMD's frame generation failed in this run (the log says where): the renderer's own makes the frame."};
+        "AMD FSR isn't in this build: Triforce's own makes the one frame, as at 2x.",
+        "AMD's frame generation is turned off by a launch setting: Triforce's own makes the frame.",
+        "Not known yet: AMD's library is asked once the game's picture is up.",
+        "AMD's files weren't found in the game folder: Triforce's own makes the one frame, as at 2x.",
+        "AMD's frame generation library wasn't found in the game folder: Triforce's own makes the frame.",
+        "AMD's library has no frame generation for this graphics card and driver: Triforce's own makes the frame.",
+        "AMD's frame generation failed in this run (the log says where): Triforce's own makes the frame."};
     if (variant < 0) {
         const int w = (int)fsr4fg::why_known();   // ((Triforce) as known: "not known yet" until menu_ahead has asked)
         if (w == framegen_rows::FG_OK) {
@@ -1679,28 +1782,30 @@ const char* hn_framegen(int v, int variant) {
         static char f[9][112];
         const int k = variant == 1 ? 8 : v;
         snprintf(f[k], sizeof f[k], "%s between each two of the game's, by AMD FSR 3.1 from the scene's depth and motion.",
-                 k == 2 ? "One made frame" : k == 3 ? "Two made frames" : k == 4 ? "Three made frames" : k == 5 ? "Four made frames"
-                 : k == 6 ? "Five made frames" : k == 7 ? "Six made frames" : "Seven made frames");
+                 k == 2 ? "One generated frame" : k == 3 ? "Two generated frames" : k == 4 ? "Three generated frames"
+                 : k == 5 ? "Four generated frames" : k == 6 ? "Five generated frames" : k == 7 ? "Six generated frames"
+                 : "Seven generated frames");
         return f[k];
     }
     if (variant > 0) return nullptr;
     if (v <= 0) return "Only the game's own frames: no added delay.";
-    if (v == 1) return "A frame for each of the display's refreshes: none made when the game keeps up. Frame pacing does not apply.";
+    if (v == 1) return "A frame for each refresh of your screen: none are generated while the game keeps up. Frame pacing doesn't apply.";
     static char b[9][96];
-    snprintf(b[v], sizeof b[v], "%s between each two of the game's.", v == 2 ? "One made frame" : v == 3 ? "Two made frames" : v == 4 ? "Three made frames"
-             : v == 5 ? "Four made frames" : v == 6 ? "Five made frames" : v == 7 ? "Six made frames" : "Seven made frames");
+    snprintf(b[v], sizeof b[v], "%s between each two of the game's.", v == 2 ? "One generated frame" : v == 3 ? "Two generated frames"
+             : v == 4 ? "Three generated frames" : v == 5 ? "Four generated frames" : v == 6 ? "Five generated frames"
+             : v == 7 ? "Six generated frames" : "Seven generated frames");
     return b[std::clamp(v, 2, 8)];
 }
 /// ((Triforce) 11-24) The Frame generation by row (opts.fg_by, framegen_rows.h BY_*): who makes the frames at Auto and 2x to 8x
 const char* tx_fg_by(int v) { return v == framegen_rows::BY_FSR3 ? "AMD FSR 3.1" : "Triforce"; }
 /// Its line: what makes them, and for AMD FSR 3.1 where it cannot run here, why (variants: every line it can show)
 const char* hn_fg_by(int v, int variant) {
-    static const char* const own = "Triforce's own interpolation, from the picture alone: the lightest on the GPU.";
-    static const char* const fsr = "AMD FSR 3.1's frame interpolation, from the scene's depth and motion, the HUD kept still: "
-                                   "less ghosting, more GPU time. Any GPU.";
-    static const char* const cannot = "This GPU lacks what AMD FSR 3.1's passes need: Triforce's own makes the frames.";
-    static const char* const native = "Paused with HDR Native on an HDR screen: Triforce's own makes the frames, in their 10 bits; "
-                                      "HDR Expanded keeps AMD FSR 3.1.";
+    static const char* const own = "Triforce's own frame generation, from the picture alone: the lightest on the graphics card.";
+    static const char* const fsr = "AMD FSR 3.1's frame generation, from the scene's depth and motion with the HUD kept still: "
+                                   "less ghosting, more graphics card time. Any graphics card.";
+    static const char* const cannot = "This graphics card lacks what AMD FSR 3.1 needs: Triforce's own makes the frames.";
+    static const char* const native = "Paused with HDR Native on an HDR screen: Triforce's own makes the frames; HDR Expanded keeps "
+                                      "AMD FSR 3.1.";
     if (variant >= 0) return variant == 0 ? own : variant == 1 ? fsr : variant == 2 ? cannot : variant == 3 ? native : nullptr;
     if (v != framegen_rows::BY_FSR3) return own;
     // (the picture is HDR Native's where the display has HDR, not the HDR row alone: vk_fsr3fi.cpp frames_wanted)
@@ -1727,22 +1832,22 @@ const char* hn_fg_dlss(int variant) {
     // (variant 0: the longest line; 1 to 3: every line it can show; below 0: the one for now)
     if (variant > 3) return nullptr;
     static char line[200];
-    if (variant == 0) return "NVIDIA DLSS frame generation, from the scene's depth and motion, the HUD laid over each made frame: RTX 40 (2x) and 50 (2x to 4x) cards.";
+    if (variant == 0) return "NVIDIA DLSS frame generation, from the scene's depth and motion, the HUD kept sharp: RTX 40 (2x) and 50 (2x to 4x) cards.";
     const int now = variant > 0 ? variant : dlss_fg_failed() ? 1 : dlss_fg_version()[0] ? 3 : 2;
     if (now == 1) {
-        snprintf(line, sizeof line, "NVIDIA DLSS frame generation failed and is off for this session: %s makes the frames at %dx.",
+        snprintf(line, sizeof line, "NVIDIA DLSS frame generation failed and is off until the next start: %s makes the frames at %dx.",
                  dlss_checks::ngx_fallback(fsr3fi::capable()) == dlss_checks::FALLBACK_FSR3 ? "AMD FSR 3.1" : "Triforce's own",
                  dlss_checks::kNgxFallbackMult);
         return line;
     }
-    if (now == 2) return "Runs through NVIDIA's NGX, with the DLSS-G runtime beside DLSS's.";
-    snprintf(line, sizeof line, "Runs on the DLSS-G runtime %s.", dlss_fg_version());
+    if (now == 2) return "Runs through NVIDIA's driver, with DLSS frame generation's files beside DLSS's.";
+    snprintf(line, sizeof line, "Runs on DLSS frame generation %s.", dlss_fg_version());
     return line;
 #else
     if (variant > 1) return nullptr;
     if (variant == 0) return "NVIDIA DLSS frame generation, from the scene's depth and motion, with NVIDIA Reflex: RTX 40 and 50 cards.";
     if (variant == 1) return hn_dlssg(1, 0);
-    return mkwvk::dlssg::asked() ? mkwvk::dlssg::status() : "Starts with the next start of the game.";
+    return mkwvk::dlssg::asked() ? mkwvk::dlssg::status() : "Starts the next time the game starts.";
 #endif
 }
 /// The Frame generation row's line: Off's, Triforce's and AMD FSR 3.1's (hn_fg_by), AMD FSR 4's, or NVIDIA DLSS's. Variants: every
@@ -1771,15 +1876,16 @@ const char* hn_fg_mult(int v, int variant) {
     return variant == 0 ? hn_framegen(mr7::FGX_AUTO, 0) : variant == 1 ? hn_framegen(mr7::FGX_MAX, 1) : variant == 2 ? hn_framegen(mr7::FGX_MAX, 0) : nullptr;
 }
 MENU_HINTS(hn_output_res, 0, "The game's own size.",
-           "The sharpest on a 2560x1440 screen: nothing to scale to the window.",
-           "The sharpest on a 3840x2160 screen. The game's render targets get a bigger GPU pool, so a full-size 3D fits.",
-           "The sharpest on a 1920x1080 screen: the HUD and text pixel for pixel, nothing to scale to the window.",
-           "A 32:9 picture, the sharpest on a 5120x1440 ultrawide screen: pixel for pixel, the HUD in its 16:9 shape in the middle. The game's render targets get a bigger GPU pool, so a full-size 3D fits.",
-           "The sharpest on a 5120x2880 (5K) screen: the whole frame pixel for pixel. The game's render targets get a bigger GPU pool, so a full-size 3D fits.",
-           "A 21:9 picture, the sharpest on a 5120x2160 ultrawide screen: pixel for pixel, the HUD in its 16:9 shape in the middle. The game's render targets get a bigger GPU pool, so a full-size 3D fits.",
-           "The game's handheld profile, as if the console were undocked: lighter on the graphics card, and softer.",
-           "The size of the screen the game opens on, whatever its shape: pixel for pixel in fullscreen, the HUD in its 16:9 shape in the middle of a wider screen.",
-           "A connected screen's own size, pixel for pixel in fullscreen there, or any size set with Output width and Output height below (HOS_OUTPUT_SIZE over them, when it is set): up to the pixels of 5120x2880, the HUD in its 16:9 shape in the middle of a wider picture.")
+           "The sharpest on a 2560x1440 screen.",
+           "The sharpest on a 3840x2160 (4K) screen.",
+           "The sharpest on a 1920x1080 screen.",
+           "A 32:9 picture, the sharpest on a 5120x1440 ultrawide screen; the HUD stays 16:9 in the middle.",
+           "The sharpest on a 5120x2880 (5K) screen.",
+           "A 21:9 picture, the sharpest on a 5120x2160 ultrawide screen; the HUD stays 16:9 in the middle.",
+           "The Switch's handheld size: lighter on the graphics card, and softer.",
+           "The size of the screen the game opens on, whatever its shape; the HUD stays 16:9 in the middle of a wider one.",
+           "A connected screen's own size, or any size you set in Output width and height below, up to the pixels of "
+           "5120x2880. The HUD stays 16:9 in the middle of a wider picture.")
 // ((Triforce, options_version 7) the Window scaling filter row is gone, and with it its hint: the sizes choose the filter,
 // upscaler_rows.h window_filter. FSR 1's RCAS follows the Sharpness row: none at 0, vk_framegen.cpp framegen_scale)
 /// Sharpness: off at 0; ((Triforce, S1, S7) else where it sharpens: the upscaler's 3D before the HUD (variant 1), or the
@@ -1787,21 +1893,298 @@ MENU_HINTS(hn_output_res, 0, "The game's own size.",
 const char* hn_sharpness(int v, int variant) {
     static const char* const t[3] = {"Off: the picture as it is.",
                                      "The upscaler sharpens the 3D before the HUD: the HUD and text stay as they are.",
-                                     "The finished picture at the window, the HUD and text with it."};
+                                     "Sharpens the finished picture, the HUD and text with it."};
     if (variant < 0) variant = v == 0 ? 0 : temporal_sharpens_3d() ? 1 : 2;
     return variant < 3 ? t[variant] : nullptr;
 }
+// ---- ((Triforce) DLSS 5, NVIDIA's neural rendering model over the upscaler's picture, before the HUD (vk_dlss.cpp
+// dlss_nr_chain). On the Graphics tab under the Upscaler's rows: DLSS 5, its preset and DLSS 5 settings, which opens the DLSS
+// 5 settings page (TAB_DLSS5) of the tuning rows. Shown only where it can run (dlss5_shown): NVIDIA's nvngx_dlssnr.dll found in
+// one of the folders NGX searches (the game's ngx folder, LOCALAPPDATA's Hookshot\ngx or RX_VK_DLSS_DIR: the player puts it
+// there, Triforce neither includes nor downloads it), an NVIDIA GPU, a build with DLSS, and an Upscaler it runs over (NVIDIA
+// DLSS or DLAA, AMD FSR 3.1 or FSR 4: upscaler_rows.h supports_nr). With none of that there is no row and no line, and the
+// Graphics tab is as it was. The rows past the first show while DLSS 5 is On. They are the Bloodborne PC port's DLSS 5 rows;
+// the Default preset holds them as tuned in the game (kDlss5Default), and a row moved by hand makes the preset say Custom.
+// Every change is told to the renderer at once (dlss5_publish), which makes the model again once the change has settled ----
+/// RX_VK_DLSS_NR=1 or 0: DLSS 5 On or Off for this run over the row, which is then fixed (row_fixed); -1 unset
+int dlss5_env() {
+    static const int v = [] {
+        const char* e = getenv("RX_VK_DLSS_NR");
+        return e && *e ? (atoi(e) != 0 ? 1 : 0) : -1;
+    }();
+    return v;
+}
+/// DLSS 5 On for this run: the row, or RX_VK_DLSS_NR over it
+bool dlss5_on() { return dlss5_env() >= 0 ? dlss5_env() != 0 : opts.dlss5 != 0; }
+/// RX_VK_DLSS_NR_MODEL: auto (or 0), nvidia (1) or fp16 (2) over the DLSS 5 model row for this run (the row then fixed); -1
+/// when unset or not one of them
+int dlss5_model_env() {
+    static const int v = [] {
+        const char* e = getenv("RX_VK_DLSS_NR_MODEL");
+        if (!e || !*e) return -1;
+        std::string s(e);
+        for (char& ch : s) ch = (char)tolower((unsigned char)ch);
+        return s == "auto" || s == "0" ? 0 : s == "nvidia" || s == "1" ? 1 : s == "fp16" || s == "2" ? 2 : -1;
+    }();
+    return v;
+}
+/// The Default preset: the rows as tuned in the game (Kokiri Forest, an RTX 5090 at 5120x2160 with DLAA), DLSS 5 itself Off.
+/// A row moved by hand from one of these makes the DLSS 5 preset row say Custom
+struct Dlss5Preset {
+    int resolution = 65, detail = 164, colour = 126, style = 2, strengths = 2, intensity = 162, local_structure = 122,
+        local_tone = 114, skin = 74, auto_mask = 1, highlight = 17;
+    bool operator==(const Dlss5Preset&) const = default;
+};
+constexpr Dlss5Preset kDlss5Default{};
+/// The rows the preset sets: each one's option, its place in a Dlss5Preset
+struct Dlss5PresetRow {
+    int Options::*option;
+    int Dlss5Preset::*preset;
+};
+constexpr Dlss5PresetRow kDlss5PresetRows[] = {
+    {&Options::dlss5_resolution, &Dlss5Preset::resolution}, {&Options::dlss5_detail, &Dlss5Preset::detail},
+    {&Options::dlss5_colour, &Dlss5Preset::colour}, {&Options::dlss5_style, &Dlss5Preset::style},
+    {&Options::dlss5_strengths, &Dlss5Preset::strengths}, {&Options::dlss5_intensity, &Dlss5Preset::intensity},
+    {&Options::dlss5_local_structure, &Dlss5Preset::local_structure}, {&Options::dlss5_local_tone, &Dlss5Preset::local_tone},
+    {&Options::dlss5_skin, &Dlss5Preset::skin}, {&Options::dlss5_auto_mask, &Dlss5Preset::auto_mask},
+    {&Options::dlss5_highlight, &Dlss5Preset::highlight},
+};
+Dlss5Preset dlss5_rows_now() {
+    Dlss5Preset p;
+    for (const Dlss5PresetRow& r : kDlss5PresetRows) p.*r.preset = opts.*r.option;
+    return p;
+}
+void dlss5_apply(const Dlss5Preset& p) {
+    for (const Dlss5PresetRow& r : kDlss5PresetRows) opts.*r.option = p.*r.preset;
+}
+bool dlss5_is_default() { return dlss5_rows_now() == kDlss5Default; }
+/// The player's Custom set (saved as dlss5_custom=, not a row): the rows as last set by hand, while they differ from the
+/// Default preset. A change that brings them back to Default keeps the set there was; the preset row's Default puts the
+/// rows back and keeps it, its Custom gives it back
+Dlss5Preset dlss5_custom_set;
+bool dlss5_has_custom = false;
+void dlss5_keep_custom() {
+    if (!dlss5_is_default()) dlss5_custom_set = dlss5_rows_now(), dlss5_has_custom = true;
+}
+/// The rows the preset sets by their names in dlss5_custom=, and their rows' ends
+struct Dlss5Named {
+    const char* name;
+    int Dlss5Preset::*preset;
+    int lo, hi;
+};
+constexpr Dlss5Named kDlss5Named[] = {
+    {"resolution", &Dlss5Preset::resolution, 25, 100}, {"detail", &Dlss5Preset::detail, 0, 200},
+    {"colour", &Dlss5Preset::colour, 0, 200}, {"style", &Dlss5Preset::style, 0, 2}, {"strengths", &Dlss5Preset::strengths, 0, 2},
+    {"intensity", &Dlss5Preset::intensity, 0, 200}, {"local_structure", &Dlss5Preset::local_structure, 0, 200},
+    {"local_tone", &Dlss5Preset::local_tone, 0, 200}, {"skin", &Dlss5Preset::skin, -100, 200},
+    {"auto_mask", &Dlss5Preset::auto_mask, 0, 1}, {"highlight", &Dlss5Preset::highlight, 10, 80},
+};
+/// The Custom set as its options line's text (save: dlss5_custom=), each row by its name ("resolution:65,detail:164,..."),
+/// so a row added later takes its Default value. Rows that differ from the Default preset are the set (taken first); empty
+/// when there is no set
+std::string dlss5_custom_text() {
+    dlss5_keep_custom();   // (the rows as they are, when not Default: also a change the rows were not told of)
+    if (!dlss5_has_custom) return {};
+    std::string s;
+    for (const Dlss5Named& r : kDlss5Named)
+        s += (s.empty() ? "" : ",") + std::string(r.name) + ":" + std::to_string(dlss5_custom_set.*r.preset);
+    return s;
+}
+/// dlss5_custom='s text read back (menu_init): each value held to its row's range, a name not known or a value not a
+/// number left out (its Default value); a set equal to the Default preset is no set
+void dlss5_custom_read(const char* text) {
+    Dlss5Preset p;   // (a row not in the text: its Default value)
+    const std::string s = text ? text : "";
+    for (size_t at = 0; at < s.size();) {
+        size_t end = s.find(',', at);
+        if (end == std::string::npos) end = s.size();
+        const std::string item = s.substr(at, end - at);
+        at = end + 1;
+        const size_t colon = item.find(':');
+        if (colon == std::string::npos) continue;
+        const std::string name = item.substr(0, colon);
+        const char* number = item.c_str() + colon + 1;
+        char* after = nullptr;
+        const long v = strtol(number, &after, 10);
+        if (after == number) continue;   // (not a number)
+        while (*after == ' ' || *after == '\t' || *after == '\r' || *after == '\n') after++;
+        if (*after) continue;
+        for (const Dlss5Named& r : kDlss5Named)
+            if (name == r.name) p.*r.preset = (int)std::clamp(v, (long)r.lo, (long)r.hi);
+    }
+    dlss5_custom_set = p, dlss5_has_custom = !(p == kDlss5Default);
+}
+/// Whether a value is one of the DLSS 5 page's tuning rows (the preset's)
+bool dlss5_tuning_row(const int* value) {
+    for (const Dlss5PresetRow& r : kDlss5PresetRows)
+        if (value == &(opts.*r.option)) return true;
+    return false;
+}
+int dlss5_preset_ui = 0;   // (the DLSS 5 preset row's value: not saved, the rows it sets say which it is (dlss5_publish))
+/// The DLSS 5 rows' values to the renderer (vk_dlss.h dlss_nr_publish), with RX_VK_DLSS_NR_DEBUG's view for this run
+void dlss5_publish() {
+    // (RX_VK_DLSS_NR_DEBUG: a view of the model's inputs or output for this run, never saved)
+    static const int debug = [] {
+        const char* e = getenv("RX_VK_DLSS_NR_DEBUG");
+        return e && *e ? std::clamp(atoi(e), 0, 5) : 0;
+    }();
+    DlssNrControls c;
+    c.requested = dlss5_on();
+    c.model.intensity = opts.dlss5_intensity, c.model.structure = opts.dlss5_local_structure;
+    c.model.tone = opts.dlss5_local_tone, c.model.skin = opts.dlss5_skin;
+    c.model.style = opts.dlss5_style, c.model.mask = opts.dlss5_auto_mask;
+    c.model.preset = 2;   // (the model's fastest, as the Bloodborne port always asks for it)
+    c.model.ui = 1;
+    c.model.strengths = opts.dlss5_strengths == 2;   // (Applied; As in OptiScaler is the model's own, as Model defaults)
+    c.detail = opts.dlss5_detail, c.color = opts.dlss5_colour, c.highlight = opts.dlss5_highlight;
+    c.debug = debug;
+    c.scale = opts.dlss5_resolution;
+    // (the DLSS 5 model row as the run started, RX_VK_DLSS_NR_MODEL over it: the first publish is menu_init's, and the row
+    // applies after a restart)
+    static const int model_at_start = dlss5_model_env() >= 0 ? dlss5_model_env() : opts.dlss5_model;
+    c.model_file = model_at_start;
+    dlss_nr_publish(c);
+    dlss5_preset_ui = dlss5_is_default() ? 0 : 1;   // (what the preset row says: the rows it sets, tx_dlss5_preset)
+}
+/// The rows show: DLSS 5 can run here (vk_dlss.cpp dlss_nr_offered: its DLL, an NVIDIA GPU, a build with DLSS) with an
+/// Upscaler it runs over; the rows past the first, while DLSS 5 is On
+bool dlss5_offered() { return dlss_nr_offered() && ur::supports_nr(upscaler()); }
+bool dlss5_tuning() { return dlss5_offered() && dlss5_on(); }
+/// The DLSS 5 model row: while DLSS 5 is On on an RTX 50 with both files, NVIDIA's and the FP16 one (vk_dlss.cpp
+/// dlss_nr_model_offered): the only case with a choice
+bool dlss5_model_shown() { return dlss5_tuning() && dlss_nr_model_offered(); }
+/// The DLSS 5 model row: Auto (NVIDIA's), NVIDIA or FP16; RX_VK_DLSS_NR_MODEL's for this run
+const char* tx_dlss5_model(int v) {
+    static const char* const t[] = {"Auto", "NVIDIA", "FP16"};
+    static const char* const env[] = {"Auto (RX_VK_DLSS_NR_MODEL)", "NVIDIA (RX_VK_DLSS_NR_MODEL)", "FP16 (RX_VK_DLSS_NR_MODEL)"};
+    return dlss5_model_env() >= 0 ? env[dlss5_model_env()] : t[std::clamp(v, 0, 2)];
+}
+const char* hn_dlss5_model(int, int variant) {
+    static const char* const env = "Set for this run by a launch setting.";
+    if (variant < 0) return dlss5_model_env() >= 0 ? env : nullptr;
+    return variant == 0 ? env : nullptr;
+}
+/// The DLSS 5 row: On or Off, RX_VK_DLSS_NR's for this run
+const char* tx_dlss5(int v) {
+    if (dlss5_env() >= 0) return dlss5_env() ? "On (RX_VK_DLSS_NR)" : "Off (RX_VK_DLSS_NR)";
+    return tx_onoff(v);
+}
+/// The DLSS 5 preset row: Default while every row it sets is at the Default preset's value, else Custom
+const char* tx_dlss5_preset(int) { return dlss5_is_default() ? "Default" : "Custom"; }
+/// The preset row waits for a Custom set: on Default, with none kept (fixed: dlss5_fixed)
+bool dlss5_no_custom() { return !dlss5_has_custom && dlss5_is_default(); }
+const char* hn_dlss5_preset(int, int variant) {
+    static const char* const t = "Change a row below to make your Custom set.";
+    if (variant < 0) return dlss5_no_custom() ? t : nullptr;
+    return variant == 0 ? t : nullptr;
+}
+/// A value of 0 to 2 in hundredths, as the Bloodborne port shows it ("1.54")
+const char* tx_hundredths(int v) {
+    static char b[16];
+    snprintf(b, sizeof b, "%d.%02d", v / 100, v % 100);
+    return b;
+}
+const char* tx_dlss5_skin(int v) { return v < 0 ? "Follows local structure" : tx_hundredths(v); }
+/// Skin structure's arrows: Follows local structure (-100) at its left end, then 0 to 2. They step over the gap
+int dlss5_skin_step(int v, int dir) { return v < 0 ? (dir > 0 ? 0 : -100) : v + dir * 2 < 0 ? -100 : std::min(v + dir * 2, 200); }
+const char* tx_dlss5_guard(int v) {
+    static char b[16];
+    snprintf(b, sizeof b, "%d.%dx", v / 10, v % 10);
+    return b;
+}
+const char* tx_dlss5_style(int v) {
+    static const char* const t[] = {"Standard", "Natural", "Cinematic"};
+    return t[std::clamp(v, 0, 2)];
+}
+const char* tx_dlss5_strengths(int v) {
+    static const char* const t[] = {"As in OptiScaler", "Model defaults", "Applied"};
+    return t[std::clamp(v, 0, 2)];
+}
+/// Model resolution: its share, and the size the model works at for the picture after the upscaler
+const char* tx_dlss5_resolution(int v) {
+    static char b[48];
+    uint32_t w, h;
+    game_size(1.0f, w, h);   // (the picture the model works over, after the upscaler)
+    snprintf(b, sizeof b, "%d%% (%ux%u)", v, dlss_nr::extent(w, v), dlss_nr::extent(h, v));
+    return b;
+}
+/// The four strengths reach the model only with Model strengths Applied (vk_dlss.cpp neural_render): fixed otherwise
+bool dlss5_strength_row(const int* value) {
+    return value == &opts.dlss5_intensity || value == &opts.dlss5_local_structure || value == &opts.dlss5_local_tone ||
+           value == &opts.dlss5_skin;
+}
+const char* hn_dlss5_strength(int, int variant) {
+    static const char* const t = "Sent to the model only with Model strengths at Applied.";
+    if (variant < 0) return opts.dlss5_strengths == 2 ? nullptr : t;
+    return variant == 0 ? t : nullptr;
+}
+/// DLSS 5's line: what it does now (the renderer's last evaluation), or why it does not run; RX_VK_DLSS_NR's for this run.
+/// Every one: each state, then each reason, then the switch's
+const char* hn_dlss5(int v, int variant) {
+    static const char* const state[] = {
+        "Waiting for the game's 3D picture.",
+        "Running: the model works over the upscaler's picture, before the HUD.",
+        "Making the model again with the new settings.",
+        "Off after a failure (see the log). Turn DLSS 5 Off and On to try again.",
+    };
+    static const char* const env = "Set for this run by a launch setting.";
+    if (variant < 0) {
+        if (dlss5_env() >= 0) v = dlss5_env();
+        if (!v) return dlss5_env() >= 0 ? env : nullptr;
+        const dlss_nr::Issue issue = dlss_nr_issue();
+        if (issue != dlss_nr::Issue::none) return dlss_nr::message(issue);
+        return state[std::clamp((int)dlss_nr_status(), 0, 3)];
+    }
+    if (variant < 4) return state[variant];
+    const int issue = variant - 4 + 1;   // (Issue::none is no line)
+    if (issue < dlss_nr::kIssues) return dlss_nr::message((dlss_nr::Issue)issue);
+    return issue == dlss_nr::kIssues ? env : nullptr;
+}
+/// The DLSS 5 rows the menu's own functions ask about (row_shown, row_fixed, is_slider, set_row, ini_row): DLSS 5 where it
+/// can run, its preset and its page's rows while it is On
+bool dlss5_shown(const int* value, int tab) {
+    if (value == &opts.dlss5) return dlss5_offered();
+    if (value == &opts.dlss5_model) return dlss5_model_shown();
+    return (value != &dlss5_preset_ui && tab != TAB_DLSS5) || dlss5_tuning();
+}
+/// Fixed: the DLSS 5 row with RX_VK_DLSS_NR set for the run; its four model strengths unless Model strengths is Applied
+bool dlss5_fixed(const int* value) {
+    return (value == &opts.dlss5 && dlss5_env() >= 0) || (value == &opts.dlss5_model && dlss5_model_env() >= 0) ||
+           (value == &dlss5_preset_ui && dlss5_no_custom()) ||
+           (dlss5_strength_row(value) && opts.dlss5_strengths != 2);
+}
+/// Not saved: the DLSS 5 preset, which says what the rows it sets hold
+bool dlss5_unsaved(const int* value) { return value == &dlss5_preset_ui; }
+/// A DLSS 5 row's next value v from the arrows (dir): Skin structure steps over the gap after Follows local structure; the
+/// preset either way is the other of Default and Custom
+int dlss5_step(const int* value, int v, int dir) {
+    if (value == &opts.dlss5_skin) return dlss5_skin_step(opts.dlss5_skin, dir);
+    if (value == &dlss5_preset_ui) return dlss5_is_default() ? 1 : 0;
+    return v;
+}
+/// A DLSS 5 row set: a tuning row by hand makes the Custom set follow it (unless it brings every row back to Default); the
+/// preset's Default puts the rows back, keeping the set, its Custom gives the set back; On asks NGX again (a failure before
+/// forgotten); the renderer told at once
+void dlss5_changed(const int* value) {
+    if (dlss5_tuning_row(value)) dlss5_keep_custom();
+    if (value == &dlss5_preset_ui) {
+        dlss5_keep_custom();   // (the rows as they are, when not Default, before Default goes over them)
+        dlss5_apply(dlss5_preset_ui ? dlss5_custom_set : kDlss5Default);
+    }
+    if (value == &opts.dlss5 && opts.dlss5) dlss_nr_retry();
+    if (value == &opts.dlss5 || value == &dlss5_preset_ui || dlss5_tuning_row(value)) dlss5_publish();
+}
 MENU_HINTS(hn_ultrawide, 0, "The game's own shape.",
            // ((Triforce, 12-05) host/oot_wide_lens.h: a narrower shape adds above and below, not less at the sides)
-           "A 16:10 picture whatever the screen (as a 1920x1200 or 2560x1600 screen), all of the 16:9 view and a little more above "
-           "and below: the window opens in that shape, and a screen of another shape shows it between black bars.",
-           "A 21:9 picture whatever the screen (64:27, as a 2560x1080 screen): the window opens in that shape, and a screen of "
-           "another shape shows it between black bars. The HUD keeps its 16:9 shape in the middle.",
-           "A 32:9 picture whatever the screen (as a 5120x1440 screen): the window opens in that shape, and a screen of "
-           "another shape shows it between black bars. The HUD keeps its 16:9 shape in the middle.",
+           "16:10, as a 1920x1200 or 2560x1600 screen: all of the 16:9 view and a little more above and below. A screen of "
+           "another shape shows it between black bars.",
+           "21:9, as a 2560x1080 screen: more at the sides, the HUD kept 16:9 in the middle. A screen of another shape shows "
+           "it between black bars.",
+           "32:9, as a 5120x1440 screen: more at the sides, the HUD kept 16:9 in the middle. A screen of another shape shows "
+           "it between black bars.",
            // ((Triforce, 11-22, N64 Classic, step 6) the 1998 TV's shape)
-           "A 4:3 picture whatever the screen, the shape of a TV of 1998: all of the 16:9 view and more above and below, the HUD "
-           "across its width, and a screen of another shape shows it between black bars. With N64 Classic, its 3D is 320 x 240.")
+           "4:3, the shape of a 1998 TV: all of the 16:9 view and more above and below, the HUD across its width. A screen of "
+           "another shape shows it between black bars. With N64 Classic, its 3D is 320 x 240.")
 /// The Ultrawide row's line: its value's (variant 0), or what sets the shape in its place (shape_owner): the Output
 /// resolution's own shape (1), HOS_ASPECT (2)
 const char* hn_shape(int v, int variant) {
@@ -1809,9 +2192,9 @@ const char* hn_shape(int v, int variant) {
     switch (variant) {
     case 0: return hn_ultrawide(v, 0);
     case 1:
-        return "The Output resolution's own shape: its size is the whole picture, and the HUD keeps its 16:9 shape in the "
-               "middle of a wider one. Nothing to set here; a 16:9 Output resolution takes its shape from this row.";
-    case 2: return "Set for this run by HOS_ASPECT, whatever is chosen here.";
+        return "Set by the Output resolution, whose own shape the whole picture takes. Choose a 16:9 Output resolution to "
+               "pick a shape here.";
+    case 2: return "Set for this run by a launch setting, whatever is chosen here.";
     default: return nullptr;
     }
 }
@@ -1819,70 +2202,100 @@ const char* tx_wide_menus(int v) {
     static const char* t[] = {"Full width", "Centred, blurred sides", "Centred, black bars", "Extended"};
     return t[std::min(std::max(v, 0), 3)];
 }
-MENU_HINTS(hn_wide_menus, 0, "The menus stretched over the whole screen, as before.",
-           "The menus in the middle 16:9; beside them, what the game draws there, out of focus.",
-           "The menus in the middle 16:9; black beside them.",
+MENU_HINTS(hn_wide_menus, 0, "The menus stretched over the whole screen.",
+           "The menus in the middle 16:9, with the game blurred beside them.",
+           "The menus in the middle 16:9, with black beside them.",
            // ((Triforce) host/hos_wide_ui.c: the menus' layouts planned as the HUD's)
-           "The menus at their 16:9 size, what sits at their sides moved out to the screen's edges.")
+           "The menus at their 16:9 size, with what sits at their sides moved out to the screen's edges.")
 MENU_HINTS(hn_robust, 0, "Off, on every card.", "Can be faster on some NVIDIA cards.", "Always on.")
-MENU_HINTS(hn_mesh, 0, "As the game finds best for this GPU: the fallback on AMD's RX 6000 driver, native mesh shaders elsewhere.",
-           "Every mesh draw through compute shaders: a little slower. Try it if walls glow or the GPU stops responding on an AMD "
-           "card. The shaders are prepared again once.")
-MENU_HINTS(hn_fps, 0, nullptr, "With frame generation on, the game's own rate too.",
-           "In the counter's place in the top right corner, a see-through panel: the GPU's and the CPU's load, temperatures and memory, "
-           "the frame rate with its lows, the frame times and their graph, the waits per frame and the picture's settings. It "
-           "measures only while it is shown.",
+MENU_HINTS(hn_mesh, 0, "What works best on your graphics card: the fallback on AMD's RX 6000 driver, the usual way elsewhere.",
+           "Every mesh draw through compute shaders: a little slower. Try it if walls glow or the game stops responding on an "
+           "AMD card. The shaders are prepared again once.")
+std::string ini_path();
+/// ((Triforce, 11-24) Whether Setup's build has made a row's files: each of nx2/scene_assets.py's folders has its pack (rel,
+/// under <game>/scenes), looked for once a session (they are made while the game is closed)
+bool scene_files_made(int which, const char* rel) {
+    static int made[3] = {-1, -1, -1};   // (foliage-reduced, foliage-off, rain-off)
+    if (made[which] < 0) {
+        const std::string ini = ini_path();
+        FILE* f = fopen((ini.substr(0, ini.find_last_of("\\/") + 1) + "scenes/" + rel).c_str(), "rb");
+        made[which] = f != nullptr;
+        if (f) fclose(f);
+    }
+    return made[which] != 0;
+}
+const char* const kSceneLater = "Its files come with Triforce Setup's next Update; until then the game shows its usual scenery.";
+const char* hn_foliage(int v, int variant) {
+    static const char* const t[] = {"Every plant the game grows in each place.",
+                                    "Half the grass, and no second layer of bushes, no moss and no frost.",
+                                    "No grass, bushes, ferns, moss or small stones, and no falling leaves at the withered Deku Tree. Trees stay."};
+    if (v < 0 || v > 2) return nullptr;
+    if (variant >= 0) return variant == 0 ? t[v] : variant == 1 && v ? kSceneLater : nullptr;
+    const bool made = !v || scene_files_made(v - 1, v == 1 ? "foliage-reduced/pack/foliage.pack.zs" : "foliage-off/pack/foliage.pack.zs");
+    return made ? t[v] : kSceneLater;
+}
+const char* hn_rain(int v, int variant) {
+    static const char* const t[] = {"Rain falls in rainy weather.",
+                                    "No falling rain and no wet ground; a rainy day keeps its sky, light and fog."};
+    if (v < 0 || v > 1) return nullptr;
+    if (variant >= 0) return variant == 0 ? t[v] : variant == 1 && v ? kSceneLater : nullptr;
+    return !v || scene_files_made(2, "rain-off/pack/envpalette.pack.zs") ? t[v] : kSceneLater;
+}
+MENU_HINTS(hn_fps, 0, nullptr, "With frame generation on, the game's own frame rate too.",
+           "A see-through panel in the corner: the graphics card's and the processor's load, temperatures and memory, the "
+           "frame rate and its lows, frame times with a graph, and the picture's settings. It only measures while shown.",
            // ((Triforce) the levels between On and Full, fps_levels.h: the values after Full's, shown before it)
-           "The frame rate, and under it the frame time and the 1% low as a frame time.",
-           "Frame time, and a graph of the last frames against the Frame rate cap's frame time.",
-           "Graph, and where the frame's time goes: the game, the renderer, its waits for pipelines and shaders, and the GPU's time "
-           "beside them.",
-           "Breakdown, and the renderer's own numbers: video memory, draws, dispatches, passes and uploads a frame, pipelines built.")
+           "The frame rate, with the frame time and the 1% low under it.",
+           "Frame time, and a graph of recent frames against your frame rate cap.",
+           "Graph, and where each frame's time goes: the game, the renderer, its waits, and the graphics card.",
+           "Breakdown, and the renderer's own numbers: video memory, draws, passes and uploads a frame, pipelines built.")
 /// (Triforce) The FPS counter row's third value, Full, after NX2navi's perf_overlay (off, fps, full): 0 and 1 are Off and
 /// On as before. The row keeps its name, and with it its key in the options file (fps_counter)
 const char* tx_perf(int v) { return fps_levels::name(v); }   // ((Triforce) and the levels between On and Full: fps_levels.h
 MENU_HINTS(hn_menu_size, 0, "Large in fullscreen on a screen of 1080 lines or more while a controller is in use, else Medium.",
            "Smaller, for a desk.", "The usual size.", "Larger, for a TV across the room.")
-MENU_HINTS(hn_speed, 0, "A step each frame: the game slows down whenever it runs below 60 fps.",
-           "Normal speed down to 15 fps, by taking longer steps.")
+MENU_HINTS(hn_speed, 0, "One step each frame, as on the console: the game slows down whenever it runs below 60 fps.",
+           "Full speed down to 15 fps, by taking longer steps.")
 // ((Triforce, 11-27) #bug-tracker "sages final words cut off": a cutscene that moves on when its text has been shown (the
 // sages' farewells) ends its voiced line early at the faster speeds: said on those rows)
 MENU_HINTS(hn_text_speed, 0, "The game's own pace, with its pauses.", "Twice as fast. Some voiced cutscene lines end early.",
            "Four times as fast. Some voiced cutscene lines end early.",
            "Each page at once, as pressing A does. Voiced cutscene lines (the sages') end early.")
 MENU_HINTS(hn_text_size, 0, "The game's own size.", "A little larger.", "Larger.", "Much larger.", "The largest.")
-MENU_HINTS(hn_audio_output, 0, "5.1 when the output device has 5.1 or more speakers, else stereo.",
-           "Stereo, whatever the device has.", "5.1, whatever the device has. Mixed down on stereo speakers.",
-           "The same sound in both ears: the average of stereo's two channels. At once from Stereo; after a restart from 5.1.")
+MENU_HINTS(hn_audio_output, 0, "5.1 when your device has 5.1 or more speakers, otherwise stereo.",
+           "Stereo, whatever the device has.", "5.1, whatever the device has; mixed down on stereo speakers.",
+           "The same sound in both ears. At once from Stereo; after a restart from 5.1.")
 MENU_HINTS(hn_background, 0, "Only while the game's window has the focus.",
            "Also behind other windows, for streaming or other apps. The keyboard and mouse still need the game's window.")
-MENU_HINTS(hn_mousecam, 0, "The mouse stands in for the right stick, with its curve and top speed.",
-           "The mouse turns the camera itself, one to one, as in a PC game.",
-           "The mouse plays no part: a click in the window does not capture it. For a controller or the keyboard alone.")
+MENU_HINTS(hn_mousecam, 0, "The mouse acts as the right stick, with its curve and top speed.",
+           "The mouse turns the camera directly, one to one, as in a PC game.",
+           "The mouse isn't used: a click in the window doesn't capture it. For a controller or the keyboard alone.")
 MENU_HINTS(hn_mouse_invert, 0, nullptr, "Moving the mouse forward tilts the camera down.")
-MENU_HINTS(hn_gyro, 0, "The sticks alone aim.",
-           "Switch Pro controllers and pads in Switch mode, DualSense and DualShock 4. The value says whether the "
-           "connected pad has a gyroscope.")
-MENU_HINTS(hn_pad_layout, 0, "The Switch's order: A on the right, B at the bottom, X at the top, Y on the left.",
+MENU_HINTS(hn_gyro, 0, "Only the sticks aim.",
+           "Works with Switch Pro controllers, pads in Switch mode, DualSense and DualShock 4. The value says whether the "
+           "connected controller has a gyro.")
+MENU_HINTS(hn_pad_layout, 0, "The Switch's layout: A on the right, B at the bottom, X at the top, Y on the left.",
            "A at the bottom (action and talk), B on the right, X on the left, Y at the top.",
            "A at the bottom, B on the right; X and Y as on the Switch.",
-           "Bindings of your own, from the Controls page.")
+           "Your own bindings, from this page.",
+           // ((Triforce) Auto: host/nn_hid.c layout_auto_tick)
+           "Follows your first controller: A on the right on a Switch controller, at the bottom on an Xbox, PlayStation, "
+           "Steam or other PC controller.")
 // ((Triforce) Auto's choice is host/prompts.c auto_face's; the keyboard and mouse face is nx2/prompt_keys.py's)
 MENU_HINTS(hn_prompts, 0,
-           "Those of the first controller, from its name (SDL's); the Xbox's for a controller that has no name, as with "
-           "XInput alone. When the game starts with no controller: those of the device you used last in the game before, "
-           "the keys' and the mouse's the first time.",
+           "Those of your first controller; the Xbox's for one with no name. When the game starts with no controller, those "
+           "of what you used last, or the keyboard's the first time.",
            nullptr, nullptr, nullptr, nullptr, nullptr,
-           "Each button shows the first key or mouse button bound to it on this page, moving shows the movement keys, and "
-           "the camera shows the mouse. These menus show the buttons of a controller you use.")
+           "Each button shows its first key or mouse button, moving shows the movement keys, the camera the mouse. These "
+           "menus show a controller's buttons while you use one.")
 // (Triforce) what each walk key is bound to out of the box (host/nn_hid.c key_default), which it stops pressing while chosen
 MENU_HINTS(hn_walk_key, 0, "The movement keys always push the stick all the way: Link runs.",
-           "Caps Lock presses no button by default. The system still switches capitals on and off with each press.",
-           "Shift is B's key by default. While it is the walk key it does not press B: give B another key on the "
-           "Controls page.",
-           "Ctrl is the left stick press's key by default, which the Sprint button's Left stick click uses. While it is "
-           "the walk key it does not press it.",
-           "Tab is one of Plus's keys by default. While it is the walk key it does not press Plus; Enter still does.")
+           "Caps Lock presses no button by default. Windows still switches capitals on and off with each press.",
+           "Shift is B's key by default. While it's the walk key it does not press B: give B another key on the Controls "
+           "page.",
+           "Ctrl is the left stick press's key by default, which the Sprint button's Left stick click uses. While it's the "
+           "walk key it does not press it.",
+           "Tab is one of Plus's keys by default. While it's the walk key it does not press Plus; Enter still does.")
 // (Triforce) the Lazy write-back row (vk_memory.cpp lazy_decide, wb_lazy_state.h choose)
 // ((Triforce) the Threaded rendering row: Off, On, Auto (threaded_rendering.h's order)
 const char* tx_threaded(int v) { return v == 2 ? "Auto" : tx_onoff(v); }
@@ -1901,11 +2314,11 @@ MENU_HINTS(hn_lazy_write_back, 0,"Copied back after every submission, as always.
 mod_cheat_rows::List mod_cheats;
 constexpr char kModCheatHeading[] = "Mod cheats";   // (the heading row's name in the table below: row_shown tells it by it)
 constexpr char kModCheatHelp[] =
-    "A cheat from a mod's cheat file, in the mods folder. On: its code runs once every frame of the game. Off at first; one you "
-    "switch on stays on at the next start.";
+    "A cheat that comes with one of your mods. Off at first; once on, it works all the time you play and stays on at the next "
+    "start.";
 /// A row's place among the mods' cheats (its name is the list's own), -1 for every other row
 int mod_cheat_slot(const char* name) { return mod_cheats.slot_of(name); }
-#define MOD_CHEAT_ROW(i) {TAB_SYSTEM, mod_cheats.names[i], nullptr, 0, 0, 0, nullptr, kModCheatHelp, nullptr, false, true},
+#define MOD_CHEAT_ROW(i) {TAB_GAMEPLAY, mod_cheats.names[i], nullptr, 0, 0, 0, nullptr, kModCheatHelp, nullptr, false, true},
 #define MOD_CHEAT_ROWS8(i)                                                                                                  \
     MOD_CHEAT_ROW(i) MOD_CHEAT_ROW(i + 1) MOD_CHEAT_ROW(i + 2) MOD_CHEAT_ROW(i + 3) MOD_CHEAT_ROW(i + 4) MOD_CHEAT_ROW(i + 5)  \
     MOD_CHEAT_ROW(i + 6) MOD_CHEAT_ROW(i + 7)
@@ -1957,7 +2370,7 @@ int files_wait = -1;                        // (the file asked of the host, unti
 bool files_failed = false;                  // (the host could not keep the last choice)
 bool is_files_row(const Row& r) { return r.tab == TAB_SYSTEM && !r.value && !strcmp(r.name, kFilesRow); }
 /// The System tab's Achievements row: confirm opens their page
-bool is_ach_row(const Row& r) { return r.tab == TAB_SYSTEM && !r.value && !strcmp(r.name, kAchRow); }
+bool is_ach_row(const Row& r) { return r.tab == TAB_GAMEPLAY && !r.value && !strcmp(r.name, kAchRow); }
 // ((Triforce, 11-22, N64 Classic, step 5) a row of the Remembered page: its value opts.n64_rem's, its range and step
 // n64_rules.h kSpec's (its key kSpec's too, through ini_key's table of names), taken at once
 #define N64_ROW(row, title, text, help)                                                                                       \
@@ -1969,32 +2382,26 @@ Row rows[] = {
     // ---- Display ----
     MENU_HEADING(TAB_DISPLAY, "Screen"),
     {TAB_DISPLAY, "Fullscreen", &opts.fullscreen, 0, 1, 1, tx_onoff,
-     "The game fills the whole screen, without the window's border. F10 and Alt+Enter do the same.", nullptr, false, true},
-    {TAB_DISPLAY, "Fullscreen screen", &opts.fs_screen, 0, 15, 1, tx_fs_screen,
-     "Which screen Fullscreen fills: Automatic, the one the window is on, or one of the connected screens. Changes at once.",
+     "Fills the whole screen with the game, without the window's border. F10 or Alt+Enter switches it while you play.", nullptr, false, true},
+    {TAB_DISPLAY, "Fullscreen monitor", &opts.fs_screen, 0, 15, 1, tx_fs_screen,
+     "Which monitor Fullscreen uses when you have more than one. Automatic uses the one the window is on.",
      nullptr, false, true},
     {TAB_DISPLAY, "Output resolution", &opts.output_res, 0, kLastOutput, 1, tx_output_res,
-     "The picture's size, before it is scaled to the window: the fixed sizes, and the size of each connected screen by its "
-     "name. A size that is not 16:9 is a wider or narrower picture: the HUD, menus and story movies keep their 16:9 shape at its "
-     "height. Docked only. Applies after a restart.",
+     "The resolution the game outputs. Pick your screen's own for the sharpest picture. Needs a restart.",
      hn_output_res, true},
     // ((Triforce) the Custom size's two sides, output_width= and output_height= by their names, shown while Custom or a
     // screen's size is chosen: row_shown. No line about the value: the Output resolution row above shows the size the game
     // makes of the two)
     {TAB_DISPLAY, kUseWindowSize, nullptr, 0, 0, 0, nullptr,
-     "Copy the current window's pixel size to Custom. In fullscreen this uses the fullscreen size. Applies after a restart."},
+     "Copies the window's current size into Output width and height, as a Custom resolution. Needs a restart."},
     {TAB_DISPLAY, "Output width", &opts.output_width, OUTPUT_MIN_W, OUTPUT_MAX_W, 8, tx_custom_width,
-     "The output resolution's width in pixels, where it is a screen's size or Custom; hold Left or Right to move faster, or type "
-     "a number and press Enter. Output resolution shows the size the game takes: 5:4 to 48:9 in shape, at most the pixels of "
-     "5120x2880. Applies after a restart.",
+     "The width of a Custom resolution, in pixels. Hold Left or Right to move faster, or type a number and press "
+     "Enter. Needs a restart.",
      nullptr, true},
     {TAB_DISPLAY, "Output height", &opts.output_height, OUTPUT_MIN_H, OUTPUT_MAX_H, 8, tx_custom_height,
-     "The output resolution's height in pixels, where it is a screen's size or Custom; hold Left or Right to move faster, or type "
-     "a number and press Enter. Output resolution shows the size the game takes: 5:4 to 48:9 in shape, at most the pixels of "
-     "5120x2880. Applies after a restart.",
+     "The height of a Custom resolution, in pixels. Hold Left or Right to move faster, or type a number and press "
+     "Enter. Needs a restart.",
      nullptr, true},
-    {TAB_DISPLAY, "GPU device", &opts.gpu_device, 0, 8, 1, tx_gpu,
-     "Which graphics card the game runs on. Applies after a restart.", hn_gpu, true, true},
     MENU_HEADING(TAB_DISPLAY, "3D Style"),
     {TAB_DISPLAY, "Mode", &merged.view3d, 0, 11, 1, tx_view3d,
      "How the game is shown. Flatscreen: the plain desktop window (the standard way to play). Red/Blue Glasses: a 3D "
@@ -2017,190 +2424,327 @@ Row rows[] = {
      "into it. Auto (Nearest): everything begins at the screen and goes farther into it. 2000 cm: most things appear to "
      "come out of the screen as much as is realistically possible.", nullptr, false, true, -1, false,
      "flat3d_screen"},
-    MENU_HEADING(TAB_DISPLAY, "Ultrawide"),
     {TAB_DISPLAY, "Aspect ratio", &opts.ultrawide, 0, 4, 1, tx_shape,
-     "The picture's shape for a 16:9 Output resolution: the game's own 16:9, or a fixed 16:10, 21:9 or 32:9 at the same height, "
-     "for a screen or a window of that shape, or 4:3, a TV's of 1998. Every shape shows all that 16:9 shows: a wider one adds at "
-     "the sides, a narrower one above and below. A screen of another shape shows the picture between black bars. An Output "
-     "resolution that is not 16:9 has its own shape, shown here. Applies after a restart.", hn_shape, true},
-    // (Triforce: host/oot_wide_hud.c)
-    // ((Triforce) Screen edges: host/hos_wide_ui.c plans the HUD's layouts for the picture at each present, so it changes at once)
-    {TAB_DISPLAY, "HUD position", &opts.wide_hud, 0, 1, 1, tx_wide_hud,
-     "With a picture wider than 16:9: where corner HUD elements, tips and notices sit. Middle: in the "
-     "middle 16:9, as on a normal screen. Screen edges: out in the screen's corners. Changes at once.", nullptr,
-     false, true},
-    {TAB_DISPLAY, "Menu sides", &opts.wide_menus, 0, 3, 1, tx_wide_menus,   // ((Triforce) 3 Extended: host/hos_wide_ui.c)
-     "With a picture wider than 16:9: the pause, item and map menus, and what shows beside them. Loading screens and story movies, "
-     "which draw no world either, get the same sides (the title's movie fills the picture up to 12:5); a fade always covers the "
-     "whole screen. Changes at once.", hn_wide_menus},
-    // ((Triforce) the HUD's three groups moved and sized, on a 16:9 or wider picture: host/hos_wide_ui.c, changes at once)
-    MENU_HEADING(TAB_DISPLAY, "HUD"),
-    {TAB_DISPLAY, "HUD placement", &opts.hud_placement, 0, 1, 1, tx_hud_placement,
-     "Where the hearts, the buttons and the minimap sit in play. Custom moves and resizes each group. Changes at once.",
-     hn_hud_placement, false, true},
-    {TAB_DISPLAY, "Hearts and magic across", &opts.hud_health_x, -15, 15, 1, tx_percent,
-     "Moves the hearts and magic left or right, as a share of the picture's width.", nullptr, false, true},
-    {TAB_DISPLAY, "Hearts and magic up", &opts.hud_health_y, -15, 15, 1, tx_percent,
-     "Moves the hearts and magic down or up, as a share of the picture's height.", nullptr, false, true},
-    {TAB_DISPLAY, "Hearts and magic size", &opts.hud_health_scale, 75, 125, 1, tx_percent,
-     "Resizes the hearts and magic together.", nullptr, false, true},
-    {TAB_DISPLAY, "Buttons across", &opts.hud_buttons_x, -15, 15, 1, tx_percent,
-     "Moves the action prompts and the item buttons left or right, as a share of the picture's width.", nullptr, false, true},
-    {TAB_DISPLAY, "Buttons up", &opts.hud_buttons_y, -15, 15, 1, tx_percent,
-     "Moves the action prompts and the item buttons down or up, as a share of the picture's height.", nullptr, false, true},
-    {TAB_DISPLAY, "Buttons size", &opts.hud_buttons_scale, 75, 125, 1, tx_percent,
-     "Resizes the action prompts and the item buttons together.", nullptr, false, true},
-    {TAB_DISPLAY, "Minimap across", &opts.hud_minimap_x, -15, 15, 1, tx_percent,
-     "Moves the minimap left or right, as a share of the picture's width.", nullptr, false, true},
-    {TAB_DISPLAY, "Minimap up", &opts.hud_minimap_y, -15, 15, 1, tx_percent,
-     "Moves the minimap down or up, as a share of the picture's height.", nullptr, false, true},
-    {TAB_DISPLAY, "Minimap size", &opts.hud_minimap_scale, 75, 125, 1, tx_percent, "Resizes the minimap.", nullptr, false, true},
+     "The picture's shape. Wider shapes show more at the sides, narrower ones more above and below; a screen of "
+     "another shape shows black bars. Needs a restart.", hn_shape, true},
+    {TAB_DISPLAY, "GPU device", &opts.gpu_device, 0, 8, 1, tx_gpu,
+     "Which graphics card runs the game, on a PC with more than one. Needs a restart.", hn_gpu, true, true},
     MENU_HEADING(TAB_DISPLAY, "HDR"),
     // (HDR and RenoDX HDR in one row: merged_rows.h. Off, Expanded and Native change at once, as the HDR row did; Native +
     // RenoDX, which the scene's format and RenoDX's shaders are chosen for at the start (host/nn_vi.c hos_scene_rgba16f),
     // after a restart: restart_value_of)
     {TAB_DISPLAY, "HDR", &merged.hdr, 0, 3, 1, tx_hdr_mode,
-     "HDR10 on an HDR display (Windows: Use HDR on in the display settings). Native + RenoDX applies after a restart.",
+     "HDR for an HDR screen (turn on Use HDR in Windows' display settings first). Native is the game's own HDR; Native "
+     "+ RenoDX adds color controls and needs a restart.",
      hn_hdr_mode, true, true},
     {TAB_DISPLAY, "Paper white", &opts.hdr_white, 80, 400, 10, tx_nits,
-     "How bright white is: around 200 nits for a normal room, higher for a bright one.", nullptr, false, true},
+     "How bright white is in HDR. Around 200 nits suits a normal room; go higher in a bright one.", nullptr, false, true},
     // (Triforce: up to HDR10's own 10,000 nits, as NX2navi's hdr_peak_nits; it stopped at 4,000. Every reader takes that much)
     {TAB_DISPLAY, "Peak brightness", &opts.hdr_peak, 400, 10000, 100, tx_nits,
-     "The brightest highlights: set it to your display's peak brightness.", nullptr, false, true},
+     "The brightest your screen can show. Set it to your screen's peak brightness, from its specs or an HDR "
+     "calibration tool.", nullptr, false, true},
     {TAB_DISPLAY, "UI brightness", &opts.rdx_ui_white, 80, 400, 10, tx_nits,
-     "How bright the HUD's and the menus' white is with RenoDX. The scene's white is Paper white.", nullptr, false, true},
+     "How bright the HUD and the menus are with RenoDX, apart from the scene's Paper white.", nullptr, false, true},
+    // ((Triforce, 12-06) Color & tone opens the tone mapper's and RenoDX's grading rows, the TAB_TONE page: shown while
+    // the page has a row, with HDR Native + RenoDX (row_shown)
+    {TAB_DISPLAY, kToneRow, nullptr, 0, 0, 0, nullptr,   // (opens the TAB_TONE page: kSubPages)
+     "RenoDX's tone mapping and color controls: contrast, saturation, bloom and more. RenoDX is by Carlos Lopez "
+     "(clshortfuse), under the MIT license."},
+    MENU_HEADING(TAB_TONE, "Tone mapping"),
     // (local, RenoDX port: vk_renodx.cpp. Shown with HDR Native + RenoDX, where its shaders run; the rows of one tone mapper
     // while it is chosen, rdx_applies. Ranges and steps as NX2navi's menu has them)
-    MENU_HEADING(TAB_DISPLAY, "RenoDX"),
-    {TAB_DISPLAY, "Tonemapper", &opts.rdx_tonemap, 0, 2, 1, tx_rdx_tonemap,
-     "How the scene's light is brought to the display. Vanilla: the game's own curve. PsychoV35: keeps hue and saturation "
-     "into the highlights. RenoDRT: carries the game's SDR look up to the peak brightness.", nullptr, false, true},
-    {TAB_DISPLAY, "Gamma correction", &opts.rdx_gamma, 0, 2, 1, tx_rdx_gamma,
-     "Shows the picture as a 2.2 or BT.1886 (2.4) display would, as the game was made to be seen: darker shadows. Off keeps "
-     "the sRGB curve.", nullptr, false, true},
-    {TAB_DISPLAY, "Color space", &opts.rdx_space, 0, 2, 1, tx_rdx_space,
-     "The colors the picture is taken to be in. Vanilla: the game's own. BT.709: as the SDR picture. DCI-P3: more "
+    {TAB_TONE, "Tonemapper", &opts.rdx_tonemap, 0, 2, 1, tx_rdx_tonemap,
+     "How bright scenes are fitted to your screen. Vanilla is the game's own; PsychoV35 keeps colors rich in the "
+     "highlights; RenoDRT keeps the game's SDR look up to your peak brightness.", nullptr, false, true},
+    {TAB_TONE, "Gamma correction", &opts.rdx_gamma, 0, 2, 1, tx_rdx_gamma,
+     "Darkens the shadows to look as on a 2.2 or 2.4 gamma screen, as the game was made to be seen. Off keeps them "
+     "lighter.", nullptr, false, true},
+    {TAB_TONE, "Color space", &opts.rdx_space, 0, 2, 1, tx_rdx_space,
+     "The range of colors used. Vanilla is the game's own and BT.709 matches the SDR picture; DCI-P3 is more "
      "saturated.", nullptr, false, true},
-    {TAB_DISPLAY, "Exposure", &opts.rdx_exposure, 0, 200, 5, tx_percent,
-     "The scene's brightness before tone mapping. 100% is the game's.", nullptr, false, true},
-    {TAB_DISPLAY, "Middle gray", &opts.rdx_midgray, 0, 2, 1, tx_rdx_midgray,
-     "What the scene's middle gray is held to. Render: as rendered. Vanilla: where the game's curve puts it. Eye "
-     "adaptation: it follows what is on screen over a few seconds.", nullptr, false, true},
-    {TAB_DISPLAY, "Match tone slope", &opts.rdx_match_slope, 0, 1, 1, tx_onoff,
-     "PsychoV35: the mid tones get the contrast of the game's own curve. Off: PsychoV35's own, softer.", nullptr, false, true},
-    {TAB_DISPLAY, "Tone slope", &opts.rdx_tone_slope, 0, 100, 1, tx_rdx_grade,
-     "PsychoV35: how steep the tone curve is through middle gray. 50 leaves it unchanged.", nullptr, false, true},
-    {TAB_DISPLAY, "Hue clip", &opts.rdx_hue_clip, 0, 100, 5, tx_percent,
-     "PsychoV35: how much bright colors turn as they do where the SDR picture clips, fire towards yellow and white. 0% "
-     "keeps their hue.", nullptr, false, true},
-    {TAB_DISPLAY, "Highlight saturation", &opts.rdx_highlight_sat, 0, 100, 1, tx_rdx_grade,
-     "RenoDRT: how strong the colors of the brightest parts are. 50 leaves them unchanged.", nullptr, false, true},
-    {TAB_DISPLAY, "Blowout", &opts.rdx_blowout, 0, 100, 1, tx_rdx_grade,
-     "RenoDRT: turns the brightest parts towards white. 0 keeps their color.", nullptr, false, true},
-    {TAB_DISPLAY, "Flare", &opts.rdx_flare, 0, 100, 1, tx_rdx_grade,
-     "RenoDRT: lifts the darkest parts as a little stray light would. 0 keeps black black.", nullptr, false, true},
-    {TAB_DISPLAY, "Hue correction", &opts.rdx_hue, 0, 100, 5, tx_percent,
-     "RenoDRT: how much bright colors keep the hue they had before tone mapping.", nullptr, false, true},
-    {TAB_DISPLAY, "Color grading", &opts.rdx_grade, 0, 100, 5, tx_percent,
-     "RenoDRT: how much of the game's own color grading is kept. 0% is the scene without it.", nullptr, false, true},
-    {TAB_DISPLAY, "Highlights", &opts.rdx_highlights, 0, 100, 5, tx_rdx_grade,
-     "The bright parts of the scene. 50 is neutral.", nullptr, false, true},
-    {TAB_DISPLAY, "Shadows", &opts.rdx_shadows, 0, 100, 5, tx_rdx_grade,
-     "The dark parts of the scene. 50 is neutral.", nullptr, false, true},
-    {TAB_DISPLAY, "Contrast", &opts.rdx_contrast, 0, 100, 5, tx_rdx_grade, "The scene's contrast. 50 is neutral.", nullptr,
+    {TAB_TONE, "Exposure", &opts.rdx_exposure, 0, 200, 5, tx_percent,
+     "The scene's overall brightness. 100% is the game's.", nullptr, false, true},
+    {TAB_TONE, "Middle gray", &opts.rdx_midgray, 0, 2, 1, tx_rdx_midgray,
+     "What sets the mid-tones' brightness: Render as drawn, Vanilla as the game's own curve, Eye adaptation following "
+     "what's on screen over a few seconds.", nullptr, false, true},
+    {TAB_TONE, "Match tone slope", &opts.rdx_match_slope, 0, 1, 1, tx_onoff,
+     "PsychoV35: gives the mid-tones the contrast of the game's own look. Off is softer.", nullptr, false, true},
+    {TAB_TONE, "Tone slope", &opts.rdx_tone_slope, 0, 100, 1, tx_rdx_grade,
+     "PsychoV35: the mid-tones' contrast. 50 leaves it unchanged.", nullptr, false, true},
+    {TAB_TONE, "Hue clip", &opts.rdx_hue_clip, 0, 100, 5, tx_percent,
+     "PsychoV35: how far very bright colors shift toward yellow and white, as fire does in the SDR picture. 0% keeps "
+     "their color.", nullptr, false, true},
+    {TAB_TONE, "Highlight saturation", &opts.rdx_highlight_sat, 0, 100, 1, tx_rdx_grade,
+     "RenoDRT: how colorful the brightest parts are. 50 leaves them unchanged.", nullptr, false, true},
+    {TAB_TONE, "Blowout", &opts.rdx_blowout, 0, 100, 1, tx_rdx_grade,
+     "RenoDRT: turns the brightest parts toward white. 0 keeps their color.", nullptr, false, true},
+    {TAB_TONE, "Flare", &opts.rdx_flare, 0, 100, 1, tx_rdx_grade,
+     "RenoDRT: lifts the darkest parts a little, as stray light would. 0 keeps black fully black.", nullptr, false, true},
+    {TAB_TONE, "Hue correction", &opts.rdx_hue, 0, 100, 5, tx_percent,
+     "RenoDRT: how well bright colors keep their original hue.", nullptr, false, true},
+    MENU_HEADING(TAB_TONE, "Adjustments"),
+    {TAB_TONE, "Color grading", &opts.rdx_grade, 0, 100, 5, tx_percent,
+     "RenoDRT: how much of the game's own color grading is kept. 0% leaves it out.", nullptr, false, true},
+    {TAB_TONE, "Highlights", &opts.rdx_highlights, 0, 100, 5, tx_rdx_grade,
+     "Brightens or darkens the bright parts of the scene. 50 is neutral.", nullptr, false, true},
+    {TAB_TONE, "Shadows", &opts.rdx_shadows, 0, 100, 5, tx_rdx_grade,
+     "Brightens or darkens the dark parts of the scene. 50 is neutral.", nullptr, false, true},
+    {TAB_TONE, "Contrast", &opts.rdx_contrast, 0, 100, 5, tx_rdx_grade,
+     "The scene's contrast. 50 is neutral.", nullptr,
      false, true},
-    {TAB_DISPLAY, "Saturation", &opts.rdx_saturation, 0, 100, 5, tx_rdx_grade, "The scene's color. 50 is neutral.",
+    {TAB_TONE, "Saturation", &opts.rdx_saturation, 0, 100, 5, tx_rdx_grade,
+     "How colorful the scene is. 50 is neutral.",
      nullptr, false, true},
-    {TAB_DISPLAY, "Bloom", &opts.rdx_bloom, 0, 100, 5, tx_rdx_grade,
-     "The glow around bright things. 50 is the game's. RenoDX is by Carlos Lopez (clshortfuse), under the MIT license.",
+    {TAB_TONE, "Bloom", &opts.rdx_bloom, 0, 100, 5, tx_rdx_grade,
+     "The glow around bright things. 50 is the game's.",
      nullptr, false, true},
-    // ((Triforce) 11-24) the picture's colours for a colour vision deficiency (vk_framegen.cpp framegen_scale). Taken at once
-    MENU_HEADING(TAB_DISPLAY, "Accessibility"),
-    {TAB_DISPLAY, "Color vision correction", &opts.colour_vision, 0, 3, 1, tx_colour_vision,
-     "Recolors the finished picture for red-green or blue-yellow color vision deficiency, keeping its brightness. Not with "
-     "HDR Native. Changes at once.", hn_colour_vision, false, true},
-    MENU_HEADING(TAB_DISPLAY, "Overlay"),
+    MENU_HEADING(TAB_DISPLAY, "Interface"),
+    // ((Triforce, 12-06) HUD layout opens HUD placement and Custom's nine rows, the TAB_HUD page: shown where HUD
+    // placement is (a 16:9 or wider picture)
+    {TAB_DISPLAY, kHudRow, nullptr, 0, 0, 0, nullptr,   // (opens the TAB_HUD page: kSubPages)
+     "Move and resize the hearts, the buttons and the minimap."},
+    MENU_HEADING(TAB_HUD, "HUD layout"),
+    // ((Triforce) the HUD's three groups moved and sized, on a 16:9 or wider picture: host/hos_wide_ui.c, changes at once)
+    {TAB_HUD, "HUD placement", &opts.hud_placement, 0, 1, 1, tx_hud_placement,
+     "Game's keeps the hearts, buttons and minimap where the game puts them; Custom lets you move and resize each one "
+     "below.",
+     hn_hud_placement, false, true},
+    MENU_HEADING(TAB_HUD, "Hearts and magic"),
+    {TAB_HUD, "Hearts and magic across", &opts.hud_health_x, -15, 15, 1, tx_percent,
+     "Moves the hearts and the magic meter left or right.", nullptr, false, true},
+    {TAB_HUD, "Hearts and magic up", &opts.hud_health_y, -15, 15, 1, tx_percent,
+     "Moves the hearts and the magic meter down or up.", nullptr, false, true},
+    {TAB_HUD, "Hearts and magic size", &opts.hud_health_scale, 75, 125, 1, tx_percent,
+     "Makes the hearts and the magic meter smaller or larger.", nullptr, false, true},
+    MENU_HEADING(TAB_HUD, "Buttons"),
+    {TAB_HUD, "Buttons across", &opts.hud_buttons_x, -15, 15, 1, tx_percent,
+     "Moves the action and item buttons left or right.", nullptr, false, true},
+    {TAB_HUD, "Buttons up", &opts.hud_buttons_y, -15, 15, 1, tx_percent,
+     "Moves the action and item buttons down or up.", nullptr, false, true},
+    {TAB_HUD, "Buttons size", &opts.hud_buttons_scale, 75, 125, 1, tx_percent,
+     "Makes the action and item buttons smaller or larger.", nullptr, false, true},
+    MENU_HEADING(TAB_HUD, "Minimap"),
+    {TAB_HUD, "Minimap across", &opts.hud_minimap_x, -15, 15, 1, tx_percent,
+     "Moves the minimap left or right.", nullptr, false, true},
+    {TAB_HUD, "Minimap up", &opts.hud_minimap_y, -15, 15, 1, tx_percent,
+     "Moves the minimap down or up.", nullptr, false, true},
+    {TAB_HUD, "Minimap size", &opts.hud_minimap_scale, 75, 125, 1, tx_percent,
+     "Makes the minimap smaller or larger.", nullptr, false, true},
+    // (Triforce: host/oot_wide_hud.c)
+    // ((Triforce) Screen edges: host/hos_wide_ui.c plans the HUD's layouts for the picture at each present, so it changes at once)
+    {TAB_DISPLAY, "HUD position", &opts.wide_hud, 0, 1, 1, tx_wide_hud,
+     "On a picture wider than 16:9: keeps the HUD in the middle, or moves it out to the screen's corners.", nullptr,
+     false, true},
+    {TAB_DISPLAY, "Menu sides", &opts.wide_menus, 0, 3, 1, tx_wide_menus,   // ((Triforce) 3 Extended: host/hos_wide_ui.c)
+     "On a picture wider than 16:9: what fills the sides of the pause, item and map menus and of loading screens.", hn_wide_menus},
+    // (Triforce: host/oot_text_size.c, the text panes' own scale; taken at once)
+    {TAB_DISPLAY, "Text size", &opts.text_size, 0, 4, 1, tx_text_size,
+     "How large the text of dialogue, Navi and signs is.", hn_text_size, false, true},
     // (Triforce, after NX2navi's perf_overlay: a third value, Full, NX2navi's full performance overlay: perf_sample, draw_perf)
     {TAB_DISPLAY, "FPS counter", &opts.show_fps, 0, fps_levels::kMax, 1, tx_perf,
-     "Frames per second in the top right corner. Full: a performance panel in its place: the GPU's and the CPU's load, "
-     "temperatures and memory, the frame rate and its lows, the frame times and their graph, the waits per frame and the "
-     "picture's settings.", hn_fps, false, true},
+     "Shows the frame rate in the top right corner. The higher levels add frame times, a graph and a full performance "
+     "panel.", hn_fps, false, true},
+    MENU_HEADING(TAB_DISPLAY, "Accessibility"),
+    // ((Triforce) 11-24) the picture's colours for a colour vision deficiency (vk_framegen.cpp framegen_scale). Taken at once
+    {TAB_DISPLAY, "Color vision correction", &opts.colour_vision, 0, 3, 1, tx_colour_vision,
+     "Recolors the picture for red-green or blue-yellow color blindness, keeping its brightness. It doesn't work with "
+     "HDR Native.", hn_colour_vision, false, true},
 
     // ---- Graphics: the picture, top to bottom ----
+    MENU_HEADING(TAB_GRAPHICS, "Quality"),
     // ((Triforce, 11-23) Evil HD, the owner's one switch for a powerful PC: evil_hd.h. First, over the rows it stands for)
-    MENU_HEADING(TAB_GRAPHICS, "Evil HD"),
     {TAB_GRAPHICS, "Evil HD", &opts.evil_hd, 0, 1, 1, tx_onoff,
-     "The fullest picture the game can give, for a powerful PC: SMAA Ultra edges, 16x texture filtering, every texture whole, "
-     "the shadows of distant grass and leaves as the game draws them, and soft shadows in corners and creases (ambient "
-     "occlusion), and the grass, plants, flowers and stones drawn 4 times as far (in the areas you enter after it is turned on). "
-     "Your own choices in those rows come back when it is off. F2 turns it on and off.", hn_evil_hd, false, true},
+     "The best picture the game can give, for a powerful PC: sharper edges and textures, ambient occlusion, and "
+     "plants drawn farther away. F2 switches it; your own settings come back when it's off.", hn_evil_hd, false, true},
     // ((Triforce) Auto (this PC): auto_settings.h, auto_apply. Off by default: nothing set, nothing tuned)
-    MENU_HEADING(TAB_GRAPHICS, "This PC"),
     {TAB_GRAPHICS, "Auto (this PC)", &opts.auto_pc, 0, 1, 1, tx_onoff,
-     "On: the Upscaler, Render resolution, Texture detail, Shadow resolution and Grass distance are set for this PC's graphics "
-     "card, memory and processor, and adjusted in the first minutes of play to hold the Frame rate cap. Changing one of those "
-     "rows yourself turns it Off. The Upscaler and Render resolution take effect after Apply.", hn_auto_pc, false, true},
-    MENU_HEADING(TAB_GRAPHICS, "Upscaling"),
+     "Sets the upscaler, render resolution, texture detail, shadows and grass for this PC, then fine-tunes them in "
+     "your first minutes of play to hold the frame rate cap. Changing one yourself turns it off.", hn_auto_pc, false, true},
+    MENU_HEADING(TAB_GRAPHICS, "Resolution"),
+    // (Triforce: read once, at the start (host/nn_vi.c): Auto -> 100% in game left the 3D at the dynamic path's size.
+    // ((11-26) Read each present as applied now: the game's recompute undoes the dynamic path's size, nx2/oot_patches.py)
+    {TAB_GRAPHICS, "Render resolution", &opts.resolution, 0, ur::kValues - 1, 1, tx_resolution,
+     "The resolution the 3D is drawn at before it is upscaled. Lower is faster but softer. Takes effect after Apply.", hn_resolution},
     // (the Upscaler only in a build with DLSS or FSR 4, or where AMD FSR 3.1 runs: row_shown. An engine's native anti-aliasing
     // is the Render resolution's Native (100%), upscaler_rows.h. ((Triforce, 11-26) It, the Render resolution and Upscale before
     // bloom are taken at Apply: applies, menu_apply)
     {TAB_GRAPHICS, "Upscaler", &opts.dlss, 0, ur::kUpscalers - 1, 1, tx_upscaler,
-     "What draws the 3D up to the Output resolution. Takes effect after Apply.", hn_upscaler},
+     "What scales the 3D up to the output resolution: the game's own, or DLSS, FSR or XeSS where your graphics card "
+     "supports them. Takes effect after Apply.", hn_upscaler},
     {TAB_GRAPHICS, "DLSS model", &opts.dlss_model, 0, ur::kModels - 1, 1, tx_dlss_model,
-     "Which of NVIDIA's DLSS networks draws the picture.", hn_dlss_model, false, true},
+     "Which model NVIDIA's DLSS uses. Transformer (K) is the most tested.", hn_dlss_model, false, true},
     {TAB_GRAPHICS, "FSR 4 model", &opts.fsr4_model, 0, ur::kFsr4Models - 1, 1, tx_fsr4_model,   // ((Triforce))
-     "The FSR 4 network: Auto lets AMD pick for this GPU, Lite is the faster INT8 network.", hn_fsr4_model, false, true},
-    // (Triforce: read once, at the start (host/nn_vi.c): Auto -> 100% in game left the 3D at the dynamic path's size.
-    // ((11-26) Read each present as applied now: the game's recompute undoes the dynamic path's size, nx2/oot_patches.py)
-    {TAB_GRAPHICS, "Render resolution", &opts.resolution, 0, ur::kValues - 1, 1, tx_resolution,
-     "The size the 3D is drawn at; the upscaler fills in the rest. Takes effect after Apply.", hn_resolution},
+     "Which model AMD's FSR 4 uses. Lite is faster on a weaker card.", hn_fsr4_model, false, true},
+    {TAB_GRAPHICS, "Sharpness", &opts.sharpness, 0, 100, 10, tx_percent,
+     "Sharpens the picture after upscaling. 0 is off; too much shows halos around edges.", hn_sharpness},
     // (Triforce, 11-13: vk_temporal.cpp pre_wanted. Shown with DLSS or FSR: row_shown)
     {TAB_GRAPHICS, "Upscale before bloom", &opts.upscale_pre, 0, 1, 1, tx_onoff,
-     "On: the upscaler works on the scene before the game's glow and tone mapping, which are then made at full size. "
-     "Evil HD's ambient occlusion and light shafts are not drawn with this on. Takes effect after Apply.", nullptr, false, true},
-    {TAB_GRAPHICS, "Sharpness", &opts.sharpness, 0, 100, 10, tx_percent,
-     "With DLSS, DLAA or AMD FSR as the Upscaler, the 3D before the HUD (FSR's own sharpening; AMD's RCAS for DLSS); with "
-     "the game's own upscaler, the picture at the window. 0 is off. Too much shows halos around edges.", hn_sharpness},
+     "Upscales the scene before the game's glow and lighting, which are then drawn at full resolution. Evil HD's "
+     "ambient occlusion and light shafts are off with it. Takes effect after Apply.", nullptr, false, true},
+    // ((Triforce) DLSS 5 under the Upscaler's rows, shown only where it can run (row_shown, dlss5_offered); its rows past the
+    // first while it is On. Taken at once (set_row: dlss5_publish)
+    {TAB_GRAPHICS, "DLSS 5", &opts.dlss5, 0, 1, 1, tx_dlss5,
+     "[EXPERIMENTAL] NVIDIA's DLSS 5 model adds detail to faces, skin and surfaces after the upscaler, before the HUD. Costs "
+     "a lot of GPU time. Needs NVIDIA's nvngx_dlssnr.dll in the game's ngx folder (RTX 50), or the community FP16 one in its "
+     "fp16 folder (RTX 20, 30, 40 and 50): Triforce does not include or download them. Applies at once.", hn_dlss5, false, true},
+    {TAB_GRAPHICS, kDlss5Row, nullptr, 0, 0, 0, nullptr,   // (opens the TAB_DLSS5 page: kSubPages)
+     "[EXPERIMENTAL] Opens the DLSS 5 page: the DLSS 5 preset, model resolution, detail and colour strength, style, the "
+     "model's strengths, the skin mask, the highlight guard and, on an RTX 50 card with both files, the DLSS 5 model."},
+    // (the DLSS 5 settings page: the preset at the top, the Bloodborne port's tuning rows, the DLSS 5 model at the bottom;
+    // Back to Graphics)
+    {TAB_DLSS5, "DLSS 5 preset", &dlss5_preset_ui, 0, 1, 1, tx_dlss5_preset,
+     "[EXPERIMENTAL] Default: our settings for the rows below, tuned in the game. Custom: the values you last set below, "
+     "kept while you try Default. Change a row below to make your Custom set.", hn_dlss5_preset, false, true},
+    {TAB_DLSS5, "Model resolution", &opts.dlss5_resolution, 25, 100, 5, tx_dlss5_resolution,
+     "[EXPERIMENTAL] The size the model works at, as a share of the picture. Lower is much faster: the model sees an "
+     "averaged copy of the picture and only its edit is scaled back up, so the picture keeps its own sharpness while the "
+     "model's fine detail softens. 100% is the whole picture. Makes the model again (a moment).", nullptr, false, true},
+    {TAB_DLSS5, "Detail strength", &opts.dlss5_detail, 0, 200, 2, tx_hundredths,
+     "[EXPERIMENTAL] How far the picture moves toward the model's: 0 is the upscaler's alone, 1 the model's picture, above 1 "
+     "further still. Applies at once.", nullptr, false, true},
+    {TAB_DLSS5, "Colour strength", &opts.dlss5_colour, 0, 200, 2, tx_hundredths,
+     "[EXPERIMENTAL] 0 keeps the game's own colour and takes only the model's light; 1 takes its colour too; above 1 more "
+     "saturated (it can flicker). Applies at once.", nullptr, false, true},
+    {TAB_DLSS5, "Style", &opts.dlss5_style, 0, 2, 1, tx_dlss5_style,
+     "[EXPERIMENTAL] Standard: the strongest, it can look stylised. Natural: gentler, closer to the game's skin tones. "
+     "Cinematic: less shine, a film-like look. Makes the model again (a moment).", nullptr, false, true},
+    {TAB_DLSS5, "Model strengths", &opts.dlss5_strengths, 0, 2, 1, tx_dlss5_strengths,
+     "[EXPERIMENTAL] Whether the intensity, local structure, local tone and skin structure below reach the model. As in "
+     "OptiScaler: as the OptiScaler DLSS-NR fork gave them on Vulkan, which was not at all, so the model's own. Model "
+     "defaults: NVIDIA's own values. Applied: the values below. Makes the model again.", nullptr, false, true},
+    {TAB_DLSS5, "Intensity", &opts.dlss5_intensity, 0, 200, 2, tx_hundredths,
+     "[EXPERIMENTAL] The model's own strength (NVIDIA's default 1). Makes the model again.", hn_dlss5_strength, false, true},
+    {TAB_DLSS5, "Local structure", &opts.dlss5_local_structure, 0, 200, 2, tx_hundredths,
+     "[EXPERIMENTAL] Fine structure the model adds (NVIDIA's default 1). Makes the model again.", hn_dlss5_strength, false,
+     true},
+    {TAB_DLSS5, "Local tone", &opts.dlss5_local_tone, 0, 200, 2, tx_hundredths,
+     "[EXPERIMENTAL] Local contrast and shading the model adds (NVIDIA's default 1). Makes the model again.",
+     hn_dlss5_strength, false, true},
+    {TAB_DLSS5, "Skin structure", &opts.dlss5_skin, -100, 200, 2, tx_dlss5_skin,
+     "[EXPERIMENTAL] Structure on skin: Follows local structure, or 0 and above to set skin on its own. Makes the model "
+     "again.", hn_dlss5_strength, false, true},
+    {TAB_DLSS5, "Automatic skin mask", &opts.dlss5_auto_mask, 0, 1, 1, tx_onoff,
+     "[EXPERIMENTAL] The model finds skin by itself to treat it apart. Makes the model again.", nullptr, false, true},
+    {TAB_DLSS5, "Highlight guard", &opts.dlss5_highlight, 10, 80, 1, tx_dlss5_guard,
+     "[EXPERIMENTAL] The most the model may brighten or darken a pixel, as a multiple: keeps bright lights from breaking up. "
+     "Applies at once.", nullptr, false, true},
+    // (which of DLSS 5's two files runs, on an RTX 50 with both: dlss5_model_shown. Read at the start: vk_dlss.cpp nr_model_now)
+    {TAB_DLSS5, "DLSS 5 model", &opts.dlss5_model, 0, 2, 1, tx_dlss5_model,
+     "[EXPERIMENTAL] Which DLSS 5 file runs: NVIDIA's own (FP8, made for RTX 50 cards) or the community FP16 conversion of "
+     "it. Auto is NVIDIA's. Shown on an RTX 50 card with both files. Applies after a restart.", hn_dlss5_model, true, true},
+    MENU_HEADING(TAB_GRAPHICS, "Detail"),
     // (Triforce, after NX2navi's aa setting: aa_rows.h, vk_aa.cpp. Taken at each frame. Shown with the game's own upscaler:
     // DLSS and FSR smooth the edges themselves)
-    MENU_HEADING(TAB_GRAPHICS, "Anti-aliasing"),
     {TAB_GRAPHICS, "Anti-aliasing", &opts.aa, 0, aa_rows::kValues - 1, 1, tx_aa,
-     "How the 3D's edges are smoothed: the game's own SMAA, none, FXAA, or SMAA at its Ultra preset. Changes at once.", hn_aa,
+     "Smooths the jagged edges of the 3D: the game's own SMAA, FXAA or SMAA Ultra, or None for the sharpest picture.", hn_aa,
      false, true},
+    {TAB_GRAPHICS, "Texture filtering", &opts.aniso, 0, 4, 1, tx_aniso,   // (Triforce: vk_draw.cpp sampler_for)
+     "Keeps the ground and walls sharp as they slope away from the camera. 16x is the sharpest, at a small cost.", hn_aniso},
+    // (Triforce, after NX2navi's texture_detail: tex_detail.h, vk_texture.cpp texture_detail_level. Read at the first texture)
+    {TAB_GRAPHICS, "Texture detail", &opts.tex_detail, 0, 3, 1, tx_tex_detail,
+     "How much texture detail is kept in video memory. Automatic picks by your graphics card. Needs a restart.",
+     hn_tex_detail, true},
+    // ((Triforce) 11-24) how far and how fine the scene's details go: the short grass's reach (vk_draw.cpp grass_reach) and the
+    // sun's shadow maps (host/oot_shadow.c, HOS_OPT_SHADOW_RES). Both taken at once; Game's, the default, is as shipped
+    {TAB_GRAPHICS, "Shadow resolution", &opts.shadow_res, 0, 2, 1, tx_shadow_res,
+     "Sharper sun shadows on thin things like fences, chains and leaves, for more video memory.",
+     hn_shadow_res},
+    {TAB_GRAPHICS, "Grass distance", &opts.grass_distance, 0, 3, 1, tx_grass_distance,
+     "How far away the short grass and moss are drawn. Farther takes a little more graphics card time."},
+    // ((Triforce, 11-30) the row that opened the Simulated turf page (TAB_SIM_TURF) is gone, and the page's file is not read
+    // (vk_sim_turf.cpp sim_turf_init): its area edits grew the turf lists past the game's caps, and a turf program the IR pass
+    // left as it is read past them: the GPU hung (11-29, device lost). Every area's turf is the game's own again
+    // ((Triforce, 11-24) Lighter scenes for lower-end PCs: the game's own settings of each place's plants and of the rainy
+    // weathers, made lighter by Setup's build and served by host/scenes.c, which reads the rows at the start)
+    {TAB_GRAPHICS, "Foliage", &opts.foliage, 0, 2, 1, tx_foliage,
+     "The grass, bushes, ferns, moss and small stones. Reduced thins them and Off leaves them out, for a slower PC. "
+     "Needs a restart.", hn_foliage, true},
+    {TAB_GRAPHICS, "Rain", &opts.rain, 0, 1, 1, tx_rain,
+     "Rain and wet ground in rainy weather. Off is lighter on a slower PC. Needs a restart.",
+     hn_rain, true},
+    // ((Triforce, 12-08) [EXPERIMENTAL] Ray tracing (gpu/vk/vk_rt*.cpp): the preset over the Ray tracing settings page's rows
+    // (rt_preset.h, rt_row_set), every part off by default and each taken at the next frame, no restart. Shown where the GPU
+    // traces and, from NVIDIA, is an RTX card (rt_offered.h: row_shown). RX_VK_RT=<bits> over the rows for a run)
+    {TAB_GRAPHICS, "Ray tracing", &opts.rt_preset, rt_preset::OFF, rt_preset::CUSTOM, 1, tx_rt_preset,
+     "[EXPERIMENTAL] Sets the rows of the Ray tracing settings page: Low traces ambient occlusion and the sun's shadows, Medium "
+     "adds bounced light and reflections, High every part, each for more GPU time. Custom: the rows were set by hand. Applies at "
+     "once.", nullptr, false, true},
+    {TAB_GRAPHICS, kRtRow, nullptr, 0, 0, 0, nullptr,   // (opens the TAB_RT page: kSubPages)
+     "[EXPERIMENTAL] Opens the Ray tracing settings page: ambient occlusion, sun and lamp shadows, global illumination, lantern "
+     "lights and reflections, each set on its own."},
+    // (the Ray tracing settings page (TAB_RT): each part's row, taken at the next frame (vk_rt.h mode, opts.rt_ao and
+    // opts.rt_refl_rough every frame); the lantern lights ride on global illumination's term)
+    {TAB_RT, "Ray-traced ambient occlusion", &opts.rt_ao, 0, 4, 1, tx_rt_ao,
+     "[EXPERIMENTAL] Contact shadows in corners, under characters and plants, traced against the scene in place of the game's "
+     "screen-space occlusion. Ultra traces every pixel with all its rays; High halves the rays, Medium traces at half the "
+     "resolution and Low does both, for less GPU time. Applies at once.", nullptr, false, true},
+    {TAB_RT, "Ray-traced sun shadows", &opts.rt_sun, 0, 1, 1, tx_onoff,
+     "[EXPERIMENTAL] The sun's shadows traced in place of the game's, for the world, the characters, the leaves and the grass: "
+     "sharp at their caster and softer further away. Applies at once.", nullptr, false, true},
+    {TAB_RT, "Ray-traced lamp shadows", &opts.rt_lamps, 0, 1, 1, tx_onoff,
+     "[EXPERIMENTAL] The lamps nearby (lanterns, torches, the fairy) cast shadows, which the game lights without any; their "
+     "darkness is an estimate. Applies at once.", nullptr, false, true},
+    {TAB_RT, "Ray-traced global illumination", &opts.rt_gi, 0, 1, 1, tx_onoff,
+     "[EXPERIMENTAL] Light bounced from lit surfaces into the shade, coloured by what it bounced off, on top of the game's baked "
+     "light. Applies at once; the first time, the lighting is patched in the background and the game looks as before until it "
+     "is ready.", nullptr, false, true},
+    {TAB_RT, "Ray-traced lantern lights", &opts.rt_lanterns, 0, 1, 1, tx_onoff,
+     "[EXPERIMENTAL] Lanterns, glowing surfaces and windows light and shadow their surroundings, and with Ray-traced reflections "
+     "on they give glossy surfaces a highlight. Needs Ray-traced global illumination on. Applies at once.", nullptr, false, true},
+    {TAB_RT, "Ray-traced reflections", &opts.rt_refl, 0, 1, 1, tx_onoff,
+     "[EXPERIMENTAL] Water, metal and polished floors reflect the scene itself where the game shows its environment map. Applies "
+     "at once; the first time, the lighting is patched in the background and the game looks as before until it is ready.",
+     nullptr, false, true},
+    {TAB_RT, "Reflections: max roughness", &opts.rt_refl_rough, 0, 3, 1, tx_rt_rough,
+     "[EXPERIMENTAL] With Ray-traced reflections on: the roughest surface that still reflects the scene itself; rougher ones keep "
+     "the game's environment map. Higher reflects on more surfaces (duller metal, stone, wet ground) for more GPU time: High and "
+     "Max also trace rough metal with several rays. Low keeps them to water, glass and polished metal. Applies at once.",
+     nullptr, false, true},
+    MENU_HEADING(TAB_GRAPHICS, "Looks"),
     // ((Triforce, 11-22, N64 Classic, step 5) the 1998 look (n64_rules.h, vk_n64.cpp): Off, Faithful (fixed), Remembered (its
     // page). Taken at each frame; F7 turns it between Off and the last preset (n64_classic_last); RX_VK_N64 over it
-    MENU_HEADING(TAB_GRAPHICS, "N64 Classic"),
     {TAB_GRAPHICS, "N64 Classic", &opts.n64_classic, 0, n64_rules::kPresets - 1, 1, tx_n64,
-     "The game as the 1998 cartridge on a TV of then. F7 turns it on and off. Changes at once.", hn_n64, false, true},
+     "Makes the game look like the 1998 cartridge on an old TV. F7 switches it on and off.", hn_n64, false, true},
     {TAB_GRAPHICS, "Remembered settings", nullptr, 0, 0, 0, nullptr,   // (opens the Remembered page, the TAB_N64 rows)
-     "Remembered's frame rate, its 3D and its TV, each to your taste."},
+     "Adjust the Remembered look: its frame rate, its 3D and its TV."},
+    MENU_HEADING(TAB_N64, "Pace"),
     // (the Remembered page (TAB_N64), which Remembered settings opens: Remembered's own look and pace, every row taken at
     // once. N64_ROW takes each row's range, step and key from n64_rules.h kSpec; row_fixed greys those with nothing to do)
-    MENU_HEADING(TAB_N64, "Pace"),
     N64_ROW(FPS, "Frame rate", tx_n64_fps,
-            "How many frames a second the game runs at with Remembered: the Frame rate cap's, or fewer. 20 is the 1998 "
-            "cartridge's, 17 its own on a 50 Hz TV. Movies keep the cap's."),
+            "How many frames a second Remembered runs at: your frame rate cap, or fewer. 20 is the 1998 cartridge's, "
+            "17 its rate on a 50 Hz TV. Movies keep the cap."),
     MENU_HEADING(TAB_N64, "The 3D"),
-    N64_ROW(LINES, "3D resolution", tx_n64_lines, "How many lines the 3D is drawn on. 240 is the console's; more is sharper."),
-    N64_ROW(COLOUR, "Colour", tx_n64_colour, "How many colours the 3D has. 15-bit is the console's 16-bit picture."),
+    N64_ROW(LINES, "3D resolution", tx_n64_lines,
+            "How many lines the 3D is drawn with. 240 is the console's; more is sharper."),
+    N64_ROW(COLOUR, "Colour", tx_n64_colour,
+            "How many colors the 3D has. 15-bit is the console's."),
     N64_ROW(DITHER, "Dither", tx_n64_dither,
-            "The fine pattern that hides the steps between fewer colours. Nothing to dither with full colour."),
+            "The fine dot pattern that hides color banding. Not used with full color."),
     N64_ROW(BLUR, "Texture blur", tx_n64_blur,
-            "How much less detail the textures show, in steps of half a mip level, as the console's small textures did."),
+            "Blurs the textures, as the console's small textures looked."),
     MENU_HEADING(TAB_N64, "The TV"),
-    N64_ROW(TV, "CRT TV", tx_onoff, "The TV over the picture. Off: the 3D's look alone, for a real CRT or a capture card."),
-    N64_ROW(SCANLINES, "Scanlines", tx_percent, "How dark the gaps between the TV's lines are."),
+    N64_ROW(TV, "CRT TV", tx_onoff,
+            "Draws an old TV over the picture. Off shows the 3D's look alone, for a real CRT or a capture card."),
+    N64_ROW(SCANLINES, "Scanlines", tx_percent,
+            "How dark the gaps between the TV's lines are."),
     N64_ROW(MASK, "Mask", tx_n64_mask,
-            "The pattern of the TV's red, green and blue phosphors. Auto: the slot mask on a picture 1440 lines tall or more, "
-            "none on smaller screens."),
-    N64_ROW(MASK_STRENGTH, "Mask strength", tx_percent, "How strongly the mask shows."),
-    N64_ROW(BLEED, "Colour bleed", tx_n64_bleed, "Colour smeared sideways, as a composite cable carried it; brightness stays sharp."),
-    N64_ROW(GLOW, "Glow", tx_percent, "Light glowing around the bright parts of the picture."),
-    N64_ROW(CURVATURE, "Curvature", tx_n64_curve, "How curved the screen is. A curved one has darker, rounded corners."),
-    N64_ROW(SATURATION, "Colour saturation", tx_percent, "How rich the colours are. 100% is the game's."),
+            "The TV's pattern of red, green and blue dots. Auto uses a slot mask on a screen 1440 lines tall or more, "
+            "none on a smaller one."),
+    N64_ROW(MASK_STRENGTH, "Mask strength", tx_percent,
+            "How strongly the mask shows."),
+    N64_ROW(BLEED, "Colour bleed", tx_n64_bleed,
+            "Colors smear sideways, as through an old composite cable; brightness stays sharp."),
+    N64_ROW(GLOW, "Glow", tx_percent,
+            "Light glowing around the bright parts of the picture."),
+    N64_ROW(CURVATURE, "Curvature", tx_n64_curve,
+            "How curved the TV's screen is. A curved one has darker, rounded corners."),
+    N64_ROW(SATURATION, "Colour saturation", tx_percent,
+            "How rich the colors are. 100% is the game's."),
     MENU_HEADING(TAB_N64, "Start again"),
-    {TAB_N64, "Copy Faithful", nullptr, 0, 0, 0, nullptr, "Remembered set to Faithful's values: a start for your own."},
-    {TAB_N64, "Reset to defaults", nullptr, 0, 0, 0, nullptr, "Remembered as it was at first."},
+    {TAB_N64, "Copy Faithful", nullptr, 0, 0, 0, nullptr,
+     "Sets Remembered to Faithful's values, as a start for your own."},
+    {TAB_N64, "Reset to defaults", nullptr, 0, 0, 0, nullptr,
+     "Puts Remembered back as it was at first."},
     // ((Triforce, 11-24) the Simulated turf page (TAB_SIM_TURF), which Simulated turf opens: each area's own values, or
     // multipliers of every area's. Each change at once, kept in sim_turf_settings.ini (vk_sim_turf.cpp takes the rows' changes)
     {TAB_SIM_TURF, "Use global multipliers", &sim_turf_settings::global, 0, 1, 1, tx_onoff,
@@ -2225,261 +2769,196 @@ Row rows[] = {
      "How the simulated turf's density falls with distance.", hn_sim_turf_area, false, true},
     {TAB_SIM_TURF, "Reset current area", nullptr, 0, 0, 0, nullptr,
      "This area's edits gone: the game's own simulated turf here again.", hn_sim_turf_reset},
-    MENU_HEADING(TAB_GRAPHICS, "Frame generation"),
-    // (Who makes the made frames, merged_rows.h Method: Off, Triforce's own, AMD FSR 3.1's frame interpolation (vk_fsr3fi.h), AMD FSR 4
-    // where its library makes the frames, NVIDIA DLSS where it can run (vk_dlssg.cpp: read at the start, so it takes a restart on Windows))
-    {TAB_GRAPHICS, "Frame generation", &merged.fg_method, 0, mr7::FGM_LAST, 1, tx_fg_method,
-     "Makes frames between the game's own, for smoother motion, at a little input delay. Fast motion and camera cuts can "
-     "show artifacts.", hn_fg_method, true, true},
-    // (How many: Auto and 2x to 8x for Triforce and AMD FSR 3.1, 2x up to the card's most for NVIDIA DLSS. Shown with those methods
-    // alone (row_shown))
-    {TAB_GRAPHICS, "Frame generation multiplier", &merged.fg_mult, mr7::FGX_AUTO, mr7::FGX_MAX, 1, tx_fg_mult,
-     "How many frames are made for each of the game's. Auto: one frame for each refresh of the screen. A fixed multiplier above what "
-     "the refresh can show wastes frames, which Auto avoids.", hn_fg_mult, true, true},
-    MENU_HEADING(TAB_GRAPHICS, "Frame rate & latency"),
-    {TAB_GRAPHICS, "Frame rate cap", &opts.fps_cap, -3, 7, 1, tx_fps_cap,   // (6: Monitor's rate, 7: Uncapped, fps_cap.h)
-     "The most frames the game renders a second; made frames come on top. 60 is the safe choice: past it some cutscenes and "
-     "bosses can misbehave. 30, 40 and 45 are for a PC that holds one of them where 60 swings. Monitor's rate: the refresh "
-     "rate of the screen the game starts on. Uncapped: as fast as the PC can, still at real time; with VSync on, the screen's "
-     "refresh rate is the limit. Changes at once.", nullptr, false, true},
-    // (Triforce, after NX2navi's VSync switch: the swapchain's present mode, made again at once. present_mode.h, vk_main.cpp)
-    {TAB_GRAPHICS, "VSync", &opts.vsync, 0, 2, 1, tx_vsync,
-     "Whether a finished frame waits for the screen's next refresh. Off: a little less delay, and the picture can tear. "
-     "Every refresh: always the screen's own pacing (FIFO), for a display that tears or stutters otherwise. Changes at once.", hn_vsync, false, true},
-    // (Frame pacing and Steady frame rate in one row, merged_rows.h: host/pace_steady.h, host/nn_vi.c steady_period. ((Triforce,
-    // 11-26) Steady at once too: the host follows the row each present, HOS_OPT_STEADY_ROW; it took a restart)
-    {TAB_GRAPHICS, "Frame pacing", &merged.pacing, 0, 3, 1, tx_pacing,
-     "When each frame is shown. Steady paces the game to a rate this PC holds where you are: steadier, at some frame rate.",
-     hn_pacing},
-    // (NVIDIA Reflex and AMD Anti-Lag 2 in one row, by the card's maker, merged_rows.h; none where neither runs)
-    {TAB_GRAPHICS, "Low latency", &merged.latency, 0, 2, 1, tx_latency,
-     "Each frame starts as late as it can, for less input delay: NVIDIA Reflex on NVIDIA cards, AMD Anti-Lag 2 on AMD ones.",
-     hn_latency},
-    MENU_HEADING(TAB_GRAPHICS, "Textures"),
-    {TAB_GRAPHICS, "Texture filtering", &opts.aniso, 0, 4, 1, tx_aniso,   // (Triforce: vk_draw.cpp sampler_for)
-     "Keeps ground, paths and walls sharp where they slope away from the camera. Game: what the game asks for; 16x is the "
-     "sharpest, at a small cost.", hn_aniso},
-    // (Triforce, after NX2navi's texture_detail: tex_detail.h, vk_texture.cpp texture_detail_level. Read at the first texture)
-    {TAB_GRAPHICS, "Texture detail", &opts.tex_detail, 0, 3, 1, tx_tex_detail,
-     "How large the game's textures are kept in video memory. Automatic suits the graphics card. Applies after a restart.",
-     hn_tex_detail, true},
     // ((Triforce) 11-24) the ReShade presets (reshade_menu.h, reshade/fx_runtime.cpp): Off, the default, runs nothing. The User
     // preset file and Rescan rows with User chosen (row_shown); the file itself is the game folder's reshade/selected.txt
-    MENU_HEADING(TAB_GRAPHICS, "Post-processing"),
     {TAB_GRAPHICS, "ReShade preset", &opts.reshade, 0, reshade::last_builtin_preset, 1, reshade_menu::tx_preset,
-     "Native HDR supports built-in and LinearHDR presets. Use Expanded HDR for imported SDR presets.", reshade_menu::hn_preset,
+     "Adds a ReShade filter over the picture: a built-in look, or your own preset. Off runs nothing.", reshade_menu::hn_preset,
      false, true},
-    {TAB_GRAPHICS, kReshadeCompare, nullptr, 0, 0, 0, nullptr, "Preview presets. Back restores your saved selection."},
+    {TAB_GRAPHICS, kReshadeCompare, nullptr, 0, 0, 0, nullptr,
+     "Preview presets. Back restores your saved selection."},
     {TAB_GRAPHICS, "User preset file", &reshade_menu::user_pick, 0, 0, 1, reshade_menu::tx_user,
      "Copy INI files to reshade/presets and FX and FXH files to reshade/shaders, then rescan.", nullptr, false, true},
     {TAB_GRAPHICS, kReshadeRescan, nullptr, 0, 0, 0, nullptr,
-     "Refreshes the user preset list and reloads the selected file."},
-    // ((Triforce) 11-24) how far and how fine the scene's details go: the short grass's reach (vk_draw.cpp grass_reach) and the
-    // sun's shadow maps (host/oot_shadow.c, HOS_OPT_SHADOW_RES). Both taken at once; Game's, the default, is as shipped
-    MENU_HEADING(TAB_GRAPHICS, "Detail"),
-    {TAB_GRAPHICS, "Grass distance", &opts.grass_distance, 0, 3, 1, tx_grass_distance,
-     "How far away short grass blades reach, such as Kokiri Forest's tufts and the moss on its stones. The game stops them at "
-     "about 20 m. Higher extends their reach for some GPU time. Changes at once."},
-    // ((Triforce, 11-30) the row that opened the Simulated turf page (TAB_SIM_TURF) is gone, and the page's file is not read
-    // (vk_sim_turf.cpp sim_turf_init): its area edits grew the turf lists past the game's caps, and a turf program the IR pass
-    // left as it is read past them: the GPU hung (11-29, device lost). Every area's turf is the game's own again
-    {TAB_GRAPHICS, "Shadow resolution", &opts.shadow_res, 0, 2, 1, tx_shadow_res,
-     "The size of the sun's shadow maps: higher keeps the shadows of thin things near you, such as chains, fences and leaves, "
-     "smooth instead of stair-stepped, for more video memory and a little GPU time. Highest also makes them shimmer less while "
-     "the camera moves. Changes at once.",
-     hn_shadow_res},
+     "Looks for new preset files and reloads the one selected."},
+    MENU_HEADING(TAB_GRAPHICS, "Advanced"),
     // ((Triforce, 11-18, v0.5.1) a player's RX 7700S: glowing doors and walls with native mesh shaders, gone with the compute
     // fallback (#bug-tracker). The row's key, mesh_shaders, is read where the device is made: vk_main.cpp. Its own group, as
     // v0.5.1's Advanced section had it, after the picture's)
-    MENU_HEADING(TAB_GRAPHICS, "Advanced"),
     {TAB_GRAPHICS, "Mesh shaders", &opts.mesh_mode, 0, 1, 1, tx_mesh,
-     "How the game's mesh-shader draws run. Try Compute fallback on an AMD card that shows glowing walls or loses the GPU. "
-     "Applies after a restart.", hn_mesh, true},
+     "Leave it on Auto. If walls glow or the game crashes on an AMD graphics card, try Compute fallback. Needs a "
+     "restart.", hn_mesh, true},
 
-    // ---- System ----
-    // ((Triforce) 11-23, his "can we move [achievements] to a more pronounced place for people to find (and disable or
-    // enable)": a group of their own, the tab's first. The list's page (host/achievements.c's list; shown once the host has
-    // named it), whether anything is earned, and whether one earned shows its notice. They were a row under Saves &
-    // reports, and off only by HOS_ACHIEVEMENTS=0 in triforce_env.txt)
-    MENU_HEADING(TAB_SYSTEM, "Achievements"),
-    {TAB_SYSTEM, "View achievements", nullptr, 0, 0, 0, nullptr,   // (kAchRow)
-     "Every achievement, and the ones you have earned. They are earned as you play; nothing is set here."},
-    {TAB_SYSTEM, "Achievements", &opts.achievements, 0, 1, 1, tx_onoff,
-     "Whether things you do in the game are marked as earned. Off: nothing is checked or earned, and what you have earned "
-     "is kept.", nullptr, false, true},
-    {TAB_SYSTEM, "Achievement notices", &opts.achievement_notices, 0, 1, 1, tx_onoff,
-     "Whether a notice and a sound tell you when you earn one. Off: they are still earned, and listed under View "
-     "achievements.", nullptr, false, true},
-    // ---- System: the game's ----
-    MENU_HEADING(TAB_SYSTEM, "Game"),
-    // (Triforce: language.txt's choice, not the options file's. Its entries are counted when the file is read: lang_load)
-    {TAB_SYSTEM, "Game language", &opts.language, 0, 0, 1, tx_language,
-     "The language of the game's texts, of those your game has (language.txt in the game folder). Applies after a restart.",
-     hn_language, true, true},
-    // ((Triforce) this menu's own language: English by default, as before the row; the texts its tables lack stay English)
-    {TAB_SYSTEM, "Menu language", &opts.menu_lang, 0, i18n::lang_count(), 1, tx_menu_lang, "The language of this menu.",
-     hn_menu_lang, false, true},
-    {TAB_SYSTEM, "Text speed", &opts.text_speed, 0, 3, 1, tx_text_speed,
-     "How fast the letters of dialogue and other messages appear.", hn_text_speed},
-    // (Triforce: host/oot_text_size.c, the text panes' own scale; taken at once)
-    {TAB_SYSTEM, "Text size", &opts.text_size, 0, 4, 1, tx_text_size,
-     "How large the text of dialogue, Navi and signs is drawn.", hn_text_size, false, true},
-    // (host/nn_vi.c realtime_step, hos_vi_native_interval: Per frame is the console's, paced to the game's own interval)
-    {TAB_SYSTEM, "Game speed", &opts.realtime, 0, 1, 1, tx_speed, "How the game keeps time when it runs below 60 fps.",
-     hn_speed},
-    // (Triforce: host/oot_fov.c, the camera's angle as the game builds its projection; taken at once)
-    {TAB_SYSTEM, "Field of view", &opts.fov, 50, 150, 5, tx_fov,
-     "How much of the world the camera shows while you play: higher is wider. It sets the 16:9 view, so a value looks the same "
-     "on every screen: a wider screen adds at the sides, a narrower one above and below. Cutscenes keep their own view.", nullptr,
-     false, true},
-    // (Triforce: host/oot_damage.c, Link's life as the game writes it after a hit; taken at once)
-    {TAB_SYSTEM, "Damage taken", &opts.damage_taken, 0, 3, 1, tx_damage_taken,
-     "How much of his hearts Link loses from a hit. Half rounds up to the next quarter heart. Healing stays as it is.",
-     nullptr, false, true},
-    // (Triforce: host/oot_autoload.c, the title's list and the file select pressed through as benchmark mode does; read once,
-    // when the title's list first shows, so a change is the next start's)
-    {TAB_SYSTEM, "Skip title screen", &opts.skip_title, 0, 1, 1, tx_onoff,
-     "Starts the game straight on your newest save: Continue and Load are pressed for you, unless you press something "
-     "first. From the game's next start.", nullptr, false, true},
-    // (Triforce: host/oot_opening.c, the opening's two movies not started; for a new game started with it on)
-    {TAB_SYSTEM, "Skip opening", &opts.skip_opening, 0, 1, 1, tx_onoff,
-     "A new game starts without its opening, the story movie and Navi waking Link. Every later cutscene plays as it does.",
-     nullptr, false, true},
+    // ---- Performance: the frame rate (from Graphics, 12-06) ----
+    MENU_HEADING(TAB_PERFORMANCE, "Frame rate"),
+    {TAB_PERFORMANCE, "Frame rate cap", &opts.fps_cap, -3, 7, 1, tx_fps_cap,   // (6: Monitor's rate, 7: Uncapped, fps_cap.h)
+     "The highest frame rate the game runs at. 60 is safest; above it a few cutscenes and bosses can act oddly.", nullptr, false, true},
+    // (Triforce, after NX2navi's VSync switch: the swapchain's present mode, made again at once. present_mode.h, vk_main.cpp)
+    {TAB_PERFORMANCE, "VSync", &opts.vsync, 0, 2, 1, tx_vsync,
+     "Shows each frame at your screen's refresh, so the picture doesn't tear. Off has slightly less delay but can "
+     "tear.", hn_vsync, false, true},
+    // (Frame pacing and Steady frame rate in one row, merged_rows.h: host/pace_steady.h, host/nn_vi.c steady_period. ((Triforce,
+    // 11-26) Steady at once too: the host follows the row each present, HOS_OPT_STEADY_ROW; it took a restart)
+    {TAB_PERFORMANCE, "Frame pacing", &merged.pacing, 0, 3, 1, tx_pacing,
+     "Spaces frames evenly for smoother motion. Steady also holds a frame rate your PC can keep up where you are.",
+     hn_pacing},
+    // (NVIDIA Reflex and AMD Anti-Lag 2 in one row, by the card's maker, merged_rows.h; none where neither runs)
+    {TAB_PERFORMANCE, "Low latency", &merged.latency, 0, 2, 1, tx_latency,
+     "Lowers input delay: NVIDIA Reflex on an NVIDIA card, AMD Anti-Lag 2 on an AMD card.",
+     hn_latency},
+    MENU_HEADING(TAB_PERFORMANCE, "Frame generation"),
+    // (Who makes the made frames, merged_rows.h Method: Off, Triforce's own, AMD FSR 3.1's frame interpolation (vk_fsr3fi.h), AMD FSR 4
+    // where its library makes the frames, NVIDIA DLSS where it can run (vk_dlssg.cpp: read at the start, so it takes a restart on Windows))
+    {TAB_PERFORMANCE, "Frame generation", &merged.fg_method, 0, mr7::FGM_LAST, 1, tx_fg_method,
+     "Adds generated frames between the game's for smoother motion, with a little more input delay. Fast motion can "
+     "show artifacts.", hn_fg_method, true, true},
+    // (How many: Auto and 2x to 8x for Triforce and AMD FSR 3.1, 2x up to the card's most for NVIDIA DLSS. Shown with those methods
+    // alone (row_shown))
+    {TAB_PERFORMANCE, "Frame generation multiplier", &merged.fg_mult, mr7::FGX_AUTO, mr7::FGX_MAX, 1, tx_fg_mult,
+     "How many frames are generated for each of the game's. Auto fits your screen's refresh rate; a higher fixed number "
+     "wastes frames.", hn_fg_mult, true, true},
+
     // ---- Audio ----
-    MENU_HEADING(TAB_AUDIO, "Sound"),
+    MENU_HEADING(TAB_AUDIO, "Volume"),
     // (Triforce, after NX2navi's volume row: over the game's own mix, host/nn_audio.c; the game's own Options have none)
     {TAB_AUDIO, "Master volume", &opts.volume, 0, 100, 5, tx_volume,
-     "How loud the game is, in percent of its own volume.", nullptr, false, true},
+     "The game's overall volume.", nullptr, false, true},
     // (Triforce, after NX2navi's menu_sound_volume: the options' own sounds, host/menu_sound.c; under the Master volume)
     {TAB_AUDIO, "Menu sounds", &opts.menu_sounds, 0, 100, 5, tx_menu_sounds,
-     "How loud these options' own sounds are, the game's interface sounds from your game files.", nullptr, false, true},
+     "How loud these menus' own sounds are.", nullptr, false, true},
     // (Triforce: host/nn_audio.c master_volume, the Master volume's gain 0 while another window is in front; taken at once)
     {TAB_AUDIO, "Mute in background", &opts.mute_background, 0, 1, 1, tx_onoff,
-     "No sound while another window has the focus.", nullptr, false, true},
+     "Silences the game while another window is in front.", nullptr, false, true},
+    MENU_HEADING(TAB_AUDIO, "Output"),
     {TAB_AUDIO, "Audio output", &opts.audio_output, 0, 3, 1, tx_audio_output,
-     "The speakers the game mixes its sound for. Applies after a restart; Stereo and Mono change at once.", hn_audio_output,
+     "The speaker setup the game mixes its sound for. Needs a restart, except between Stereo and Mono.", hn_audio_output,
      true, true},
     // ((Triforce) 11-24: host/audio_output_devices.c, host/nn_audio.c output_route_update; taken at once. Shown where the host
     // lists devices: row_shown. Saved by the device's id, not its number: save)
     {TAB_AUDIO, "Output device", &output_pick, 0, 0, 1, tx_output_device,
-     "The device the game plays its sound on: the system's default, or one you choose.", hn_output_device, false, true},
+     "Which device plays the game's sound: your system's default, or one you choose.", hn_output_device, false, true},
     MENU_HEADING(TAB_AUDIO, "Microphone"),
     {TAB_AUDIO, "Microphone", &opts.mic, 0, 2 + kMaxMics, 1, tx_mic,
-     "What the ocarina hears when the game's microphone option is on (playing an instrument, or humming).", hn_mic, false,
+     "Which microphone the ocarina listens to when the game's own microphone option is on, so you can hum or play an "
+     "instrument.", hn_mic, false,
      true},
     // (Triforce: host/nn_audio_in.c pump, the microphone's samples scaled before the game's streams get them; taken at once.
     // Shown with a microphone chosen: row_shown)
     {TAB_AUDIO, "Microphone gain", &opts.mic_gain, 25, 400, 25, tx_percent,
-     "How loud the microphone is for the ocarina, in percent of what it gives. Raise it if your notes are not heard.",
+     "Boosts the microphone. Raise it if your notes aren't heard.",
      nullptr, false, true},
     // ((Triforce) 11-24: an action; the meter in its cell while on: mic_testing. Shown with a microphone chosen: row_shown)
     {TAB_AUDIO, kTestMic, nullptr, 0, 0, 0, nullptr,
-     "Listens to the microphone while you set its gain, and shows how loud it is. Nothing is played back or recorded; the "
-     "test stops when you leave the Audio tab."},
+     "Shows how loud the microphone is while you set its gain. Nothing is recorded, and the test stops when you leave "
+     "this tab."},
+    MENU_HEADING(TAB_AUDIO, "Controller"),
+    // ((Triforce, 12-06) DualSense speaker & headphones opens the controller's speaker rows, the TAB_PADAUDIO page)
+    {TAB_AUDIO, kPadAudioRow, nullptr, 0, 0, 0, nullptr,   // (opens the TAB_PADAUDIO page: kSubPages)
+     "Plays chosen sounds on a DualSense's own speaker or in headphones plugged into it, as on the console. The "
+     "controller needs a USB cable."},
+    MENU_HEADING(TAB_PADAUDIO, "Speaker & headphones"),
     // ((Triforce) 11-24) a DualSense's own speaker and headphones (host/pad_speaker.c, host/audio_source.c; the host reads
     // them packed: HOS_OPT_PAD_SPEAKER_*). Every kind Off and the headphones Off by default: nothing opens, as before
-    MENU_HEADING(TAB_AUDIO, "Controller speaker"),
-    {TAB_AUDIO, "Speaker volume", &opts.pad_speaker_volume, 0, 200, 10, tx_percent,
-     "How loud a DualSense's own speaker plays the sounds sent to it below (the controller on a USB cable). A short tone "
-     "plays on it when you change this.", nullptr, false, true},
-    {TAB_AUDIO, "Controller sync", &opts.pad_speaker_sync, -100, 150, 10, tx_pad_sync,
-     "Lines up the sounds set to Controller + TV. If the controller plays later than the TV, go below 0: the TV waits. If "
-     "the TV plays later, go above 0: the controller waits.", nullptr, false, true},
-    {TAB_AUDIO, "Headphones on the controller", &opts.pad_speaker_headphones, 0, 2, 1, tx_pad_headphones,
-     "With headphones in a DualSense's jack (on a USB cable). All sound: the whole game plays on them and the TV is silent, "
-     "as on the console. Controller sounds: only the sounds set to play on the controller go to them. Off: they are left "
-     "out.", nullptr, false, true},
-    {TAB_AUDIO, "Headphone volume", &opts.pad_speaker_headphone_volume, 0, 100, 10, tx_percent,
-     "How loud the headphones in the controller's jack play.", nullptr, false, true},
-    {TAB_AUDIO, "Navi's voice", &opts.pad_speaker[0], 0, 2, 1, tx_pad_speaker,
-     "Where this kind of sound plays with a DualSense on a USB cable. Off: with the rest of the game's sound. Controller "
-     "only: on the controller's speaker, and no longer on the TV. Controller + TV: on both.", nullptr, false, true},
-    {TAB_AUDIO, "Navi's flight sounds", &opts.pad_speaker[1], 0, 2, 1, tx_pad_speaker,
-     "Where this kind of sound plays with a DualSense on a USB cable. Off: with the rest of the game's sound. Controller "
-     "only: on the controller's speaker, and no longer on the TV. Controller + TV: on both.", nullptr, false, true},
-    {TAB_AUDIO, "Z-targeting", &opts.pad_speaker[2], 0, 2, 1, tx_pad_speaker,
-     "Where this kind of sound plays with a DualSense on a USB cable. Off: with the rest of the game's sound. Controller "
-     "only: on the controller's speaker, and no longer on the TV. Controller + TV: on both.", nullptr, false, true},
-    {TAB_AUDIO, "Ocarina", &opts.pad_speaker[3], 0, 2, 1, tx_pad_speaker,
-     "Where this kind of sound plays with a DualSense on a USB cable. Off: with the rest of the game's sound. Controller "
-     "only: on the controller's speaker, and no longer on the TV. Controller + TV: on both.", nullptr, false, true},
-    {TAB_AUDIO, "Pick-ups", &opts.pad_speaker[4], 0, 2, 1, tx_pad_speaker,
-     "Where this kind of sound plays with a DualSense on a USB cable. Off: with the rest of the game's sound. Controller "
-     "only: on the controller's speaker, and no longer on the TV. Controller + TV: on both.", nullptr, false, true},
-    {TAB_AUDIO, "Items", &opts.pad_speaker[5], 0, 2, 1, tx_pad_speaker,
-     "Where this kind of sound plays with a DualSense on a USB cable. Off: with the rest of the game's sound. Controller "
-     "only: on the controller's speaker, and no longer on the TV. Controller + TV: on both.", nullptr, false, true},
-    {TAB_AUDIO, "Fairies", &opts.pad_speaker[6], 0, 2, 1, tx_pad_speaker,
-     "Where this kind of sound plays with a DualSense on a USB cable. Off: with the rest of the game's sound. Controller "
-     "only: on the controller's speaker, and no longer on the TV. Controller + TV: on both.", nullptr, false, true},
-    {TAB_AUDIO, "Interface sounds", &opts.pad_speaker[7], 0, 2, 1, tx_pad_speaker,
-     "Where this kind of sound plays with a DualSense on a USB cable. Off: with the rest of the game's sound. Controller "
-     "only: on the controller's speaker, and no longer on the TV. Controller + TV: on both.", nullptr, false, true},
-    {TAB_AUDIO, "Stone of Agony", &opts.pad_speaker[8], 0, 2, 1, tx_pad_speaker,
-     "Where this kind of sound plays with a DualSense on a USB cable. Off: with the rest of the game's sound. Controller "
-     "only: on the controller's speaker, and no longer on the TV. Controller + TV: on both.", nullptr, false, true},
-    {TAB_AUDIO, "Low health alarm", &opts.pad_speaker[9], 0, 2, 1, tx_pad_speaker,
-     "Where this kind of sound plays with a DualSense on a USB cable. Off: with the rest of the game's sound. Controller "
-     "only: on the controller's speaker, and no longer on the TV. Controller + TV: on both.", nullptr, false, true},
-    {TAB_AUDIO, "Fishing", &opts.pad_speaker[10], 0, 2, 1, tx_pad_speaker,
-     "Where this kind of sound plays with a DualSense on a USB cable. Off: with the rest of the game's sound. Controller "
-     "only: on the controller's speaker, and no longer on the TV. Controller + TV: on both.", nullptr, false, true},
-    {TAB_AUDIO, "Bottles", &opts.pad_speaker[11], 0, 2, 1, tx_pad_speaker,
-     "Where this kind of sound plays with a DualSense on a USB cable. Off: with the rest of the game's sound. Controller "
-     "only: on the controller's speaker, and no longer on the TV. Controller + TV: on both.", nullptr, false, true},
-    MENU_HEADING(TAB_SYSTEM, "Saves & reports"),
-    // (Triforce, after NX2navi's save rows: they act on a press, share_row; the host does the work, host/save_share.c)
-    {TAB_SYSTEM, "Export save", nullptr, 0, 0, 0, nullptr,
-     "Writes your save as a zip into your Downloads folder: to keep, or to give to someone. No game file is in it."},
-    {TAB_SYSTEM, "Export save for a bug report", nullptr, 0, 0, 0, nullptr,
-     "The same zip with the game's logs, its settings and its freeze report added: what to send with a problem report."},
-    {TAB_SYSTEM, "Import a save", nullptr, 0, 0, 0, nullptr,
-     "Takes a save export of Triforce or NX2navi that you put into the game folder's save-import folder. It becomes your "
-     "save at the next start; the save it replaces is kept. For an emulator's save: Convert saves in Triforce Setup."},
-    // (Triforce, after NX2navi's F8: host/bug_capture.c writes the folder, vk_bugshot.cpp its picture)
-    {TAB_SYSTEM, "Bug capture (F8)", nullptr, 0, 0, 0, nullptr,
-     "Writes what a problem report needs into a folder of its own under captures in the game folder: a picture, your "
-     "settings, the end of the log and your save. F8 does the same while you play."},
-    // (Triforce: host/save_files.c's files, the title's file select again; shown once the host has named them)
-    {TAB_SYSTEM, "Save files", nullptr, 0, 0, 0, nullptr,   // (kFilesRow)
-     "Your save files: each is a playthrough of its own, with its own saves and autosaves. Choosing another restarts the game "
-     "on it, so save first."},
-    // (Triforce: host/oot_autosave.c, the save requests of a crossing answered "not queued"; taken at once.
-    // The group's last row: the rows that act on a press stand together after Microphone, tests/test_save_rows.py)
-    {TAB_SYSTEM, "Autosave", &opts.autosave, 0, 1, 1, tx_onoff,
-     "Whether the game saves by itself as you go from one area to another. Off skips those saves; saving from the pause "
-     "menu still works.", nullptr, false, true},
-    // ((Triforce) 11-24: NFC: opens the Scan amiibo page, menu_tick)
-    MENU_HEADING(TAB_SYSTEM, "NFC"),
-    {TAB_SYSTEM, kNfcTag, nullptr, 0, 0, 0, nullptr,
-     "Hold one of your own amiibo to the game's reader: choose a dump (.bin, or a Flipper .nfc) from the folder \"amiibo\" in the game folder, "
-     "then use amiibo in the game. Choose it again to take it off."},
-    // ((Triforce) host/oot_amiibo_uses.c: the game's once-a-day check of a figure answered "not used today"; taken at once,
-    // at the next scan)
-    {TAB_SYSTEM, "Unlimited amiibo uses", &opts.amiibo_unlimited, 0, 1, 1, tx_onoff,
-     "Off: each figure gives its reward once a day, as in the game. On: a figure can be scanned again at once, any number of "
-     "times, and gives its reward each time (choose it again under NFC tag for each scan). Your dumps are not changed.",
-     nullptr, false, true},
-    MENU_HEADING(TAB_SYSTEM, "Online"),
-    {TAB_SYSTEM, "Discord status", &opts.discord, 0, 1, 1, tx_onoff,
-     "Shows \"Playing Triforce\" and the time played in your Discord status, while Discord runs on this PC.", nullptr, false,
-     true},
-    // (Triforce, after NX2navi's Cheats tab: the cheats of the mods' cheat files, a row each once the host has named them)
-    MENU_HEADING(TAB_SYSTEM, "Mod cheats"),   // (kModCheatHeading)
-    MOD_CHEAT_ROWS8(0) MOD_CHEAT_ROWS8(8) MOD_CHEAT_ROWS8(16) MOD_CHEAT_ROWS8(24) MOD_CHEAT_ROWS8(32) MOD_CHEAT_ROWS8(40)
-    MOD_CHEAT_ROWS8(48) MOD_CHEAT_ROWS8(56) MOD_CHEAT_ROWS8(64) MOD_CHEAT_ROWS8(72) MOD_CHEAT_ROWS8(80) MOD_CHEAT_ROWS8(88)
+    {TAB_PADAUDIO, "Speaker volume", &opts.pad_speaker_volume, 0, 200, 10, tx_percent,
+     "How loud the controller's speaker plays. A short tone plays on it when you change this.", nullptr, false, true},
+    {TAB_PADAUDIO, "Controller sync", &opts.pad_speaker_sync, -100, 150, 10, tx_pad_sync,
+     "Lines up sounds that play on both the controller and the TV. Controller late: go below 0. TV late: go above 0.", nullptr, false, true},
+    {TAB_PADAUDIO, "Headphones on the controller", &opts.pad_speaker_headphones, 0, 2, 1, tx_pad_headphones,
+     "What plays in headphones plugged into the controller.", hn_pad_headphones, false, true},
+    {TAB_PADAUDIO, "Headphone volume", &opts.pad_speaker_headphone_volume, 0, 100, 10, tx_percent,
+     "How loud headphones in the controller's jack play.", nullptr, false, true},
+    // (each kind of sound: what Off, Controller only and Controller + TV do is the value's line, hn_pad_speaker)
+    MENU_HEADING(TAB_PADAUDIO, "Where each sound plays"),
+    {TAB_PADAUDIO, "Navi's voice", &opts.pad_speaker[0], 0, 2, 1, tx_pad_speaker,
+     "Navi's calls: \"Hey!\", \"Listen!\" and \"Watch out!\"", hn_pad_speaker, false, true},
+    {TAB_PADAUDIO, "Navi's flight sounds", &opts.pad_speaker[1], 0, 2, 1, tx_pad_speaker,
+     "Navi's wings and the little sounds she makes as she flies.", hn_pad_speaker, false, true},
+    {TAB_PADAUDIO, "Z-targeting", &opts.pad_speaker[2], 0, 2, 1, tx_pad_speaker,
+     "The sounds of locking on to a target and letting go.", hn_pad_speaker, false, true},
+    {TAB_PADAUDIO, "Ocarina", &opts.pad_speaker[3], 0, 2, 1, tx_pad_speaker,
+     "The ocarina's notes and songs.", hn_pad_speaker, false, true},
+    {TAB_PADAUDIO, "Pick-ups", &opts.pad_speaker[4], 0, 2, 1, tx_pad_speaker,
+     "Rupees, hearts, keys, magic jars and Gold Skulltula tokens.", hn_pad_speaker, false, true},
+    {TAB_PADAUDIO, "Items", &opts.pad_speaker[5], 0, 2, 1, tx_pad_speaker,
+     "Items in use: bombs, the boomerang, the slingshot, the bow and the like.", hn_pad_speaker, false, true},
+    {TAB_PADAUDIO, "Fairies", &opts.pad_speaker[6], 0, 2, 1, tx_pad_speaker,
+     "The sounds of fairies.", hn_pad_speaker, false, true},
+    {TAB_PADAUDIO, "Interface sounds", &opts.pad_speaker[7], 0, 2, 1, tx_pad_speaker,
+     "Menu, cursor and message sounds.", hn_pad_speaker, false, true},
+    {TAB_PADAUDIO, "Stone of Agony", &opts.pad_speaker[8], 0, 2, 1, tx_pad_speaker,
+     "The Stone of Agony's signal near a hidden secret.", hn_pad_speaker, false, true},
+    {TAB_PADAUDIO, "Low health alarm", &opts.pad_speaker[9], 0, 2, 1, tx_pad_speaker,
+     "The beeping when Link's hearts run low.", hn_pad_speaker, false, true},
+    {TAB_PADAUDIO, "Fishing", &opts.pad_speaker[10], 0, 2, 1, tx_pad_speaker,
+     "The reel, the lure, and a fish biting or hooked.", hn_pad_speaker, false, true},
+    {TAB_PADAUDIO, "Bottles", &opts.pad_speaker[11], 0, 2, 1, tx_pad_speaker,
+     "Using a bottle: catching a bug, a fish or a Poe, or drinking a potion.", hn_pad_speaker, false, true},
 
-    // ---- Controls (Motion opens the 6 TAB_MOTION rows, Controls its page with the 2 TAB_PAGE rows) ----
-    MENU_HEADING(TAB_CONTROLS, "Controller"),
-    {TAB_CONTROLS, "Controller in background", &opts.pad_background, 0, 1, 1, tx_onoff,
-     "Whether the controller plays the game while another window has the focus.", hn_background},
+    // ---- Controls (Motion opens the 6 TAB_MOTION rows, Controls its page with the 2 TAB_PAGE rows, Hold to toggle the 10 TAB_TOGGLES rows) ----
+    MENU_HEADING(TAB_CONTROLS, "Buttons"),
+    {TAB_CONTROLS, "Controls", nullptr, 0, 0, 0, nullptr,   // (hookshot: opens its page)
+     "Choose which buttons and keys do what, the button layout and the button icons."},
+    {TAB_CONTROLS, "VR Controls", nullptr, 0, 0, 0, nullptr,   // ((Triforce VR) opens the VR Controls page, the TAB_VRPAGE rows)
+     "Controls exclusive to VR controllers in VR mode."},
+    // (hookshot) the Controls page's own rows, above its grid (TAB_PAGE: no tab shows them)
+    {TAB_PAGE, "Layout preset", &opts.pad_layout, 0, 4, 1, tx_pad_layout,
+     "Which face button is which. Binding one yourself on this page makes it Custom.", hn_pad_layout},
+    {TAB_PAGE, "Button prompts", &opts.prompts, 0, HOS_PROMPT_N, 1, tx_prompts,
+     "The button icons in the game's text and menus: a controller's, or the keyboard and mouse's. Needs a restart.",
+     hn_prompts, true, true},
+    // (Triforce, after NX2navi's sprint button: host/oot_sprint.h)
+    {TAB_CONTROLS, "Sprint button", &opts.sprint_button, 0, 2, 1, tx_sprint,
+     "Sprint without rolling first, with the left stick's click or with B while moving. With the game's Swap Jump "
+     "Controls B jumps, so use the stick.", nullptr, false,
+     true},
+    {TAB_CONTROLS, "Sprint mode", &opts.sprint_mode, 0, 1, 1, tx_sprint_mode,
+     "Toggle: press to start sprinting, press again or stop to end it. Hold: sprint while the button is held.",
+     nullptr, false, true},
+    // ((Triforce, 12-06) Hold to toggle opens the TAB_TOGGLES page, a row for each button)
+    {TAB_CONTROLS, kTogglesRow, nullptr, 0, 0, 0, nullptr,   // (opens the TAB_TOGGLES page: kSubPages)
+     "For any button you choose, one press holds it down and the next lets go: for when holding a button is hard."},
+    MENU_HEADING(TAB_TOGGLES, "Hold to toggle"),
+    // ((Triforce) 11-24: hold-to-toggle, for players who cannot keep a button held: a row for each of the Switch's buttons
+    // that the game holds (not Plus, Minus or the directions). The rows' names are their keys, toggle_<button>;
+    // host/hold_toggle.h has the rule, host/nn_hid.c npad_states reads them as one mask, HOS_OPT_HOLD_TOGGLE)
+    {TAB_TOGGLES, "Toggle ZL", &opts.toggle[HOS_SW_ZL], 0, 1, 1, tx_onoff,
+     "One press of ZL holds it down, the next lets go. Opening a menu or pressing Plus or Minus lets go too.",
+     nullptr, false, true},
+    {TAB_TOGGLES, "Toggle ZR", &opts.toggle[HOS_SW_ZR], 0, 1, 1, tx_onoff,
+     "One press of ZR holds it down, the next lets go. Opening a menu or pressing Plus or Minus lets go too.",
+     nullptr, false, true},
+    {TAB_TOGGLES, "Toggle L", &opts.toggle[HOS_SW_L], 0, 1, 1, tx_onoff,
+     "One press of L holds it down, the next lets go. Opening a menu or pressing Plus or Minus lets go too.",
+     nullptr, false, true},
+    {TAB_TOGGLES, "Toggle R", &opts.toggle[HOS_SW_R], 0, 1, 1, tx_onoff,
+     "One press of R holds it down, the next lets go. Opening a menu or pressing Plus or Minus lets go too.",
+     nullptr, false, true},
+    {TAB_TOGGLES, "Toggle A", &opts.toggle[HOS_SW_A], 0, 1, 1, tx_onoff,
+     "One press of A holds it down, the next lets go. Opening a menu or pressing Plus or Minus lets go too.",
+     nullptr, false, true},
+    {TAB_TOGGLES, "Toggle B", &opts.toggle[HOS_SW_B], 0, 1, 1, tx_onoff,
+     "One press of B holds it down, the next lets go. Opening a menu or pressing Plus or Minus lets go too.",
+     nullptr, false, true},
+    {TAB_TOGGLES, "Toggle X", &opts.toggle[HOS_SW_X], 0, 1, 1, tx_onoff,
+     "One press of X holds it down, the next lets go. Opening a menu or pressing Plus or Minus lets go too.",
+     nullptr, false, true},
+    {TAB_TOGGLES, "Toggle Y", &opts.toggle[HOS_SW_Y], 0, 1, 1, tx_onoff,
+     "One press of Y holds it down, the next lets go. Opening a menu or pressing Plus or Minus lets go too.",
+     nullptr, false, true},
+    {TAB_TOGGLES, "Toggle LS", &opts.toggle[HOS_SW_LS], 0, 1, 1, tx_onoff,
+     "One press of the left stick's click holds it down, the next lets go. Opening a menu or pressing Plus or Minus "
+     "lets go too.",
+     nullptr, false, true},
+    {TAB_TOGGLES, "Toggle RS", &opts.toggle[HOS_SW_RS], 0, 1, 1, tx_onoff,
+     "One press of the right stick's click holds it down, the next lets go. Opening a menu or pressing Plus or Minus "
+     "lets go too.",
+     nullptr, false, true},
+    MENU_HEADING(TAB_CONTROLS, "Sticks & camera"),
     // (Triforce, after NX2navi's lstick_deadzone and rstick_deadzone: host/nn_hid.c hos_stick_axis_own)
     {TAB_CONTROLS, "Left stick dead zone", &opts.lstick_dead_zone, -1, 50, 1, tx_own_dead_zone,
-     "How far the left stick moves from its centre before the game sees it, in percent of its travel: lower for a precise "
-     "stick, higher for one that drifts. The game's own dead zone still follows.", nullptr, false, true},
+     "How far the left stick moves before the game reacts. Lower suits a precise stick; raise it if the stick drifts.", nullptr, false, true},
     {TAB_CONTROLS, "Right stick dead zone", &opts.rstick_dead_zone, -1, 50, 1, tx_own_dead_zone,
-     "How far the right stick moves from its centre before the game sees it, in percent of its travel: lower for a precise "
-     "stick, higher for one that drifts. The game's own dead zone still follows.", nullptr, false, true},
+     "How far the right stick moves before the game reacts. Lower suits a precise stick; raise it if the stick "
+     "drifts.", nullptr, false, true},
     // ((Triforce) host/oot_pad.c ocarina_notes: taken at once. Chosen in the game's own options (Ocarina Controls' N64, host/
     // vr_game.c hos_oot_option_label), kept here)
     {TAB_HIDDEN, "Ocarina style", &opts.ocarina_stick, 0, 1, 1, tx_ocarina_notes,
@@ -2487,63 +2966,65 @@ Row rows[] = {
      "stick's four directions and A, as on the N64's C buttons. Any controller, on the screen or in VR.", nullptr, false, true},
     // (Triforce: host/prompts.c build_camera)
     {TAB_CONTROLS, "Camera speed", &opts.camera_speed, 25, 300, 5, tx_sens,
-     "How fast the right stick turns the camera, times the game's own speed. Applies after a restart.", nullptr, true, true},
+     "How fast the right stick turns the camera. Needs a restart.", nullptr, true, true},
     {TAB_CONTROLS, "Invert camera X", &opts.invert_cam_x, 0, 1, 1, tx_onoff,
      "Swaps left and right for the right stick's camera.", nullptr, false, true},
     {TAB_CONTROLS, "Invert camera Y", &opts.invert_cam_y, 0, 1, 1, tx_onoff,
      "Swaps up and down for the right stick's camera.", nullptr, false, true},
+    // (Triforce: nx2/oot_patches.py patch_camera_centering, host/mouse_native.c hos_disable_camera_centering; taken at once)
+    {TAB_CONTROLS, "Camera centering", &opts.camera_centering, 0, 1, 1, tx_onoff,
+     "Lets the camera swing behind Link as he moves. Off leaves it where you put it, which suits a mouse.", nullptr, false, true},
+    // ((Triforce, 12-04) host/mouse_native.c camera_follow_again; taken at once)
+    {TAB_CONTROLS, "Camera follows again", &opts.camera_follow, 0, 4, 1, tx_camera_follow,
+     "After you turn the camera with the right stick, when it goes back to following Link. Off waits for R3 or ZL, as "
+     "the game does.", nullptr, false, true},
     MENU_HEADING(TAB_CONTROLS, "Mouse & keyboard"),
-    {TAB_CONTROLS, "Mouse camera", &opts.mouse_native, 0, 2, 1, tx_mousecam, "How the captured mouse turns the camera.",
+    {TAB_CONTROLS, "Mouse camera", &opts.mouse_native, 0, 2, 1, tx_mousecam,
+     "How the mouse turns the camera.",
      hn_mousecam, false, true},
     {TAB_CONTROLS, "Mouse sensitivity", &opts.mouse_sens, 10, 500, 10, tx_sens,
-     "How far the camera turns for a mouse movement. The - and = keys change it in game too.", nullptr, false, true},
-    {TAB_CONTROLS, "Invert mouse vertical", &opts.mouse_invert, 0, 1, 1, tx_onoff, "Swaps up and down for the mouse.",
+     "How far the camera turns when you move the mouse. The - and = keys change it while you play too.", nullptr, false, true},
+    {TAB_CONTROLS, "Invert mouse vertical", &opts.mouse_invert, 0, 1, 1, tx_onoff,
+     "Swaps up and down for the mouse.",
      hn_mouse_invert, false, true},
     // ((Triforce) 11-24: with Mouse camera on Native the game's own camera inversion, and Invert camera X, which turn the
     // right stick around, never reach the mouse: this row swaps its left and right, in both modes)
     {TAB_CONTROLS, "Invert mouse horizontal", &opts.mouse_invert_x, 0, 1, 1, tx_onoff,
      "Swaps left and right for the mouse.", nullptr, false, true},
+    // ((Triforce) the item carousel's steps by the mouse's motion: host/nn_hid.c item_choice_buttons, HOS_OPT_MOUSE_ITEM_CHOICE)
+    {TAB_CONTROLS, "Mouse turns items", &opts.mouse_item_choice, 0, 1, 1, tx_onoff,
+     "While L or R shows the row of items, moving the captured mouse left or right turns it, one item at a time. Needs "
+     "Mouse camera on Native or As the stick.", nullptr, false, true},
     // (Triforce, after NX2navi's walk_key and walk_scale: host/nn_hid.c walk_key_code, walk_keys)
     {TAB_CONTROLS, "Walk key", &opts.walk_key, 0, 4, 1, tx_walk_key,
-     "A key that makes Link walk: held with the movement keys, they push the stick only as far as Walk scale. While it is "
-     "chosen the key presses nothing else.", hn_walk_key, false, true},
+     "A key to hold so the movement keys make Link walk instead of run. While it's chosen, that key does nothing "
+     "else.", hn_walk_key, false, true},
     {TAB_CONTROLS, "Walk scale", &opts.walk_scale, 20, 90, 1, tx_sens,
-     "How far the movement keys push the stick while the Walk key is held: 1.00 would be all the way.", nullptr, false, true},
+     "How fast Link walks while the Walk key is held.", nullptr, false, true},
     {TAB_CONTROLS, "Menu shortcut", &opts.menu_shortcut, 0, 4, 1, tx_menu_shortcut,
-     "Which keys open and close these options from anywhere. F1 always does; F1 only leaves Insert free for an overlay. With "
-     "Esc, Esc opens them too, as a PC game's pause menu (open, Esc still goes back a page or closes them). With touchpad, a "
-     "DualShock 4's or DualSense's touchpad click opens and closes them as F1 does.",
+     "Which keys open these options from anywhere. F1 always does; Esc or a PlayStation controller's touchpad can "
+     "too.",
      nullptr, false, true},
-    MENU_HEADING(TAB_CONTROLS, "Rumble"),
+    MENU_HEADING(TAB_CONTROLS, "Vibration"),
     // (Triforce: to 300 as NX2navi's rumble_strength, 150 before)
     {TAB_CONTROLS, "Rumble strength", &opts.rumble, 0, 300, 25, tx_rumble,
-     "How strongly the controller rumbles, in percent of the game's rumble. Off turns it off.", nullptr, false, true},
-    // (Triforce, after NX2navi's rumble_curve: host/pad_sdl.c rumble_curve)
-    {TAB_CONTROLS, "Vibration curve", &opts.rumble_curve, 20, 150, 5, tx_sens,
-     "Shapes the rumble: 1.00 is the game's. Lower makes the many weak rumbles easier to feel; higher quiets them. A Switch "
-     "controller's HD rumble is not changed.", nullptr, false, true},
-    // (Triforce, after NX2navi's rumble_triggers: host/pad_sdl.c trigger_poll)
-    {TAB_CONTROLS, "Trigger vibration", &opts.rumble_triggers, 0, 1, 1, tx_onoff,
-     "Xbox One and Series controllers: the motors in the triggers rumble too.", nullptr, false, true},
+     "How strongly the controller vibrates. Off turns vibration off.", nullptr, false, true},
     // ((Triforce) 11-24) Vibration (host/vibration.h) and RenHDrum's HD Haptics (host/rumble_renhdrum.c). Without
     // renhdrum.dll beside the game, Auto plays as before: a Switch controller's own HD rumble, every other one's motors
     {TAB_CONTROLS, "Vibration", &opts.vibration, 0, 2, 1, tx_vibration,
-     "How the controller vibrates. Auto plays the best it can: with RenHDrum beside the game a DualSense its voice coils, a "
-     "Switch controller and an Xbox controller RenHDrum's HD rumble, a Steam Controller (2026) its grips; without it a "
-     "Switch controller its own HD rumble and every other controller its motors. Basic plays the motors on every "
-     "controller. Off stops it. The line below says what plays the controller used last.", hn_vibration, false, true},
+     "How the controller vibrates: Auto uses the best your controller can do, Basic only its motors, Off none. The "
+     "line below says what your last-used controller plays.", hn_vibration, false, true},
+    // (Triforce, after NX2navi's rumble_curve: host/pad_sdl.c rumble_curve)
+    {TAB_CONTROLS, "Vibration curve", &opts.rumble_curve, 20, 150, 5, tx_sens,
+     "Shapes the vibration: lower makes light rumbles easier to feel, higher quiets them. 1.00 is the game's; a Switch "
+     "controller's HD rumble is not changed.", nullptr, false, true},
+    // (Triforce, after NX2navi's rumble_triggers: host/pad_sdl.c trigger_poll)
+    {TAB_CONTROLS, "Trigger vibration", &opts.rumble_triggers, 0, 1, 1, tx_onoff,
+     "Lets the motors in the triggers of Xbox One and Series controllers vibrate too.", nullptr, false, true},
     {TAB_CONTROLS, "DualSense HD Haptics", &opts.ds_hd_haptics, 0, 1, 1, tx_onoff,
-     "A DualSense that RenHDrum plays also taps its speaker and kicks back on L2 and R2 while you hold them, from the "
-     "game's vibration, with deeper heavy hits. Off: its fine haptics alone.", nullptr, false, true},
+     "With RenHDrum, a DualSense also taps its speaker and pushes back on L2 and R2 for heavy hits. Off: its fine "
+     "haptics alone.", nullptr, false, true},
     MENU_HEADING(TAB_CONTROLS, "Gameplay"),
-    // (Triforce: nx2/oot_patches.py patch_camera_centering, host/mouse_native.c hos_disable_camera_centering; taken at once)
-    {TAB_CONTROLS, "Camera centering", &opts.camera_centering, 0, 1, 1, tx_onoff,
-     "Whether the camera turns by itself the way Link moves. Off: it stays where you put it, which suits the mouse; the "
-     "game's own recentring still works.", nullptr, false, true},
-    // ((Triforce, 12-04) host/mouse_native.c camera_follow_again; taken at once)
-    {TAB_CONTROLS, "Camera follows again", &opts.camera_follow, 0, 4, 1, tx_camera_follow,
-     "After you turn the camera with the right stick, the game leaves it there until R3 or ZL. With a time here the camera "
-     "goes back to following Link once the stick has been let go that long.", nullptr, false, true},
     {TAB_CONTROLS, "Right handed Link", &opts.right_handed, 0, 1, 1, tx_onoff,
      "Link holds his sword (main hand) and what he uses in his right hand, and his shield (off hand) on his left arm: his "
      "moves and stances are mirrored, his body is not.", nullptr, false, true},
@@ -2555,14 +3036,6 @@ Row rows[] = {
      "and Tears of the Kingdom. Radial Menu: inspired by Twilight Princess, with separate menus on L and R: L for "
      "equipment, R for items (works with the DPad Mode's Assignable modes and the R Stick Mode's C Buttons). N64: a cartoon "
      "recreation of the N64's Equipment and Select Item menus.",
-     nullptr, false, true},
-    // (Triforce, after NX2navi's sprint button: host/oot_sprint.h)
-    {TAB_CONTROLS, "Sprint button", &opts.sprint_button, 0, 2, 1, tx_sprint,
-     "Link sprints from a button press, without rolling first. Left stick click: the game has no other use for it. B: "
-     "sprints while Link moves (with the game's Swap Jump Controls B is the jump: use the stick's click).", nullptr, false,
-     true},
-    {TAB_CONTROLS, "Sprint mode", &opts.sprint_mode, 0, 1, 1, tx_sprint_mode,
-     "Toggle: a press starts the sprint, the next press or stopping ends it. Hold: Link sprints while the button is held.",
      nullptr, false, true},
     {TAB_CONTROLS, "Sword button", &opts.sword_button, 0, 1, 1, tx_sword_button,
      "The button that draws and swings the sword. Y: the game's default. B: as on the N64, with a cooldown and a Put Away "
@@ -2586,57 +3059,77 @@ Row rows[] = {
      "D-pad slots, which work with the alternative inventory overlays. Assignable+Navi: used without the C Buttons, gives "
      "Navi's slot back on D-pad up, making the D-pad a non-destructive extension of the N64's C buttons.",
      nullptr, false, true, -1, false, "dpad"},
+    MENU_HEADING(TAB_CONTROLS, "Motion"),
+    {TAB_CONTROLS, "Motion", nullptr, 0, 0, 0, nullptr,   // (hookshot: opens the Motion page, the TAB_MOTION rows)
+     "Aim by moving the controller: turn motion controls on and set their sensitivity."},
     {TAB_MOTION, "Motion controls", &opts.gyro, 0, 1, 1, tx_gyro,
-     "Aims and looks with the controller's gyroscope where the game uses motion, as on the Switch: Switch Pro controllers "
-     "and pads in Switch mode, DualSense and DualShock 4.", hn_gyro, false, true},
+     "Aim and look by tilting the controller where the game uses motion, as on the Switch.", hn_gyro, false, true},
     {TAB_MOTION, "Motion sensitivity X", &opts.gyro_sens_x, 10, 600, 10, tx_percent,
-     "How far the aim moves left and right for a turn of the controller. 100% is the console's.", nullptr, false, true},
+     "How far the aim moves left and right as you turn the controller. 100% is the console's.", nullptr, false, true},
     {TAB_MOTION, "Motion sensitivity Y", &opts.gyro_sens_y, 10, 300, 10, tx_percent,
-     "How far the aim moves up and down for a tilt of the controller. 100% is the console's.", nullptr, false, true},
-    {TAB_MOTION, "Invert motion X", &opts.gyro_inv_x, 0, 1, 1, tx_onoff, "Swaps the motion aim's left and right.", nullptr,
+     "How far the aim moves up and down as you tilt the controller. 100% is the console's.", nullptr, false, true},
+    {TAB_MOTION, "Invert motion X", &opts.gyro_inv_x, 0, 1, 1, tx_onoff,
+     "Swaps left and right for motion aiming.", nullptr,
      false, true},
-    {TAB_MOTION, "Invert motion Y", &opts.gyro_inv_y, 0, 1, 1, tx_onoff, "Swaps the motion aim's up and down.", nullptr,
+    {TAB_MOTION, "Invert motion Y", &opts.gyro_inv_y, 0, 1, 1, tx_onoff,
+     "Swaps up and down for motion aiming.", nullptr,
      false, true},
     {TAB_MOTION, "Motion deadzone", &opts.gyro_deadzone, 0, 2, 1, tx_deadzone,
-     "How slow a turn counts as none, the console's three settings: Standard is its own. High steadies a pad that jitters; "
-     "Low keeps the smallest movements.", nullptr, false, true},
-    // ((Triforce) 11-24: hold-to-toggle, for players who cannot keep a button held: a row for each of the Switch's buttons
-    // that the game holds (not Plus, Minus or the directions). The rows' names are their keys, toggle_<button>;
-    // host/hold_toggle.h has the rule, host/nn_hid.c npad_states reads them as one mask, HOS_OPT_HOLD_TOGGLE)
-    MENU_HEADING(TAB_CONTROLS, "Hold to toggle"),
-    {TAB_CONTROLS, "Toggle ZL", &opts.toggle[HOS_SW_ZL], 0, 1, 1, tx_onoff,
-     "One press of ZL holds it, the next lets it go, with whatever is bound to it. Opening a menu or pressing Plus or Minus lets it go too.",
+     "How small a movement is ignored. Standard is the console's; High steadies a jittery controller, Low keeps the "
+     "smallest moves.", nullptr, false, true},
+    {TAB_CONTROLS, "Controller in background", &opts.pad_background, 0, 1, 1, tx_onoff,
+     "Lets the controller keep playing while another window is in front.", hn_background},
+
+    // ---- Gameplay: the game's own rules (12-06: from System) ----
+    MENU_HEADING(TAB_GAMEPLAY, "Game"),
+    // (host/nn_vi.c realtime_step, hos_vi_native_interval: Per frame is the console's, paced to the game's own interval)
+    {TAB_GAMEPLAY, "Game speed", &opts.realtime, 0, 1, 1, tx_speed,
+     "When your PC can't hold 60 fps: Per frame slows the game down with it, like the console; Real time keeps it at "
+     "full speed.",
+     hn_speed},
+    {TAB_GAMEPLAY, "Text speed", &opts.text_speed, 0, 3, 1, tx_text_speed,
+     "How fast dialogue and messages appear.", hn_text_speed},
+    // (Triforce: host/oot_fov.c, the camera's angle as the game builds its projection; taken at once)
+    {TAB_GAMEPLAY, "Field of view", &opts.fov, 50, 150, 5, tx_fov,
+     "How wide the camera's view is while you play, the same on any screen shape. Cutscenes keep their own.", nullptr,
+     false, true},
+    // (Triforce: host/oot_damage.c, Link's life as the game writes it after a hit; taken at once)
+    {TAB_GAMEPLAY, "Damage taken", &opts.damage_taken, 0, 3, 1, tx_damage_taken,
+     "How much of Link's hearts each hit takes. Healing is unchanged.",
      nullptr, false, true},
-    {TAB_CONTROLS, "Toggle ZR", &opts.toggle[HOS_SW_ZR], 0, 1, 1, tx_onoff,
-     "One press of ZR holds it, the next lets it go, with whatever is bound to it. Opening a menu or pressing Plus or Minus lets it go too.",
+    // (Triforce: host/oot_autosave.c, the save requests of a crossing answered "not queued"; taken at once. ((12-06) The
+    // Gameplay tab's: saving is the game's own rule; the rows that act on a press are System's Saves and Problems)
+    {TAB_GAMEPLAY, "Autosave", &opts.autosave, 0, 1, 1, tx_onoff,
+     "Saves for you as you go from one area to another. Saving from the pause menu always works.", nullptr, false, true},
+    // (Triforce: host/oot_autoload.c, the title's list and the file select pressed through as benchmark mode does; read once,
+    // when the title's list first shows, so a change is the next start's)
+    {TAB_GAMEPLAY, "Skip title screen", &opts.skip_title, 0, 1, 1, tx_onoff,
+     "Starts straight into your newest save, unless you press a button first. From the next start.", nullptr, false, true},
+    // (Triforce: host/oot_opening.c, the opening's two movies not started; for a new game started with it on)
+    {TAB_GAMEPLAY, "Skip opening", &opts.skip_opening, 0, 1, 1, tx_onoff,
+     "A new game starts without the opening movie and Navi waking Link. Later cutscenes play as usual.",
      nullptr, false, true},
-    {TAB_CONTROLS, "Toggle L", &opts.toggle[HOS_SW_L], 0, 1, 1, tx_onoff,
-     "One press of L holds it, the next lets it go, with whatever is bound to it. Opening a menu or pressing Plus or Minus lets it go too.",
+    MENU_HEADING(TAB_GAMEPLAY, "Achievements"),
+    // ((Triforce) 11-23, his "can we move [achievements] to a more pronounced place for people to find (and disable or
+    // enable)": a group of their own, the tab's first. The list's page (host/achievements.c's list; shown once the host has
+    // named it), whether anything is earned, and whether one earned shows its notice. They were a row under Saves &
+    // reports, and off only by HOS_ACHIEVEMENTS=0 in triforce_env.txt)
+    {TAB_GAMEPLAY, "View achievements", nullptr, 0, 0, 0, nullptr,   // (kAchRow)
+     "See every achievement and the ones you've earned."},
+    {TAB_GAMEPLAY, "Achievements", &opts.achievements, 0, 1, 1, tx_onoff,
+     "Earn achievements as you play. Off stops new ones; the ones you've earned are kept.", nullptr, false, true},
+    {TAB_GAMEPLAY, "Achievement notices", &opts.achievement_notices, 0, 1, 1, tx_onoff,
+     "Shows a notice and plays a sound when you earn one. Off: they're still earned.", nullptr, false, true},
+    MENU_HEADING(TAB_GAMEPLAY, "amiibo"),
+    // ((Triforce) 11-24: NFC: opens the Scan amiibo page, menu_tick)
+    {TAB_GAMEPLAY, kNfcTag, nullptr, 0, 0, 0, nullptr,
+     "Use one of your amiibo: pick a dump (.bin, or a Flipper .nfc) from the amiibo folder in the game folder, then "
+     "use amiibo in the game. Pick it again to take it off."},
+    // ((Triforce) host/oot_amiibo_uses.c: the game's once-a-day check of a figure answered "not used today"; taken at once,
+    // at the next scan)
+    {TAB_GAMEPLAY, "Unlimited amiibo uses", &opts.amiibo_unlimited, 0, 1, 1, tx_onoff,
+     "Lets a figure give its reward every time instead of once a day. Pick it again in Scan amiibo for each scan.",
      nullptr, false, true},
-    {TAB_CONTROLS, "Toggle R", &opts.toggle[HOS_SW_R], 0, 1, 1, tx_onoff,
-     "One press of R holds it, the next lets it go, with whatever is bound to it. Opening a menu or pressing Plus or Minus lets it go too.",
-     nullptr, false, true},
-    {TAB_CONTROLS, "Toggle A", &opts.toggle[HOS_SW_A], 0, 1, 1, tx_onoff,
-     "One press of A holds it, the next lets it go, with whatever is bound to it. Opening a menu or pressing Plus or Minus lets it go too.",
-     nullptr, false, true},
-    {TAB_CONTROLS, "Toggle B", &opts.toggle[HOS_SW_B], 0, 1, 1, tx_onoff,
-     "One press of B holds it, the next lets it go, with whatever is bound to it. Opening a menu or pressing Plus or Minus lets it go too.",
-     nullptr, false, true},
-    {TAB_CONTROLS, "Toggle X", &opts.toggle[HOS_SW_X], 0, 1, 1, tx_onoff,
-     "One press of X holds it, the next lets it go, with whatever is bound to it. Opening a menu or pressing Plus or Minus lets it go too.",
-     nullptr, false, true},
-    {TAB_CONTROLS, "Toggle Y", &opts.toggle[HOS_SW_Y], 0, 1, 1, tx_onoff,
-     "One press of Y holds it, the next lets it go, with whatever is bound to it. Opening a menu or pressing Plus or Minus lets it go too.",
-     nullptr, false, true},
-    {TAB_CONTROLS, "Toggle LS", &opts.toggle[HOS_SW_LS], 0, 1, 1, tx_onoff,
-     "One press of the left stick's click holds it, the next lets it go, with whatever is bound to it. Opening a menu or pressing Plus or Minus lets it go too.",
-     nullptr, false, true},
-    {TAB_CONTROLS, "Toggle RS", &opts.toggle[HOS_SW_RS], 0, 1, 1, tx_onoff,
-     "One press of the right stick's click holds it, the next lets it go, with whatever is bound to it. Opening a menu or pressing Plus or Minus lets it go too.",
-     nullptr, false, true},
-    MENU_HEADING(TAB_CONTROLS, "Motion & buttons"),
-    {TAB_CONTROLS, "Motion", nullptr, 0, 0, 0, nullptr,   // (hookshot: opens the Motion page, the TAB_MOTION rows)
-     "Aiming with the controller's gyroscope: on or off, its sensitivity and its inverts."},
     // ((Triforce VR) the VR Controls page: Link's body, then the hand controllers' swings and pointing
     {TAB_VRPAGE, "Control Scheme", &opts.vr_scheme, 0, 1, 1, tx_vr_scheme,
      "How the hand controllers play. Standard: the controls of a gamepad, with motion aiming and sword play: the grips are ZL "
@@ -2684,16 +3177,42 @@ Row rows[] = {
     {TAB_VRPAGE, "Pointing angle", &opts.vr_aim_tilt, 0, 60, 1, tx_degrees,
      "Motion: how far below the controller's own pointing line your aim goes. Raise it if the aim sits above where you "
      "point, lower it if below.", nullptr, false, true, -1, false, "vr_aim_tilt"},
-    // (hookshot) the Controls page's own rows, above its grid (TAB_PAGE: no tab shows them)
-    {TAB_PAGE, "Layout preset", &opts.pad_layout, 0, 3, 1, tx_pad_layout,
-     "Which face button is which. Binding one yourself on the Controls page makes it Custom.", hn_pad_layout},
-    {TAB_PAGE, "Button prompts", &opts.prompts, 0, HOS_PROMPT_N, 1, tx_prompts,
-     "The button icons the game shows in its texts and menus: those of this controller, or the keyboard's and the mouse's.",
-     hn_prompts, true, true},
-    {TAB_CONTROLS, "Controls", nullptr, 0, 0, 0, nullptr,   // (hookshot: opens its page)
-     "The layout preset, the button prompts, and which button and keys press each of the Switch's buttons."},
-    {TAB_CONTROLS, "VR Controls", nullptr, 0, 0, 0, nullptr,   // ((Triforce VR) opens the VR Controls page, the TAB_VRPAGE rows)
-     "Controls exclusive to VR controllers in VR mode."},
+    // (Triforce, after NX2navi's Cheats tab: the cheats of the mods' cheat files, a row each once the host has named them)
+    MENU_HEADING(TAB_GAMEPLAY, "Mod cheats"),   // (kModCheatHeading)
+    MOD_CHEAT_ROWS8(0) MOD_CHEAT_ROWS8(8) MOD_CHEAT_ROWS8(16) MOD_CHEAT_ROWS8(24) MOD_CHEAT_ROWS8(32) MOD_CHEAT_ROWS8(40)
+    MOD_CHEAT_ROWS8(48) MOD_CHEAT_ROWS8(56) MOD_CHEAT_ROWS8(64) MOD_CHEAT_ROWS8(72) MOD_CHEAT_ROWS8(80) MOD_CHEAT_ROWS8(88)
+
+    // ---- System ----
+    MENU_HEADING(TAB_SYSTEM, "Language"),
+    // (Triforce: language.txt's choice, not the options file's. Its entries are counted when the file is read: lang_load)
+    {TAB_SYSTEM, "Game language", &opts.language, 0, 0, 1, tx_language,
+     "The language of the game's text, from those your copy of the game has. Needs a restart.",
+     hn_language, true, true},
+    // ((Triforce) this menu's own language: English by default, as before the row; the texts its tables lack stay English)
+    {TAB_SYSTEM, "Menu language", &opts.menu_lang, 0, i18n::lang_count(), 1, tx_menu_lang,
+     "The language of this menu.",
+     hn_menu_lang, false, true},
+    MENU_HEADING(TAB_SYSTEM, "Saves"),
+    // (Triforce: host/save_files.c's files, the title's file select again; shown once the host has named them)
+    {TAB_SYSTEM, "Save files", nullptr, 0, 0, 0, nullptr,   // (kFilesRow)
+     "Each save file is its own playthrough. Choosing another restarts the game on it, so save first."},
+    // (Triforce, after NX2navi's save rows: they act on a press, share_row; the host does the work, host/save_share.c)
+    {TAB_SYSTEM, "Export save", nullptr, 0, 0, 0, nullptr,
+     "Saves a copy of your save as a zip in your Downloads folder, to keep or to share."},
+    {TAB_SYSTEM, "Import a save", nullptr, 0, 0, 0, nullptr,
+     "Put a save exported from Triforce or NX2navi into the game folder's save-import folder, then import it: it's "
+     "used from the next start, and your current save is kept. An emulator's save: Convert saves in Triforce Setup."},
+    MENU_HEADING(TAB_SYSTEM, "Problems"),
+    // (Triforce, after NX2navi's F8: host/bug_capture.c writes the folder, vk_bugshot.cpp its picture)
+    {TAB_SYSTEM, "Bug capture (F8)", nullptr, 0, 0, 0, nullptr,
+     "Saves a screenshot, your settings, the end of the log and your save into the captures folder in the game "
+     "folder, for a bug report. F8 does the same while you play."},
+    {TAB_SYSTEM, "Export save for a bug report", nullptr, 0, 0, 0, nullptr,
+     "Your exported save with the game's logs and settings: what to send with a bug report."},
+    MENU_HEADING(TAB_SYSTEM, "Online"),
+    {TAB_SYSTEM, "Discord status", &opts.discord, 0, 1, 1, tx_onoff,
+     "Shows \"Playing Triforce\" and your play time in your Discord status while Discord runs on this PC.", nullptr, false,
+     true},
 
     // (Triforce VR) VR through OpenXR (vk_xr.cpp; host/vr_game.c for the camera's rows)
     // ((Triforce VR) Display's VR Settings page (TAB_VRSET; vk_xr.cpp and host/vr_game.c read them through vk_xr_cfg)
@@ -2750,32 +3269,32 @@ Row rows[] = {
      "hand's grab reach (white, cyan near something to take, red holding it). Faint where something is in front.",
      nullptr, false, true, -1, false, "vr_phys_show"},
     {TAB_DEBUG, "Debug tools", &opts.debug_tools, 0, 1, 1, tx_onoff,
-     "Testing tools: no-clip flight, a free camera, teleport, Link's age, the inventory, the clock, heart protection and "
-     "movement speed. Off puts flight, the free camera and heart protection away and Link back to his own speed.", nullptr,
+     "Testing tools: flight, a free camera, teleport, Link's age, items, the clock, heart protection and speed. Off "
+     "puts flight, the free camera and heart protection away and Link back to his own speed.", nullptr,
      false, true},
     {TAB_DEBUG, "Heart protection", nullptr, 0, 0, 0, nullptr,
-     "Protects Link's hearts. Hits can still knock him back.", nullptr, false, true, 0},
+     "Link loses no hearts. Hits can still knock him back.", nullptr, false, true, 0},
     {TAB_DEBUG, "No-clip flight", nullptr, 0, 0, 0, nullptr,
-     "Enable double-tap Jump for takeoff and landing: X (Space), or B with the game's Swap Jump Controls. Hold Jump or R to "
+     "Double-tap Jump to take off and land: X (Space), or B with the game's Swap Jump Controls. Hold Jump or R to "
      "climb, L to descend.", nullptr, false, true, 1},
     {TAB_DEBUG, "Mark position", nullptr, 0, 0, 0, nullptr,
-     "Remember Link's position for this loaded scene.", nullptr, false, true, 2},
+     "Remembers where Link stands in this area.", nullptr, false, true, 2},
     {TAB_DEBUG, "Return to mark", nullptr, 0, 0, 0, nullptr,
-     "Teleport Link to the marked position in the current scene.", nullptr, false, true, 3},
+     "Takes Link back to the marked spot in this area.", nullptr, false, true, 3},
     {TAB_DEBUG, "Set time", nullptr, 0, 0, 0, nullptr,
-     "Choose an hour with Left or Right. Enter sets the world clock.", nullptr, false, true, 4},
+     "Choose an hour with Left or Right; Enter sets the clock.", nullptr, false, true, 4},
     {TAB_DEBUG, "Inventory item", nullptr, 0, 0, 0, nullptr,
      "Choose a consumable with Left or Right.", nullptr, false, true, 5},
     {TAB_DEBUG, "Change quantity", nullptr, 0, 0, 0, nullptr,
-     "Choose how many to add or remove. Enter applies the change.", nullptr, false, true, 6},
+     "Choose how many to add or take away; Enter applies it.", nullptr, false, true, 6},
     {TAB_DEBUG, "Free camera", nullptr, 0, 0, 0, nullptr,
-     "Move and look with your usual controls. Page Up / Page Down or R / L changes height.", nullptr, false, true, 7},
+     "Fly the camera with your usual controls. Page Up and Page Down, or R and L, change its height.", nullptr, false, true, 7},
     {TAB_DEBUG, "Teleport", nullptr, 0, 0, 0, nullptr,
-     "Opens the map list. Link travels through the game's own map change, in his current age.", nullptr, false, true, 8},
+     "Opens the list of places. Link travels there the game's own way, at his current age.", nullptr, false, true, 8},
     {TAB_DEBUG, "Switch age", nullptr, 0, 0, 0, nullptr,
-     "Swaps Link between child and adult and reloads this map in the other age (the Market when this map has no match).", nullptr, false, true, 9},
+     "Swaps Link between child and adult and loads this place again at the other age (the Market where it has none).", nullptr, false, true, 9},
     {TAB_DEBUG, "Inventory", nullptr, 0, 0, 0, nullptr,
-     "Enter opens the inventory editor: unlock or relock equipment, items, upgrades and quest items, and change amounts.", nullptr, false, true, 10},
+     "Opens the item editor: give or take equipment, items, upgrades and quest items, and change amounts.", nullptr, false, true, 10},
     // (Triforce: host/hos_main.c hos_oot_cct_speed, the forward speed the game sets on Link's character controller; 1x at
     // every start, and with the tools off)
     {TAB_DEBUG, "Movement speed", nullptr, 0, 0, 0, nullptr,
@@ -2783,14 +3302,14 @@ Row rows[] = {
     // (Triforce: the name pages, after NX2navi's flags by name, cutscene starter and amiibo. Nothing is read, listed or sent
     // until one is opened)
     {TAB_DEBUG, "Game flags", nullptr, 0, 0, 0, nullptr,
-     "Opens the game's story and world flags by name, in groups, read from your game files. See which are set in your save, and "
-     "set or clear one. The game takes a change when it runs again.", nullptr, false, true, 11},
+     "Lists the game's story and world flags by name, from your game files: see which are set in your save, and set "
+     "or clear one.", nullptr, false, true, 11},
     {TAB_DEBUG, "Cutscenes", nullptr, 0, 0, 0, nullptr,
-     "Opens the game's events by name, read from your game files, and starts one as the game's own actors do. Many belong to "
-     "one place or one moment of the story and may not play as they should anywhere else. Save first.", nullptr, false, true, 12},
+     "Lists the game's cutscenes by name and plays one. Many belong to one place or moment and may not play right "
+     "elsewhere. Save first.", nullptr, false, true, 12},
     {TAB_DEBUG, "Scan amiibo", nullptr, 0, 0, 0, nullptr,
-     "Opens the dumps in the folder \"amiibo\" in the game folder (.bin files, or Flipper .nfc files, you made of your own figures). Choose one, then use "
-     "amiibo in the game: the figure is on the reader when the game looks for one.", nullptr, false, true, 13},
+     "Pick one of your amiibo dumps (.bin, or a Flipper .nfc) from the amiibo folder in the game folder, then use "
+     "amiibo in the game.", nullptr, false, true, 13},
     {TAB_DEBUG, "Developer", nullptr, 0, 0, 0, nullptr, nullptr, nullptr, false, true, -1, true},
     {TAB_DEBUG, "Descriptor reuse", &opts.descriptor_reuse, 0, 1, 1, tx_onoff,
      "A draw keeps its descriptors while the texture slots it samples are unchanged, so streaming elsewhere in the game no longer "
@@ -2851,7 +3370,6 @@ Row rows[] = {
      "AMD); on NVIDIA cards it does not. Switching back is quick when the shaders of the setting before were kept (one "
      "earlier set is kept when the disk has room for it).",
      hn_robust, true},
-
     // ---- (Triforce, options_version 7) The saved values the merged rows above stand for (merged_rows.h): no tab shows them.
     // Each keeps its key in triforce_options.ini (the row's name: ini_key), loaded and saved as before, for the renderer and the
     // host read them, some before the menu (host/nn_vi.c renodx_hdr= and steady_frame_rate=). Their merged rows take the
@@ -2885,7 +3403,6 @@ Row rows[] = {
     {TAB_HIDDEN, "Auto for", &opts.auto_for, 0, 0x7fffffff, 1, nullptr, nullptr},
     // ((Triforce, N64 Classic, step 5) F7's preset from Off (n64_rules.h Toggle): saved as n64_classic_last, its name's key)
     {TAB_HIDDEN, "N64 Classic last", &opts.n64_last, n64_rules::FAITHFUL, n64_rules::REMEMBERED, 1, nullptr, nullptr},
-
 };
 constexpr int kRowsEnd = sizeof rows / sizeof rows[0];   // (the table's end: tests read the table up to here)
 const Row* pending = nullptr;   // (Restart or Quit: shows Confirm until its second press)
@@ -3285,23 +3802,7 @@ const char* cheat_confirm(int i) {
 constexpr int kRows = sizeof rows / sizeof rows[0];
 
 int cur_tab = TAB_DISPLAY;
-int tab_selected[TAB_SIM_TURF + 1] = {};   // (and the pages the rows open: Motion, VR Controls, 3D Settings, VR Settings, Remembered, Simulated turf)
-bool is_motion_row(const Row& r) { return r.tab == TAB_CONTROLS && !r.value && !strcmp(r.name, "Motion"); }
-/// ((Triforce VR) the page a row opens (Controls: VR Controls; Display: 3D Settings, VR Settings), -1 none. Motion keeps its own
-int row_page(const Row& r) {
-    if (r.value || r.heading) return -1;
-    if (r.tab == TAB_CONTROLS && !strcmp(r.name, "VR Controls")) return TAB_VRPAGE;
-    if (r.tab == TAB_DISPLAY && !strcmp(r.name, "3D Settings")) return TAB_3DPAGE;
-    if (r.tab == TAB_DISPLAY && !strcmp(r.name, "VR Settings")) return TAB_VRSET;
-    return -1;
-}
-/// ((Triforce VR) a page a row opens: under its row's tab, Back to it
-bool sub_page(int tab) { return tab == TAB_MOTION || tab == TAB_VRPAGE || tab == TAB_3DPAGE || tab == TAB_VRSET ||
-                                tab == TAB_N64 || tab == TAB_SIM_TURF; }
-int page_parent(int tab) {
-    return tab == TAB_3DPAGE || tab == TAB_VRSET ? TAB_DISPLAY
-         : tab == TAB_N64 || tab == TAB_SIM_TURF ? TAB_GRAPHICS : sub_page(tab) ? TAB_CONTROLS : tab;
-}
+int tab_selected[kTabSlots] = {};   // (and each page's: the Motion page's, ((Triforce, N64 Classic) the Remembered page's, ((12-06)) kSubPages')
 
 // (Triforce) The System tab's rows that act on a press, after NX2navi's: Export save, Export save for a bug report, Import a
 // save and Bug capture. The work is the host's, on a thread of its own (host/save_share.c, host/bug_capture.c): a press leaves
@@ -3367,7 +3868,7 @@ const char* restart_names[mr::kMax];
 /// the next start (host/nn_vi.c, HOS_OPT_RES_HELD: res_held): the Render resolution then takes a restart as the others, its
 /// value 1 while the host keeps one back, 0 (the start's) when not (takes_restart))
 std::atomic<int> res_held{0};
-bool takes_restart(const Row& r) { return r.value && (r.restart || r.value == &opts.resolution); }
+bool takes_restart(const Row& r) { return r.value && (r.restart || r.value == &opts.resolution || r.value == &opts.rt_preset); }
 int restart_slot_of(const Row& r);
 int restart_value_of(const Row& r) {
     if (r.value == &merged.hdr) return opts.hdr == 2 && opts.renodx ? 1 : 0;
@@ -3387,6 +3888,14 @@ int restart_value_of(const Row& r) {
                                          slot >= 0 ? restart_state.start[slot] : 0);
     }
     if (r.value == &opts.resolution) return res_held.load(std::memory_order_relaxed) != 0;
+    // ((Triforce, 12-08) the Ray tracing row: where the device was asked for ray tracing at the start (a row was on), the rows
+    // change while the game runs, so its value stays the start's; where it was not (vk_rt_scene.cpp scene_device_extensions:
+    // every row off), any row turned on (the page's too) asks for a restart
+    if (r.value == &opts.rt_preset) {
+        const int slot = restart_slot_of(r);
+        if (!rt::scene_capable_unasked()) return slot >= 0 ? restart_state.start[slot] : 0;
+        return opts.rt_ao || opts.rt_sun || opts.rt_lamps || opts.rt_gi || opts.rt_lanterns || opts.rt_refl ? 1 : 0;
+    }
     if (r.value == &opts.vr_resolution) return opts.vr_output_height;   // ((Triforce VR) the headset's frame saved for the next start
     // ((Triforce) Audio output: Mono is stereo's layout, the game asked for the same speakers; its average is taken at once)
     if (r.value == &opts.audio_output && *r.value == 3) return 1;
@@ -3707,6 +4216,8 @@ void menu_ahead() {
     if (ahead_state.compare_exchange_strong(none, 1)) std::thread(ahead_thread).detach();
 }
 bool group_shown(int heading);
+bool page_shows(int page);
+bool rt_offered_here();   // ((Triforce, 12-08) below page_shows: the Ray tracing rows are offered here
 /// A row on its tab: the debug tools only with them on, the Upscaler only in a build with DLSS or FSR 4, or where AMD FSR 3.1
 /// runs, ...; ((Triforce, options_version 7) a group's heading while a row of its group is shown, group_shown)
 bool row_shown(int i) {
@@ -3731,9 +4242,18 @@ bool row_shown(int i) {
            // ((Triforce) 11-24: Off as the game's own here: the game's SMAA still runs on its input, nothing to upscale early)
            (rows[i].value != &opts.upscale_pre || (up != ur::GAME && up != ur::OFF)) &&
            (rows[i].value != &opts.aa || up == ur::GAME || up == ur::OFF) &&
+           // ((Triforce) DLSS 5 where it can run (dlss5_offered); its preset and its page's rows while it is On. The row that
+           // opens the page follows them: page_shows below)
+           dlss5_shown(rows[i].value, rows[i].tab) &&
            // ((Triforce, 11-22, N64 Classic) Remembered settings with Remembered chosen)
            (!is_n64_page_row(rows[i]) || n64_preset() == n64_rules::REMEMBERED) &&
+           // ((Triforce, 12-06) a row that opens a page while the page has a row to show: Color & tone with RenoDX's rows, HUD
+           // layout where HUD placement is offered)
+           (page_of_row(rows[i]) < 0 || page_of_row(rows[i]) == TAB_N64 || page_shows(page_of_row(rows[i]))) &&
            sim_turf_row_shown(rows[i]) &&   // ((Triforce, 11-24) the Simulated turf page's, by Use global multipliers)
+           // ((Triforce, 12-08) the Ray tracing row and its page's rows where the GPU traces (and, from NVIDIA, is an RTX card): the
+           // page's row with them (page_shows)
+           ((rows[i].value != &opts.rt_preset && rows[i].tab != TAB_RT) || rt_offered_here()) &&
            // (local, RenoDX port: its rows with HDR Native, in a build with its shaders; Triforce: and its own row on, and
            // of the rows one tonemapper alone reads those of the one chosen. (options_version 7) The UI brightness is one of them:
            // without RenoDX the HUD's white is the picture's, Paper white)
@@ -3777,11 +4297,22 @@ bool row_shown(int i) {
            // (Triforce: the mods' cheats: as many rows as the host named, and their heading with them)
            (!rows[i].heading || strcmp(rows[i].name, kModCheatHeading) || mod_cheats.shown() > 0) &&
            // (Triforce: the Achievements row once the host has named them: off, or none, and there is no such row)
-           (strcmp(rows[i].name, kAchRow) || rows[i].tab != TAB_SYSTEM || ach_list.shown() > 0) &&
+           (strcmp(rows[i].name, kAchRow) || rows[i].tab != TAB_GAMEPLAY || ach_list.shown() > 0) &&
            // (Triforce: and the Save files row once the host has named the files)
            (strcmp(rows[i].name, kFilesRow) || rows[i].tab != TAB_SYSTEM || save_files.shown() > 0) &&
            (mod_cheat_slot(rows[i].name) < 0 || mod_cheat_slot(rows[i].name) < mod_cheats.shown()) &&
            (!rows[i].heading || rows[i].tab == TAB_DEBUG || group_shown(i));
+}
+/// ((Triforce, 12-06) Whether a page has a row to show (its headings aside: a heading asks its rows, and no page's row opens one)
+bool page_shows(int page) {
+    for (int j = 0; j < kRows; j++)
+        if (rows[j].tab == page && !rows[j].heading && row_shown(j)) return true;
+    return false;
+}
+/// ((Triforce, 12-08) the Ray tracing rows are offered here: the device traces (vk_rt.h scene_supported, unless RX_VK_RT=0) and, from
+/// NVIDIA, is an RTX card (rt_offered.h)
+bool rt_offered_here() {
+    return rt_rows_offered(rt::scene_supported() || rt::scene_capable_unasked(), dev.props.vendorID, dev.props.deviceName);
 }
 /// ((Triforce, options_version 7) A group's heading is shown while a row of its group is: the rows of its tab after it, up to the
 /// next heading there. The Debug tab's Developer heading is debug_rows')
@@ -3822,10 +4353,10 @@ constexpr int64_t kMarqueeStep = 150000000LL, kMarqueeRest = 1200000000LL;   // 
 int hover_tab = -1;
 int drag_row = -1;
 bool mouse_read = false;   // (the menu has read the mouse since it opened)
-bool is_slider(const Row& r) { return r.value == &opts.sharpness || r.value == &opts.mouse_sens || r.value == &opts.gyro_sens_x || r.value == &opts.gyro_sens_y || r.value == &opts.output_width || r.value == &opts.output_height ||
+bool is_slider(const Row& r) { return r.value == &opts.sharpness || r.value == &opts.mouse_sens || r.value == &opts.gyro_sens_x || r.value == &opts.gyro_sens_y || r.value == &opts.output_width || r.value == &opts.output_height || (r.tab == TAB_DLSS5 && r.hi > 2) ||
                                     ((r.tab == TAB_VRSET || r.tab == TAB_VRPAGE) && r.value && r.hi - r.lo > 2); }
 /// (a scale: the arrows and a click stop at its ends; Rumble strength would go from Off to its strongest)
-bool stops_at_ends(const Row& r) { return (r.tab == TAB_SIM_TURF && r.hi > 1) || r.value == &opts.mouse_sens || r.value == &opts.fov || r.value == &opts.mic_gain || r.value == &opts.rumble || r.value == &opts.rumble_curve || r.value == &opts.lstick_dead_zone || r.value == &opts.rstick_dead_zone || r.value == &opts.walk_scale || r.value == &opts.gyro_sens_x || r.value == &opts.gyro_sens_y || r.value == &opts.output_width || r.value == &opts.output_height; }
+bool stops_at_ends(const Row& r) { return (r.tab == TAB_SIM_TURF && r.hi > 1) || (r.tab == TAB_DLSS5 && r.hi > 2) || r.value == &opts.mouse_sens || r.value == &opts.fov || r.value == &opts.mic_gain || r.value == &opts.rumble || r.value == &opts.rumble_curve || r.value == &opts.lstick_dead_zone || r.value == &opts.rstick_dead_zone || r.value == &opts.walk_scale || r.value == &opts.gyro_sens_x || r.value == &opts.gyro_sens_y || r.value == &opts.output_width || r.value == &opts.output_height; }
 /// (the ini's Rumble strength on the menu's steps: 0 to 300, the nearest 25)
 int rumble_step(int v) { return (std::min(std::max(v, 0), 300) + 12) / 25 * 25; }
 std::string ini_path() {
@@ -3880,6 +4411,8 @@ const char* ini_key(const Row& r) {
     // options_version 7) The rows renamed as their groups came, a group's name taken off theirs)
     static const char* const kept[][2] = {   // (the row's name now, the key its value was saved under)
         {"Frame generation", "frame_generation_method"}, {"Aspect ratio", "ultrawide"}, {"HUD position", "ultrawide_hud"},
+        // ((Triforce, 12-06) "Fullscreen screen" until the options' rework: host/display.c and the launcher read the key)
+        {"Fullscreen monitor", "fullscreen_screen"},
         {"Menu sides", "ultrawide_menus"}, {"Paper white", "hdr_paper_white"}, {"Peak brightness", "hdr_peak_brightness"},
         {"UI brightness", "renodx_ui_brightness"}, {"Tonemapper", "renodx_tonemapper"}, {"Gamma correction", "renodx_gamma_correction"},
         {"Color space", "renodx_color_space"}, {"Exposure", "renodx_exposure"}, {"Middle gray", "renodx_midgray"},
@@ -3908,6 +4441,17 @@ const char* ini_key(const Row& r) {
         {"Items", "pad_speaker_item"}, {"Fairies", "pad_speaker_fairy"}, {"Interface sounds", "pad_speaker_ui"},
         {"Stone of Agony", "pad_speaker_agony"}, {"Low health alarm", "pad_speaker_low_health"},
         {"Fishing", "pad_speaker_fishing"}, {"Bottles", "pad_speaker_bottle"},
+        // ((Triforce, 12-08) the Ray tracing row and its page's rows)
+        {"Ray tracing", "ray_tracing_preset"}, {"Ray-traced ambient occlusion", "rt_ambient_occlusion"},
+        {"Ray-traced sun shadows", "rt_sun_shadows"}, {"Ray-traced lamp shadows", "rt_lamp_shadows"},
+        {"Ray-traced global illumination", "rt_global_illumination"}, {"Ray-traced lantern lights", "rt_lantern_lights"},
+        {"Ray-traced reflections", "rt_reflections"}, {"Reflections: max roughness", "rt_reflections_roughness"},
+        // ((Triforce) DLSS 5's rows, by the keys their values are (vk_menu.h opts.dlss5 ...)
+        {"DLSS 5", "dlss5"}, {"Model resolution", "dlss5_resolution"}, {"Detail strength", "dlss5_detail"},
+        {"Colour strength", "dlss5_colour"}, {"Style", "dlss5_style"}, {"Model strengths", "dlss5_strengths"},
+        {"Intensity", "dlss5_intensity"}, {"Local structure", "dlss5_local_structure"}, {"Local tone", "dlss5_local_tone"},
+        {"Skin structure", "dlss5_skin"}, {"Automatic skin mask", "dlss5_auto_mask"}, {"Highlight guard", "dlss5_highlight"},
+        {"DLSS 5 preset", "dlss5_preset"}, {"DLSS 5 model", "dlss5_model"},
     };
     for (const auto& k : kept)
         if (r.value && !strcmp(r.name, k[0])) return k[1];
@@ -3924,7 +4468,10 @@ const char* ini_key(const Row& r) {
 }
 /// (Triforce) A row kept in triforce_options.ini: every row with a value but the Game language, whose choice is
 /// language.txt's
-bool ini_row(const Row& r) { return r.value && r.value != &opts.language && !is_merged(r.value) && r.value != &output_pick; }
+bool ini_row(const Row& r) {
+    return r.value && r.value != &opts.language && !is_merged(r.value) && r.value != &output_pick &&
+           !dlss5_unsaved(r.value);   // ((Triforce) the DLSS 5 preset: what the rows it sets hold, not saved)
+}
 
 // ((Triforce VR) VR's settings: with VR on, the picture's rows (the Display and Graphics tabs and the pages they open, and the
 // saved values their merged rows stand for: HDR, RenoDX, frame generation, pacing, low latency) are held at the built-in
@@ -3934,7 +4481,10 @@ bool ini_row(const Row& r) { return r.value && r.value != &opts.language && !is_
 const int* const kVrFree[] = {&merged.view3d, &opts.gpu_device, &opts.fullscreen, &opts.fs_screen, &opts.show_fps, &opts.colour_vision};
 const int* const kVrHeld[] = {&opts.hdr, &opts.renodx, &opts.framegen, &opts.dlssg, &opts.pace, &opts.steady_fps, &opts.reflex, &opts.antilag};
 std::map<std::string, int> vr_flat;
-bool vr_tab(int tab) { return tab == TAB_DISPLAY || tab == TAB_GRAPHICS || tab == TAB_N64 || tab == TAB_SIM_TURF; }
+bool vr_tab(int tab) {   // (the Display, Graphics and Performance tabs and their pages, but VR's own two)
+    const int s = strip_tab(tab);
+    return tab != TAB_3DPAGE && tab != TAB_VRSET && (s == TAB_DISPLAY || s == TAB_GRAPHICS || s == TAB_PERFORMANCE);
+}
 bool vr_free(const int* v) {
     for (const int* f : kVrFree)
         if (v == f) return true;
@@ -4044,6 +4594,7 @@ void lang_load() {
         const int file = text.empty() ? -1 : gl::read(text).chosen;
         const int run = env ? gl::find(env) : file;
         i18n::set_game_started(run >= 0 ? run : gl::kDefault);
+        game_run_lang = run >= 0 ? run : gl::kDefault;
     }
     for (Row& r : rows)
         if (r.value == &opts.language) r.hi = std::max(lang_count - 1, 0);
@@ -4077,9 +4628,22 @@ const char* const bind_names[HOS_KEY_N] = {"a", "b", "x", "y", "ls", "rs", "l", 
                                            "note_l", "note_r", "note_a", "note_y", "note_x",
                                            "toggle_hud"};   // ((Triforce) Toggle HUD, host/nn_hid.c hud_shortcut)
 bool can_bind() { return host && host->binding && host->bind && host->pad_raw; }
+// ((Triforce) Auto, the last value and the first choice on the row (layout_step): A, B, X and Y as the first controller's maker
+// has them, the Switch's or the Xbox / PC preset's (host/nn_hid.c layout_auto_tick, HOS_OPT_PAD_LAYOUT); a new profile's
+constexpr int kLayoutAuto = 4;
+std::atomic<bool> pad_layout_read{false};   // (menu_init has read the options file: menu_pad_layout_option answers the row's)
 const char* tx_pad_layout(int v) {
-    static const char* t[] = {"Nintendo (Def)", "Xbox / PC", "Swap Face", "Custom"};
-    return t[std::min(std::max(v, 0), 3)];
+    static const char* t[] = {"Nintendo", "Xbox / PC", "Swap Face", "Custom", "Auto"};
+    return t[std::min(std::max(v, 0), kLayoutAuto)];
+}
+/// ((Triforce) The row's next choice from v in its order, Auto then the three presets (Custom, 3, is shown only: from it, on to
+/// the first or the last)
+int layout_step(int v, int dir) {
+    static const int order[4] = {kLayoutAuto, 0, 1, 2};
+    int at = v == 3 ? (dir > 0 ? -1 : 4) : 0;
+    for (int k = 0; k < 4; k++)
+        if (order[k] == v) at = k;
+    return order[((at + dir) % 4 + 4) % 4];
 }
 void apply_pad_layout(int layout) {
     if (!can_bind()) return;
@@ -4100,8 +4664,9 @@ void apply_pad_layout(int layout) {
         host->bind(HOS_BIND_PAD, HOS_SW_Y, 0, HOS_PAD_WEST);
     }
 }
-int detect_pad_layout() {
-    if (!can_bind()) return opts.pad_layout;
+/// ((Triforce) The preset the face buttons are now, 3 none of them (Custom)
+int faces_layout() {
+    if (!can_bind()) return 3;
     const int a = host->binding(HOS_BIND_PAD, HOS_SW_A, 0);
     const int b = host->binding(HOS_BIND_PAD, HOS_SW_B, 0);
     const int x = host->binding(HOS_BIND_PAD, HOS_SW_X, 0);
@@ -4110,6 +4675,21 @@ int detect_pad_layout() {
     if (a == HOS_PAD_SOUTH && b == HOS_PAD_EAST && x == HOS_PAD_WEST && y == HOS_PAD_NORTH) return 1;
     if (a == HOS_PAD_SOUTH && b == HOS_PAD_EAST && x == HOS_PAD_NORTH && y == HOS_PAD_WEST) return 2;
     return 3;
+}
+/// ((Triforce, 12-06) The preset A and B stand by in menus: the Layout preset's, the last of the three chosen while it shows
+/// Custom (opts.pad_layout_base, kept as it changes)
+int menu_layout_base() {
+    // ((Triforce) on Auto: the preset it has put on, the Switch's or the Xbox / PC one)
+    const int now = opts.pad_layout == kLayoutAuto ? faces_layout() : opts.pad_layout;
+    if (now >= 0 && now <= 2 && opts.pad_layout_base != now) opts.pad_layout_base = now;
+    return std::clamp(opts.pad_layout_base, 0, 2);
+}
+/// The row's value as the face buttons now are. ((Triforce) Auto stays while they are one of its two layouts: a face button bound
+/// on the Controls page (two of them trade places) leaves it for Custom; any other binding, or a control's Reset, keeps it)
+int detect_pad_layout() {
+    if (!can_bind()) return opts.pad_layout;
+    const int now = faces_layout();
+    return opts.pad_layout == kLayoutAuto && (now == 0 || now == 1) ? kLayoutAuto : now;
 }
 // (hookshot) the row's choice to the host: off, the default, or a microphone by its name (and its place in the host's list,
 // -1 while it is unplugged: of two with one name, the one chosen). Unplugged, the name is the kept one, cut: the host takes
@@ -4186,7 +4766,15 @@ void mic_chosen() {
     mic_row_ends();
     mic_tell_host();
 }
+// ((Triforce, 12-07) a benchmark trial's settings are in (bench_rows_set, below; host/hos_bench.c HOS_BENCH_TRIALS): the
+// options file is not written meanwhile, by the trial or by anything else, so the player's file never gets a trial's values
+std::atomic<bool> bench_rows_held{false};
 void save() {
+    if (bench_rows_held.load(std::memory_order_acquire)) {
+        static bool said = false;   // (once a run)
+        if (!said) said = true, logf("menu: options: not written while a benchmark trial's settings are in (host/hos_bench.c)");
+        return;
+    }
     {   // ((Triforce VR) the frame the VR tab's Render resolution asks for, for the host's next start (host/nn_applet.c)
         const int h = vr_frame_height(opts.vr_resolution);
         if (vr_rec_h && h != opts.vr_output_height) {
@@ -4215,7 +4803,8 @@ void save() {
             if (!eq || eq == line) continue;
             const std::string key(line, (size_t)(eq - line));
             bool mine = (key == "output_custom_size" && own_custom) || key == "microphone_device" || key == "options_version" || key == "debug_tab" || key == "gpu_device_name" ||
-                        key == "fullscreen_screen_name" || key == "audio_output_device_id" || key == "audio_output_device_name";
+                        key == "fullscreen_screen_name" || key == "audio_output_device_id" || key == "audio_output_device_name" ||
+                        key == "layout_preset_base" || key == "dlss5_custom";   // ((Triforce) the DLSS 5 Custom set: below
             // (Triforce: the RivaTuner limit row of the test builds is gone, RivaTuner being the limiter wherever it can be:
             // its line is read by nothing and is not written again. (options_version 7) Nor are the lines of the rows whose job
             // is done otherwise now: merged_rows.h kDropped, read once by menu_init's migration)
@@ -4243,6 +4832,9 @@ void save() {
         put("vr_flat_" + k, std::to_string(v));
     if (remembered_custom.h) put("output_custom_size", std::to_string(remembered_custom.w) + "x" + std::to_string(remembered_custom.h));
     else if (own_custom && disk.count("output_custom_size")) put("output_custom_size", "");
+    put("layout_preset_base", std::to_string(menu_layout_base()));
+    // ((Triforce) not a row: the DLSS 5 rows as last set by hand, which the DLSS 5 preset row's Custom gives back; none, no line)
+    if (const std::string custom = dlss5_custom_text(); !custom.empty()) put("dlss5_custom", custom);   // ((Triforce, 12-06) where menus keep A and B while Custom
     if (!mic_want.empty()) put("microphone_device", mic_want);   // (hookshot: also while it is unplugged)
     if (!output_want.empty()) {   // ((Triforce) 11-24: the Output device row's device, by its id; also while it is unplugged)
         put("audio_output_device_id", output_want);
@@ -4318,6 +4910,23 @@ void prompts_at_once(const Row& r) {
 /// A row's new value v, as the arrows set it (dir: 1 up, -1 down, for the rows that skip or wrap), saved unless !keep
 /// (a slider's drag: saved once it is let go)
 void auto_row_set(const int* value);   // ((Triforce) Auto (this PC), below)
+/// ((Triforce, 12-08) rt_preset.h) After a row's change: the Ray tracing row chosen puts its preset's values in its page's rows; a row
+/// of the page changed by hand (or nothing changed: value null, a file read) makes the Ray tracing row the preset they match, else
+/// Custom. Each row as the renderer reads it at the next frame (vk_rt.h mode)
+void rt_row_set(const int* value) {
+    int* const at[rt_preset::kRows] = {&opts.rt_ao, &opts.rt_sun, &opts.rt_lamps, &opts.rt_gi, &opts.rt_lanterns, &opts.rt_refl,
+                                       &opts.rt_refl_rough};
+    bool ours = value == nullptr || value == &opts.rt_preset;
+    for (int* p : at) ours |= value == p;
+    if (!ours) return;
+    int v[rt_preset::kRows];
+    for (int i = 0; i < rt_preset::kRows; i++) v[i] = *at[i];
+    if (value == &opts.rt_preset && opts.rt_preset < rt_preset::kPresets) {
+        rt_preset::apply(opts.rt_preset, v);
+        for (int i = 0; i < rt_preset::kRows; i++) __atomic_store_n(at[i], v[i], __ATOMIC_RELAXED);
+    }
+    opts.rt_preset = rt_preset::preset_of(v);
+}
 void set_row(Row& r, int v, int dir, bool keep = true) {
     // (nothing else to choose: no change, no save. A saved choice that cannot run here is kept)
     if (row_fixed(r.value)) return;
@@ -4339,12 +4948,14 @@ void set_row(Row& r, int v, int dir, bool keep = true) {
         v = *r.value;
     }
     if (is_merged(r.value)) v = merged_step(r.value, *r.value, dir);   // ((Triforce, options_version 7) its choices here)
+    v = dlss5_step(r.value, v, dir);   // ((Triforce) DLSS 5's rows: Skin structure's ends, the preset's choice)
     if (r.value == &opts.show_fps) v = fps_levels::step(*r.value, dir);   // ((Triforce) the levels in the order of what they show
     if (stops_at_ends(r)) v = std::min(std::max(v, r.lo), r.hi);   // (a scale: it stops at its ends)
     if ((r.value == &opts.output_width || r.value == &opts.output_height) && v != *r.value) remembered_custom = {};
+    if (r.value == &opts.rt_preset) v = rt_preset::step(*r.value, dir);   // ((Triforce, 12-08) Custom is shown, never landed on)
     if (r.value == &opts.pad_layout) {
-        if (v > 2) v = dir > 0 ? 0 : 2;
-        if (v < 0) v = 2;
+        // ((Triforce) a step of the arrows goes on in the row's order (layout_step); a value set outright (row_set_to) is taken
+        if (v == *r.value + dir || v < 0 || v > kLayoutAuto || v == 3) v = layout_step(*r.value, dir);
         *r.value = v;
         apply_pad_layout(*r.value);
     } else {
@@ -4359,9 +4970,11 @@ void set_row(Row& r, int v, int dir, bool keep = true) {
     if (r.value == &opts.mic && can_mic()) mic_chosen();   // (hookshot)
     if (r.value == &output_pick) output_chosen();   // ((Triforce) 11-24)
     auto_row_set(r.value);   // ((Triforce) Auto (this PC): On applies it; a row it sets changed by hand turns it Off)
+    rt_row_set(r.value);   // ((Triforce, 12-08) the Ray tracing row sets its page's rows; a row of them moves it to the preset they match
     prompts_at_once(r);   // ((Triforce) the button prompts' live part)
     if (r.value == &opts.reshade) reshade_menu::preset_chosen();   // ((Triforce) 11-24: the ReShade preset, prepared anew)
     if (r.value == &reshade_menu::user_pick) reshade_menu::user_picked();
+    dlss5_changed(r.value);   // ((Triforce) DLSS 5: the renderer told each change at once)
     {   // (a row that takes a restart: asked again at the next close; ((Triforce, 11-26)) and one taken at Apply)
         int now[mr::kMax];
         restart_values(now);
@@ -4400,42 +5013,83 @@ void use_window_size(unsigned width, unsigned height) {
     save();
 }
 
-// ---- (hookshot) the Controls page: what presses each of the Switch's buttons, a gamepad input and up to two keys ----
+// ---- (hookshot) the Controls page: what presses each of the Switch's buttons, two gamepad inputs and two keys ----
+// ((Triforce, 12-06) his "it's just a giant list, not really how PC games do controller mapping": one device at a time
+// (ctl_device: the controller, or the keyboard and mouse; L and R switch), each control by what it does in the game, in
+// groups, its two inputs side by side (Primary and Secondary: the controller's own icons, the keys by name), the Switch's
+// button a control is on a small tag beside it. The actions are the game's own: its controls guide (LayoutMsg/ActionGuide_00,
+// CtrlGuide_00, DoCommand_00) and what the host's code finds them to do (the mouse's buttons are Y, attack, and ZL, shield and
+// lock-on: nn_hid.c; B puts the sword away and jumps with Swap Jump Controls: oot_sprint.h; L and R held open the gear's and
+// the items' wheels and ZR uses the item: radial_menu_game.c). The D-pad and the sticks' clicks keep their names: their uses
+// are the game's of the moment (the ocarina, the gear, the Assignable D-Pad's items)
+enum CtlGroup { kGrpMove, kGrpCamera, kGrpActions, kGrpItems, kGrpMenus, kGrpSticks, kGrpDpad, kGrpOcarina, kGrpOther, kGroups };
+const char* const kGroupNames[kGroups] = {"Movement", "Camera", "Actions", "Items & targeting", "Menus", "Sticks", "D-pad",
+                                          "Ocarina", "Other"};
 struct Control {
-    int button;   // HOS_SW_*, or HOS_KEY_* (keys only)
-    const char* name;
+    int button;          // HOS_SW_*, or HOS_KEY_* (keys only)
+    const char* name;    // (the Switch's button on the row's tag, as the game names it; nullptr: the action says it)
+    const char* action;  // (what it does in the game: the row's name)
+    int group;           // (CtlGroup)
+    const char* help;
 };
-const Control controls[] = {{HOS_SW_A, "A"}, {HOS_SW_B, "B"}, {HOS_SW_X, "X"}, {HOS_SW_Y, "Y"}, {HOS_SW_L, "L"},
-                            {HOS_SW_R, "R"}, {HOS_SW_ZL, "ZL"}, {HOS_SW_ZR, "ZR"}, {HOS_SW_PLUS, "Plus"},
-                            {HOS_SW_MINUS, "Minus"}, {HOS_SW_LS, "Left stick press"}, {HOS_SW_RS, "Right stick press"},
-                            {HOS_SW_UP, "D-pad up"}, {HOS_SW_DOWN, "D-pad down"}, {HOS_SW_LEFT, "D-pad left"},
-                            {HOS_SW_RIGHT, "D-pad right"}, {HOS_KEY_MOVE_UP, "Move forward"},
-                            {HOS_KEY_MOVE_DOWN, "Move back"}, {HOS_KEY_MOVE_LEFT, "Move left"},
-                            {HOS_KEY_MOVE_RIGHT, "Move right"}, {HOS_KEY_CAM_UP, "Camera up"},
-                            {HOS_KEY_CAM_DOWN, "Camera down"}, {HOS_KEY_CAM_LEFT, "Camera left"},
-                            {HOS_KEY_CAM_RIGHT, "Camera right"},
-                            // ((Triforce) 11-24: the ocarina's notes on inputs of their own, none out of the box: the game's
-                            // buttons play until a row is bound. Named by the button each note is in the game, host/nn_hid.c)
-                            {HOS_KEY_OC_NOTE_L, "Ocarina note (L)"}, {HOS_KEY_OC_NOTE_R, "Ocarina note (R)"},
-                            {HOS_KEY_OC_NOTE_A, "Ocarina note (A)"}, {HOS_KEY_OC_NOTE_Y, "Ocarina note (Y)"},
-                            {HOS_KEY_OC_NOTE_X, "Ocarina note (X)"},
-                            // ((Triforce) hides or shows the HUD in play, unbound out of the box: host/nn_hid.c hud_shortcut)
-                            {HOS_KEY_TOGGLE_HUD, "Toggle HUD"}};
+constexpr char kMoveHelp[] = "The keys that move Link, as the left stick does.";
+constexpr char kCameraHelp[] = "The keys that turn the camera, as the right stick does. The mouse turns it too.";
+constexpr char kDpadHelp[] = "One direction of the D-pad: the game's quick uses (the ocarina, your gear), or the items the "
+                             "Assignable D-Pad row puts there.";
+// ((Triforce) 11-24: the ocarina's notes on inputs of their own, none out of the box: the game's buttons play until a row is
+// bound. Named by the button each note is in the game, host/nn_hid.c)
+constexpr char kNoteHelp[] = "An ocarina note's input is a note only while the ocarina waits for one; away from it, it does its "
+                             "other job. Unset, the game's own button plays the note.";
+const Control controls[] = {
+    {HOS_KEY_MOVE_UP, nullptr, "Move forward", kGrpMove, kMoveHelp},
+    {HOS_KEY_MOVE_DOWN, nullptr, "Move back", kGrpMove, kMoveHelp},
+    {HOS_KEY_MOVE_LEFT, nullptr, "Move left", kGrpMove, kMoveHelp},
+    {HOS_KEY_MOVE_RIGHT, nullptr, "Move right", kGrpMove, kMoveHelp},
+    {HOS_KEY_CAM_UP, nullptr, "Camera up", kGrpCamera, kCameraHelp},
+    {HOS_KEY_CAM_DOWN, nullptr, "Camera down", kGrpCamera, kCameraHelp},
+    {HOS_KEY_CAM_LEFT, nullptr, "Camera left", kGrpCamera, kCameraHelp},
+    {HOS_KEY_CAM_RIGHT, nullptr, "Camera right", kGrpCamera, kCameraHelp},
+    {HOS_SW_A, "A", "Action", kGrpActions, "Talk, open, climb, pick up: the action the game shows on screen."},
+    {HOS_SW_Y, "Y", "Attack", kGrpActions, "Swing your sword."},
+    {HOS_SW_X, "X", "Jump", kGrpActions, "Jump. With the game's Swap Jump Controls, B jumps instead."},
+    {HOS_SW_B, "B", "Put away", kGrpActions, "Put your sword and shield away. With the game's Swap Jump Controls, it jumps."},
+    {HOS_SW_ZL, "ZL", "Target & shield", kGrpItems, "Hold to target what Navi points at and to raise your shield."},
+    {HOS_SW_ZR, "ZR", "Use item", kGrpItems, "Use the item you have equipped."},
+    {HOS_SW_R, "R", "Item wheel", kGrpItems, "Hold to choose an item to equip."},
+    {HOS_SW_L, "L", "Gear wheel", kGrpItems, "Hold to choose a sword, a shield or a tunic."},
+    {HOS_SW_PLUS, "+", "System menu", kGrpMenus, "Opens the System Menu: saving, the controls guide and the Options."},
+    {HOS_SW_MINUS, "-", "Map", kGrpMenus, "Opens the map of where you are."},
+    {HOS_SW_LS, nullptr, "Left stick press", kGrpSticks, "The left stick's click. The Sprint button row can make it sprint."},
+    {HOS_SW_RS, nullptr, "Right stick press", kGrpSticks, "The right stick's click."},
+    {HOS_SW_UP, nullptr, "D-pad up", kGrpDpad, kDpadHelp},
+    {HOS_SW_DOWN, nullptr, "D-pad down", kGrpDpad, kDpadHelp},
+    {HOS_SW_LEFT, nullptr, "D-pad left", kGrpDpad, kDpadHelp},
+    {HOS_SW_RIGHT, nullptr, "D-pad right", kGrpDpad, kDpadHelp},
+    {HOS_KEY_OC_NOTE_L, nullptr, "Ocarina note (L)", kGrpOcarina, kNoteHelp},
+    {HOS_KEY_OC_NOTE_R, nullptr, "Ocarina note (R)", kGrpOcarina, kNoteHelp},
+    {HOS_KEY_OC_NOTE_A, nullptr, "Ocarina note (A)", kGrpOcarina, kNoteHelp},
+    {HOS_KEY_OC_NOTE_Y, nullptr, "Ocarina note (Y)", kGrpOcarina, kNoteHelp},
+    {HOS_KEY_OC_NOTE_X, nullptr, "Ocarina note (X)", kGrpOcarina, kNoteHelp},
+    // ((Triforce) hides or shows the HUD in play, unbound out of the box: host/nn_hid.c hud_shortcut)
+    {HOS_KEY_TOGGLE_HUD, nullptr, "Toggle HUD", kGrpOther,
+     "A press hides the HUD in play, the next shows it again. Its inputs are its own while it has them; another control bound "
+     "to one has it back once this is cleared."}};
 constexpr int kControls = sizeof controls / sizeof controls[0];   // (then "Reset to defaults")
+int ctl_device = 0;   // ((Triforce, 12-06) the device the page shows: 0 the controller, 1 the keyboard and mouse
 // (the stick's and the camera's directions: keys only; the ocarina's note rows take a gamepad input too, and no mouse button)
 bool keys_only(int i) { return i < kControls && controls[i].button >= HOS_KEY_MOVE_UP && controls[i].button <= HOS_KEY_CAM_RIGHT; }
 bool note_row(int i) { return i >= 0 && i < kControls && controls[i].button >= HOS_KEY_OC_NOTE_L && controls[i].button <= HOS_KEY_OC_NOTE_X; }
-// ((Triforce) 11-24) The Controls page's columns: a Switch button's two gamepad inputs (Input 1 and Input 2, either presses
-// it: host/nn_hid.c) and its keys. A note row has one gamepad input, the keys-only controls none
-// ((Triforce) per-control reset) and, at the right, a control's own Reset: there while its bindings are not its defaults
-// (MkwVkHost binding_is_default, reset_binding; a host without them, never)
-enum { kColPad, kColAlt, kColKeys, kColReset, kCols };
+// ((Triforce, 12-06) The page's columns: a control's two inputs on the device shown (the controller's Primary and Secondary,
+// host/nn_hid.c's Input 1 and Input 2, either presses it; the keyboard's two keys) and, at the right, its own Reset: there
+// while its bindings are not its defaults (MkwVkHost binding_is_default, reset_binding; a host without them, never)
+enum { kColFirst, kColSecond, kColReset, kCols };
 bool has_alt(int i) { return i >= 0 && i < kControls && controls[i].button < HOS_SW_N; }
 bool can_reset_rows() { return host && host->reset_binding && host->binding_is_default && host->rebind_control; }
 bool reset_usable(int i) { return i >= 0 && i < kControls && can_reset_rows() && !host->binding_is_default(controls[i].button); }
 bool col_usable(int i, int col) {
     if (col == kColReset) return reset_usable(i);
-    return col == kColKeys || (!keys_only(i) && (col == kColPad || has_alt(i)));
+    if (ctl_device == 0) return !keys_only(i) && (col == kColFirst || has_alt(i));   // (a note row: one gamepad input)
+    return true;   // (two keys each)
 }
 // a pad input's name on the controller of the button prompts (the Button prompts row's choice; Auto: the face in use),
 // else by its place ((Triforce) by its place too with the keyboard and mouse face, which is no controller's)
@@ -4583,9 +5237,46 @@ void sens_watch(const char* why) {
 /// L, R and B (R and Shift by default) type there, so they are not our tabs and Back then (menu_tick), and the guides name
 /// the menu's own Q, E and Esc (ui_ctx), as the Mods screen had them before the bound keys came
 bool menu_mods_typing() { return open_now.load() && page == kModsPage && mods_text_wanted.load(std::memory_order_relaxed); }
-int csel = 0, ccol = 0;   // the page's row (kTop first: its own rows, then the controls, then reset) and column (0 the
-                          // gamepad, 1 the keyboard)
+int csel = 0, ccol = 0;   // the page's line (ctl_list: its own rows, the groups' headings, the controls, Reset to
+                          // defaults) and column (kColFirst, kColSecond, kColReset)
 const int kTop = tab_row_count(TAB_PAGE);   // (Layout preset and Button prompts: a preset shows in the grid at once)
+/// ((Triforce, 12-06) one line of the Controls page: one of its own rows (index: TAB_PAGE's), a group's heading (index:
+/// CtlGroup), a control (index: controls[]), or Reset to defaults
+enum { kEntRow, kEntHeading, kEntControl, kEntReset };
+struct CtlEntry {
+    int kind = kEntReset, index = 0;
+};
+/// The page's lines for the device shown: the controller's own rows (the Layout preset, the Button prompts) first, then each
+/// group that has a control there (the controller has no keys-only control: its sticks move and turn the camera), then Reset
+/// to defaults
+std::vector<CtlEntry> ctl_list() {
+    std::vector<CtlEntry> out;
+    if (ctl_device == 0)
+        for (int j = 0; j < kTop; j++) out.push_back({kEntRow, j});
+    for (int g = 0; g < kGroups; g++) {
+        bool any = false;
+        for (int i = 0; i < kControls; i++) {
+            if (controls[i].group != g || (ctl_device == 0 && keys_only(i))) continue;
+            if (!any) out.push_back({kEntHeading, g}), any = true;
+            out.push_back({kEntControl, i});
+        }
+    }
+    out.push_back({kEntReset, 0});
+    return out;
+}
+CtlEntry ctl_at(int at) {
+    const std::vector<CtlEntry> list = ctl_list();
+    return at >= 0 && at < (int)list.size() ? list[(size_t)at] : CtlEntry{};
+}
+/// The first line that can be chosen (a heading cannot)
+int ctl_first() {
+    const std::vector<CtlEntry> list = ctl_list();
+    for (int j = 0; j < (int)list.size(); j++)
+        if (list[(size_t)j].kind != kEntHeading) return j;
+    return 0;
+}
+/// The other device shown: its first line chosen, its first column
+void ctl_set_device(int device) { ctl_device = device ? 1 : 0, csel = ctl_first(), ccol = kColFirst; }
 int listening = 0;     // waiting for the new input: 1 a gamepad's, 2 a key
 bool listen_armed = false;   // (once what started it was let go)
 int64_t listen_end = 0;
@@ -4607,12 +5298,15 @@ int pad_apply = HOS_PAD_NORTH;
 int apply_key = VK_SPACE;
 /// The next row Up or Down (direction -1, 1) goes to: on the Reset column, the next control with a Reset of its own
 /// (wrapping, the column kept); elsewhere the next row of the page
-int next_control_selection(int selection, int col, int direction) {
-    const int row = selection - kTop, n = kTop + kControls + 1;
-    if (row < 0 || row >= kControls || col != kColReset) return (selection + n + direction) % n;
-    for (int step = 1, next = row; step < kControls; step++) {
-        next = (next + kControls + direction) % kControls;
-        if (col_usable(next, col)) return kTop + next;
+int next_control_selection(int selection, int col, int direction) {   // ((Triforce, 12-06) past the groups' headings)
+    const std::vector<CtlEntry> list = ctl_list();
+    const int n = (int)list.size();
+    const bool resets = col == kColReset && selection >= 0 && selection < n && list[(size_t)selection].kind == kEntControl;
+    for (int step = 1, next = selection; step < n; step++) {
+        next = (next + n + direction) % n;
+        const CtlEntry& e = list[(size_t)next];
+        if (e.kind == kEntHeading || (resets && (e.kind != kEntControl || !col_usable(e.index, col)))) continue;
+        return next;
     }
     return selection;
 }
@@ -4620,7 +5314,7 @@ int next_control_selection(int selection, int col, int direction) {
 std::string control_names(uint64_t conflicts) {
     std::string out;
     for (int i = 0; i < kControls; i++)
-        if (conflicts >> controls[i].button & 1) out += (out.empty() ? "" : ", ") + std::string(i18n::tr(controls[i].name));
+        if (conflicts >> controls[i].button & 1) out += (out.empty() ? "" : ", ") + std::string(i18n::tr(controls[i].action));
     return out;
 }
 void after_binding(int set) {   // (a binding changed: the Layout preset as the face buttons now are, and saved)
@@ -4632,8 +5326,7 @@ void after_binding(int set) {   // (a binding changed: the Layout preset as the 
 void bind_or_ask(int set, int row, int slot, int code) {
     const int button = controls[row].button;
     if (!can_reset_rows()) {
-        host->bind(set, button, set == HOS_BIND_PAD ? slot : 0, code);
-        if (set == HOS_BIND_KEY) host->bind(HOS_BIND_KEY, button, 1, 0);
+        host->bind(set, button, slot, code);   // ((Triforce, 12-06) a key into its own column too: Primary or Secondary
         after_binding(set);
         return;
     }
@@ -4717,13 +5410,19 @@ menu_hit::Map hits;      // (the menu's controls as last drawn: the mouse's, men
 // ((Triforce, 11-22, N64 Classic) the options were drawn under its TV at the last present (menu_tv_layer): the mouse is
 // taken through the TV's curve to where they were drawn (vk_n64.h n64_screen_point). The presenting thread's, as hits is
 bool options_under_tv = false;
-float scroll_at[TAB_SIM_TURF + 1];   // (the first row shown, eased toward the selection: the options' tabs and the pages rows open,
-                                // the Controls page: kControlsSlot, then the Remembered page)
-constexpr int kControlsSlot = TAB_PAGE;
-int wheel_rows[TAB_SIM_TURF + 1];   // (the mouse wheel's notches since the last drawing, a slot each: scroll_rows scrolls by them)
-int scrolled_to[TAB_SIM_TURF + 1] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};   // (the selection scroll_rows last brought into view)
-static_assert(TAB_SIM_TURF + 1 == 13, "scrolled_to: a slot for each tab, each page a row opens, the Controls page, the Remembered page and the Simulated turf page");
-float scroll_want[TAB_SIM_TURF + 1];   // (where scroll_at is going: the wheel moves it, a new selection too)
+float scroll_at[kTabSlots];   // (the first row shown, eased toward the selection: the options' tabs and the Motion page, then
+                             // the Controls page: kControlsSlot; ((Triforce, N64 Classic) then the Remembered page, and each page)
+constexpr int kControlsSlot = TAB_PAGE;   // ((Triforce VR) after the VR pages
+int wheel_rows[kTabSlots];   // (the mouse wheel's notches since the last drawing, a slot each: scroll_rows scrolls by them)
+// (the selection scroll_rows last brought into view: none yet, -1 in every slot)
+int scrolled_to[kTabSlots];
+[[maybe_unused]] const bool scrolled_to_none = [] {
+    for (int& s : scrolled_to) s = -1;
+    return true;
+}();
+static_assert(kTabSlots == 21, "a slot for each tab, the Motion page, ((Triforce VR)) the three VR pages, the Controls page, the Remembered page, the Simulated turf page and "
+                               "the pages of kSubPages after it ((Triforce, 12-08) the Ray tracing page, then the DLSS 5 page, the last)");
+float scroll_want[kTabSlots];   // (where scroll_at is going: the wheel moves it, a new selection too)
 // ((Triforce) the page slider: the scroll bar beside a list (scroll_bar), taken by the mouse. The owner: "I want you to make
 // that accessible for mouse. So when a player clicks that, it should be able to move up or down. How a normal touch slider
 // should work." Its thumb held with the left button draws the list along with the cursor until the button is let go,
@@ -4852,10 +5551,13 @@ float caption_floor = 0;
 float caption_edge = 0;
 
 /// The tallest help a row of the options can have, in pixels at width: its help and the tallest line any of its values can
-/// have: the help box keeps that height whichever row is selected and whatever its value
-float measure_help(ui::Ctx& c, float width) {
+/// have: the help box keeps that height whichever row is selected and whatever its value. ((Triforce, 12-06) The rows of one tab
+/// or page, tab: the Debug tab's developer rows, the longest by far, made every tab's box their height, however short the help
+/// lines of the others became)
+float measure_help(ui::Ctx& c, float width, int tab) {
     float most = 0;
     for (const Row& r : rows) {
+        if (r.tab != tab) continue;
         float hint = 0;
         for (int v = r.lo; r.value && r.hint && v <= r.hi; v++)
             for (int k = 0; const char* t = r.hint(v, k); k++)
@@ -5221,11 +5923,13 @@ void action_cell(ui::Ctx& c, ImVec2 a, ImVec2 b, const std::string& word, bool s
     choice_cell(c, a, b, word, sel, false, !fixed, fixed);
 }
 
-/// The tabs across the header (as the pause menu's categories: MenuOverlay_00, 460 units apart, L and R at their ends; closer
-/// with more than five). sel: the one shown, -1 the game's own. game: "Game" in front of ours, inside the game's Options
-/// screen. hit: the mouse's places noted
+/// The tabs across the header (as the pause menu's categories: MenuOverlay_00, L and R at their ends). sel: the one shown, -1
+/// the game's own. game: "Game" in front of ours, inside the game's Options screen. hit: the mouse's places noted
+/// ((Triforce, 12-06) Eight tabs and the game's own: each name at its own width with an even gap between the names, no longer
+/// one step for all (460 units apart for five, 320 for more than seven): at 320 "Performance", twice "Audio"'s width, met its
+/// neighbours. The gap is what the header leaves beside L, R and the logo, 60 to 160 units; a language whose names do not fit
+/// with 60 has them drawn smaller until they do)
 void draw_tabs(ui::Ctx& c, int sel, bool game, bool hit) {
-    static const char* const ours[TAB_COUNT] = {"Display", "Graphics", "Audio", "Controls", "System", "Debug"};
     const float s = c.s, hh = banner_h(c);
     // (Triforce) the strip's entries in their order: the game's own (-1), ours to System, Debug when shown (Mods is not one:
     // it is an entry of its own under the game's System list and the title's, kModsRowPage)
@@ -5233,28 +5937,43 @@ void draw_tabs(ui::Ctx& c, int sel, bool game, bool hit) {
     if (game) entry[tabs++] = -1;
     for (int t = 0; t < TAB_DEBUG; t++) entry[tabs++] = t;
     if (debug_shown()) entry[tabs++] = TAB_DEBUG;
-    const float ty = ui::at(c, 0, 998).y, step = ui::lu(c, tabs > 7 ? 320 : tabs > 6 ? 350 : tabs > 5 ? 400 : 460), tpx = ui::lu(c, 54 * ui::kType);
-    const float tx0 = c.w * 0.5f - step * (tabs - 1) * 0.5f;
+    const auto name = [](int tab) { return tab < 0 ? "Game" : tab == kModsTab ? "Mods" : tab_title(tab); };
+    const float ty = ui::at(c, 0, 998).y;
+    const float edge = ui::lu(c, 170);   // (from the outer names' ends to L's and R's middles)
+    const float sides = 2 * (edge + ui::lu(c, 45) + ui::lu(c, 360));   // (L and R, and beyond them the logo's room, each side)
+    float tpx = ui::lu(c, 54 * ui::kType), w[TAB_COUNT + 2] = {}, sum = 0, gap = 0;
+    for (int shrink = 0; shrink < 12; shrink++) {
+        sum = 0;
+        for (int i = 0; i < tabs; i++) sum += w[i] = ui::size_of(c.f.strong, tpx, name(entry[i])).x;
+        gap = tabs > 1 ? (c.w - sides - sum) / (float)(tabs - 1) : 0;
+        if (gap >= ui::lu(c, 60) || tpx <= ui::lu(c, 36)) break;
+        tpx *= 0.94f;
+    }
+    gap = std::clamp(gap, ui::lu(c, 60), ui::lu(c, 160));
+    float xs[TAB_COUNT + 2] = {}, at = c.w * 0.5f - (sum + gap * (float)(tabs - 1)) * 0.5f;   // (the names' middles, the strip centred)
+    for (int i = 0; i < tabs; i++) xs[i] = at + w[i] * 0.5f, at += w[i] + gap;
     for (int i = 0; i < tabs; i++) {
         const int tab = entry[i];   // (-1: the game's own)
-        const float x = tx0 + i * step;
+        const float x = xs[i], reach = w[i] * 0.5f + gap * 0.5f;   // (its part of the strip, for the mouse and the hover)
         const bool shown = tab == sel;
         if (shown) {   // (the chosen category: the pause menu's own plate behind its name, MenuHeaderSelect: PaMenuCategory's
             // 540 x 260 pane, 34 units under the header's middle line, in the brown the pause menu's System tab has: the
-            // texture as P_PlusMenuBg_00 colours it, vk_game_tex.h tab_select; was the texture times a measured 190,125,62)
-            const ImVec2 m = ui::at(c, 0, 966), a(x - std::min(ui::lu(c, 270), step * 0.5f + ui::lu(c, 40)), m.y - ui::lu(c, 130));
+            // texture as P_PlusMenuBg_00 colours it, vk_game_tex.h tab_select; was the texture times a measured 190,125,62.
+            // ((Triforce, 12-06) as wide as its name and most of the gaps beside it allow, never over a neighbour's name)
+            const ImVec2 m = ui::at(c, 0, 966), a(x - std::min(ui::lu(c, 270), w[i] * 0.5f + gap * 0.8f), m.y - ui::lu(c, 130));
             const ImVec2 b(2 * x - a.x, m.y + ui::lu(c, 130));
             if (const ui::Art* t = ui::skin("tab_select")) ui::image(c, t, a, b);
             else if (const ui::Art* g = ui::skin("MenuHeaderSelect_00")) ui::image(c, g, a, b, ui::rgba(190, 125, 62));
-            else c.d->AddRectFilled(ImVec2(x - step * 0.5f, 0), ImVec2(x + step * 0.5f, hh + ui::lu(c, 6)), ui::kTabInset);
+            else c.d->AddRectFilled(ImVec2(x - reach, 0), ImVec2(x + reach, hh + ui::lu(c, 6)), ui::kTabInset);
         } else if (hit && tab >= 0 && tab == hover_tab) {
-            c.d->AddRectFilled(ImVec2(x - step * 0.5f + 4 * s, ty - ui::lu(c, 60)), ImVec2(x + step * 0.5f - 4 * s, ty + ui::lu(c, 60)), ui::rgba(60, 42, 22, 70), 6 * s);
+            c.d->AddRectFilled(ImVec2(x - reach + 4 * s, ty - ui::lu(c, 60)), ImVec2(x + reach - 4 * s, ty + ui::lu(c, 60)), ui::rgba(60, 42, 22, 70), 6 * s);
         }
-        ui::text_mid_centre(c, c.f.strong, tpx, x, ty, ui::kInk, tab < 0 ? "Game" : tab == kModsTab ? "Mods" : ours[tab]);
-        if (hit) hits.add(x - step * 0.5f, 0, x + step * 0.5f, hh, menu_hit::kTab, tab < 0 ? kGameTab : tab);
+        ui::text_mid_centre(c, c.f.strong, tpx, x, ty, ui::kInk, name(tab));
+        if (hit) hits.add(x - reach, 0, x + reach, hh, menu_hit::kTab, tab < 0 ? kGameTab : tab);
     }
+    const float l_at = xs[0] - w[0] * 0.5f - edge, r_at = xs[tabs - 1] + w[tabs - 1] * 0.5f + edge;
     for (int i = 0; i < 2; i++) {   // (L and R at the tabs' ends, the game's icons: MenuOverlay_00's T_BtnL and T_BtnR, 90 units)
-        const float x = i ? tx0 + (tabs - 1) * step + ui::lu(c, 298) : tx0 - ui::lu(c, 298);
+        const float x = i ? r_at : l_at;
         if (c.pad && c.f.glyph) {
             const char* code = i ? ui::kIconR : ui::kIconL;
             const ImVec2 sz = ui::size_of(c.f.glyph, ui::lu(c, 90), code);
@@ -5275,7 +5994,7 @@ void draw_tabs(ui::Ctx& c, int sel, bool game, bool hit) {
         // tab, as before)
         float aspect = 1;
         ImTextureData* logo = ui::logo(&aspect);
-        const float room = tx0 - ui::lu(c, 298) - ui::lu(c, 90) - c.safe - ui::lu(c, 40);
+        const float room = l_at - ui::lu(c, 90) - c.safe - ui::lu(c, 40);
         const auto width = [&](float p) { return (logo ? p * 1.25f * aspect + ui::lu(c, 24) : 0) + ui::size_of(c.f.strong, p, "Triforce").x; };
         float px = tpx;
         while (px > ui::lu(c, 34) && width(px) > room) px -= 0.5f * s;
@@ -5335,7 +6054,7 @@ float row_value_cell(ui::Ctx& c, const Row& r, ImVec2 va, ImVec2 vb, bool select
             slider_cell(c, va, vb, typing.empty() ? r.text(*r.value) : typing.c_str(),
                         menu_hit::slider_permille(*r.value, r.lo, r.hi), selected, &t0, &t1);
             t0 = t1 = 0;   // (no track to drag: the arrows step it)
-        } else if (r.text == tx_onoff && !fixed) {   // (a toggle as the game's: On at the left, Off at the right)
+        } else if ((r.text == tx_onoff || r.text == tx_dlss5) && !fixed) {   // (a toggle as the game's: On at the left, Off at the right)
             halves_cell(c, va, vb, "On", "Off", *r.value == 0, selected, fixed);
             vm = halves_meet(va, vb);
         } else {
@@ -5358,8 +6077,7 @@ void draw_tune_bar(ui::Ctx& c) {
     const int count = tab_row_count(cur_tab), sel = tab_selected[cur_tab];
     if (count <= 0) return;
     const Row& r = rows[tab_row_to_global(cur_tab, std::clamp(sel, 0, count - 1))];
-    static const char* const names[TAB_COUNT] = {"Display", "Graphics", "Audio", "Controls", "System", "Debug"};
-    const char* tab = cur_tab == TAB_MOTION ? "Motion" : cur_tab == TAB_N64 ? "N64 Classic" : cur_tab < TAB_COUNT ? names[cur_tab] : "";
+    const char* tab = tab_title(cur_tab);   // ((Triforce, 12-06) a page's own name: kSubPages)
     // (the bar: the caption plate, 3000 x 330 units, its foot 60 units over the screen's)
     const ImVec2 a = ui::at(c, -1500, -1080 + 390), b = ui::at(c, 1500, -1080 + 60);
     ui::box(c, a, b, 0.92f);
@@ -5400,8 +6118,9 @@ void draw_options(ui::Ctx& c) {
     const float s = c.s, hh = banner_h(c);
     header_layer(c, true);   // ((Triforce, 11-19) over the Full panel inside the game's Options screen: draw_menu)
     ui::banner(c, hh);
-    // (the pages rows open: under their tab, Motion and VR Controls under Controls, ((Triforce, N64 Classic) Remembered under Graphics)
-    draw_tabs(c, page_parent(cur_tab), embed_open, true);
+    // (the Motion page: under Controls; ((Triforce, N64 Classic) the Remembered page: under Graphics; ((12-06)) each page under
+    // the tab whose row opens it, strip_tab)
+    draw_tabs(c, strip_tab(cur_tab), embed_open, true);
     header_layer(c, false);
     // the rows, in the column; the caption beside it
     float cx0, cx1, hx0, hx1;
@@ -5422,8 +6141,9 @@ void draw_options(ui::Ctx& c) {
     if (restart_pending()) pending_line += (to_apply ? "\n" : "") + restart_line(c, kHintPt * s, cap_w - 20 * s);
     static float help_tall = 0, help_tall_w = 0;
     static int help_tall_lang = -1;   // ((Triforce) the menu's language it was measured in: another one's texts are longer or shorter)
-    if (help_tall_w != cap_w || help_tall_lang != i18n::lang_now())
-        help_tall_w = cap_w, help_tall_lang = i18n::lang_now(), help_tall = measure_help(c, cap_w);
+    static int help_tall_tab = -1;    // ((Triforce, 12-06) and the tab or page: each its own height, measure_help)
+    if (help_tall_w != cap_w || help_tall_lang != i18n::lang_now() || help_tall_tab != cur_tab)
+        help_tall_w = cap_w, help_tall_lang = i18n::lang_now(), help_tall_tab = cur_tab, help_tall = measure_help(c, cap_w, cur_tab);
     // (the guides: what the buttons do on this row, as the game's own say only that)
     const bool confirms = false;   // ((Triforce) 11-19: no Restart and Quit rows any more: the pause menu's Quit)
     ui::Prompt prompt_list[6] = {{ui::kLeftRight, "Change"}, {ui::kTabs, "Category"}, {ui::kBack, "Back"}};
@@ -5432,7 +6152,9 @@ void draw_options(ui::Ctx& c) {
     if (share_row(selr)) prompt_list[0] = {ui::kConfirm, share_label(share_row(selr))};
     if (n64_action(selr)) prompt_list[0] = {ui::kConfirm, "Apply"};   // ((Triforce, N64 Classic) Copy Faithful, Reset to defaults)
     if (sel_cheat >= 0) prompt_list[0] = {ui::kLeftRight, "Change"};   // (Triforce: a mod's cheat, On | Off)
-    if (sub_page(cur_tab)) prompt_list[1] = {ui::kBack, "Back"}, prompts_n = 2;   // (Esc: to the tab it is under)
+    // (a page: Esc to its tab, Motion's to Controls, ((Triforce, N64 Classic)) the Remembered page's to Graphics; ((12-06)) every
+    // page of kSubPages)
+    if (is_sub_page(cur_tab)) prompt_list[1] = {ui::kBack, "Back"}, prompts_n = 2;
     if (is_sim_turf_reset_row(selr)) prompt_list[0] = {ui::kConfirm, "Reset"};
     if (selr.cheat >= 0) {   // (a debug tool: Change when Left and Right do something, then what confirm does)
         prompts_n = 0;
@@ -5518,11 +6240,11 @@ void draw_control_confirmation(ui::Ctx& c) {
         title = "Input In Use", accept = "Bind";
         const std::string what = q.set == HOS_BIND_PAD ? pad_name(q.code) : key_name(q.code);
         ask = what + i18n::tr(" is bound to ") + control_names(q.conflicts) + i18n::tr(". Bind it to ") +
-              i18n::tr(controls[q.row].name) +
+              i18n::tr(controls[q.row].action) +
               (q.set == HOS_BIND_PAD ? i18n::tr(" anyway? That control takes this one's gamepad input in its place, or loses it.")
                                      : i18n::tr(" anyway? That control loses it."));
     } else if (q.action == kAskResetRow) {
-        ask = i18n::tr(controls[q.row].name) + std::string(i18n::tr(": its default gamepad input and keys back?"));
+        ask = i18n::tr(controls[q.row].action) + std::string(i18n::tr(": its default gamepad input and keys back?"));
     } else {
         title = "Reset All Controls", accept = "Reset All";
         ask = i18n::tr("Every control's gamepad inputs and keys back to their defaults, and the Layout preset to its first?");
@@ -5552,82 +6274,143 @@ void draw_control_confirmation(ui::Ctx& c) {
     ui::prompt_bar(c, prompt_list, 2);
 }
 
+/// ((Triforce, 12-06) A binding's cell on the Controls page: the value plate, and on it the controller's own icon of the input
+/// (the button prompts' font has one per pad input at U+F700 + HOS_PAD_*, host/prompts.c), the input's name where the font has
+/// none (the game's own font, or none read), a key's name, or a dash when nothing is bound; dim where the column has no input
+/// for this control (usable false)
+void binding_cell(ui::Ctx& c, ImVec2 a, ImVec2 b, int set, int code, bool sel, bool usable) {
+    const bool none = !usable || (set == HOS_BIND_PAD ? code < 0 : code <= 0);
+    const unsigned icon = set == HOS_BIND_PAD && !none && code < HOS_PAD_N ? 0xF700u + (unsigned)code : 0;
+    const bool has_icon = icon && c.f.glyph && c.f.glyph->IsGlyphInFont((ImWchar)icon);
+    const std::string text = none ? "-" : set == HOS_BIND_KEY ? key_name(code) : has_icon ? "" : pad_name(code);
+    choice_cell(c, a, b, text, sel, false, false, none);
+    if (!has_icon) return;
+    const char glyph[4] = {(char)(0xE0 | icon >> 12), (char)(0x80 | (icon >> 6 & 0x3F)), (char)(0x80 | (icon & 0x3F)), 0};
+    const float px = (b.y - a.y) * 1.32f;
+    const ImVec2 sz = ui::size_of(c.f.glyph, px, glyph), m = (a + b) * 0.5f;
+    c.d->AddText(c.f.glyph, px, ImVec2(m.x - sz.x * 0.5f, m.y - sz.y * 0.5f + ui::lu(c, 2)), ui::kInk, glyph);
+}
+
 void draw_controls(ui::Ctx& c) {
-    // (the page's own rows first, kTop of them (the layout preset, the button prompts), then a row per control and Reset to
-    // defaults: one list, csel its selection)
+    // ((Triforce, 12-06) the device's lines (ctl_list): the controller's own rows, the groups' headings and their controls by
+    // action, Reset to defaults; csel the line chosen. Above them the two devices, the one shown lit (L and R, or a click))
     const float s = c.s, hh = title_banner(c, "Controls", nullptr);
     float cx0, cx1, hx0, hx1;
     bool narrow;
     columns(c, &cx0, &cx1, &hx0, &hx1, &narrow);
     column(c, cx0, cx1, hh);
-    const int n = kTop + kControls + 1, sel_i = csel - kTop;   // (sel_i: the control's, kControls Reset; negative: a page row)
+    const std::vector<CtlEntry> list = ctl_list();
+    const int n = (int)list.size();
+    const CtlEntry cur = csel >= 0 && csel < n ? list[(size_t)csel] : CtlEntry{};
+    const int sel_i = cur.kind == kEntControl ? cur.index : -1;   // (the control chosen, -1 none)
+    const bool pad_view = ctl_device == 0;
     // ((Triforce) per-control reset: Clear by a controller's free face button too, ui::kClear)
     const ui::Prompt idle[] = {{ui::kUpDown, "Choose"}, {ui::kLeftRight, "Column"}, {ui::kConfirm, "Bind"}, {ui::kClear, "Clear"},
-                               {ui::kBack, "Back"}};
-    const ui::Prompt option[] = {{ui::kUpDown, "Choose"}, {ui::kLeftRight, "Change"}, {ui::kBack, "Back"}};
+                               {ui::kTabs, "Device"}, {ui::kBack, "Back"}};
+    const ui::Prompt option[] = {{ui::kUpDown, "Choose"}, {ui::kLeftRight, "Change"}, {ui::kTabs, "Device"}, {ui::kBack, "Back"}};
     const ui::Prompt wait[] = {{ui::kKey, "Cancel", "Esc"}};   // ((Triforce) Esc alone while it waits: B's key may be the one bound)
-    const ui::Prompt reset[] = {{ui::kUpDown, "Choose"}, {ui::kLeftRight, "Column"}, {ui::kConfirm, "Reset"}, {ui::kBack, "Back"}};
-    const bool on_reset = sel_i >= 0 && sel_i < kControls && ccol == kColReset && col_usable(sel_i, kColReset);
+    const ui::Prompt reset[] = {{ui::kUpDown, "Choose"}, {ui::kLeftRight, "Column"}, {ui::kConfirm, "Reset"}, {ui::kTabs, "Device"},
+                                {ui::kBack, "Back"}};
+    const bool on_reset = sel_i >= 0 && ccol == kColReset && col_usable(sel_i, kColReset);
     const float bar_top = ui::prompt_bar_top(c);   // (the strip itself drawn last, over all: below)
-    const Row* page_row = sel_i < 0 ? &rows[tab_row_to_global(TAB_PAGE, csel)] : nullptr;
-    const char* title = page_row ? page_row->name : sel_i < kControls ? controls[sel_i].name : "Reset to defaults";
-    const char* help = listening ? (listening == 1 ? "Press the gamepad button to use. Esc cancels." : "Press the key to use. Esc cancels.")
+    const Row* page_row = cur.kind == kEntRow ? &rows[tab_row_to_global(TAB_PAGE, cur.index)] : nullptr;
+    const char* title = page_row ? page_row->name : sel_i >= 0 ? controls[sel_i].action : "Reset to defaults";
+    std::string waiting;
+    if (listening && sel_i >= 0)
+        waiting = text_of(listening == 1 ? "Press the button to use for %s. Esc cancels." : "Press the key to use for %s. Esc cancels.",
+                          controls[sel_i].action);
+    const char* help = listening ? waiting.c_str()
                        : page_row ? page_row->help
                        : on_reset ? (blocked_reset_row == sel_i ? "Another control has one of this control's defaults. Clear it there first."
                                                                 : "Puts this control's default gamepad input and keys back.")
-                                  : "Which gamepad inputs and which keys press each of the Switch's buttons: either of its two "
-                                    "gamepad inputs presses it. Enter binds the one selected; Delete clears it. A button's only "
-                                    "gamepad input stays with it. The game's button icons follow after a restart.";
+                       : sel_i >= 0 ? controls[sel_i].help
+                                    : "Puts every control's gamepad inputs and keys back as they were at first, and the Layout preset "
+                                      "to Auto.";
+    const bool menu_button = sel_i >= 0 && (controls[sel_i].button == HOS_SW_A || controls[sel_i].button == HOS_SW_B);
     const char* hint = page_row ? (page_row->hint ? page_row->hint(*page_row->value, -1) : nullptr)
-                       : note_row(sel_i) ? "An ocarina note's input is a note only while the ocarina waits for one; away from it, it "
-                                           "does its other job. Unset, the game's own button plays the note."
-                       : sel_i < kControls && controls[sel_i].button == HOS_KEY_TOGGLE_HUD
-                           ? "A press hides the HUD in play, the next shows it again. Its inputs are its own while it has them; "
-                             "another control bound to one has it back once this is cleared."
-                                         : "Gamepad: the D-pad moves, A binds, B goes back.";
+                       : sel_i < 0 || listening ? nullptr
+                       : menu_button && pad_view ? "In menus, A and B stay on the Layout preset's buttons, whatever is bound here."
+                       : pad_view ? (has_alt(sel_i) ? "Either input presses it." : nullptr)   // (a note row, Toggle HUD: one input)
+                                  : "Either key presses it.";
+    std::string tag_line;   // (the game's own name for the button, a gold line under the title)
+    if (sel_i >= 0 && controls[sel_i].name && !listening) tag_line = text_of("The game's %s button", controls[sel_i].name);
     const float bottom = bar_top - 6 * s;   // (the rows end above the guides)
-    caption(c, hx0, hx1, title, help, hint, nullptr, 0, page_row && restart_changed(*page_row));
-    // (the options' rows, a little lower: 30 controls. A plate across the row, its name at the left, the gamepad's input and the
-    // keys on value plates at the right)
+    caption(c, hx0, hx1, title, help, hint, tag_line.empty() ? nullptr : tag_line.c_str(), 0, page_row && restart_changed(*page_row));
+    // (the rows: a plate across each, the action's name at the left with the Switch's button on a tag, the two inputs on value
+    // plates, a control's Reset square at the right end)
     const float rxm = ui::at(c, kListX, 0).x, rx0 = rxm - ui::lu(c, 912), rx1 = rxm + ui::lu(c, 912);
-    // ((Triforce) 11-24: three value cells, the gamepad's two inputs and the keys)
-    const float pad_x = rx0 + (rx1 - rx0) * 0.30f, alt_x = rx0 + (rx1 - rx0) * 0.51f, key_x = rx0 + (rx1 - rx0) * 0.72f;
     const float rh = ui::lu(c, 112), pitch = ui::lu(c, 140), vin = ui::lu(c, 8);
-    // ((Triforce) per-control reset: a square at the row's right end, the keys' cell narrower by it, where the host has it)
     const float reset_side = can_reset_rows() ? rh - 2 * vin : 0, reset_x1 = rx1 - ui::lu(c, 8), reset_x0 = reset_x1 - reset_side;
-    const float col_x[kColReset + 1] = {pad_x, alt_x, key_x, can_reset_rows() ? reset_x0 - 3 * s : rx1 - ui::lu(c, 8)};
+    const float v0 = rx0 + (rx1 - rx0) * 0.46f, vend = can_reset_rows() ? reset_x0 - 3 * s : rx1 - ui::lu(c, 8);
+    const float col_x[kColReset + 1] = {v0, (v0 + vend) * 0.5f, vend};
     float top = hh + 12 * s;
-    ui::text_mid_centre(c, c.f.body, ui::lu(c, 40), (pad_x + alt_x) * 0.5f, top + 9 * s, ui::kSoft, "Input 1");
-    ui::text_mid_centre(c, c.f.body, ui::lu(c, 40), (alt_x + key_x) * 0.5f, top + 9 * s, ui::kSoft, "Input 2");
-    ui::text_mid_centre(c, c.f.body, ui::lu(c, 40), (key_x + rx1) * 0.5f - ui::lu(c, 8), top + 9 * s, ui::kSoft, "Keyboard");
+    {   // (the two devices, as the game's two-way choices: one panel, the device shown on its orange plate, the other dim; L and
+        // R's icons at its ends, as at the tab strip's; a click on a half shows that device)
+        const float half = ui::lu(c, 560), bh = ui::lu(c, 50), in = ui::lu(c, 8), my = top + bh + 2 * s;
+        const char* names[2] = {"Controller", "Keyboard & Mouse"};
+        ui::value_plate(c, ImVec2(rxm - half, my - bh), ImVec2(rxm + half, my + bh));
+        for (int d = 0; d < 2; d++) {
+            const ImVec2 a(d ? rxm : rxm - half, my - bh), b(d ? rxm + half : rxm, my + bh);
+            if (d == ctl_device) ui::value_plate(c, a + ImVec2(in, in), b - ImVec2(in, in), true, 1.0f);
+            const float px = std::min(ui::lu(c, 54 * ui::kType), bh * 1.2f);
+            ui::text_mid_centre(c, c.f.body, px, (a.x + b.x) * 0.5f, my - ui::lu(c, 2), d == ctl_device ? ui::kInk : ui::kDim, names[d]);
+            hits.add(a.x, a.y, b.x, b.y, menu_hit::kTab, d);
+        }
+        if (c.pad && c.f.glyph) {   // (the controller's L and R, as bound: the icons the guides show)
+            const float px = ui::lu(c, 102);
+            const ImVec2 l = ui::size_of(c.f.glyph, px, ui::kIconL), r = ui::size_of(c.f.glyph, px, ui::kIconR);
+            c.d->AddText(c.f.glyph, px, ImVec2(rxm - half - ui::lu(c, 24) - l.x, my - l.y * 0.5f + ui::lu(c, 2)), ui::kInk, ui::kIconL);
+            c.d->AddText(c.f.glyph, px, ImVec2(rxm + half + ui::lu(c, 24), my - r.y * 0.5f + ui::lu(c, 2)), ui::kInk, ui::kIconR);
+        }
+        top = my + bh + 14 * s;
+    }
+    ui::text_mid_centre(c, c.f.body, ui::lu(c, 40), (col_x[0] + col_x[1]) * 0.5f, top + 9 * s, ui::kSoft, "Primary");
+    ui::text_mid_centre(c, c.f.body, ui::lu(c, 40), (col_x[1] + col_x[2]) * 0.5f, top + 9 * s, ui::kSoft, "Secondary");
     top += 24 * s;
     int shown = 0;
     const float first = scroll_rows(kControlsSlot, n, csel, top, bottom, pitch, &shown);
     scroll_bar(c, cx0 + 20 * s, top, top + shown * pitch - (pitch - rh), n, shown, first, kControlsSlot);
     c.d->PushClipRect(ImVec2(cx0, top - 8 * s), ImVec2(cx1, bottom + 8 * s));
+    const int set = pad_view ? HOS_BIND_PAD : HOS_BIND_KEY;
     for (int j = 0; j < n; j++) {
         const float y = top + (j - first) * pitch;
         if (y + rh < top - 8 * s || y > bottom + 8 * s) continue;
         const bool sel = j == csel;
-        const int i = j - kTop;
-        const float y0 = std::max(y, top - 8 * s), y1 = std::min(y + rh, bottom + 8 * s);
-        if (i < 0) {   // (one of the page's own rows: a name and a choice, as on the tabs)
-            const Row& r = rows[tab_row_to_global(TAB_PAGE, j)];
-            // (their names wider than a control's, as wide as the tabs' rows': "Button prompts" whole at any size)
+        const CtlEntry& e = list[(size_t)j];
+        const float y0 = std::max(y, top - 8 * s), y1 = std::min(y + rh, bottom + 8 * s), mid = y + rh * 0.5f;
+        if (e.kind == kEntHeading) {   // (a group's title, as the tabs' headings)
+            ui::heading(c, ImVec2(rx0, y), ImVec2(rx1, y + rh), rx0 + ui::lu(c, 72), kGroupNames[e.index]);
+            continue;
+        }
+        if (e.kind == kEntRow) {   // (one of the page's own rows: a name and a choice, as on the tabs)
+            const Row& r = rows[tab_row_to_global(TAB_PAGE, e.index)];
             const float opt_x = rx0 + (rx1 - rx0) * 0.5f;
             name_cell(c, ImVec2(rx0, y), ImVec2(rx1, y + rh), r.name, sel, restart_changed(r), 17);
             choice_cell(c, ImVec2(opt_x, y + vin), ImVec2(rx1 - vin, y + rh - vin), r.text(*r.value), sel, *r.value > r.lo, *r.value < r.hi);
             hits.add(rx0, y0, rx1, y1, menu_hit::kCtlOption, j, opt_x, rx1);
             continue;
         }
-        if (i == kControls) {
-            ui::button(c, ImVec2(rx0, y + ui::lu(c, 10)), ImVec2(pad_x + ui::lu(c, 120), y + rh + ui::lu(c, 10)), "Reset to defaults", sel);
-            hits.add(rx0, y0, pad_x + ui::lu(c, 120), y1 + ui::lu(c, 10), menu_hit::kCtlRow, i);
+        if (e.kind == kEntReset) {
+            ui::button(c, ImVec2(rx0, y + ui::lu(c, 10)), ImVec2(v0 + ui::lu(c, 60), y + rh + ui::lu(c, 10)), "Reset to defaults", sel);
+            hits.add(rx0, y0, v0 + ui::lu(c, 60), y1 + ui::lu(c, 10), menu_hit::kCtlRow, j);
             continue;
         }
+        const int i = e.index;
         const Control& ctl = controls[i];
-        name_cell(c, ImVec2(rx0, y), ImVec2(rx1, y + rh), ctl.name, sel, false, 17);
-        hits.add(rx0, y0, pad_x, y1, menu_hit::kCtlRow, i);
+        name_cell(c, ImVec2(rx0, y), ImVec2(rx1, y + rh), "", sel, false, 17);
+        float name_end = v0 - ui::lu(c, 26);
+        if (ctl.name) {   // (the Switch's button: an outlined tag before the inputs)
+            const float tpx = ui::lu(c, 34), th = ui::lu(c, 54);
+            const float tw = std::max(ui::lu(c, 66), ui::size_of(c.f.strong, tpx, ctl.name).x + ui::lu(c, 30));
+            const ImVec2 ta(name_end - tw, mid - th * 0.5f), tb(name_end, mid + th * 0.5f);
+            c.d->AddRect(ta, tb, ui::kSoft, ui::lu(c, 14), 0, std::max(1.0f, ui::lu(c, 3)));
+            ui::text_mid_centre(c, c.f.strong, tpx, (ta.x + tb.x) * 0.5f, mid - ui::lu(c, 1), ui::kSoft, ctl.name);
+            name_end = ta.x - ui::lu(c, 18);
+        }
+        const float npx = 17 * s, nx = rx0 + ui::lu(c, 72);
+        const std::string shown_name = fit(c, c.f.body, npx, name_end - nx, ctl.action, sel);
+        ui::text_mid(c, c.f.body, npx, nx, mid - ui::lu(c, 2), ui::kInk, shown_name.c_str());
+        hits.add(rx0, y0, v0, y1, menu_hit::kCtlRow, j);
         if (can_reset_rows()) {   // ((Triforce) per-control reset: its square, an arrow turning back; dim when there is nothing to reset)
             const bool usable = col_usable(i, kColReset), here = sel && ccol == kColReset && usable;
             const ImVec2 va(reset_x0, y + vin), vb(reset_x1, y + rh - vin);
@@ -5640,30 +6423,27 @@ void draw_controls(ui::Ctx& c) {
             const ImVec2 radial(std::cos(end), std::sin(end)), tangent(radial.y, -radial.x), head = m + radial * r;
             const ImVec2 base = head - tangent * (reset_side * 0.1f), wing = radial * (reset_side * 0.11f);
             c.d->AddTriangleFilled(head + tangent * (reset_side * 0.11f), base + wing, base - wing, ink);
-            if (usable) hits.add(va.x, y0, vb.x, y1, menu_hit::kCtlCell, i, 0, 0, 0, 0, kColReset);
+            if (usable) hits.add(va.x, y0, vb.x, y1, menu_hit::kCtlCell, j, 0, 0, 0, 0, kColReset);
         }
-        for (int col = 0; col < kColReset; col++) {   // (three value cells, gaps between them, each drawn as the tabs' values are)
+        for (int col = 0; col < kColReset; col++) {   // (Primary and Secondary, a gap between them)
             const float a = col_x[col] + (col ? 3 * s : 0), b = col_x[col + 1] - (col + 1 < kColReset ? 3 * s : 0);
-            const bool usable = col_usable(i, col);
-            std::string v = col == kColKeys ? keys_text(ctl.button) : !usable ? "-"
-                          : pad_name(host->binding(HOS_BIND_PAD, ctl.button, col == kColAlt ? 1 : 0));
-            const bool here = sel && col == ccol;
+            const bool usable = col_usable(i, col), here = sel && col == ccol;
             const ImVec2 va(a, y + vin), vb(b, y + rh - vin);
             if (here && listening) {   // (waiting for the new input: the light plate, the cursor round it)
                 ui::value_plate(c, va, vb);
-                ui::text_mid_centre(c, c.f.body, ui::lu(c, 50), (a + b) * 0.5f, y + rh * 0.5f - ui::lu(c, 2), ui::kInk,
-                                    col != kColKeys ? "Press a button..." : "Press a key...");
+                ui::text_mid_centre(c, c.f.body, ui::lu(c, 50), (a + b) * 0.5f, mid - ui::lu(c, 2), ui::kInk,
+                                    pad_view ? "Press a button..." : "Press a key...");
                 ui::cursor(c, va - ImVec2(ui::lu(c, 2.5f), ui::lu(c, 3)), vb + ImVec2(ui::lu(c, 2.5f), ui::lu(c, 3)));
             } else {
-                choice_cell(c, va, vb, v, here, false, false, !usable);
+                binding_cell(c, va, vb, set, usable ? host->binding(set, ctl.button, col) : -1, here, usable);
             }
-            if (usable) hits.add(a, y0, b, y1, menu_hit::kCtlCell, i, 0, 0, 0, 0, col);
+            if (usable) hits.add(a, y0, b, y1, menu_hit::kCtlCell, j, 0, 0, 0, 0, col);
         }
     }
     c.d->PopClipRect();
     if (control_confirmation.action != kAskNone) draw_control_confirmation(c);   // ((Triforce) its own prompts)
-    else (void)(listening ? ui::prompt_bar(c, wait, 1) : sel_i < 0 ? ui::prompt_bar(c, option, 3)
-                : on_reset || sel_i == kControls ? ui::prompt_bar(c, reset, 4) : ui::prompt_bar(c, idle, 5));   // (the prompts, on top of the help and the rows)
+    else (void)(listening ? ui::prompt_bar(c, wait, 1) : page_row ? ui::prompt_bar(c, option, 4)
+                : on_reset || cur.kind == kEntReset ? ui::prompt_bar(c, reset, 5) : ui::prompt_bar(c, idle, 6));   // (the prompts, on top of the help and the rows)
 }
 
 // ---- (Triforce) The Debug tab's name pages: Game flags, Cutscenes and Scan amiibo (page 6) ----
@@ -6581,7 +7361,7 @@ void mods_search_bar(ui::Ctx& c, ImVec2 a, ImVec2 b, const std::string& searched
     if (!searched.empty()) {
         if (feed == mods::Feed::Failed) found = "Not reached";
         else if (feed == mods::Feed::Loading && !n) found = "Searching...";
-        else found = (n == 1 ? std::string("1 found") : std::to_string(n) + (more ? "+ found" : " found"));
+        else found = n == 1 ? std::string("1 found") : text_of(more ? "%d+ found" : "%d found", n);
     }
     // ((Triforce, 11-18) the count capped at two fifths of the bar, so the field keeps its room)
     const float found_max = std::max(0.0f, (b.x - a.x) * 0.4f);
@@ -6797,10 +7577,11 @@ void draw_mods(ui::Ctx& c) {
     if (!n) {   // (no list yet: asking, or the answer that failed; (Triforce) a search's: asking, or none found)
         const float my = list_top + view * 0.38f, mx_ = (left + right) * 0.5f;
         std::string t = feed == mods::Feed::Failed ? "GameBanana could not be reached." : "Asking GameBanana for mods...";
-        if (n_all && mods_cat) t = feed == mods::Feed::Loading || more ? "Looking for more in " + std::string(kModsCatNames[mods_cat]) + "..."
-                                                                         : "None in " + std::string(kModsCatNames[mods_cat]) + " yet";
+        if (n_all && mods_cat)
+            t = text_of(feed == mods::Feed::Loading || more ? "Looking for more in %s..." : "None in %s yet", kModsCatNames[mods_cat]);
         if (!searched.empty() && feed != mods::Feed::Failed)
-            t = feed == mods::Feed::Ready ? "No mods match \xE2\x80\x9C" + searched + "\xE2\x80\x9D" : "Searching for \xE2\x80\x9C" + searched + "\xE2\x80\x9D...";
+            t = text_of(feed == mods::Feed::Ready ? "No mods match \xE2\x80\x9C%s\xE2\x80\x9D" : "Searching for \xE2\x80\x9C%s\xE2\x80\x9D...",
+                        searched.c_str());
         c.d->PushClipRect(ImVec2(left, list_top), ImVec2(right, bottom), true);
         ui::text_mid_centre(c, c.f.strong, 20 * s, mx_, my, ui::kInk, t.c_str());
         if (feed == mods::Feed::Failed) {
@@ -6834,8 +7615,8 @@ void draw_mods(ui::Ctx& c) {
                                             "its own, where it shows its steps. No restart.";
         const mods::File* file = m.details_state == 2 && files ? &m.files[std::clamp(m.file_choice, 0, files - 1)] : nullptr;
         const std::string file_line = !file ? std::string()
-                                            : (files > 1 ? "File " + std::to_string(m.file_choice + 1) + " of " + std::to_string(files) + ":  " : std::string("File:  ")) +
-                                                  file->name + "  (" + mods_size(file->bytes) + ")";
+                                            : files > 1 ? text_of("File %d of %d:  %s  (%s)", m.file_choice + 1, files, file->name.c_str(), mods_size(file->bytes).c_str())
+                                                        : text_of("File:  %s  (%s)", file->name.c_str(), mods_size(file->bytes).c_str());
         float file_h = 0;
         if (file) {
             file_h = ui::para(c, c.f.strong, 14 * s, ImVec2(), 0, file_line.c_str(), w - 16 * s, false) + 2 * s;
@@ -6955,7 +7736,7 @@ void draw_mods(ui::Ctx& c) {
             frac = 1;
             snprintf(left_t, sizeof left_t, "Unpacking...");
         }
-        mods_dialog(c, ("Installing " + inst.mod_name).c_str(), inst.file_name, labels, 1, frac, left_t, right_t);
+        mods_dialog(c, text_of("Installing %s", inst.mod_name.c_str()).c_str(), inst.file_name, labels, 1, frac, left_t, right_t);
         const ui::Prompt p[] = {{ui::kBack, "Cancel"}};
         ui::prompt_bar(c, p, 1);
         return;
@@ -7810,7 +8591,7 @@ void draw_files(ui::Ctx& c) {
 /// (Triforce) The notice of an achievement earned: a plate at the top of the screen, its icon, "Achievement earned" and its
 /// name, slid in from above and out again (achievement_rows.h notice_in). Over the game and over the options alike.
 /// ((Triforce) 11-23: and under the name where the list is, kAchWhere: the moment a player wants to know)
-constexpr char kAchWhere[] = "See all: Options > System";
+constexpr char kAchWhere[] = "See all: Options > Gameplay";   // ((Triforce, 12-06) the Gameplay tab's since the options' rework)
 void draw_ach_notice(ui::Ctx& c) {
     const int slot = ach_notice;
     if (slot < 0 || slot >= ach_list.shown()) return;
@@ -8093,6 +8874,11 @@ struct FpsDetail {
     bool rt = false;
     double rt_work_ms = 0, rt_wait_ms = 0;
     char dev[fps_levels::kDevLines][40] = {};
+    // ((Triforce) DLSS 5 at the Dev level, while it evaluates: its GPU time a frame (the model's own, not the composition
+    // after it) and the images it made (NVIDIA's runtime allocates more of its own)
+    bool nr = false, nr_was_active = false;
+    char nr_time[24] = "-", nr_vram[24] = "";
+    uint64_t nr_ns = 0, nr_samples = 0;
     perf_stats::Base base;
     int64_t frames = 0, draws = 0, skipped = 0, dispatches = 0, passes = 0, uploads = 0, pipelines = 0, rt_work = 0, rt_wait = 0;
     int level = 0;   // (the level the counts were taken at: another one starts them anew)
@@ -8150,6 +8936,16 @@ void fps_detail_sample() {
         fps_levels::per_frame_line(d.dev[fps_levels::kSkipped], sizeof d.dev[0], skipped - d.skipped, frames);
         fps_levels::per_frame_line(d.dev[fps_levels::kUploads], sizeof d.dev[0], now.uploads - d.uploads, frames);
         snprintf(d.dev[fps_levels::kPipelines], sizeof d.dev[0], "%lld", (long long)pipelines);   // (built since the start)
+        {   // ((Triforce) DLSS 5: the mean GPU time of its evaluations since the sample before, and the images it owns)
+            const dlss_nr::MetricsView nr = dlss_nr_metrics();
+            const bool measured = nr.timing_valid && nr.active && d.nr_was_active && nr.samples > d.nr_samples && nr.gpu_ns >= d.nr_ns;
+            if (measured)
+                fps_levels::frame_time_text(d.nr_time, sizeof d.nr_time, double(nr.gpu_ns - d.nr_ns) / double(nr.samples - d.nr_samples) / 1e6);
+            else snprintf(d.nr_time, sizeof d.nr_time, "-");
+            snprintf(d.nr_vram, sizeof d.nr_vram, "%.2f GB", double(nr.owned_bytes) / (1024.0 * 1024.0 * 1024.0));
+            if (nr.timing_valid) d.nr_ns = nr.gpu_ns, d.nr_samples = nr.samples;
+            d.nr = d.nr_was_active = nr.active;
+        }
         d.draws = draws, d.skipped = skipped, d.dispatches = dispatches, d.passes = passes, d.pipelines = pipelines;
     }
     d.uploads = now.uploads, d.frames = now.frames;
@@ -8222,6 +9018,11 @@ void draw_fps_detail(ui::Ctx& c, float x1, float y) {
             right(y, b, ui::kSoft);
             y += line * 0.8f;
         }
+        if (fps_levels::shows_dev(level) && d.nr) {   // ((Triforce) DLSS 5's own GPU time, under the GPU's)
+            snprintf(b, sizeof b, "NR time %s", d.nr_time);
+            right(y, b, ui::kSoft);
+            y += line * 0.8f;
+        }
         if (d.rt) {   // (the render thread's lane: its work, then its waits)
             c.d->AddRectFilled(ImVec2(bx0, y - bh * 0.5f), ImVec2(x1, y + bh * 0.5f), ui::rgba(0, 0, 0, 110));
             bar(y - bh * 0.5f, d.rt_wait_ms, ui::rgba(90, 90, 100), bar(y - bh * 0.5f, d.rt_work_ms, ui::rgba(110, 150, 240), bx0));
@@ -8240,6 +9041,11 @@ void draw_fps_detail(ui::Ctx& c, float x1, float y) {
             snprintf(b, sizeof b, "%s %s", fps_levels::dev_name(i), d.dev[i][0] ? d.dev[i] : "-");
             right(y, b, ui::kSoft);
             y += line * 0.8f;
+            if (i == fps_levels::kVram && d.nr) {   // ((Triforce) DLSS 5's images, under the VRAM line)
+                snprintf(b, sizeof b, "NR VRAM %s", d.nr_vram);
+                right(y, b, ui::kSoft);
+                y += line * 0.8f;
+            }
         }
 }
 
@@ -9333,12 +10139,14 @@ void menu_init() {
             }
             if (!strncmp(line, "vr_flat_", 8)) vr_flat[line + 8] = atoi(eq + 1);   // ((Triforce VR) the player's own, kept while VR is on
             if (!strcmp(line, "gpu_device_name")) gpu_want = mic_key(eq + 1);   // ((Triforce) 11-20: the GPU device row's card, by its name)
+            if (!strcmp(line, "layout_preset_base")) opts.pad_layout_base = std::clamp(atoi(eq + 1), 0, 2);   // ((Triforce, 12-06) menu_layout_base)
             if (!strcmp(line, "fullscreen_screen_name")) fs_screen_want = fs_key(mic_key(eq + 1));   // ((Triforce) 11-24: the Fullscreen screen, by its name)
         }
         fclose(f);
         if (!new_dpad && old_dpad > 0) opts.radial_dpad = old_dpad == 1 ? 3 : 2;   // ((Triforce) 12-02: the rows' new orders)
         if (!new_scheme && old_scheme >= 0) opts.vr_scheme = old_scheme == 1 ? 0 : 1;
         if (!new_overlay && old_radial >= 0) opts.radial_menus = old_radial ? 1 : 0;
+        rt_row_set(nullptr);   // ((Triforce, 12-08) the Ray tracing row: the preset its page's rows match as read, else Custom)
         {   // ((Triforce) 11-24) the Fullscreen screen found by its name and size where it is now; gone: Automatic
             // ((Triforce, 12-05) and by the file's own number first: 0 is Automatic whatever name an earlier choice left (Setup
             // writes the number alone, and a player who set Automatic there still got "monitor 2" from the old name), and a number
@@ -9385,6 +10193,8 @@ void menu_init() {
                     }
                     if (!strncmp(text, "audio_output_device_id=", 23)) output_want = output_id_key(text + 23);
                     if (!strncmp(text, "audio_output_device_name=", 25)) output_saved_name = mic_key(output_id_key(text + 25).c_str());
+                    // ((Triforce) the DLSS 5 Custom set, read whole here (longer than the lines above), and as the base too
+                    if (!strncmp(text, "dlss5_custom=", 13)) dlss5_custom_read(text + 13), ini_base["dlss5_custom"] = ini_merge::trim(text + 13);
                 }
                 fclose(g);
             }
@@ -9446,7 +10256,14 @@ void menu_init() {
         // the new keys as saved, or the old ones converted when neither is there
         const merged_rows::FgPick fgpick = merged_rows::fg_file_pick(fgfile);
         opts.fg_method = fgpick.method, opts.fg_mult = fgpick.mult;
+        // ((Triforce) the Layout preset: Auto (the default) for a new profile; a file that binds a face button with no
+        // layout_preset line has its own layout (found when the menu opens: detect_pad_layout). host/nn_hid.c binds_load
+        // reads the same rule)
+        if (!ini_base.count("layout_preset") && (ini_base.count("pad_a") || ini_base.count("pad_b") || ini_base.count("pad_x") ||
+                                                 ini_base.count("pad_y")))
+            opts.pad_layout = 0;
     }
+    pad_layout_read.store(true);   // ((Triforce) the row's value for the host now: HOS_OPT_PAD_LAYOUT
     // An opt-in profile for 4 GB cards: keep existing options authoritative, but make a first run usable on
     // low-VRAM hardware without requiring the menu to render first. ((Triforce, options_version 7) What the Quality preset's
     // Minimum set, without the preset: the 3D at 50%, the handheld profile's output, the smallest textures, frames shown
@@ -9477,6 +10294,7 @@ void menu_init() {
     merged_sync();   // ((Triforce, options_version 7) the merged rows from what was read)
     restart_init();   // (what this run started with: the rows that take a restart differ from it once changed)
     apply_init();     // ((Triforce, 11-26) and what runs of the rows taken at Apply: the file's choice, the switches over it)
+    dlss5_publish();  // ((Triforce) DLSS 5: the renderer told what its rows hold (RX_VK_DLSS_NR over the DLSS 5 row: dlss5_on))
 }
 
 namespace {
@@ -9813,6 +10631,7 @@ static_assert(menu_sound::kOpen == HOS_MENU_SOUND_OPEN && menu_sound::kClose == 
               menu_sound::kModsNavigate == HOS_MENU_SOUND_MODS_NAVIGATE && menu_sound::kModsSelect == HOS_MENU_SOUND_MODS_SELECT &&
               menu_sound::kModsBack == HOS_MENU_SOUND_MODS_BACK && menu_sound::kPauseBack == HOS_MENU_SOUND_PAUSE_BACK &&
               menu_sound::kSettingsOn == HOS_MENU_SOUND_SETTINGS_ON && menu_sound::kSettingsOff == HOS_MENU_SOUND_SETTINGS_OFF &&
+              // ((Triforce) the radial menus' own: radial_menu_take_put_sound, menu_take_sound)
               menu_sound::kItemEquip == HOS_MENU_SOUND_ITEM_EQUIP && menu_sound::kItemError == HOS_MENU_SOUND_ITEM_ERROR &&
               menu_sound::kRadialCursor == HOS_MENU_SOUND_RADIAL_CURSOR && menu_sound::kRadialSwap == HOS_MENU_SOUND_RADIAL_SWAP &&
               menu_sound::kPageLeft == HOS_MENU_SOUND_PAGE_LEFT && menu_sound::kPageRight == HOS_MENU_SOUND_PAGE_RIGHT &&
@@ -9831,6 +10650,9 @@ constexpr int kSoundPageN64 = 10;
 static_assert(kSoundPageN64 != kModsPage && kSoundPageN64 != kModsRowPage && kSoundPageN64 != kSoundPageMotion,
               "the Remembered page's page, to the ear, is a number of its own");
 constexpr int kSoundPageSimTurf = 11;   // ((Triforce, 11-24) and the Simulated turf page, as the Remembered page)
+// ((Triforce, 12-06) and the pages kSubPages added (Color & tone, HUD layout, the DualSense's, Hold to toggle): each its own number
+// from here, past every page's (kFilesPage, 11, the last)
+constexpr int kSoundPageSub = 32;
 static_assert(kSoundPageSimTurf != kModsPage && kSoundPageSimTurf != kModsRowPage && kSoundPageSimTurf != kSoundPageMotion &&
               kSoundPageSimTurf != kSoundPageN64, "the Simulated turf page's page, to the ear, is a number of its own");
 /// What the options show now, as far as their sounds go (menu_sound::State): menu_tick takes it before and after its input
@@ -9839,11 +10661,12 @@ static menu_sound::State sound_state() {
     s.open = open_now.load();
     if (!s.open) return s;
     s.embedded = embed_open || game_options_shown();
+    const bool motion = page == 0 && cur_tab == TAB_MOTION;
     const bool n64_page = page == 0 && cur_tab == TAB_N64;   // ((Triforce, N64 Classic) the Remembered page)
     const bool turf_page = page == 0 && cur_tab == TAB_SIM_TURF;   // ((Triforce, 11-24) the Simulated turf page)
-    const bool motion = page == 0 && sub_page(cur_tab) && !n64_page && !turf_page;   // (the Motion page, and the other pages rows open, as it)
-    s.page = motion ? kSoundPageMotion : n64_page ? kSoundPageN64 : turf_page ? kSoundPageSimTurf : page;
-    s.tab = motion || n64_page || turf_page ? page_parent(cur_tab) : cur_tab;
+    const bool sub_page = page == 0 && is_sub_page(cur_tab);   // ((Triforce, 12-06) and every other page of a tab's row: kSubPages)
+    s.page = motion ? kSoundPageMotion : n64_page ? kSoundPageN64 : turf_page ? kSoundPageSimTurf : sub_page ? kSoundPageSub + cur_tab : page;
+    s.tab = strip_tab(cur_tab);   // ((Triforce) a page under its tab: the Remembered page under Graphics)
     auto hashed = [](const std::string& t) {
         int64_t h = 1469598103934665603LL;
         for (const char ch : t) h = (h ^ (unsigned char)ch) * 1099511628211LL;
@@ -9857,17 +10680,17 @@ static menu_sound::State sound_state() {
         if (r.value) s.value = *r.value;
         else if (mod_cheat_slot(r.name) >= 0) s.value = mod_cheats.is_on(mod_cheat_slot(r.name));
         else if (r.cheat >= 0) s.value = hashed(cheat_value(r.cheat));
-    } else if (page == 1) {   // (Controls: its own rows' values, a control's bindings)
-        const int i = csel - kTop;
-        s.cursor = csel * kCols + ccol;
+    } else if (page == 1) {   // (Controls: its own rows' values, a control's bindings; (Triforce, 12-06) the device shown)
+        const CtlEntry e = ctl_at(csel);
+        s.cursor = (ctl_device * 1000 + csel) * kCols + ccol;
         s.mode = listening ? menu_sound::kModeListen : menu_sound::kModeNone;
-        if (i < 0) {
-            const Row& r = rows[tab_row_to_global(TAB_PAGE, csel)];
+        if (e.kind == kEntRow) {
+            const Row& r = rows[tab_row_to_global(TAB_PAGE, e.index)];
             if (r.value) s.value = *r.value;
             s.toggle = r.value && r.text == tx_onoff;
-        } else if (i < kControls && can_bind()) {
-            const int b = controls[i].button;
-            s.value = keys_only(i) ? 0 : host->binding(HOS_BIND_PAD, b, 0);
+        } else if (e.kind == kEntControl && can_bind()) {
+            const int b = controls[e.index].button;
+            s.value = keys_only(e.index) ? 0 : host->binding(HOS_BIND_PAD, b, 0);
             s.value = (s.value * 4099 + host->binding(HOS_BIND_KEY, b, 0)) * 4099 + host->binding(HOS_BIND_KEY, b, 1);
         }
     } else if (page == 3) {
@@ -10258,6 +11081,50 @@ void perf_machine_start() {
 
 // ((Triforce) 11-24) what plays the controller used last, as the host wrote it back (menu_option_set)
 int menu_vibration_status_option() { return vibration_status_cache.load(std::memory_order_relaxed); }
+// ((Triforce, 12-06) the menus' confirm and back face buttons, confirm | back << 4 (HOS_OPT_MENU_FACE: host/nn_hid.c)
+int menu_face_option() {
+    int a, b;
+    menu_keys::preset_face(menu_layout_base(), &a, &b);
+    return a | b << 4;
+}
+// ((Triforce) the Layout preset row's value for the host's Auto (HOS_OPT_PAD_LAYOUT: host/nn_hid.c layout_auto_tick), -1 before
+// menu_init has read the options file: until then the host goes by the file's
+int menu_pad_layout_option() { return pad_layout_read.load() ? opts.pad_layout : -1; }
+
+// ---- ((Triforce, 12-07) The benchmark's live trials (host/hos_bench.c HOS_BENCH_TRIALS; vk_api.h HOS_OPT_BENCH_SET_*). The
+// owner: "our benchmark sucks ... the settings recommended usually dont help the user at all". The launcher now recommends
+// only what the run measured to help, each setting tried in the same run on a still view. The host sends a trial's
+// "key=value,..." a byte a call, then 1 (set them) or 2 (put back what the trial changed). The menu takes the request at its
+// next tick (bench_set_tick, below), under menu_mu on the presenting thread, as it takes a player's change of a row; until
+// then, and for kBenchSettleFrames game frames after a change, HOS_OPT_BENCH_SET_STATE reads -2 ----
+std::mutex bench_set_mu;                    // (the request: the host's thread sends it, menu_tick takes it)
+std::string bench_set_in, bench_set_text;   // (the bytes sent so far; the request's)
+int bench_set_want = 0;                     // (1 set the text's rows, 2 put them back; 0 none waiting)
+std::atomic<int> bench_set_state{0};        // (-2 waiting, else what the last request came to)
+std::atomic<int64_t> bench_settled_at{0};   // (the game frame from which a change counts as in)
+// (game frames after a change before it counts as in: the host's 3D at a new size and an upscaler's feature made at its
+// first frame are made in the frames that follow it; an upscaler being made holds those frames, so they count it too)
+constexpr int kBenchSettleFrames = 10;
+
+int menu_bench_option(int id) {
+    // (each total cut to an int: the host takes a window's change unsigned. The game frames are those the performance overlay
+    // divides by; the prep is its GPU frame prep, the replay's submits and present; the GPU's busy time and the waits as its
+    // Full level reads them: fps_detail_sample, perf_sample)
+    const auto cut = [](int64_t v) { return (int)(uint32_t)(uint64_t)v; };
+    if (id == HOS_OPT_BENCH_FRAMES) return cut(game_frames.load(std::memory_order_relaxed));
+    if (id == HOS_OPT_BENCH_PREP_US) return cut((prof_ns[PROF_SUBMIT] + prof_ns[PROF_PRESENT]) / 1000);
+    if (id == HOS_OPT_BENCH_GPU_US) return cut(gpu_time_busy_ns() / 1000);
+    if (id == HOS_OPT_BENCH_PIPE_US || id == HOS_OPT_BENCH_SHADER_US) {
+        int64_t pipe_us = 0, shader_us = 0;
+        draw_wait_split(&pipe_us, &shader_us);
+        return cut(id == HOS_OPT_BENCH_PIPE_US ? pipe_us : shader_us);
+    }
+    if (id == HOS_OPT_BENCH_SET_STATE) {   // (the request's answer once taken and settled; -2 before)
+        const int s = bench_set_state.load();
+        return s != -2 && game_frames.load(std::memory_order_relaxed) < bench_settled_at.load() ? -2 : s;
+    }
+    return 0;
+}
 
 extern std::recursive_mutex menu_mu;
 }  // namespace mkwvk
@@ -10271,6 +11138,21 @@ void menu_option_set(int id, int value) {
     if (id == HOS_OPT_OCARINA_STICK) {   // ((Triforce) the game's Ocarina Controls set to N64 or off it: host/oot_pad.c)
         std::lock_guard<std::recursive_mutex> lk(menu_mu);
         if (opts.ocarina_stick != (value != 0)) opts.ocarina_stick = value != 0, save();
+        return;
+    }
+    if (id == HOS_OPT_BENCH_SET_TEXT) {   // ((Triforce, 12-07) a benchmark trial's settings, a byte a call: host/hos_bench.c
+        std::lock_guard lk(bench_set_mu);
+        if (value > 0 && value < 256 && bench_set_in.size() < 600) bench_set_in += (char)value;
+        return;
+    }
+    if (id == HOS_OPT_BENCH_SET_APPLY) {   // (and set them, 1, or put back what the trial changed, 2: at the menu's next tick)
+        std::lock_guard lk(bench_set_mu);
+        if (value == 1 || value == 2) {   // (a request not taken yet gives way: a put back right after a set leaves both undone)
+            bench_set_text = value == 1 ? bench_set_in : std::string();
+            bench_set_want = value;
+            bench_set_state.store(-2);
+        }
+        bench_set_in.clear();
         return;
     }
     if (id == HOS_OPT_RES_HELD) {   // ((Triforce, 11-26) a larger 3D the host keeps for the next start: res_held)
@@ -10440,9 +11322,11 @@ static bool bridge_row(int i) {
     return rows[i].value && !rows[i].heading && rows[i].cheat < 0 && rows[i].tab != TAB_HIDDEN && row_shown(i);
 }
 static void bridge_fill(int i, MkwVkSetting* out) {
-    static const char* const tabs[] = {"display", "graphics", "audio", "controls", "system", "debug", "motion", "controls",
-                                       "display", "display", "controls",   // ((Triforce VR) VR Controls, 3D Settings, VR Settings, then Controls)
-                                       "graphics", "graphics", "hidden"};   // (N64 Classic's and Simulated turf's pages: Graphics)
+    // (a page's rows under its tab's name (strip_tab), but the Motion page's: "motion", as before)
+    static const char* const tabs[] = {"display", "graphics", "performance", "audio", "controls", "gameplay", "system", "debug",
+                                       "motion", "controls", "display", "display",   // ((Triforce VR) VR Controls, 3D Settings, VR Settings
+                                       "controls", "graphics", "graphics", "display", "display", "audio", "controls", "graphics", "graphics",
+                                       "hidden"};
     static_assert(sizeof tabs / sizeof tabs[0] == TAB_HIDDEN + 1, "a name for each MenuTab");
     const Row& r = rows[i];
     *out = MkwVkSetting{};
@@ -10485,20 +11369,14 @@ int menu_setting(int index, MkwVkSetting* out) {
         if (bridge_row(i) && n++ == index) return bridge_fill(i, out), 1;
     return 0;
 }
-/// The settings row whose ini key is key, set to value as the menu's Left and Right set it (set_row: cut to its range, a
-/// restart noted, kept in the options file). The rows the arrows step through a list of their own are walked to value
-/// (walk_to); a value none of their steps reach leaves them and the rest as they were. out: the row as it is now. 1 set, 0
-/// no such row, -1 nothing to choose on this PC (row_fixed), -2 no step of a list row reaches value here
-int menu_setting_set(const char* key, int value, MkwVkSetting* out) {
-    bridge_probe_first();
-    std::lock_guard<std::recursive_mutex> lk(menu_mu);
-    merged_sync();
-    int i = 0;
-    while (i < kRows && !(bridge_row(i) && !strcmp(ini_key(rows[i]), key))) i++;
-    if (i == kRows) return 0;
+/// ((Triforce, 12-07: menu_setting_set's, shared with the benchmark's trials) rows[i] set to value as the menu's Left and Right
+/// set it (set_row: cut to its range, a restart noted), kept in the options file unless !keep. The rows the arrows step through
+/// a list of their own are walked to value (walk_to); a value none of their steps reach leaves them and the rest as they were.
+/// 1 set (or so already), -1 nothing to choose on this PC (row_fixed), -2 no step of a list row reaches value here. Under menu_mu
+static int row_set_to(int i, int value, bool keep) {
     Row& r = rows[i];
-    if (row_fixed(r.value)) return bridge_fill(i, out), -1;
-    const int want = std::min(std::max(value, r.lo), r.value == &opts.pad_layout ? std::min(r.hi, 2) : r.hi);   // (3: Custom, shown only)
+    if (row_fixed(r.value)) return -1;
+    const int want = r.value == &opts.pad_layout && value == 3 ? 2 : std::min(std::max(value, r.lo), r.hi);   // (3: Custom, shown only)
     if (r.value == &opts.dlss || r.value == &opts.resolution || r.value == &opts.output_res || is_merged(r.value)) {
         const Options opts_was = opts;
         const Merged merged_was = merged;
@@ -10507,16 +11385,149 @@ int menu_setting_set(const char* key, int value, MkwVkSetting* out) {
         if (!walk_to(state, [&] { return *r.value == want; }, [&](int dir) { set_row(r, *r.value + dir * r.step, dir, false); }, 64)) {
             opts = opts_was, merged = merged_was, restart_state = restart_was;
             menu_refresh = true;
-            bridge_fill(i, out);
             return -2;
         }
-        save();
+        if (keep) save();
     } else if (want != *r.value) {
-        set_row(r, want, want > *r.value ? 1 : -1);
+        set_row(r, want, want > *r.value ? 1 : -1, keep);
     }
     menu_refresh = true;
-    bridge_fill(i, out);
     return 1;
+}
+/// The settings row whose ini key is key, set to value as the menu's Left and Right set it (row_set_to), kept in the options
+/// file. out: the row as it is now. 1 set, 0 no such row, -1 nothing to choose on this PC (row_fixed), -2 no step of a list
+/// row reaches value here
+int menu_setting_set(const char* key, int value, MkwVkSetting* out) {
+    bridge_probe_first();
+    std::lock_guard<std::recursive_mutex> lk(menu_mu);
+    merged_sync();
+    int i = 0;
+    while (i < kRows && !(bridge_row(i) && !strcmp(ini_key(rows[i]), key))) i++;
+    if (i == kRows) return 0;
+    const int got = row_set_to(i, value, true);
+    bridge_fill(i, out);
+    return got;
+}
+
+// ---- ((Triforce, 12-07) the benchmark's live trials, taken at the menu's tick (bench_set_tick; the request: menu_option_set).
+// Set: each row found by its key in triforce_options.ini (ini_key) and set as the arrows set it (row_set_to: set_row, the list
+// rows walked to the value), merged rows through their saved values as the player's change goes, a row taken at Apply then
+// applied as the options' Apply (menu_apply); nothing saved (keep false, and save holds off while a trial's rows are in,
+// menu_apply's own save too: bench_rows_held).
+// A row that takes a restart is refused. Put back: each row walked back the same way, then what the trial began with laid
+// over all of it (what a step changed beside its own row: the Upscaler's own Render resolution step, Auto (this PC) turned
+// Off by a change of a row it sets), applied as Apply again ----
+struct BenchHeld {
+    int row, value;   // (a row the trial changed, and its value before the trial's first change)
+};
+std::vector<BenchHeld> bench_held;   // (menu_mu)
+Options bench_opts_was;              // (what the trial began with)
+Merged bench_merged_was;
+mr::State bench_restart_was;
+/// A trial's "key=value,..." set: the keys taken (0..n), -1 when one is no row's key or its value no whole number (nothing set)
+int bench_rows_set(const std::string& text) {
+    struct Pair {
+        std::string key;
+        int value;
+    };
+    std::vector<Pair> pairs;
+    for (size_t at = 0; at <= text.size();) {
+        size_t end = text.find(',', at);
+        if (end == std::string::npos) end = text.size();
+        const std::string pair = text.substr(at, end - at);
+        at = end + 1;
+        if (pair.empty()) continue;
+        const size_t eq = pair.find('=');
+        const std::string key = pair.substr(0, eq);
+        const char* v = eq == std::string::npos ? "" : pair.c_str() + eq + 1;
+        char* stop = nullptr;
+        const long long value = strtoll(v, &stop, 10);
+        bool known = false;   // (a settings row's key, shown here or not: rows not shown are refused one by one below)
+        for (int i = 0; i < kRows && !known; i++)
+            known = rows[i].value && !rows[i].heading && rows[i].cheat < 0 && rows[i].tab != TAB_HIDDEN && key == ini_key(rows[i]);
+        if (!known || eq == std::string::npos || stop == v || *stop || value < -2147483647LL || value > 2147483647LL) {
+            logf("menu: benchmark trial: \"%s\" is no setting's key=value: nothing set", pair.c_str());
+            return -1;
+        }
+        pairs.push_back({key, (int)value});
+    }
+    if (pairs.empty()) return 0;
+    if (!bench_rows_held.load(std::memory_order_relaxed)) {   // (the trial's first change: what it begins with)
+        bench_opts_was = opts, bench_merged_was = merged, bench_restart_was = restart_state;
+        bench_held.clear();
+        bench_rows_held.store(true, std::memory_order_release);
+    }
+    int taken = 0;
+    for (const Pair& p : pairs) {
+        int i = 0;   // (the row shown here with the key, as the control bridge finds it: a row an earlier key showed counts)
+        while (i < kRows && !(bridge_row(i) && p.key == ini_key(rows[i]))) i++;
+        const char* why = nullptr;
+        int before = 0;
+        if (i == kRows) {
+            why = "not shown here";
+        } else if (rows[i].restart && !is_merged(rows[i].value)) {
+            why = "it takes a restart";
+        } else {
+            Row& r = rows[i];
+            before = *r.value;
+            const Options opts_was = opts;
+            const Merged merged_was = merged;
+            const mr::State restart_was = restart_state;
+            const int restart_before = takes_restart(r) ? restart_value_of(r) : 0;
+            const int got = row_set_to(i, p.value, false);
+            if (got == -1) why = "nothing to choose on this PC";
+            else if (got == -2) why = "no step of the row reaches the value here";
+            else if (takes_restart(r) && restart_value_of(r) != restart_before) {   // (a merged row's part read at the start)
+                opts = opts_was, merged = merged_was, restart_state = restart_was, *r.value = before;
+                merged_sync();
+                why = "it takes a restart";
+            }
+        }
+        if (why) {
+            logf("menu: benchmark trial: %s=%d refused: %s", p.key.c_str(), p.value, why);
+            continue;
+        }
+        taken++;
+        if (std::none_of(bench_held.begin(), bench_held.end(), [&](const BenchHeld& h) { return h.row == i; }))
+            bench_held.push_back({i, before});
+        logf("menu: benchmark trial: %s=%d (was %d): %s", p.key.c_str(), p.value, before, rows[i].text ? rows[i].text(*rows[i].value) : "");
+    }
+    if (apply_pending()) menu_apply("a benchmark trial");   // (its save holds off: bench_rows_held)
+    menu_refresh = true;
+    return taken;
+}
+/// Every row the trial changed put back as it was: how many
+int bench_rows_back() {
+    if (!bench_rows_held.load(std::memory_order_relaxed)) return 0;
+    int back = 0, walked = 0;   // (the rows not as they were, and those of them the arrows' way took back)
+    for (auto h = bench_held.rbegin(); h != bench_held.rend(); ++h)
+        if (*rows[h->row].value != h->value) back++, walked += row_set_to(h->row, h->value, false) == 1;
+    opts = bench_opts_was, merged = bench_merged_was, restart_state = bench_restart_was;
+    merged_sync();
+    if (apply_pending()) menu_apply("a benchmark trial put back");   // (still held: not saved)
+    logf("menu: benchmark trial: put back, %d rows changed (%d walked back as the arrows go), the rest as the trial began", back, walked);
+    bench_held.clear();
+    bench_rows_held.store(false, std::memory_order_release);
+    menu_refresh = true;
+    return back;
+}
+/// (menu_tick, under menu_mu) A request the host sent, taken now
+void bench_set_tick() {
+    int want = 0;
+    std::string text;
+    {
+        std::lock_guard lk(bench_set_mu);
+        if (!bench_set_want) return;
+        // (the Upscaler's questions answered first: row_shown and row_fixed ask them, and a wait here for the libraries' probe
+        // would hold the present, as bridge_probe_first says. The request waits a tick or more instead)
+        if (ahead_allowed() && ahead_state.load(std::memory_order_acquire) == 1) return;
+        want = bench_set_want, text.swap(bench_set_text);
+        bench_set_want = 0;
+    }
+    const int got = want == 1 ? bench_rows_set(text) : bench_rows_back();
+    std::lock_guard lk(bench_set_mu);
+    bench_settled_at.store(game_frames.load(std::memory_order_relaxed) + (got > 0 ? kBenchSettleFrames : 0));
+    if (!bench_set_want) bench_set_state.store(got);   // (a request sent meanwhile keeps its -2 until it is taken)
 }
 
 /// (hookshot) the mouse on the inventory: a section tab chooses it, a card the item (a click selects it, it does not edit),
@@ -10624,7 +11635,7 @@ void tab_move(int dir) {
     int entry[TAB_COUNT + 2], n = 0;
     for (int t = 0; t < TAB_DEBUG; t++) entry[n++] = t;
     if (debug_shown()) entry[n++] = TAB_DEBUG;
-    const int from = page == kModsPage ? kModsTab : page_parent(cur_tab);
+    const int from = page == kModsPage ? kModsTab : strip_tab(cur_tab);
     int at = 0;
     while (at < n - 1 && entry[at] != from) at++;
     if (embed_open && ((dir < 0 && at == 0) || (dir > 0 && at == n - 1))) {
@@ -10967,6 +11978,7 @@ void menu_tick() {
     menu_debug_rows(opts.descriptor_reuse, opts.sampler_cache);   // ((Triforce) the two Debug rows, taken in play: vk_draw.cpp)
     fullscreen_tick();
     merged_sync();   // ((Triforce, options_version 7) the merged rows from the saved values: a change made elsewhere shows)
+    bench_set_tick();   // ((Triforce, 12-07) a benchmark trial's settings set or put back, as a player's change of the rows
     // (Triforce) the Mods entry under the game's list: the host's word that the cursor goes onto it (the game's Down, which the
     // game was not given) or that it was clicked (open at once)
     // ((Triforce, 11-19) the owner: "when scrolling with the controller, the mods tab gets skipped over and goes straight to quit".
@@ -11098,9 +12110,12 @@ void menu_tick() {
         if (force) pad_last = !strcmp(force, "pad");
     }
     auto pad = [&](int p) { return listening != 1 && (pad_press >> p & 1) != 0; };
-    if (host && host->binding)   // (A and B as bound now: the Controls page or the Layout preset can change them)
-        menu_keys::confirm_back(host->binding(HOS_BIND_PAD, HOS_SW_A, 0), host->binding(HOS_BIND_PAD, HOS_SW_B, 0), &pad_confirm,
-                                &pad_back);
+    {   // ((Triforce, 12-06) A and B where the Layout preset puts them, as in the game's menus (HOS_OPT_MENU_FACE): A moved to a
+        // trigger on the Controls page still confirms with its face button here)
+        int a, b;
+        menu_keys::preset_face(menu_layout_base(), &a, &b);
+        menu_keys::confirm_back(a, b, &pad_confirm, &pad_back);
+    }
     {   // ((Triforce) per-control reset) the Controls page's Clear on a controller: the top face button, else the first free one
         static const int order[4] = {HOS_PAD_NORTH, HOS_PAD_WEST, HOS_PAD_SOUTH, HOS_PAD_EAST};
         pad_clear = HOS_PAD_NORTH;
@@ -11696,13 +12711,14 @@ void menu_tick() {
                     else blocked_reset_row = done.row;   // (another control has one of its defaults: its help says so)
                 } else {
                     host->bind(HOS_BIND_PAD, -1, 0, 0);
-                    opts.pad_layout = 0;
+                    opts.pad_layout = kLayoutAuto;   // ((Triforce) a new profile's: the first controller's layout
                     save();
                 }
                 changed = true;
             }
         } else if (listening) {
-            if (press[5] || prof_now() > listen_end) listening = 0, changed = true;   // (Esc, or nothing for a while)
+            const int i = ctl_at(csel).kind == kEntControl ? ctl_at(csel).index : -1, slot = ccol == kColSecond ? 1 : 0;
+            if (press[5] || prof_now() > listen_end || i < 0) listening = 0, changed = true;   // (Esc, or nothing for a while)
             else if (listening == 1) {
                 if (!listen_armed) listen_armed = (raw & ~(1u << HOS_PAD_GUIDE) & HOS_PAD_BIND_MASK) == 0;   // (not the stick's menu bits)
                 // (the inputs a binding can take: not the sticks' menu bits nor the touchpad's, which bind refuses)
@@ -11710,73 +12726,80 @@ void menu_tick() {
                     int bit = 0;
                     while (!(p >> bit & 1)) bit++;
                     listening = 0, changed = true;   // ((Triforce) its Input; asked first when another control has it)
-                    bind_or_ask(HOS_BIND_PAD, csel - kTop, ccol == kColAlt ? 1 : 0, bit);
+                    bind_or_ask(HOS_BIND_PAD, i, slot, bit);
                 }
             } else {
                 int down = 0;
                 for (int k : bindable_keys())
                     if (mine && (GetAsyncKeyState(k) & 0x8000)) {
                         // ((Triforce) 11-24: an ocarina note takes no mouse button, host/nn_hid.c hos_bind: not listened for)
-                        if (note_row(csel - kTop) && (k == VK_LBUTTON || k == VK_RBUTTON || k == VK_MBUTTON || k == 0x05 || k == 0x06))
+                        if (note_row(i) && (k == VK_LBUTTON || k == VK_RBUTTON || k == VK_MBUTTON || k == 0x05 || k == 0x06))
                             continue;
                         down = k;
                         break;
                     }
                 if (!listen_armed) listen_armed = !down;
                 else if (down) {
-                    listening = 0, changed = true;   // ((Triforce) the one key; asked first when another control has it)
-                    bind_or_ask(HOS_BIND_KEY, csel - kTop, 0, down);
+                    listening = 0, changed = true;   // ((Triforce, 12-06) into its column; asked first when another control has it)
+                    bind_or_ask(HOS_BIND_KEY, i, slot, down);
                 }
             }
         } else {
-            if (mouse) {   // (the mouse: the row under it selected, a click on a binding listens for its new input, on
-                           // Reset resets; the wheel scrolls the page, a right click goes back)
+            if (mouse) {   // (the mouse: the line under it chosen, a click on a binding listens for its new input, on Reset
+                           // resets, on a device shows it; the wheel scrolls the page, a right click goes back)
                 menu_hit::Hit hit = hits.at((float)mx, (float)my);
                 // ((Triforce) its page slider held: the rows follow the cursor, and nothing else is the mouse's (bar_mouse))
                 if (bar_mouse(ptr, my, hit, changed)) hit = menu_hit::Hit{}, ptr.wheel = 0;
                 const bool option = hit.part == menu_hit::kCtlOption;
                 const bool on = option || hit.part == menu_hit::kCtlRow || hit.part == menu_hit::kCtlCell;
-                const int at = option ? hit.index : kTop + hit.index;   // (the page's row: its own rows first)
+                if (hit.part == menu_hit::kTab && (ptr.pressed & HOS_MOUSE_LEFT) && hit.index != ctl_device)
+                    ctl_set_device(hit.index), changed = true;   // ((Triforce, 12-06) a device's name: shown)
                 if (on && (moved || ptr.pressed)) {
-                    if (at != csel) csel = at, changed = true;
-                    if (hit.part == menu_hit::kCtlCell && col_usable(hit.index, hit.side) && ccol != hit.side) ccol = hit.side, changed = true;
+                    if (hit.index != csel) csel = hit.index, changed = true;
+                    const CtlEntry e = ctl_at(hit.index);
+                    if (hit.part == menu_hit::kCtlCell && e.kind == kEntControl && col_usable(e.index, hit.side) && ccol != hit.side)
+                        ccol = hit.side, changed = true;
                 }
                 if (ptr.pressed & HOS_MOUSE_LEFT) {
                     if (option) press[hit.side < 0 ? 3 : 4] = true;   // (a value's halves: Left and Right; the name: Right)
-                    else if (hit.part == menu_hit::kCtlCell || (hit.part == menu_hit::kCtlRow && hit.index == kControls))
+                    else if (hit.part == menu_hit::kCtlCell || (hit.part == menu_hit::kCtlRow && ctl_at(hit.index).kind == kEntReset))
                         press[7] = true;   // (as Enter)
                 }
                 if (ptr.pressed & HOS_MOUSE_RIGHT) press[5] = true;
                 if (ptr.wheel) wheel_rows[kControlsSlot] += ptr.wheel, changed = true;   // (scrolls; the selection stays)
             }
             if (press[5]) page = 0, changed = true;
-            const int n = kTop + kControls + 1, i = csel - kTop;   // (i: the control's, or reset's)
-            (void)n;   // ((Triforce) per-control reset: on the Reset column, Up and Down go to the controls with one)
+            if (tab_left || tab_right) ctl_set_device(ctl_device ^ 1), blocked_reset_row = -1, changed = true;   // ((Triforce, 12-06) two devices)
+            // ((Triforce) per-control reset: on the Reset column, Up and Down go to the controls with one)
             if (press[1]) csel = next_control_selection(csel, ccol, -1), blocked_reset_row = -1, changed = true;
             if (press[2]) csel = next_control_selection(csel, ccol, 1), blocked_reset_row = -1, changed = true;
-            if (i < 0 && (press[3] || press[4] || press[7])) {   // (the page's own rows: Enter as Right)
-                Row& r = rows[tab_row_to_global(TAB_PAGE, csel)];   // (Custom is only what the bindings are: set_row skips it)
+            const CtlEntry e = ctl_at(csel);
+            const int i = e.kind == kEntControl ? e.index : -1;   // (the control's, -1 none)
+            if (e.kind == kEntRow && (press[3] || press[4] || press[7])) {   // (the page's own rows: Enter as Right)
+                Row& r = rows[tab_row_to_global(TAB_PAGE, e.index)];   // (Custom is only what the bindings are: set_row skips it)
                 set_row(r, *r.value + (press[3] ? -r.step : r.step), press[3] ? -1 : 1);
                 changed = true;
+            } else if (e.kind == kEntReset) {
+                if (press[7]) control_confirmation = {kAskResetAll}, changed = true;   // ((Triforce) asked first)
             } else if (i >= 0) {
-                if ((press[3] || press[4]) && i < kControls && (!keys_only(i) || col_usable(i, kColReset))) {   // ((Triforce) 11-24: the next usable column; a keys-only row's Reset too)
+                if (press[3] || press[4]) {   // (the next usable column: Primary and Secondary, the Reset where there is one)
                     do ccol = (ccol + kCols + (press[3] ? -1 : 1)) % kCols;
                     while (!col_usable(i, ccol));
                     changed = true;
                 }
-                if (i < kControls && !col_usable(i, ccol)) ccol = keys_only(i) ? kColKeys : kColPad;   // (keys only; a note's one input)
-                if (press[7]) {   // ((Triforce) Reset to defaults and a control's Reset: asked first)
-                    if (i == kControls) control_confirmation = {kAskResetAll};
-                    else if (ccol == kColReset) control_confirmation = {kAskResetRow, i};
-                    else listening = ccol == kColKeys ? 2 : 1, listen_armed = false, listen_end = prof_now() + 6000000000LL;
+                if (!col_usable(i, ccol)) ccol = kColFirst;   // (a note row's one gamepad input; a control with nothing to reset)
+                if (press[7]) {   // ((Triforce) a control's Reset: asked first)
+                    if (ccol == kColReset) control_confirmation = {kAskResetRow, i};
+                    else listening = ctl_device == 0 ? 1 : 2, listen_armed = false, listen_end = prof_now() + 6000000000LL;
                     changed = true;
                 }
-                if ((press[8] || press[9] || pad(pad_clear)) && i < kControls && ccol != kColReset) {   // ((Triforce) a pad's Clear too)
-                    if (ccol != kColKeys) {
-                        host->bind(HOS_BIND_PAD, controls[i].button, ccol == kColAlt ? 1 : 0, -1);
+                if ((press[8] || press[9] || pad(pad_clear)) && ccol != kColReset) {   // ((Triforce) a pad's Clear too)
+                    if (ctl_device == 0) {
+                        host->bind(HOS_BIND_PAD, controls[i].button, ccol == kColSecond ? 1 : 0, -1);
                         opts.pad_layout = detect_pad_layout();
+                    } else {
+                        host->bind(HOS_BIND_KEY, controls[i].button, ccol == kColSecond ? 1 : 0, 0);
                     }
-                    else for (int k = 0; k < 2; k++) host->bind(HOS_BIND_KEY, controls[i].button, k, 0);
                     changed = true;
                     save();
                 }
@@ -12069,13 +13092,14 @@ void menu_tick() {
             mods_sound(HOS_MENU_SOUND_SETTINGS_SELECT);   // (the queue's put, Menu sounds above 0 alone)
             tick_sound_done = true, changed = true;
         }
-        if (press[5] && sub_page(cur_tab)) cur_tab = page_parent(cur_tab), press[5] = false, changed = true;   // (back)
+        // (back from a page to its tab: the Motion page to Controls, ((Triforce, N64 Classic)) the Remembered page to Graphics,
+        // ((12-06)) every page of kSubPages to its tab)
+        if (press[5] && is_sub_page(cur_tab)) cur_tab = strip_tab(cur_tab), press[5] = false, changed = true;
         if (press[5] && pending) pending = nullptr, changed = true;   // (a Restart or Quit waiting for its second press: cancelled)
-        else if (press[5] && sub_page(cur_tab)) cur_tab = page_parent(cur_tab), press[5] = false, changed = true;   // (back)
         else if (press[5] && ask_first()) {}   // (Apply's question first, then the restart question: ((Triforce, 11-26)) ask_first)
         else if (press[5]) open_now = false;
-        // (the tabs: LB and RB, Q and E, or Tab; from the Motion page, as from Controls)
-        if ((tab_left || tab_right) && sub_page(cur_tab)) cur_tab = page_parent(cur_tab);
+        // (the tabs: LB and RB, Q and E, or Tab; from a page, as from its tab: the Motion page as from Controls)
+        if ((tab_left || tab_right) && is_sub_page(cur_tab)) cur_tab = strip_tab(cur_tab);
         if (tab_left || tab_right) {   // (inside the game's Options: past our first or last tab is the game's own again; Mods
                                        // after System: tab_move)
             tab_move(tab_left ? -1 : 1);
@@ -12116,8 +13140,12 @@ void menu_tick() {
             changed = true;
         }
         else if (press[7] && is_files_row(r)) files_open(false), press[7] = false, changed = true;
-        else if (press[7] && is_motion_row(r)) cur_tab = TAB_MOTION, tab_selected[TAB_MOTION] = 0, press[7] = false, changed = true;
-        else if (press[7] && row_page(r) >= 0) cur_tab = row_page(r), tab_selected[cur_tab] = 0, press[7] = false, changed = true;
+        // (a row that opens a page: the Motion row, ((Triforce, N64 Classic)) Remembered settings, ((12-06)) every row of kSubPages.
+        // Before the rows of no value that open the Controls page, below)
+        else if (press[7] && page_of_row(r) >= 0) {
+            const int to = page_of_row(r);
+            cur_tab = to, tab_selected[to] = 0, press[7] = false, changed = true;
+        }
         else if (press[7] && r.name == kNfcTag) names_open(kNamesAmiibo), press[7] = false, changed = true;   // ((Triforce) 11-24)
         else if (press[7] && r.name == kReshadeCompare && compare_leaves_menus()) {   // ((Triforce, 11-30) to play first
             compare_play.store(1, std::memory_order_relaxed);
@@ -12130,14 +13158,13 @@ void menu_tick() {
             if (opts.mic != 0 && host && host->mic_test) mic_testing = !mic_testing;
             press[7] = false, changed = true;
         }
-        // ((Triforce, 11-22, N64 Classic) Remembered settings opens its page; the page's two actions act on a press)
-        else if (press[7] && is_n64_page_row(r)) cur_tab = TAB_N64, tab_selected[TAB_N64] = 0, press[7] = false, changed = true;
+        // ((Triforce, 11-22, N64 Classic) the Remembered page's two actions act on a press (Remembered settings opens the page:
+        // above, with every row that opens one)
         // (its press kept: the sound's confirm, kDecide. The row has no value, and nothing after this takes press[7] for it)
         else if (press[7] && n64_action(r)) n64_act(n64_action(r)), changed = true;
-        // ((Triforce, 11-24) Simulated turf opens its page; the page's Reset current area acts on a press (its press kept, as above)
-        else if (press[7] && is_sim_turf_page_row(r)) cur_tab = TAB_SIM_TURF, tab_selected[TAB_SIM_TURF] = 0, press[7] = false, changed = true;
+        // ((Triforce, 11-24) the Simulated turf page's Reset current area acts on a press (its press kept, as above)
         else if (press[7] && is_sim_turf_reset_row(r)) sim_turf_reset(), changed = true;
-        else if (press[7] && !r.value && can_bind()) page = 1, csel = 0, ccol = 0, changed = true;
+        else if (press[7] && !r.value && can_bind()) page = 1, ctl_set_device(pad_last ? 0 : 1), changed = true;   // ((Triforce, 12-06) the device used last
         if ((press[3] || press[4] || press[7]) && r.value) {   // (Enter, or A, as Right)
             if (press[7]) press[4] = true;
             set_row(r, *r.value + (press[4] ? r.step : -r.step), press[4] ? 1 : -1);
@@ -12240,7 +13267,8 @@ void menu_tick() {
 /// the game in the launcher's look, top left, clear of the middle: near-black at 85% with a thin gold edge, the title in gold,
 /// the scene and its place in the run, the live frame rate big with the scene's 1% low beside it, the newest frame times as
 /// a line (the 60 fps time marked), the whole run's progress as a gold bar along the panel's foot and how to stop it.
-/// While the start loads the save, while a teleport loads the next place and at the end it says so in the scene's line
+/// While the start loads the save, while a teleport loads the next place and at the end it says so in the scene's line;
+/// ((Triforce, 12-07) and the still view and each live trial (HOS_BENCH_TRIALS) by the host's words: "Testing DLSS Quality...")
 bool bench_now(MkwVkBench* b) { return host && host->bench && host->bench(b) && b->phase != MKWVK_BENCH_OFF; }
 void draw_bench(ui::Ctx& c, const MkwVkBench& b) {
     ImFont* title_f = c.f.heading ? c.f.heading : c.f.strong;
@@ -12271,8 +13299,13 @@ void draw_bench(ui::Ctx& c, const MkwVkBench& b) {
     case MKWVK_BENCH_DONE: snprintf(line, sizeof line, "Finished \xC2\xB7 the launcher has your results"); break;
     case MKWVK_BENCH_STOPPED: snprintf(line, sizeof line, "Stopped \xC2\xB7 the launcher has what was measured"); break;
     case MKWVK_BENCH_FAILED: snprintf(line, sizeof line, "%s", b.line[0] ? b.line : "The benchmark could not finish"); break;
-    default: snprintf(line, sizeof line, "Scene %d of %d \xC2\xB7 %s", b.scene, b.scenes, b.name); break;
+    default:   // ((Triforce, 12-07) the still view's or a live trial's words in place of the name while they run: b.line
+        snprintf(line, sizeof line, "Scene %d of %d \xC2\xB7 %s", b.scene, b.scenes, b.line[0] ? b.line : b.name);
+        break;
     }
+    // ((Triforce, 12-07) a trial's "Testing ...": its ellipsis as three dots where the panel's font has none
+    if (!body->IsGlyphInFont((ImWchar)0x2026))
+        for (char* e; (e = strstr(line, "\xE2\x80\xA6"));) memcpy(e, "...", 3);
     c.d->PushClipRect(ImVec2(x0, y), ImVec2(x1, y + h_line), true);   // (a long name or reason stays inside the panel)
     c.d->AddText(body, l_px, ImVec2(x0, y), b.phase == MKWVK_BENCH_FAILED ? ui::rgba(236, 120, 96) : ink, line);
     c.d->PopClipRect();
@@ -12660,12 +13693,12 @@ const char* menu_radial_cbtn_path() {
 }
 int menu_rstick_c() { return mkwvk::opts.rstick_mode == 1 && !vk_xr_head_active(); }   // ((Triforce) never in a headset
 
-// (Triforce) the game's language now, as its message archives name it (romfs Mals/<region>.*), for the radial menus' names
+// (Triforce) the game's language this run, as its message archives name it (romfs Mals/<region>.*), for the radial menus' names
 const char* menu_game_mals() {
-    static const char* const mals[mkwvk::game_language::kCount] = {"USen", "EUen", "EUfr", "USfr", "EUde", "EUit", "EUes", "USes",
-                                                                   "USpt", "EUnl", "EUpl", "EUru", "JPja", "KRko", "CNzh", "TWzh"};
-    const int at = mkwvk::lang_saved >= 0 && mkwvk::lang_saved < mkwvk::lang_count ? mkwvk::lang_entries[mkwvk::lang_saved]
-                                                                                  : mkwvk::game_language::kDefault;
+    static const char* const mals[] = {"USen", "EUen", "EUfr", "USfr", "EUde", "EUit", "EUes", "USes",
+                                       "USpt", "EUnl", "EUpl", "EUru", "JPja", "KRko", "CNzh", "TWzh"};
+    static_assert(sizeof mals / sizeof *mals == mkwvk::game_language::kCount, "a Mals region for each of the game's languages");
+    const int at = mkwvk::game_run_lang;
     return at >= 0 && at < mkwvk::game_language::kCount ? mals[at] : "USen";
 }
 

@@ -53,6 +53,8 @@ static void release_wb(Voice *voice, uint64_t buffer) { (void)voice; (void)buffe
            source[aux_start:source.index("static int aux_on(void) {", aux_start)],
            helper.block(source, "static void aux_ring_reset("), helper.block(source, "static void aux_reset(")]
     actual.extend(aux)
+    if "static void fx_mix_released(int mix)" in source:   # ((Triforce, 12-08) a released mix's effects: tests/test_audio_effects.py)
+        actual.append("static void fx_mix_released(int mix) { (void)mix; }")
     actual.extend([queue, helper.block(source, "static void apply("), helper.block(source, "static void submit("),
                    helper.block(source, "static void commit("), helper.block(runtime, "A64_WEAK void a64_unimplemented(")])
     actual.append(helper.block(source, "HLE(" + LEGACY + ")"))

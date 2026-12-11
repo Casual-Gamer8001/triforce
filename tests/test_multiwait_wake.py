@@ -32,7 +32,7 @@ HARNESS = r"""
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-typedef long LONG;
+typedef int LONG;   /* (32 bits, as Windows' everywhere: event_take_atomic's compare-and-swap is on the int signaled) */
 typedef struct { int x; } SRWLOCK;
 typedef struct { int x; } CONDITION_VARIABLE;
 #define SRWLOCK_INIT {0}
@@ -220,6 +220,10 @@ def fixture(source):
     for other in ("static int event_take_atomic(Obj *e) {", "static int event_wait_atomic(Obj *e, int64_t timeout_ns, int try_only) {"):
         if other in source:   # ((Triforce) HOS_EVENT_ATOMIC's way, which event_wait and event_peek take with the switch on)
             parts.append(block(source, other))
+    if "static int event_wait_body(Obj *e, int64_t timeout_ns, int try_only) {" in source:
+        # ((Triforce) event_wait times the frame's two stage waits around its body (stage_of: none here, no guest context))
+        parts.append("static int stage_of(void) { return -1; }\nstatic void stage_note(int k, int64_t ns) { (void)k, (void)ns; }")
+        parts.append(block(source, "static int event_wait_body(Obj *e, int64_t timeout_ns, int try_only) {"))
     parts.append(block(source, "static int event_wait(Obj *e, int64_t timeout_ns, int try_only) {"))   # (the real one)
     if "static void mw_take_read(void) {" in source:   # ((Triforce, 12-05) HOS_MW_TAKE: wait_any reads it, event_peek uses it)
         parts += [re.search(r"static volatile LONG mw_take_on = -1;", source).group(0), block(source, "static void mw_take_read(void) {")]
@@ -388,19 +392,26 @@ def main():
                        timeout=120)
         env = os.environ.copy()
         env.pop("HOS_MW_TAKE", None)   # ((Triforce, 12-05) the fixture expects WaitAny to leave signals set: the default
+        # ((Triforce, 12-06) both ways of the events: HOS_EVENT_ATOMIC unset (off, the default) and =1)
         for mode in ("targeted", "all"):
-            env.pop("HOS_MW_WAKE", None)
-            argv = [str(exe)]
-            if mode == "all":
-                env["HOS_MW_WAKE"] = "all"
-                argv.append("all")
-            result = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=30)
-            print(mode + ":", result.stdout.strip())
-            if result.returncode:
-                raise SystemExit("FAIL: " + mode)
+            for atomic in (None, "1"):
+                env.pop("HOS_MW_WAKE", None)
+                env.pop("HOS_EVENT_ATOMIC", None)
+                if atomic is not None:
+                    env["HOS_EVENT_ATOMIC"] = atomic
+                argv = [str(exe)]
+                if mode == "all":
+                    env["HOS_MW_WAKE"] = "all"
+                    argv.append("all")
+                name = "%s, HOS_EVENT_ATOMIC %s" % (mode, "unset (off)" if atomic is None else "=" + atomic)
+                result = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=30)
+                print(name + ":", result.stdout.strip())
+                if result.returncode:
+                    raise SystemExit("FAIL: " + name)
     print("PASS: WaitAny woken only for watched addresses (HOS_MW_WAKE=all: every change); link, unlink, unlink all and move all"
           " keep the counts by address; a re-initialized watched event still wakes; finalize-before-unlink resurrects nothing;"
-          " no watched-target lookups or lookups under the extracted paths' mw_lock; allocation failure preserves wakes")
+          " no watched-target lookups or lookups under the extracted paths' mw_lock; allocation failure preserves wakes;"
+          " each with HOS_EVENT_ATOMIC off and on")
 
 
 if __name__ == "__main__":

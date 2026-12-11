@@ -124,14 +124,15 @@ def check_sources():
                  "ach_list.done(value);", "if (ach_list.earn(value)) menu_refresh = true;"):
         check(line in setter, "the menu does not take the host's achievements: " + line)
     table = menu[menu.index("Row rows[] = {"):]
-    # (11-23) a group of their own, the System tab's first: the list's page, then the two switches
-    system = [m.start() for m in re.finditer(r"TAB_SYSTEM", table)]
-    order = [table.index(part) for part in ('MENU_HEADING(TAB_SYSTEM, "Achievements"),', '{TAB_SYSTEM, "View achievements", nullptr, 0, 0, 0, nullptr,',
-                                            '{TAB_SYSTEM, "Achievements", &opts.achievements, 0, 1, 1, tx_onoff,',
-                                            '{TAB_SYSTEM, "Achievement notices", &opts.achievement_notices, 0, 1, 1, tx_onoff,',
-                                            'MENU_HEADING(TAB_SYSTEM, "Game"),')]
-    check(order == sorted(order) and system[0] > order[0] and system[0] - order[0] < 40 and 'constexpr char kAchRow[] = "View achievements";' in menu,
-          "the Achievements group is not the System tab's first, with its page's row and its two switches")
+    # (11-23) a group of their own: the list's page, then the two switches; ((12-06) the Gameplay tab's, after its Game group,
+    # since the options' rework)
+    order = [table.index(part) for part in ('MENU_HEADING(TAB_GAMEPLAY, "Game"),', 'MENU_HEADING(TAB_GAMEPLAY, "Achievements"),',
+                                            '{TAB_GAMEPLAY, "View achievements", nullptr, 0, 0, 0, nullptr,',
+                                            '{TAB_GAMEPLAY, "Achievements", &opts.achievements, 0, 1, 1, tx_onoff,',
+                                            '{TAB_GAMEPLAY, "Achievement notices", &opts.achievement_notices, 0, 1, 1, tx_onoff,',
+                                            'MENU_HEADING(TAB_GAMEPLAY, "amiibo"),')]
+    check(order == sorted(order) and 'constexpr char kAchRow[] = "View achievements";' in menu,
+          "the Achievements group is not the Gameplay tab's, with its page's row and its two switches")
     check(re.search(r"\bint achievements = 1;", read("gpu", "vk", "vk_menu.h")) and re.search(r"\bint achievement_notices = 1;", read("gpu", "vk", "vk_menu.h")),
           "the Achievements rows are not On unless set")
     check("if (id == HOS_OPT_ACH_ON) return opts.achievements != 0;" in replay and "if (id == HOS_OPT_ACH_NOTICES) return opts.achievement_notices != 0;" in replay,
@@ -141,9 +142,9 @@ def check_sources():
     tick = block(menu, "void menu_tick() {")
     check("earned >= 0 && opts.achievement_notices) ach_notice = earned, ach_notice_at = prof_now();" in tick, "a notice shows with the Achievement notices row Off")
     notice = block(menu, "void draw_ach_notice(ui::Ctx& c) {")
-    check('constexpr char kAchWhere[] = "See all: Options > System";' in menu and "ui::kSoft, kAchWhere);" in notice and "ui::size_of(c.f.body, 12 * s, kAchWhere).x" in notice,
+    check('constexpr char kAchWhere[] = "See all: Options > Gameplay";' in menu and "ui::kSoft, kAchWhere);" in notice and "ui::size_of(c.f.body, 12 * s, kAchWhere).x" in notice,
           "the notice does not say where the list is, or is not as wide as that line")
-    check("(strcmp(rows[i].name, kAchRow) || rows[i].tab != TAB_SYSTEM || ach_list.shown() > 0) &&" in block(menu, "bool row_shown("),
+    check("(strcmp(rows[i].name, kAchRow) || rows[i].tab != TAB_GAMEPLAY || ach_list.shown() > 0) &&" in block(menu, "bool row_shown("),
           "the Achievements row shows before the host named them")
     press = menu[menu.index("else if (press[7] && is_ach_row(r)) page = kAchPage"):]
     check(press.index("is_ach_row(r)") < press.index("else if (press[7] && !r.value && can_bind()) page = 1"),

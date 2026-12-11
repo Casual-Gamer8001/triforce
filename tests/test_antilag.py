@@ -44,12 +44,25 @@ if main.index("antilag_device_features(tail);") > main.index("vkGetPhysicalDevic
     raise SystemExit("vk_main.cpp: Anti-Lag 2's feature joins the chain after the features were queried")
 replay = (ROOT / "gpu" / "vk" / "vk_replay.cpp").read_text(encoding="utf-8")
 # ((Triforce) the present's last step is present_out, on the presenting thread or the present thread: RX_VK_PRESENT_THREAD,
-# which stays off while Anti-Lag 2 gives its stages, as its present stage would come after the next frame's input stage)
+# which stays off while Anti-Lag 2 gives its stages, as its present stage would come after the next frame's input stage.
+# (Triforce, 12-03) Unless RX_VK_ANTILAG_THREAD=1: the presenting thread then takes the frame's index at the hand-over and the
+# present thread gives that one)
 present = block(replay, "static void present_out(const PresentOut& o, std::unique_lock<QueueMutex>& qk, bool on_thread) {")
 if "antilag_present();" not in present or present.index("antilag_present();") > present.index("vkQueuePresentKHR("):
     raise SystemExit("present_out: Anti-Lag 2's present stage is not given before vkQueuePresentKHR")
-if "antilag_running()" not in block(replay, "bool present_thread_wanted() {"):
-    raise SystemExit("vk_replay.cpp: the present thread does not stay off while Anti-Lag 2 runs")
+wanted_src = block(replay, "bool present_thread_wanted() {")
+if ('present_thread_antilag_off(getenv("RX_VK_ANTILAG_THREAD"))' not in wanted_src
+        or "antilag_off && antilag_running()" not in wanted_src):
+    raise SystemExit("vk_replay.cpp: the present thread does not stay off while Anti-Lag 2 runs (unless RX_VK_ANTILAG_THREAD=1)")
+if "uint64_t antilag = 0;" not in block(replay, "struct PresentOut {"):
+    raise SystemExit("vk_replay.cpp: a present handed to the present thread carries no Anti-Lag 2 frame index")
+image = block(replay, "void present_image(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkImageView view) {")
+if "dev.swap_generation, f.done, antilag_frame()};" not in image:
+    raise SystemExit("present_image: the frame's Anti-Lag 2 index is not taken at the hand-over")
+thread_main = block(replay, "void present_thread_main() {")
+if ("antilag_present_frame = o.antilag;" not in thread_main
+        or thread_main.index("antilag_present_frame = o.antilag;") > thread_main.index("present_out(o, qk, true);")):
+    raise SystemExit("present_thread_main: the present stage is not the handed-over frame's")
 if "reflex_sleep(); antilag_input();" not in block(replay, "void do_present("):
     raise SystemExit("do_present: Anti-Lag 2's input stage is not given after the present")
 
@@ -62,6 +75,7 @@ fixture = r'''
 #include <cstdint>
 #include <cstdio>
 #include <mutex>
+#include <thread>
 #include <vector>
 struct {VkDevice device=VK_NULL_HANDLE;} dev;
 int want=1;
@@ -83,6 +97,10 @@ void VKAPI_CALL record(VkDevice,const VkAntiLagDataAMD* d){
 }
 ''' + functions + r'''
 #define CHECK(c) do{if(!(c)){std::printf("FAIL line %d: %s\n",__LINE__,#c);return 1;}}while(0)
+/// ((Triforce, 12-03) A present on a thread of its own (the present thread with RX_VK_ANTILAG_THREAD=1) with this frame index
+void present_on_thread(uint64_t frame, int times=1){
+    std::thread([=]{antilag_present_frame=frame;for(int i=0;i<times;i++)antilag_present();}).join();
+}
 int main(){
     // not available: nothing is ever called
     antilag_input();antilag_present();CHECK(calls.empty());
@@ -105,6 +123,20 @@ int main(){
     antilag_present_frame=f2;antilag_present();antilag_present_frame=kAntiLagThisFrame;CHECK(calls.size()==2);
     antilag_present_frame=0;antilag_present();antilag_present_frame=kAntiLagThisFrame;CHECK(calls.size()==2);   // (a made frame)
     antilag_present();CHECK(calls.size()==3&&calls[2].frame==f2+1);   // (the game's own present: its frame)
+    // ((Triforce, 12-03) the present thread (RX_VK_ANTILAG_THREAD=1): the frame's index taken at the hand-over, the next
+    // frame's input stage given before the thread presents; the present stage is the handed-over frame's, once; 0 none
+    calls.clear();
+    const uint64_t handed=antilag_frame();CHECK(handed==f2+1);
+    antilag_input();
+    present_on_thread(handed,2);
+    CHECK(calls.size()==2&&calls[0].stage==VK_ANTI_LAG_STAGE_INPUT_AMD&&calls[0].frame==f2+2);
+    CHECK(calls[1].stage==VK_ANTI_LAG_STAGE_PRESENT_AMD&&calls[1].frame==handed&&calls[1].mode==VK_ANTI_LAG_MODE_ON_AMD);
+    calls.clear();present_on_thread(0);CHECK(calls.empty());
+    // (a frame handed over before the row went off and on again: none)
+    const uint64_t before_change=antilag_frame();
+    want=0;antilag_input();want=1;antilag_input();
+    calls.clear();present_on_thread(before_change);CHECK(calls.empty());
+    antilag_present();CHECK(calls.size()==1&&calls[0].stage==VK_ANTI_LAG_STAGE_PRESENT_AMD);
     // the row off and on again: Off once, and the present waits for an input stage
     calls.clear();want=0;antilag_input();CHECK(calls.size()==1&&calls[0].mode==VK_ANTI_LAG_MODE_OFF_AMD&&calls[0].stage==-1);
     calls.clear();want=1;antilag_present();CHECK(calls.empty());
@@ -113,7 +145,8 @@ int main(){
     calls.clear();want=0;antilag_input();antilag_present();antilag_input();
     CHECK(calls.size()==1&&calls[0].mode==VK_ANTI_LAG_MODE_OFF_AMD);
     CHECK(!antilag_running());
-    std::puts("PASS: Anti-Lag 2's stages in order with one index a frame, Off told once, nothing while off");
+    std::puts("PASS: Anti-Lag 2's stages in order with one index a frame, the present thread's its handed-over frame's, "
+              "Off told once, nothing while off");
 }
 '''
 with tempfile.TemporaryDirectory(prefix="antilag-") as tmp:

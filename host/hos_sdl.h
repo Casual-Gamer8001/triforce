@@ -103,8 +103,22 @@ int hos_sdl_pad_button(void *pad, int button);
 int16_t hos_sdl_pad_axis(void *pad, int axis);
 const char *hos_sdl_pad_name(void *pad);
 /* ((Triforce) a controller's connection said in the log: its name, whether it has a gyroscope, its hardware GUID and the
-   mapping in use; never a serial number or a device path) */
-void hos_sdl_pad_log_connection(void *pad, int motion);
+   mapping in use, and what pad_sdl.c knows of it already (HosSdlPadDiag: diag NULL, none of that); never a serial number or
+   a device path) */
+typedef struct {
+    int32_t id;        /* (SDL's instance id) */
+    uint32_t serial;   /* (this run's count of controllers opened, pad_sdl.c pads_opened: not the hardware's serial number) */
+    uint16_t vendor, product;
+    int wireless;      /* (hos_sdl_pad_wireless: 1, 0, -1 not known) */
+    int virtual_pad, type, vib_kind;
+} HosSdlPadDiag;
+static inline const char *hos_sdl_pad_transport(int wireless) {
+    return wireless == 1 ? "wireless" : wireless == 0 ? "wired" : "unknown";
+}
+void hos_sdl_pad_log_connection(void *pad, int motion, const HosSdlPadDiag *diag);
+/* ((Triforce) whether SDL made the controller up (a virtual joystick: SDL_IsJoystickVirtual / SDL_JoystickIsVirtual, by its id
+   on SDL3 and its device index on SDL2, hos_sdl_pads_list's opens); 0 not, or not known */
+int hos_sdl_pad_virtual(int32_t id, int open_index);
 int32_t hos_sdl_pad_id(void *pad);
 void hos_sdl_pad_rumble(void *pad, uint16_t low, uint16_t high, uint32_t ms);
 /* ((Triforce) the motors in the triggers, an Xbox One or Series pad's: SDL_RumbleGamepadTriggers /

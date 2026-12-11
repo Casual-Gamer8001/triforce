@@ -29,6 +29,17 @@ def check_source():
     wait = wait[:wait.index("\n}\n")]
     if "load_wait_note(ns);" not in wait:
         raise SystemExit("a first use's time with a load does not reach the safety net")
+    # ((Triforce, 12-08) a long wait that ended with the RAM short is left out before it counts toward the marker or the worst)
+    note = progs[progs.index("void load_wait_note(int64_t ns) {"):]
+    note = note[:note.index("\n}\n")]
+    filt = note.find("if (const uint64_t avail_mb = probe_load_ram_mb(); load_default::ram_short(avail_mb)) {")
+    if filt < 0 or not (note.index("if (!precompile_wanted()) return;") < filt < note.index("wait_worst_ns.compare_exchange_weak") <
+                        note.index("load_default::waits_verdict(")):
+        raise SystemExit("load_wait_note does not leave out the long waits that ended with the RAM short before it counts them")
+    if "if (counts) {" not in note[:filt] or "return;" not in note[filt:note.index("int64_t worst")]:
+        raise SystemExit("load_wait_note does not sample the RAM for the long waits alone, or counts the ones it left out")
+    if "uint64_t probe_load_ram_mb() { return memory_mb(false, true); }" not in (ROOT / "gpu/vk/vk_draw.cpp").read_text(encoding="utf-8"):
+        raise SystemExit("probe_load_ram_mb does not read the RAM with the cgroup's reclaimable file cache taken off")
     for rule in ("load_default::choose(env, native_mesh, marker, precompile_wanted())", "load_default::waits_verdict(",
                  "load_default::marker_counts(kind, ram_mb)"):
         if rule not in progs:

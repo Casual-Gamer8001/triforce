@@ -871,6 +871,7 @@ namespace {
 } // namespace mkwvk
 #include "spv_fog.h"
 #include "spv_nan_select.h"
+#include "prepare_modules.h"   // ((Triforce, 12-03) the preparation's pass without modules)
 namespace mkwvk {
 namespace {
 /// (local, RenoDX port) The CRC-32 of a module's words as the bytes they are: RenoDX names the shaders it replaces by it
@@ -1200,6 +1201,15 @@ struct ModuleProgram {
     explicit ModuleProgram(uint64_t key) { module_program = key; }
     ~ModuleProgram() { module_program = 0; }
 };
+/// ((Triforce, 12-03) prepare_modules.h: this thread translates a graphics program for the preparation's pass (seed_program),
+/// and how many of those programs' modules were left out)
+thread_local bool module_pass = false;
+std::atomic<int64_t> st_modules_left_out{0};
+/// Whether make_module hands the driver its module here (prepare_modules.h; RX_VK_PREPARE_MODULES=1: always, as before)
+bool module_made_here() {
+    static const bool made = prepare_modules::made(getenv("RX_VK_PREPARE_MODULES"));
+    return prepare_modules::make(module_pass, made);
+}
 VkShaderModule make_module(const std::vector<uint32_t>& spirv, uint32_t* renodx = nullptr, uint32_t* crc_out = nullptr) {
     const uint32_t crc = spirv_crc32(spirv);
     if (crc_out) *crc_out = crc;
@@ -1208,6 +1218,12 @@ VkShaderModule make_module(const std::vector<uint32_t>& spirv, uint32_t* renodx 
         char path[512];
         snprintf(path, sizeof path, "%s/%08X.spv", dir, crc);
         if (FILE* f = fopen(path, "wb")) fwrite(spirv.data(), 4, spirv.size(), f), fclose(f);
+    }
+    // ((Triforce, 12-03) prepare_modules.h: the preparation's pass keeps the translation alone, which program_cache_save writes as
+    // translated; the module is made when the program is read back. None here, nor the rewrites below)
+    if (!module_made_here()) {
+        st_modules_left_out.fetch_add(1, std::memory_order_relaxed);
+        return VK_NULL_HANDLE;
     }
     const std::vector<uint32_t>* const other = renodx ? renodx_replacement(crc) : nullptr;
     if (other) {
@@ -3199,7 +3215,8 @@ void order_load_locked() {
 /// ((Triforce, wp19, ra_mu held) The RAM short: every program kept for the sessions' order goes (program_order.h keep_all; the
 /// rules before let none go for it)
 void ahead_ram_let_go_locked() {
-    if (!ra_ahead.keep_all || ra_ahead.kept.empty() || !memory_ram_short()) return;
+    // ((Triforce, 12-03) under the floor of what was made ahead: vk_memory.cpp ram_made_floor)
+    if (!ra_ahead.keep_all || ra_ahead.kept.empty() || !memory_ram_short_made()) return;
     std::vector<uint64_t> gone;
     ra_ahead.let_go_all(gone);
     for (const uint64_t k : gone) {
@@ -3420,7 +3437,7 @@ void readahead_main() {
         const bool by_order = ra_ahead.is_chosen(k);   // ((Triforce) the sessions' order's: kept apart from the shelf)
         if (listed && !made.empty() && by_order) {
             ra_parked[k] = std::move(made), ra_ahead.read_done(k, true), st_order_read++;
-        } else if (listed && !made.empty() && order_on() && !memory_ram_short() && ra_ahead.keep(k)) {
+        } else if (listed && !made.empty() && order_on() && !memory_ram_short_made() && ra_ahead.keep(k)) {
             // ((Triforce, wp19) an ask's read of a program the order names: kept with the order's, not on the shelf, which lets
             // its oldest go; the order passed it by while it was being read or parked (program_order.h keep). Not while the RAM
             // is short: the shelf's, as before
@@ -3643,6 +3660,67 @@ void program_cache_load(uint64_t key, std::vector<std::unique_ptr<Program>>& var
                  (long long)st_ra_by_notes.load(), st_ra_read_ns.load() / 1e6);
     }
 }
+}   // namespace (the two below are vk_shader.h's: the ray tracing's files link to them)
+
+// ((Triforce, 12-08) the Ray tracing rows' lit variants (vk_rt_lit.cpp) and the emission's analysis (vk_rt_emit.cpp): a stage's
+// SPIR-V again, from what the program holds or the program cache's file holds of it. Nothing here is called with every row off
+bool program_cache_stage_code(const Program& prog, size_t stage, std::vector<uint32_t>& spirv) {
+    spirv.clear();
+    if (stage >= prog.stages.size() || prog.compute) return false;
+    const Stage& st = prog.stages[stage];
+    if (st.code && st.code->copy_words(spirv)) return true;   // (packed: the module's words as the driver had them)
+    // (its record in the file: the program's key's records, listed or read in already, the one of its variant. A record
+    // written in this run is listed only while the precompile lists what it keeps)
+    disk_init();
+    if (!disk_on) return false;
+    std::lock_guard lk(disk_mu);
+    if (!disk_in) return false;
+    std::vector<DiskRecord> recs;
+    if (const auto it = disk_records.find(prog.key); it != disk_records.end()) recs = it->second;
+    if (const auto t = disk_taken.find(prog.key); t != disk_taken.end()) recs.insert(recs.end(), t->second.begin(), t->second.end());
+    for (const DiskRecord& d : recs) {
+        if (d.kind & 1) continue;   // (a compute program's)
+        std::vector<uint8_t> data(16 + d.size);
+        _fseeki64(disk_in, d.at - 16, SEEK_SET);
+        if (fread(data.data(), 1, data.size(), disk_in) != data.size()) continue;
+        uint64_t head[2];
+        std::memcpy(head, data.data(), 16);
+        if (head[0] != prog.key || head[1] != d.size) continue;
+        Reader r{data.data() + 16, data.data() + data.size()};
+        Program p;
+        get_head(r, p);
+        if (r.bad || answers_hash_of(p.answers) != prog.variant) continue;   // (its variant, as a program read back has it)
+        const uint64_t n = r.count(1);
+        if (r.bad || n != prog.stages.size()) continue;
+        for (uint64_t k = 0; k < n && !r.bad; k++) {
+            const int nvn = r.get<int>();
+            const VkShaderStageFlagBits vs = r.get<VkShaderStageFlagBits>();
+            std::vector<uint32_t> words;
+            r.list(words);
+            Stage read;   // (its c1 and info read past, as a record's stage is: not kept)
+            r.list(read.c1);
+            get_info(r, read.info);
+            if (k != stage) continue;
+            if (r.bad || words.empty() || nvn != st.nvn_stage || vs != st.vk_stage) break;
+            spirv = std::move(words);
+            return true;
+        }
+    }
+    return false;
+}
+
+VkShaderModule make_program_module(const std::vector<uint32_t>& spirv, uint64_t program) {
+    if (spirv.empty()) return VK_NULL_HANDLE;
+    const PackSkip skip;   // (kept: a variant's module lives as long as the variant)
+    const ModuleProgram mp(program);
+    const bool pass = module_pass;   // (made here whatever thread this is: never the preparation's pass)
+    module_pass = false;
+    const VkShaderModule m = make_module(spirv);
+    module_pass = pass;
+    return m;
+}
+
+namespace {
 // ---- (Triforce) Inside the translation stamp again ----
 
 void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* fsc, const Code* csc,
@@ -3856,8 +3934,8 @@ void translate_into(Program& p, const NvnState& s, const Code* vsc, const Code* 
                 p.stages.push_back(std::move(f));
             }
         }
-        for (const Stage& st : p.stages)
-            if (!st.module) throw Shader::LogicError("vkCreateShaderModule failed");
+        for (const Stage& st : p.stages)   // ((Triforce, 12-03) none made in the preparation's pass: prepare_modules.h)
+            if (!st.module && module_made_here()) throw Shader::LogicError("vkCreateShaderModule failed");
         if (questions || answers_in) record_answers(p, s);
         st_translated++;
         ptr_diag_log(p.key, csc ? "compute" : fsc ? "graphics" : "vertex");
@@ -4158,8 +4236,8 @@ void translate_mesh_into(Program& p, const NvnState& s, const Code* task, const 
                 if (FILE* f = fopen(path, "wb")) fwrite(kept[k].data(), 4, kept[k].size(), f), fclose(f);
             }
         }
-        for (const Stage& st : p.stages)
-            if (!st.module) throw Shader::LogicError("vkCreateShaderModule failed");
+        for (const Stage& st : p.stages)   // ((Triforce, 12-03) none made in the preparation's pass: prepare_modules.h)
+            if (!st.module && module_made_here()) throw Shader::LogicError("vkCreateShaderModule failed");
         record_answers(p, s);   // (task questions not counted: kept conservative)
         (void)questions;
         ptr_diag_log(p.key, task ? "task+mesh" : "mesh");
@@ -4810,6 +4888,8 @@ std::string program_cache_path() {
     disk_init();
     return disk_on ? disk_path : std::string();
 }
+/// ((Triforce, 12-08) vk_shader.h) RX_VK_MESH_FB_LAYOUT as the translation takes it, for the ray tracing's captures of the records
+uint32_t mesh_fallback_records_layout() { return mesh_fallback_layout(); }
 } // namespace mkwvk
 #include "lab_ab.h"
 #include "pickwide.h"
@@ -5132,7 +5212,7 @@ size_t loaded_variants(uint64_t key, std::unordered_set<uint64_t>* variants) {
 
 // (the game's skinned models read their bone indices as unsigned integers from generic attributes 6 and 7: each vertex program that
 // reads those is also made that way)
-std::unique_ptr<Program> seed_program(size_t i, int inputs) {
+std::unique_ptr<Program> seed_program(size_t i, int inputs, bool pass) {
     static const uint8_t no_types[8]{};
     uint32_t attributes[16]{};
     if (inputs) {
@@ -5148,6 +5228,12 @@ std::unique_ptr<Program> seed_program(size_t i, int inputs) {
     }
     const SeedStage* one = by_stage[5] ? by_stage[5] : by_stage[7] ? by_stage[7] : by_stage[0];
     if (!one) return nullptr;
+    // ((Triforce, 12-03) prepare_modules.h: a graphics program for the preparation's pass, translated and kept with no module made)
+    struct Pass {
+        bool was;
+        explicit Pass(bool on) : was(module_pass) { module_pass = on; }
+        ~Pass() { module_pass = was; }
+    } const for_pass(pass && !by_stage[5]);
     if (inputs) {   // (a variant only where it changes what the program reads)
         if (by_stage[5] || by_stage[7]) return nullptr;
         const auto read = [&](size_t g) {
@@ -5205,6 +5291,8 @@ std::unique_ptr<Program> seed_translate(const SeedStage* const by_stage[8], cons
         translate_into(*p, *blank, &code[0], by_stage[1] ? &code[1] : nullptr, nullptr, color_types);
     return p;
 }
+
+int64_t prepare_modules_left_out() { return st_modules_left_out.load(std::memory_order_relaxed); }
 
 bool seed_is_compute(size_t i) {
     for (const uint32_t k : seed.programs[i])

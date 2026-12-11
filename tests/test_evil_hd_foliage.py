@@ -147,12 +147,13 @@ def check_source():
     menu_h = (ROOT / "gpu" / "vk" / "vk_menu.h").read_text(encoding="utf-8")
     check(re.search(r"^\s*int evil_hd = 0;", menu_h, re.M), "the row is not Off unless chosen")
     menu = (ROOT / "gpu" / "vk" / "vk_menu.cpp").read_text(encoding="utf-8")
-    check('MENU_HEADING(TAB_GRAPHICS, "Evil HD"),' in menu and '{TAB_GRAPHICS, "Evil HD", &opts.evil_hd, 0, 1, 1, tx_onoff,' in menu,
+    check('MENU_HEADING(TAB_GRAPHICS, "Quality"),' in menu and '{TAB_GRAPHICS, "Evil HD", &opts.evil_hd, 0, 1, 1, tx_onoff,' in menu,
           "the Graphics tab has no Evil HD row, Off and On (its key: evil_hd)")
     row = menu[menu.index('{TAB_GRAPHICS, "Evil HD", &opts.evil_hd'):]
     row = row[:row.index("},") + 2]
     # ((Triforce, 11-25) the row changes at once (F2 too): the foliage reaches the areas entered after; its help says so)
-    check("hn_evil_hd, false, true}" in row and "4 times as far" in row, "the row's help does not tell of the render distance")
+    # ((12-06) in a player's words: "plants drawn farther away")
+    check("hn_evil_hd, false, true}" in row and "drawn farther away" in row, "the row's help does not tell of the render distance")
 
 
 def check_docs():
@@ -160,7 +161,7 @@ def check_docs():
     check("| `HOS_EVIL_HD=0`, `=1`, `HOS_EVIL_HD_DIST=<1..4>` |" in dev, "the development guide has no row for the switches")
     check("| `evil_hd` | 0 Off" in dev, "the options file's table has no evil_hd")
     readme = (ROOT / "readme.md").read_text(encoding="utf-8")
-    check("| Evil HD | Off, On" in readme and "has Evil HD, Upscaling, Anti-aliasing, N64 Classic, Frame generation" in readme, "the readme has no Evil HD row")
+    check("| Evil HD | Off, On" in readme and "Graphics has Quality, Resolution, Detail, Looks" in readme, "the readme has no Evil HD row")
 
 
 def check_game():

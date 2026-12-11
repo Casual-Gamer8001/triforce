@@ -47,6 +47,11 @@ static void create(Cache c) {
         if (!alive.load()) dead_use++;
 }
 int main() {
+    {   // ((Triforce, 12-06) whether the cache is let go: the switch's answer when set, else the Steam Deck's default
+        CHECK(!pcache_gate::let_go_wanted(nullptr, false) && !pcache_gate::let_go_wanted("", false));
+        CHECK(pcache_gate::let_go_wanted(nullptr, true) && pcache_gate::let_go_wanted("", true));
+        CHECK(!pcache_gate::let_go_wanted("0", true) && pcache_gate::let_go_wanted("1", false) && pcache_gate::let_go_wanted("1", true));
+    }
     pcache_gate::Gate gate;
     const Cache cache = 0x5eed;
     {   // (a Use asked for no cache never enters)
@@ -141,6 +146,9 @@ def check_source():
     go = between(draw, "void pcache_let_go(uint64_t avail) {", "\n}\n")
     if 'getenv("RX_VK_PCACHE_RAM")' not in go or "asked.exchange(true)" not in go or "std::thread(" not in go:
         raise SystemExit("the cache is let go without its switch, more than once, or on the thread that asked")
+    # ((Triforce, 12-06) the switch's answer when it is set, else the Steam Deck's default
+    if 'pcache_gate::let_go_wanted(getenv("RX_VK_PCACHE_RAM"), memory_on_deck())' not in go:
+        raise SystemExit("the cache's letting go does not take the Steam Deck's default (pcache_gate.h let_go_wanted)")
     if go.index("pcache_door.close(") > go.index("vkDestroyPipelineCache(dev.device, pcache, nullptr);"):
         raise SystemExit("the cache is destroyed before its gate is closed")
     if "pcache_saved_size.load() < (256ull << 20)" not in go:

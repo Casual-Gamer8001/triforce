@@ -299,16 +299,17 @@ def api_options():
 
 
 # (row, its tab, the Options field, lo, hi, step, the default, the option's name; the launcher's section)
+# ((Triforce, 12-06) the options' rework: the game's own rules on the Gameplay tab, Text size on Display's Interface)
 ROWS = (
-    ("Field of view", "TAB_SYSTEM", "fov", "50", "150", 5, 100, "HOS_OPT_FOV", "Game"),
-    ("Text size", "TAB_SYSTEM", "text_size", "0", "4", 1, 0, "HOS_OPT_TEXT_SIZE", "Game"),
-    ("Camera centering", "TAB_CONTROLS", "camera_centering", "0", "1", 1, 1, "HOS_OPT_CAMERA_CENTERING", "Gameplay"),
-    ("Damage taken", "TAB_SYSTEM", "damage_taken", "0", "3", 1, 1, "HOS_OPT_DAMAGE_TAKEN", "Game"),
-    ("Skip opening", "TAB_SYSTEM", "skip_opening", "0", "1", 1, 0, "HOS_OPT_SKIP_OPENING", "Game"),
-    ("Skip title screen", "TAB_SYSTEM", "skip_title", "0", "1", 1, 0, "HOS_OPT_SKIP_TITLE", "Game"),
-    ("Autosave", "TAB_SYSTEM", "autosave", "0", "1", 1, 1, "HOS_OPT_AUTOSAVE", "Saves & reports"),
-    ("Unlimited amiibo uses", "TAB_SYSTEM", "amiibo_unlimited", "0", "1", 1, 0, "HOS_OPT_AMIIBO_UNLIMITED", "NFC"),
-    ("Mute in background", "TAB_AUDIO", "mute_background", "0", "1", 1, 0, "HOS_OPT_MUTE_BACKGROUND", "Sound"),
+    ("Field of view", "TAB_GAMEPLAY", "fov", "50", "150", 5, 100, "HOS_OPT_FOV", "Game"),
+    ("Text size", "TAB_DISPLAY", "text_size", "0", "4", 1, 0, "HOS_OPT_TEXT_SIZE", "Interface"),
+    ("Camera centering", "TAB_CONTROLS", "camera_centering", "0", "1", 1, 1, "HOS_OPT_CAMERA_CENTERING", "Sticks & camera"),
+    ("Damage taken", "TAB_GAMEPLAY", "damage_taken", "0", "3", 1, 1, "HOS_OPT_DAMAGE_TAKEN", "Game"),
+    ("Skip opening", "TAB_GAMEPLAY", "skip_opening", "0", "1", 1, 0, "HOS_OPT_SKIP_OPENING", "Game"),
+    ("Skip title screen", "TAB_GAMEPLAY", "skip_title", "0", "1", 1, 0, "HOS_OPT_SKIP_TITLE", "Game"),
+    ("Autosave", "TAB_GAMEPLAY", "autosave", "0", "1", 1, 1, "HOS_OPT_AUTOSAVE", "Game"),
+    ("Unlimited amiibo uses", "TAB_GAMEPLAY", "amiibo_unlimited", "0", "1", 1, 0, "HOS_OPT_AMIIBO_UNLIMITED", "amiibo"),
+    ("Mute in background", "TAB_AUDIO", "mute_background", "0", "1", 1, 0, "HOS_OPT_MUTE_BACKGROUND", "Volume"),
     ("Microphone gain", "TAB_AUDIO", "mic_gain", "25", "400", 25, 100, "HOS_OPT_MIC_GAIN", "Microphone"),
 )
 
@@ -613,7 +614,8 @@ int main(void) {
         mine = {name: number for name, number in api.items() if 200 <= number <= 239}
         self.assertEqual(len(set(api.values())), len(api), "two options with one number")
         tabs = {"TAB_SYSTEM": "System", "TAB_CONTROLS": "Controls", "TAB_AUDIO": "Audio", "TAB_DISPLAY": "Display",
-                "TAB_GRAPHICS": "Graphics", "TAB_PAGE": "Controls", "TAB_MOTION": "Controls"}
+                "TAB_GRAPHICS": "Graphics", "TAB_PAGE": "Controls", "TAB_MOTION": "Controls", "TAB_GAMEPLAY": "Gameplay",
+                "TAB_PERFORMANCE": "Performance"}
         for name, tab, field, lo, hi, step, default, option, section in ROWS:
             self.assertEqual(rows.get(name), (tab, field, lo, hi, step), name)
             self.assertEqual(defaults.get(field), default, name + ": default")

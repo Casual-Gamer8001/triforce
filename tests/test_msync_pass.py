@@ -5,7 +5,7 @@ vk_memory.cpp; no game, no GPU).
 buffer into the pool's VRAM mirror as copy regions, a page or a few each, 700 to 1,300 a frame. The write-back diff's
 pass is a copy when its shadow is its destination, so a sync's regions go as that pass's chunks in one dispatch.
 
-This compiles msync_pass.h with wbd_split cut out of vk_memory.cpp and checks: the switch (NVIDIA when not set); which
+This compiles msync_pass.h with wbd_split cut out of vk_memory.cpp and checks: the switch (NVIDIA and AMD when not set); which
 runs go as chunks; that the chunks of runs, applied as the shader applies them, leave the destination as plain copies
 would, byte for byte and nothing else touched, for addresses alike within 16 bytes and not; a vector chunk's addresses
 on 16 bytes and no chunk past 64 KB; the table ring (a table from an atom of its own at atoms 64, 128 and 256, a block
@@ -100,8 +100,10 @@ static void copies_alike(uint64_t src_base, uint64_t dst_base, const std::vector
 
 int main() {
     using namespace msync_pass;
-    CHECK(on(nullptr, true) && !on(nullptr, false) && on("", true) && !on("", false));
-    CHECK(on("1", false) && on("1", true) && !on("0", true) && !on("0", false));
+    // (not set: NVIDIA's and, since 12-03, AMD's; Intel's and the rest copy)
+    CHECK(on(nullptr, 0x10DE) && on(nullptr, 0x1002) && !on(nullptr, 0x8086) && !on(nullptr, 0));
+    CHECK(on("", 0x10DE) && on("", 0x1002) && !on("", 0x8086));
+    CHECK(on("1", 0x8086) && on("1", 0x10DE) && !on("0", 0x10DE) && !on("0", 0x1002) && !on("0", 0x8086));
     CHECK(words(0x1000, 0x2000, 4096) && words(0x1004, 0x2008, 4));
     CHECK(!words(0x1000, 0x2000, 0) && !words(0x1001, 0x2000, 4096) && !words(0x1000, 0x2002, 4096) && !words(0x1000, 0x2000, 4094));
 
@@ -199,7 +201,7 @@ def main():
     mem = (VK / "vk_memory.cpp").read_text(encoding="utf-8").replace("\r\n", "\n")
 
     check('#include "msync_pass.h"' in mem, "vk_memory.cpp does not use msync_pass.h")
-    check('msync_pass::on(getenv("RX_VK_MSYNC_PASS"), dev.props.vendorID == 0x10DE)' in mem, "the switch is not the rule's, on NVIDIA when not set")
+    check('msync_pass::on(getenv("RX_VK_MSYNC_PASS"), dev.props.vendorID)' in mem, "the switch is not the rule's, by the GPU's vendor when not set")
     usage = block(mem, "VkBufferUsageFlags cap_usage() {")
     check("msync_pass_on() ? VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT : 0" in usage,
           "a capture buffer is not made for the pass to read by its address")

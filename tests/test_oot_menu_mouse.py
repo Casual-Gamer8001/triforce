@@ -14,15 +14,24 @@ and R and the wheel turns the pages. A slot whose hit box covers a side of its p
 focus change the game reports from another thread while the setter runs (the mouse's lock held) does not wait for the
 lock, and is the mouse's at its next tick. On a
 list of the title's 60 x 60 marks a row is hit across the line and in the gaps between rows, and the wheel moves the
-focus down a row with the setter, without the pad. On the R button's item choice (a carousel) the wheel presses the
-D-pad's right (down) and left (up), a notch each, one after another, and the mouse is not freed (it stays the
-camera's); it does so with none of its buttons focused too (as it opens: a carousel shows its choice so), and each of its
-frames tells the host it is shown (its mouse's motion then steers nothing: host/nn_hid.c). With the cursor hidden (R held counts as the pad in use) the wheel still moves a list, and moving the mouse
+focus down a row with the setter, without the pad. On the R button's item choice (a carousel) the wheel's notches go to
+the host, which presses the D-pad's right (down) and left (up) for them, a notch each, one after another, and the mouse is
+not freed (it stays the camera's); it does so with none of its buttons focused too (as it opens: a carousel shows its
+choice so), and each of its frames tells the host it is shown (its mouse's motion then steps it, no stick: host/nn_hid.c). With the cursor hidden (R held counts as the pad in use) the wheel still moves a list, and moving the mouse
 points at nothing. A left press on a panel page is a click at its release, and none when the button was let go
 while the pointer was away (another window in front). Once frames go on with no menu holding the mouse, the window is
 told at once. (Triforce) A replay (HOS_INPUT_PLAY) gives the recording's menu choices, not the mouse's: a focus only to a
 button in the screen's list (a guest address from a file: never handed to the game's setter otherwise), an item key only
 to one of Key Items' items and the page's setter; any other is counted as not met.
+(Triforce) On the pause menu only the page shown (the focused button's: its owner's name) takes the mouse: a page turned away
+from keeps its buttons' boxes where it was last drawn, and they are not hit, nor a smaller box of theirs over the page shown.
+A page's slot listed in PAUSE_SLOTS takes the mouse over its frame as drawn, about its slot layout's root pane at its scale,
+and only there: not inside its hit box off the frame, nor that box mirrored, nor the gap to the slot below; a slot not listed
+(a mod's) keeps its hit box mirrored and grown to meet the one below, as before.
+(Triforce) The tab bars' clicks: a click 10 units inside a tab's highlight's edge is that tab's (the pause menu's Collection
+-917 to -462, Equipment -457 to -2, Items 3 to 458, System 463 to 918; the panel's Map 259 to 784, its tabs 520 apart), the L
+and R signs past them; as the game draws the bars and spread over the header by the menus' width factor (Menu sides at
+Extended: host/hos_wide_ui.c hos_wide_ui_tab_spread, a stand-in here).
 (Triforce) The game's Options screen has the mouse with no focused button found, and as the screen that came last when its
 address held another screen before (another vtable). Its rows' kinds are read from the screen's three lists of widgets (the
 button from a widget through the game's look-up f_80df5410, a fake here): a click on a plate is A, on a toggle's value Left
@@ -117,7 +126,13 @@ int rx_option(int id, int otherwise) { return id == HOS_OPT_MODS_SELECTED ? mods
 int hos_save_files_on(void) { return 0; }   /* ((Triforce) no save files here: no Save Select under Mods (tests/test_save_files.py)) */
 int hos_mouse_wheel_take(void) { const int w = wheel_next; wheel_next = 0; return w; }   /* (the wheel only, mouse kept) */
 static int choice_shown;   /* (host/nn_hid.c: the item carousel's frames, told) */
+static float tab_spread_k = 1.0f;   /* ((Triforce) host/hos_wide_ui.c: the tab bars' spread across, 1 as the game draws them) */
+float hos_wide_ui_tab_spread(void) { return tab_spread_k; }
 void hos_mouse_item_choice_shown(void) { choice_shown++; }
+/* ((Triforce) host/nn_hid.c: the wheel's notches over the carousel, which the host presses in turn with the mouse's steps
+   (item_choice_buttons, tests/test_item_choice_steps.py) */
+static int item_wheel_given;
+void hos_mouse_item_wheel(int notches) { item_wheel_given += notches; }
 int hos_mouse_game_pointer(int *x, int *y, int *w, int *h, uint32_t *pressed, int *wheel) {
     *x = ptr_x, *y = ptr_y, *w = 3840, *h = 2160, *pressed = pressed_next, *wheel = wheel_next;
     pressed_next = 0, wheel_next = 0;
@@ -225,6 +240,31 @@ static uint64_t button_new(uint64_t s, float x, float y, float w, float h) {
     return button;
 }
 static void focused(uint64_t button, int on) { *(uint8_t *)GP(button + 56) = (uint8_t)on; }
+/* ((Triforce) a pause menu page object, its name where f_807923a0 finds it: +128, +248, +24 */
+static uint64_t page_new(const char *name) {
+    const uint64_t o = alloc(0x200), a = alloc(0x200), b = alloc(0x40), t = alloc(64);
+    put64(o + 128, a), put64(a + 248, b), put64(b + 24, t), strcpy((char *)GP(t), name);
+    return o;
+}
+/* ((Triforce) a button of a page (its owner at +32), named; its hit box from (x0, y0) to (x1, y1) */
+static uint64_t page_button(uint64_t s, uint64_t page, const char *name, float x0, float y0, float x1, float y1) {
+    const uint64_t button = button_new(s, (x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0), t = alloc(64);
+    put64(button + 32, page), strcpy((char *)GP(t), name), put64(button + 0x18, t);
+    return button;
+}
+/* ((Triforce) a pause menu slot: its button on a page, its hit box (B_Hit_00: x0 to x1, y0 to y1 about the slot's centre, at
+   its scale sc) in its slot layout, whose first pane (the root) is at the slot's centre (cx, cy) at that scale, and its
+   second box (the picture's) there too */
+static uint64_t slot_new(uint64_t s, uint64_t page, const char *name, float cx, float cy, float sc, float x0, float x1, float y0,
+                         float y1) {
+    const uint64_t button = page_button(s, page, name, cx, cy, cx + 1, cy + 1);
+    const uint64_t box = get64(button + 0x58), lay = alloc(0x200), root = alloc(0xb0);
+    put64(box + 0x18, lay), put64(lay + 0x100, root);
+    putf(box + 0x84, x0 * sc), putf(box + 0x88, y0 * sc), putf(box + 0x8c, (x1 - x0) * sc), putf(box + 0x90, (y1 - y0) * sc);
+    putf(box + 0xd8, sc), putf(box + 0xfc, cx), putf(box + 0x100, cy);
+    putf(root + 0x28, sc), putf(root + 0x38, sc), putf(root + 0x4c, cx), putf(root + 0x50, cy);
+    return button;
+}
 
 static Ctx ctx;
 static int fails;
@@ -378,22 +418,24 @@ int main(void) {
     menu_frees = 0;
     frame(choice, 300, 0);
     CHECK(menu_frees == 0 && focus_calls == 0 && focus_asked != c1);   /* no freed mouse, no pointing */
-    wheel_next = -1;
+    /* ((Triforce) the notches go to the host's steps (item_choice_buttons: 60 ms a press, 120 ms apart, 6 at most waiting),
+       not to the taps: down is right (negative), up left */
+    wheel_next = -1, item_wheel_given = 0;
     frame(choice, -300, 0);
-    CHECK(!strcmp(taps, "0.000:RIGHT/60;") && focus_calls == 0);   /* down: right, a press */
+    CHECK(item_wheel_given == -1 && !taps[0] && focus_calls == 0);   /* down: right, a press */
     reset();
-    wheel_next = 2;
-    frame(choice, -300, 0);   /* (the next frame: each press after the last has been let go, 120 ms on) */
-    CHECK(!strcmp(taps, "0.103:LEFT/60,0.223:LEFT/60;") && focus_calls == 0);   /* up two notches: left twice */
-    reset();
-    wheel_next = -20;
-    frame(choice, -300, 0);   /* (a long spin: no more than 0.72 s of presses queued) */
-    CHECK(!strcmp(taps, "0.327:RIGHT/60,0.447:RIGHT/60,0.567:RIGHT/60,0.687:RIGHT/60;"));
-    clock_ns += 2000000000LL;   /* (2 s on, all let go: the next press at once) */
-    reset();
-    wheel_next = -1;
+    wheel_next = 2, item_wheel_given = 0;
     frame(choice, -300, 0);
-    CHECK(!strcmp(taps, "0.000:RIGHT/60;"));
+    CHECK(item_wheel_given == 2 && !taps[0] && focus_calls == 0);   /* up two notches: left twice */
+    reset();
+    wheel_next = -20, item_wheel_given = 0;
+    frame(choice, -300, 0);   /* (a long spin: the host keeps 6 of them) */
+    CHECK(item_wheel_given == -20 && !taps[0]);
+    clock_ns += 2000000000LL;
+    reset();
+    wheel_next = -1, item_wheel_given = 0;
+    frame(choice, -300, 0);
+    CHECK(item_wheel_given == -1);
     CHECK(choice_shown > 0);   /* (its frames told the host) */
     /* The carousel opened again (Q, L held, or R) with none of its buttons focused, as it shows its choice on opening:
        still the mouse's screen, the wheel turns it, and its frames tell the host */
@@ -404,9 +446,9 @@ int main(void) {
     frame(choice2, -300, 0);
     CHECK(choice_shown == 1);
     reset();
-    wheel_next = -1;
+    wheel_next = -1, item_wheel_given = 0;
     frame(choice2, -300, 0);
-    CHECK(!strcmp(taps, "0.000:RIGHT/60;") && focus_calls == 0);   /* down: right, a press */
+    CHECK(item_wheel_given == -1 && focus_calls == 0);   /* down: right, a press */
     wheel_next = 0;
 
     /* A panel page's click is at the release. Key Items: the left button pressed on the R sign and let go there is R */
@@ -638,6 +680,159 @@ int main(void) {
     CHECK(movie_met == 2 && movie_missed == 3);
     CHECK(movie_focus >= 1 && movie_items == 1);   /* (the setters offer what they gave to a recording) */
     movie_playing = 0;
+
+    /* ((Triforce) The pause menu's page shown alone takes the mouse. Collection shown (its bag slot focused); the Items page
+       turned away from left its slot below Collection's column and a small box inside Collection's heart piece */
+    clock_ns += 2000000000LL;
+    const uint64_t pp = screen_new(0x84c0baa8ULL);
+    const uint64_t collection = page_new("PaCollectMenu_00"), items = page_new("PaItemMenu_00");
+    const uint64_t left = page_button(pp, items, "-", 1437, -1060, 1697, -744);
+    const uint64_t small = page_button(pp, items, "-", -100, 300, 0, 400);
+    const uint64_t bag = page_button(pp, collection, "-", 1396, -923, 1616, -657);
+    const uint64_t heart = page_button(pp, collection, "-", -264, 136, 236, 764);
+    focused(bag, 1);
+    hos_oot_menu_focus(&ctx, pp, bag, 0);
+    frame(pp, 1500, -800);   /* (the screen seen, its focus found: the mouse is for it) */
+    reset();
+    pressed_next = HOS_MOUSE_LEFT;
+    frame(pp, 1500, -790);
+    CHECK(strstr(taps, ":A/80") != NULL);   /* Collection's own slot */
+    reset();
+    pressed_next = HOS_MOUSE_LEFT;
+    frame(pp, 1570, -1000);
+    CHECK(taps[0] == 0 && focus_calls == 0);   /* below Collection's column: Items' slot left there is not shown */
+    reset();
+    frame(pp, -50, 350);
+    CHECK(focus_asked == heart);   /* the heart piece, not a smaller box of a page not shown */
+    focused(bag, 0), focused(left, 1);   /* (the Items page shown: its own buttons, not Collection's) */
+    reset();
+    pressed_next = HOS_MOUSE_LEFT;
+    frame(pp, 1570, -990);
+    CHECK(strstr(taps, ":A/80") != NULL);
+    reset();
+    frame(pp, -50, 340);
+    CHECK(focus_asked == small);
+    reset();
+    pressed_next = HOS_MOUSE_LEFT;
+    frame(pp, 100, 600);
+    CHECK(taps[0] == 0 && focus_calls == 0);   /* Collection's heart piece, its page not shown */
+
+    /* ((Triforce) The pause menu's slots take the mouse over their frames only (PAUSE_SLOTS). Equipment: the hexagon under the
+       tunics, its hit box 800 wide; Items: a slot whose hit box covers only the right of its frame, at a scale of 0.9, two
+       squares one above the other 300 apart, and two slots not listed (a mod's): one whose hit box covers only the right of
+       its picture, and one 300 below it */
+    clock_ns += 2000000000LL;
+    const uint64_t ps3 = screen_new(0x84c0baa8ULL);
+    const uint64_t equipment = page_new("PaEquipmentMenu_00"), items3 = page_new("PaItemMenu_00");
+    const uint64_t head = slot_new(ps3, equipment, "Pa_HeadEquip_00", -1300, -700, 1, -194, 606, -160, 160);
+    const uint64_t five = slot_new(ps3, items3, "Pa_ItemIcon_05", -1686, -278, 0.9f, 30, 130, -110, 110);
+    const uint64_t upper = slot_new(ps3, items3, "Pa_ItemIcon_17", -800, 0, 1, -130, 130, -110, 110);
+    const uint64_t lower = slot_new(ps3, items3, "Pa_ItemIcon_18", -800, -300, 1, -130, 130, -110, 110);
+    const uint64_t odd = slot_new(ps3, items3, "Pa_ModIcon_00", 1200, 500, 1, 30, 130, -110, 110);
+    const uint64_t odd_below = slot_new(ps3, items3, "Pa_ModIcon_01", 1200, 200, 1, -130, 130, -110, 110);
+    focused(head, 1);
+    hos_oot_menu_focus(&ctx, ps3, head, 0);
+    frame(ps3, -1300, -700);
+    reset();
+    pressed_next = HOS_MOUSE_LEFT;
+    frame(ps3, -1300 - 150, -700 + 130);
+    CHECK(strstr(taps, ":A/80") != NULL);   /* the hexagon's corner */
+    reset();
+    pressed_next = HOS_MOUSE_LEFT;
+    frame(ps3, -1300 + 400, -700);
+    CHECK(taps[0] == 0 && focus_calls == 0);   /* right of the hexagon, inside its hit box */
+    reset();
+    pressed_next = HOS_MOUSE_LEFT;
+    frame(ps3, -1300 - 400, -700);
+    CHECK(taps[0] == 0 && focus_calls == 0);   /* left of it, inside the hit box mirrored */
+    focused(head, 0), focused(upper, 1);   /* (the Items page shown) */
+    reset();
+    frame(ps3, -1686 - 0.9f * 125, -278);
+    CHECK(focus_asked == five);   /* the left of its frame, off its hit box */
+    reset();
+    pressed_next = HOS_MOUSE_LEFT;
+    frame(ps3, -1686 + 0.9f * 140, -278);
+    CHECK(taps[0] == 0 && focus_calls == 0);   /* past its frame's right */
+    reset();
+    pressed_next = HOS_MOUSE_LEFT;
+    frame(ps3, -800, -120);
+    CHECK(strstr(taps, ":A/80") != NULL);   /* the upper square's frame, below its hit box */
+    reset();
+    pressed_next = HOS_MOUSE_LEFT;
+    frame(ps3, -800, -150);
+    CHECK(taps[0] == 0 && focus_calls == 0);   /* between the two squares: neither */
+    reset();
+    frame(ps3, -800, -180);
+    CHECK(focus_asked == lower);
+    reset();
+    frame(ps3, 1200 - 100, 500);
+    CHECK(focus_asked == odd);   /* an unlisted slot's hit box mirrored, as before */
+    reset();
+    frame(ps3, 1200, 340);
+    CHECK(focus_asked == odd_below);   /* the one below grown up to meet it, as before */
+    reset();
+    frame(ps3, 1200, 360);
+    CHECK(focus_asked == odd);   /* grown down over the gap, as before */
+
+    /* ((Triforce) The tab bars' clicks, 10 inside each tab's edges, as the game draws the bars and spread (21:9 at Extended).
+       The pause menu's: a page per tab (its button focused for it); a click on the page shown's tab is nothing, on another
+       L or R toward it, on a sign that sign */
+    static const char *const tab_names[4] = {"PaCollectMenu_00", "PaEquipmentMenu_00", "PaItemMenu_00", "PaSystemMenu_00"};
+    static const struct { float x; int page; const char *tap; } pause_clicks[] = {
+        {-927, 0, "0:L/120;"}, {-907, 0, ""}, {-472, 0, ""}, {-447, 0, "0:R/120;"}, {-12, 1, ""}, {13, 1, "0:R/120;"},
+        {-12, 2, "0:L/120;"}, {13, 2, ""}, {448, 2, ""}, {473, 2, "0:R/120;"}, {448, 3, "0:L/120;"}, {473, 3, ""},
+        {908, 3, ""}, {928, 3, "0:R/120;"},
+    };
+    static const struct { float x; uint64_t vt; const char *tap; } panel_clicks[] = {
+        {-794, 0x84c07798ULL, "0:L/75;"}, {-774, 0x84c07798ULL, ""}, {-271, 0x84c07798ULL, ""}, {-251, 0x84c07798ULL, "0:R/75;"},
+        {-271, 0x84c04a18ULL, "0:L/75;"}, {-251, 0x84c04a18ULL, ""}, {249, 0x84c04a18ULL, ""}, {269, 0x84c04a18ULL, "0:R/75;"},
+        {774, 0x84c08aa0ULL, ""}, {794, 0x84c08aa0ULL, "0:R/75;"},   /* (the Map page: the panel's frame running alone) */
+    };
+    const float spreads[2] = {1.0f, (3440.0f / 1440.0f) / (16.0f / 9.0f)};
+    for (int si = 0; si < 2; si++) {
+        tab_spread_k = spreads[si];
+        clock_ns += 5000000000LL;
+        const uint64_t pt = screen_new(0x84c0baa8ULL);
+        uint64_t tb[4];
+        for (int i = 0; i < 4; i++) tb[i] = page_button(pt, page_new(tab_names[i]), "-", -1500 + 300 * i, -200, -1400 + 300 * i, -100);
+        int shown = -1;
+        for (size_t i = 0; i < sizeof pause_clicks / sizeof *pause_clicks; i++) {
+            if (pause_clicks[i].page != shown) {
+                if (shown >= 0) focused(tb[shown], 0);
+                shown = pause_clicks[i].page;
+                focused(tb[shown], 1);
+                hos_oot_menu_focus(&ctx, pt, tb[shown], 0);
+            }
+            frame(pt, 0, -600);
+            clock_ns += 300000000LL;   /* (the page settled: a tab's step is not taken while one slides in) */
+            reset();
+            pressed_next = HOS_MOUSE_LEFT;
+            frame(pt, pause_clicks[i].x * tab_spread_k, 1000);
+            if (strcmp(taps, pause_clicks[i].tap))
+                printf("the pause menu's bar at %.0f (spread %.3f), page %d: \"%s\"\n", pause_clicks[i].x, tab_spread_k,
+                       pause_clicks[i].page, taps);
+            CHECK(!strcmp(taps, pause_clicks[i].tap));
+        }
+        for (size_t i = 0; i < sizeof panel_clicks / sizeof *panel_clicks; i++) {
+            clock_ns += 5000000000LL;   /* (a page of its own each: the one before gone, its tab's steps given up) */
+            const uint64_t panel = screen_new(panel_clicks[i].vt);
+            frame(panel, 0, -600);
+            frame(panel, 0, -610);
+            clock_ns += 300000000LL;
+            frame(panel, 0, -600);
+            reset();
+            pressed_next = HOS_MOUSE_LEFT, left_held = 1;   /* (a panel page's click is at the release) */
+            frame(panel, panel_clicks[i].x * tab_spread_k, 1000);
+            left_held = 0;
+            frame(panel, panel_clicks[i].x * tab_spread_k, 1000);
+            frame(panel, panel_clicks[i].x * tab_spread_k, 1000);   /* (a tab's step: the frame after) */
+            if (strcmp(taps, panel_clicks[i].tap))
+                printf("the panel's bar at %.0f (spread %.3f), page vtable %#llx: \"%s\"\n", panel_clicks[i].x, tab_spread_k,
+                       (unsigned long long)panel_clicks[i].vt, taps);
+            CHECK(!strcmp(taps, panel_clicks[i].tap));
+        }
+    }
+    tab_spread_k = 1.0f;
     if (!fails) printf("PASS\n");
     return fails != 0;
 }
@@ -754,7 +949,10 @@ class OotOptionsScreenTests(unittest.TestCase):
 
 # ((Triforce) host/oot_title_movie.c's, which every menu screen's update tells its class: tests/test_oot_title_movie.py has
 # what is made of it; here only taken)
-MENU_TICK = "\nvoid oot_menu_screen_tick(unsigned long long screen_class) { (void)screen_class; }\n"
+MENU_TICK = ("\nvoid oot_menu_screen_tick(unsigned long long screen_class) { (void)screen_class; }\n"
+             # ((Triforce) host/radial_menu_game.c: the radial menus' pause page focus and the HUD's D-pad icons: none here)
+             "void hos_radial_menu_focus(uint64_t screen, uint64_t pane) { (void)screen, (void)pane; }\n"
+             "void hos_radial_screen_tick(Ctx *c, uint64_t screen) { (void)c, (void)screen; }\n")
 # ((Triforce, 11-19) host/hos_bench.h's two calls oot_menu.c makes, benchmark mode off: the menus as a player has them)
 HOS_BENCH_H = """#pragma once
 #include <stdint.h>
@@ -797,13 +995,16 @@ class OotMenuMouseTests(unittest.TestCase):
             run = subprocess.run([str(binary)], text=True, capture_output=True, timeout=30)
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
-    def test_the_linux_tick_does_not_tell_the_host(self):
-        """(L1) Linux has no carousel wheel (host/posix/display_sdl.c's hos_mouse_wheel_take gives none), so its tick must
-        not tell the host of the carousel: the host would zero the mouse's stick there and leave it no way to steer."""
+    def test_the_linux_tick_tells_the_host(self):
+        """(L1, (Triforce) since the mouse's steps) Linux has no carousel wheel (host/posix/display_sdl.c's hos_mouse_wheel_take
+        gives none), and its tick told the host nothing of the carousel, so there the mouse as the stick still ran the choice to
+        the row's end. The host now steps the row by the mouse's motion (host/nn_hid.c item_choice_buttons): its tick tells
+        the host on every system, so Linux steps it as Windows does."""
         menu = (ROOT / "host" / "oot_menu.c").read_text(encoding="utf-8")
         seen = menu[menu.index("static void item_choice_seen(uint64_t screen) {"):]
         seen = seen[:seen.index("\n}\n")]
-        self.assertIn("#ifdef _WIN32\n    if (peek64(screen) == ITEM_CHOICE_VTABLE) hos_mouse_item_choice_shown();\n#endif", seen)
+        self.assertIn("    if (peek64(screen) == ITEM_CHOICE_VTABLE) hos_mouse_item_choice_shown();", seen)
+        self.assertNotIn("_WIN32", seen)
 
 
 if __name__ == "__main__":

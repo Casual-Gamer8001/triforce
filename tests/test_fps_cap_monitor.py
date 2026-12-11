@@ -168,8 +168,9 @@ def main():
     check("if (id == HOS_OPT_DISPLAY_CAP) return fps_cap::of_display(display_refresh_mhz());" in replay,
           "the renderer does not answer HOS_OPT_DISPLAY_CAP with fps_cap.h's rule for the window's display")
     menu = (ROOT / "gpu/vk/vk_menu.cpp").read_text(encoding="utf-8")
-    # ((Triforce, options_version 7) the Graphics tab's Frame rate & latency group: Frame rate cap)
-    check(re.search(r'\{TAB_GRAPHICS, "Frame rate cap", &opts\.fps_cap, -3, 7, 1, tx_fps_cap,', menu),
+    # ((Triforce, options_version 7) the Graphics tab's Frame rate & latency group: Frame rate cap; ((12-06)) the Performance tab's
+    # Frame rate group)
+    check(re.search(r'\{TAB_PERFORMANCE, "Frame rate cap", &opts\.fps_cap, -3, 7, 1, tx_fps_cap,', menu),
           "the Frame rate cap row does not go from 30 (-3) to Monitor's rate (6) and Uncapped (7)")
     label = block(menu, "const char* tx_fps_cap(int v) {")
     check("fps_cap::of_display(display_refresh_mhz())" in label and '"Monitor\'s rate (%d)"' in label,

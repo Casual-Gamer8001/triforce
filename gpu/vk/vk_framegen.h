@@ -79,6 +79,19 @@ bool framegen_world_target(const Texture* picture, VkImageView* view);
 /// (counters, logged at the first and every 4096th: tagged draws seen by the replay; those drawn a second time)
 void world_ui_note_tagged();
 void world_ui_note_second();
+/// ((Triforce) RX_VK_FG_HOLD_2D=1, off unless set) Frame generation holds on the game's 2D screens, its menus, movies and
+/// loading screens (no 3D gameplay scene in this frame or the two before: framegen_scene_now): the game's frame alone,
+/// whichever maker the row has (the renderer's own, AMD FSR 3.1, AMD FSR 4, NGX's DLSS), no made frame and no blend into
+/// the first 3D frame after. Read once
+bool framegen_hold_2d();
+/// The gameplay upscale's dispatch (vk_draw.cpp: the network's own, a stand-in in its place, or upscale_stub's in place of one
+/// that did not translate), its input and its output at out_level: this frame has a 3D gameplay scene. known: one of the
+/// gameplay networks (into the scene's format); another network of the upscale's shape only when it scales up the size of
+/// this frame's scene (vk_fsr3_inputs.h scene_seen), so a movie's or the pause screen's model view never counts. Nothing
+/// unless framegen_hold_2d and frame generation are on. True: noted
+bool framegen_note_scene_upscale(bool known, const Texture* in, const Texture* out, uint32_t out_level);
+/// A 3D gameplay scene was noted (framegen_note_scene_upscale) in this frame or the two before
+bool framegen_scene_now();
 /// ((Triforce) 11-24) Who made the last set's frames (the FPS counter's Frame generation line, vk_menu.cpp perf_framegen_text)
 enum { kMakerNone = 0, kMakerOwn = 1, kMakerFsr3 = 2, kMakerAmd = 3, kMakerNgx = 4 };
 int framegen_maker();

@@ -276,6 +276,7 @@ const MkwVkWindow* prep_window = &sdl;
 
 // ---- vk_main.cpp's own code
 bool open_window_surface(bool log_failure);
+VkResult last_surface_caps_result = VK_SUCCESS;   // (create_swapchain's note of its query's answer, for the start's retry)
 @SURFACE_RECOVER@
 @INVALIDATE@
 @OPEN@
@@ -593,7 +594,11 @@ def check_source(main, replay, swap, image, out):
     check("open_window_surface" not in start and "vkCreateWin32SurfaceKHR(dev.instance, &si, nullptr, &dev.surface)" in start and
           "w->create_surface(w->window, (void*)dev.instance, (void*)&dev.surface)" in start and start.count("choose_present_queue();") == 2,
           "start() was changed: the first surface is the startup's own code")
-    check(main.count("vkDestroySurfaceKHR(") == 2, "the surface is destroyed somewhere else than the two places of the recovery")
+    # (and create_startup_swapchain's, before start() has a chain: the first query's moment of VK_ERROR_UNKNOWN,
+    # tests/test_vk_startup_surface_retry.py)
+    startup = block(main, "bool create_startup_swapchain(uint32_t width, uint32_t height) {")
+    check(main.count("vkDestroySurfaceKHR(") == 3 and startup.count("vkDestroySurfaceKHR(") == 1,
+          "the surface is destroyed somewhere else than the two places of the recovery and the start's retry")
     docs = (ROOT / "docs" / "development.md").read_text(encoding="utf-8")
     check("| `RX_VK_SURFACE_RECOVER=0` |" in docs and "tests/test_present_surface_lost.py" in docs, "docs/development.md has no row for RX_VK_SURFACE_RECOVER")
 

@@ -1311,6 +1311,7 @@ void hos_stall_host_presented(void) {
    each of the game's presents, from its presenting thread (one at a time: the watch's state needs no lock); a look at the
    renderer's counts once a second, nothing after the watch ended */
 #include "boot_stall.h"
+#include "../gpu/vk/startup_guard.h"   /* ((Triforce) HOS_OPT_REPLAY_LOG */
 void hos_boot_stall_presented(void) {
     static int64_t limit_ns = -1;
     static BootStall watch;
@@ -1333,6 +1334,10 @@ void hos_boot_stall_presented(void) {
             (long long)(limit_ns / 1000000000LL), (long long)hos_present_count, (long long)draws);
     hos_thread_snapshot("the start's black screen");
     hos_kernel_waiters_dump();
+    {   /* ((Triforce, 12-08) and the replay's own state: its stopped queues and the events they wait for (gpu/vk/startup_guard.h) */
+        int rx_option(int id, int otherwise);
+        rx_option(HOS_OPT_REPLAY_LOG, 0);
+    }
     hos_log_flush();
 }
 

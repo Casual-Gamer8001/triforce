@@ -63,6 +63,8 @@ static FILE* t_fopen(const char* path, const char* mode) {
     return fopen(t_meminfo, mode);
 }
 #define fopen t_fopen
+static bool t_deck;   // ((Triforce, 12-06) memory_on_deck's answer: the Steam Deck's default reserve)
+bool memory_on_deck() { return t_deck; }
 @CUT@
 #undef fopen
 static void meminfo(long long avail_mb, long long swap_total_mb, long long swap_free_mb) {
@@ -128,6 +130,25 @@ int main(int argc, char** argv) {
         meminfo(9000, 0, 0);   // (the file says plenty, and no swap: the played values are over it)
         swap_hold_step(30);
         CHECK(memory_swap_hold() && memory_swap_cut() == 460 * MB && said("(2000 MB available, 100 MB of swap free: 460 MB short"));
+    } else if (mode == "deck") {   // ((Triforce, 12-06) on the Steam Deck, RX_VK_SWAP_RESERVE_MB not set: Source A's 2560
+        t_deck = true;
+        meminfo(2000, 8192, 100);
+        swap_hold_step(30);
+        CHECK(t_opens == 1 && memory_swap_hold() && memory_swap_cut() == 460 * MB &&
+              said("vk: swap hold: on (2000 MB available, 100 MB of swap free: 460 MB short of 1536 MB available or 2560 MB with the swap)"));
+        meminfo(1300, 16384, 15000);   // (a Deck with a big swapfile: short by MemAvailable alone)
+        swap_hold_step(60);
+        CHECK(memory_swap_hold() && memory_swap_cut() == 236 * MB);
+    } else if (mode == "deck-off") {   // on the Steam Deck with RX_VK_SWAP_RESERVE_MB=0: no hold, nothing read
+        t_deck = true;
+        meminfo(200, 8192, 0);
+        for (uint64_t p = 0; p <= 600; p++) swap_hold_step(p);
+        CHECK(t_opens == 0 && !memory_swap_hold() && memory_swap_cut() == 0 && logged.empty());
+    } else if (mode == "deck-set") {   // on the Steam Deck with RX_VK_SWAP_RESERVE_MB=4096: the switch's reserve
+        t_deck = true;
+        meminfo(2000, 8192, 1000);
+        swap_hold_step(30);
+        CHECK(memory_swap_hold() && memory_swap_cut() == 1096 * MB && said("or 4096 MB with the swap)"));
     } else return 2;
     if (fails) printf("linux pressure, the hold (%s): FAILED (%d of %d checks)\n", mode.c_str(), fails, checks);
     else printf("linux pressure, the hold (%s): all %d checks passed\n", mode.c_str(), checks);
@@ -171,7 +192,7 @@ def check_source():
         raise SystemExit("FAIL: vk_memory.cpp: the swap hold's code was not found")
     hold = mem[mem.index(first):mem.index(last)] + block(mem, last, "vk_memory.cpp")
     step = block(hold, "void swap_hold_step(uint64_t presents) {", "the hold")
-    in_order(step, ['static const uint64_t reserve = linux_pressure::reserve_of(getenv("RX_VK_SWAP_RESERVE_MB"));',
+    in_order(step, ['static const uint64_t reserve = linux_pressure::reserve_with_default(getenv("RX_VK_SWAP_RESERVE_MB"), memory_on_deck());',
                     "if (!reserve || presents % linux_pressure::kSampleEvery) return;",
                     'getenv("RX_VK_TEST_AVAIL_MB")', 'getenv("RX_VK_TEST_SWAP_MB")', 'fopen("/proc/meminfo", "r")',
                     "linux_pressure::sample_of(linux_pressure::parse(text), test_avail, test_swap);",
@@ -183,6 +204,13 @@ def check_source():
              "memory_ram_watch does not step the hold off Windows only, before its own look every 60 presents")
     if mem.count("swap_hold_step(presents);") != 1:
         raise SystemExit("FAIL: the hold is stepped from more than one place (Windows keeps its own rules)")
+    # ((Triforce, 12-06) the Steam Deck's default: decided by the GPU clock's rule, once, and never before the device is made
+    deck = block(mem, "bool memory_on_deck() {", "vk_memory.cpp")
+    in_order(deck, ["if (dev.device == VK_NULL_HANDLE) return false;", "static const bool deck = mkwvk::gpu_clock::deck_apu(",
+                    "dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU", 'getenv("SteamDeck")', "return deck;"],
+             "memory_on_deck does not ask the GPU clock's Deck rule once the device is made")
+    if '#include "gpu_clock.h"' not in mem or "bool memory_on_deck();" not in api:
+        raise SystemExit("FAIL: vk_memory.cpp does not include gpu_clock.h, or vk_internal.h does not declare memory_on_deck")
     # the valves
     free = block(mem, "void cap_buf_free(VkBuffer buffer, VmaAllocation alloc, void* map, uint64_t size, bool from_worker = false) {",
                  "vk_memory.cpp")
@@ -231,7 +259,9 @@ def main():
         subprocess.run(flags + ["-Wno-unused-function", str(src), "-o", str(exe)], check=True)
         clean = {k: v for k, v in os.environ.items() if k not in ("RX_VK_SWAP_RESERVE_MB", "RX_VK_TEST_SWAP_MB", "RX_VK_TEST_AVAIL_MB")}
         for mode, env in (("off", {}), ("off", {"RX_VK_SWAP_RESERVE_MB": "0"}), ("on", {"RX_VK_SWAP_RESERVE_MB": "2560"}),
-                          ("played", {"RX_VK_SWAP_RESERVE_MB": "2560", "RX_VK_TEST_SWAP_MB": "100", "RX_VK_TEST_AVAIL_MB": "2000"})):
+                          ("played", {"RX_VK_SWAP_RESERVE_MB": "2560", "RX_VK_TEST_SWAP_MB": "100", "RX_VK_TEST_AVAIL_MB": "2000"}),
+                          ("deck", {}), ("deck", {"RX_VK_SWAP_RESERVE_MB": ""}), ("deck-off", {"RX_VK_SWAP_RESERVE_MB": "0"}),
+                          ("deck-set", {"RX_VK_SWAP_RESERVE_MB": "4096"})):
             r = subprocess.run([str(exe), mode, str(tmp / "meminfo.txt")], capture_output=True, text=True, env=dict(clean, **env))
             print(r.stdout.rstrip())
             if r.returncode:

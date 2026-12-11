@@ -162,22 +162,24 @@ int main() {
 
 def check_sources(menu, header, api, replay, readme):
     table = menu[menu.index("Row rows[] = {"):menu.index("constexpr int kRowsEnd")]
-    # a row for every slot, after Bug capture (F8) and its heading, before the Controls tab's rows
+    # a row for every slot, after its heading, the Gameplay tab's last group (12-06: the System tab's before), before the System tab's rows
     slots = int(re.search(r"constexpr int kSlots = (\d+);", (ROOT / "gpu/vk/mod_cheat_rows.h").read_text(encoding="utf-8")).group(1))
     starts = [int(n) for n in re.findall(r"MOD_CHEAT_ROWS8\((\d+)\)", table)]
     check(starts == list(range(0, slots, 8)) and slots % 8 == 0, "the table has no row for every slot: %r" % starts)
     check(menu.count("MOD_CHEAT_ROW(i + ") == 7 and "MOD_CHEAT_ROW(i) MOD_CHEAT_ROW(i + 1)" in menu, "MOD_CHEAT_ROWS8 is not eight rows")
-    check("#define MOD_CHEAT_ROW(i) {TAB_SYSTEM, mod_cheats.names[i], nullptr, 0, 0, 0, nullptr, kModCheatHelp, nullptr, false, true}," in menu,
-          "a cheat's row is not a row of the System tab without a value of the options file")
-    at = table.index('{TAB_SYSTEM, "Bug capture (F8)", nullptr,')
+    check("#define MOD_CHEAT_ROW(i) {TAB_GAMEPLAY, mod_cheats.names[i], nullptr, 0, 0, 0, nullptr, kModCheatHelp, nullptr, false, true}," in menu,
+          "a cheat's row is not a row of the Gameplay tab without a value of the options file")
+    at = table.index('{TAB_GAMEPLAY, "Unlimited amiibo uses", &opts.amiibo_unlimited,')
     # ((Triforce, options_version 7) the heading is a group's: MENU_HEADING, hidden while its group's rows are)
     check("#define MENU_HEADING(tab, title) {tab, title, nullptr, 0, 0, 0, nullptr, nullptr, nullptr, false, true, -1, true}" in menu,
           "a group's heading is not a row without a value that the selection steps over")
-    heading = table.index('MENU_HEADING(TAB_SYSTEM, "Mod cheats"),')
-    check(at < heading < table.index("MOD_CHEAT_ROWS8(0)") < table.index("// ---- Controls ("), "the cheats' rows do not stand after Bug capture (F8) on the System tab")
+    heading = table.index('MENU_HEADING(TAB_GAMEPLAY, "Mod cheats"),')
+    check(at < heading < table.index("MOD_CHEAT_ROWS8(0)") < table.index("// ---- System ----"),
+          "the cheats' rows do not stand after the amiibo group on the Gameplay tab")
     check('constexpr char kModCheatHeading[] = "Mod cheats";' in menu, "the heading's name in the table is not the one row_shown tells it by")
     check(re.search(r"static_assert\(mod_cheat_rows::kSlots == %d," % slots, menu), "nothing holds the table to the list's slots")
-    check('bool ini_row(const Row& r) { return r.value && r.value != &opts.language && !is_merged(r.value) && r.value != &output_pick; }' in menu, "a row without a value may be a row of the options file now")
+    # ((Triforce) and DLSS 5's preset, which says what its rows hold, is not saved either: dlss5_unsaved)
+    check('bool ini_row(const Row& r) {\n    return r.value && r.value != &opts.language && !is_merged(r.value) && r.value != &output_pick &&' in menu, "a row without a value may be a row of the options file now")
     # shown only once named
     shown = block(menu, "bool row_shown(int i) {")
     check("(!rows[i].heading || strcmp(rows[i].name, kModCheatHeading) || mod_cheats.shown() > 0)" in shown

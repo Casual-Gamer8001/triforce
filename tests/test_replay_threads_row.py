@@ -173,7 +173,7 @@ def main():
     # the Debug tab draws a row of more than two values as a choice (its Developer rows were Off and On alone). ((Triforce,
     # 11-17) The tab is drawn by draw_options' own loop now: only a row of On and Off is halves there)
     draw = function(menu, "void draw_options(") + function(menu, "float row_value_cell(")   # ((Triforce) its value cells
-    check("} else if (r.text == tx_onoff && !fixed) {" in draw and "choice_cell(c, va, vb, r.text(*r.value), selected, left, right, fixed);" in draw
+    check("} else if ((r.text == tx_onoff || r.text == tx_dlss5) && !fixed) {" in draw and "choice_cell(c, va, vb, r.text(*r.value), selected, left, right, fixed);" in draw
           and "if (cur_tab == TAB_DEBUG) listed = debug_list(list);" in draw,
           "the Debug tab draws the Replay helper threads row as Off and On halves")
     guide = (ROOT / "docs/development.md").read_text(encoding="utf-8")

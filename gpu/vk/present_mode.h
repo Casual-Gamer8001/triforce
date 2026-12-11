@@ -11,8 +11,16 @@
    either way. Where On is immediate already (Windows without mailbox) Off changes nothing, and where the surface lists
    no immediate Off is On.
 
-   RX_VK_FIFO (set) forces FIFO, and RX_VK_IMMEDIATE (set) asks for immediate, over the row, as before it. */
+   RX_VK_FIFO (set) forces FIFO, and RX_VK_IMMEDIATE (set) asks for immediate, over the row, as before it.
+
+   ((Triforce, 12-08) RX_VK_VSYNC_AUTO_FIFO (auto_fifo): VSync On asks for FIFO, as Every refresh. With NVIDIA's driver on
+   Linux, mailbox was seen to stall the render thread now and then: a game frame's replay took 3 to 4 times its usual time
+   for the same draws, 40-70 ms frames every 1-3 s while moving (an RTX 3060, driver 620.73, KDE Wayland, a 60 Hz TV, the 60
+   fps cap: 112 frames of 40 ms or more in 120 s with mailbox, none in 70 s with FIFO, p99 47-53 ms against 18-19 ms). Why
+   mailbox stalls there is not known. FIFO holds a frame to the refresh, so this changes when frames are shown: off unless
+   set. 1: with NVIDIA's driver on Linux; 2: with any driver (an A/B elsewhere); unset or 0: off, as before) */
 #pragma once
+#include <cstdlib>
 
 namespace mkwvk::present_mode {
 
@@ -28,5 +36,12 @@ inline Mode choose(bool mailbox, bool immediate, bool vsync, bool windows, bool 
 }
 
 inline const char* name(int mode) { return mode == kMailbox ? "mailbox" : mode == kImmediate ? "immediate" : "fifo"; }
+
+/// RX_VK_VSYNC_AUTO_FIFO (value, null when unset): VSync On is FIFO. 1 where nvidia_linux (NVIDIA's driver, a Linux build),
+/// 2 or more anywhere; unset, 0 or anything else: no
+inline bool auto_fifo(const char* value, bool nvidia_linux) {
+    const int v = value && *value ? std::atoi(value) : 0;
+    return v >= 2 || (v == 1 && nvidia_linux);
+}
 
 } // namespace mkwvk::present_mode

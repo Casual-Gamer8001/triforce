@@ -58,6 +58,8 @@ static int16_t adpcm_sample(Voice *v, const WB *w, int64_t s) { (void)v; (void)w
            source[aux_start:source.index("static int aux_on(void) {", aux_start)],
            helper.block(source, "static void aux_ring_reset("), helper.block(source, "static void aux_reset(")]
     actual.extend(aux)
+    if "static void fx_mix_released(int mix)" in source:   # ((Triforce, 12-08) a released mix's effects: tests/test_audio_effects.py)
+        actual.append("static void fx_mix_released(int mix) { (void)mix; }")
     actual.append("""/* ((Triforce) the controller speaker (host/pad_speaker.c, host/audio_source.h), off: nothing classed, nothing sent */
 enum { AUDIO_SOURCE_NONE, AUDIO_SOURCE_NAVI_VOICE, AUDIO_SOURCE_NAVI_SOUND, AUDIO_SOURCE_TARGET, AUDIO_SOURCE_OCARINA };
 enum { HOS_PAD_SPEAKER_OFF = 0, HOS_PAD_SPEAKER_ONLY = 1, HOS_PAD_SPEAKER_BOTH = 2 };

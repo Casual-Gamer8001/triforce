@@ -7,8 +7,16 @@
    blurred picture, still is): the game decides when the bar
    would show, and a radial menu shows instead for as long as it would have, the D-pad's for L and the items' for R (the last
    of the two pressed). The pause stays the game's own. An item radial menu's slot is equipped (its era's AssignableItem
-   enum) a few reads after the release, once the game's sequence closed the bar. Reads of the game's memory go through
-   gpu/vk/oot_game_data.h, which answers 0 for a page that is not committed. */
+   enum) a few reads after the release, once the game's sequence closed the bar.
+
+   What runs where:
+   - the pad read (hos_radial_pad_read, nn_hid.c npad_states) decides: a radial menu opened, a slot picked, a D-pad or C button
+     press. It reads the game (gpu/vk/oot_game_data.h: inside the heap and the image alone, never faulting) and changes
+     nothing of it.
+   - what is to change in the game is queued (acts) and made at Link's next update (hos_radial_player, from hos_main.c under
+     the debug tools' lock): through the game's own setters, on the same thread and lock as the Inventory page's pouch edits.
+   - the HUD's D-pad icons are reset on the HUD screen's own update (hos_radial_screen_tick), or inside the animation calls
+     the game makes for them (hos_radial_dpad_icon); the pause menu's focus is told by host/oot_menu.c (hos_radial_menu_focus). */
 #include "radial_menu_game.h"
 #include "oot_game.h"
 
@@ -16,6 +24,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
 
 #include "../gpu/vk/oot_game_data.h"
 #include "../gpu/vk/vk_api.h"
@@ -55,33 +65,34 @@ int hos_dpad_off(void) {
 }
 
 const MkwVkRadialMenu *rx_radial_menu(void);   /* (rx_backend.c) */
+int hos_input_movie_active(void);              /* (input_movie.c) */
+int64_t hos_oot_player_seen_ns(void);           /* (hos_main.c: when Link's update last ran, 0 never) */
 
-static const uint8_t *gw(void) { return (const uint8_t *)GP(0); }
-static uint64_t rd_ptr(uint64_t a) { return oot_data_ptr(gw(), a); }
+static OotDataMem mem_now(void) { return oot_data_host_mem(); }
+static uint64_t rd_ptr(const OotDataMem *m, uint64_t a) { return oot_data_ptr(m, a); }
 
-/* the event manager's singleton (main+0x4c7e090) holds the manager, whose +104 is the event running, 0 when none */
 int oot_event_playing(void) {
-    const uint64_t singleton = rd_ptr(OOT_DATA_MAIN + 0x4c7e090), events = singleton ? rd_ptr(singleton) : 0;
-    return events && rd_ptr(events + 104) != 0;
+    const OotDataMem m = mem_now();
+    return oot_data_event(&m);
 }
 
 int oot_childhood(void) {
+    const OotDataMem m = mem_now();
     int child = 1;
-    oot_data_flag(gw(), "Sequence_IsChildhood", &child);
+    oot_data_flag(&m, "Sequence_IsChildhood", &child);
     return child;
 }
 
 int oot_paused(void) {
-    int p = 0, pre = 0, post = 0;
-    oot_data_flag(gw(), "Sequence_IsPause", &p), oot_data_flag(gw(), "Sequence_IsPreGamePause", &pre);
-    oot_data_flag(gw(), "Sequence_IsPostGamePause", &post);
-    return p || pre || post;
+    const OotDataMem m = mem_now();
+    return oot_data_paused(&m);
 }
 
 /* (f_80400980: manager, the value's hash, the name's hash) */
 void oot_enum_set(Ctx *c, const char *name, const char *value) {
     A64Fn set = a64_lookup(0x80400980ULL);
-    const uint64_t mgr = oot_data_gdm(gw());
+    const OotDataMem m = mem_now();
+    const uint64_t mgr = oot_data_gdm(&m);
     if (!set || !mgr) return;
     const Ctx saved = *c;
     c->x[31] = (c->x[31] - 0x100) & ~0xfULL;
@@ -94,9 +105,9 @@ void oot_enum_set(Ctx *c, const char *name, const char *value) {
    address), the struct's handle {its descriptor: the struct entry (kind 32) of its name; 0; flags 0}, the member's name's
    hash), which queues it for the manager's next update as the Equipment page's does. The handle, the char * and the text
    go below the stack */
-static void oot_text_member_set(Ctx *c, const char *strct, const char *member, const char *value) {
+static void oot_text_member_set(Ctx *c, const OotDataMem *m, const char *strct, const char *member, const char *value) {
     A64Fn set = a64_lookup(0x80464840ULL);
-    const uint64_t mgr = oot_data_gdm(gw()), desc = oot_data_entry(gw(), 32, 0x20, oot_data_hash(strct));
+    const uint64_t mgr = oot_data_gdm(m), desc = oot_data_entry(m, 32, 0x20, oot_data_hash(strct));
     const size_t n = strlen(value) + 1;
     if (!set || !mgr || !desc || n > 64) return;
     const Ctx saved = *c;
@@ -112,14 +123,14 @@ static void oot_text_member_set(Ctx *c, const char *strct, const char *member, c
 
 /* Link's equipment is the pouch's: PlayerStatus is its copy in the game data. The pouch takes the copy's equipment again
    through f_80f401b0 (the pouch, 0), what the sequence's SeqOneShotPouchTargetSyncEquipmentIndex does after a save's load
-   (the pouch at [[main 0x84c9e0d0]]); Link then makes the equipment's actors. pouch_sync: pad reads left to wait
-   for the game data manager's update to take the change (its member's value read again each one; 0 none due) */
-static int pouch_sync;
+   (the pouch at [[main 0x84c9e0d0]]); Link then makes the equipment's actors. sync_until: told once the game data manager's
+   update has taken the change (its member's value read again at each of Link's updates) or a second on; 0 none due */
+static int64_t sync_until;
 static char sync_key[48], sync_value[64];
 
-static void pouch_take_equipment(Ctx *c) {
+static void pouch_take_equipment(Ctx *c, const OotDataMem *m) {
     A64Fn sync = a64_lookup(0x80f401b0ULL);
-    const uint64_t slot = rd_ptr(0x84c9e0d0ULL), pouch = slot ? rd_ptr(slot) : 0;
+    const uint64_t slot = rd_ptr(m, 0x84c9e0d0ULL), pouch = slot ? rd_ptr(m, slot) : 0;
     if (!sync || !pouch) return;
     const Ctx saved = *c;
     c->x[31] = (c->x[31] - 0x100) & ~0xfULL;
@@ -137,14 +148,13 @@ static void pouch_take_equipment(Ctx *c) {
 #define AGONY_EQUIP 0x58bda396u    /* (PlayerStatus.IsEquipAgonyStone: set when the stone is got) */
 #define AGONY_ACTIVE 0x71426924u   /* (PlayerStatus.IsActiveAgonyStone: on or off) */
 #define AGONY_MEMBER "IsActiveAgonyStone"   /* (radial_menu.cpp kGear's member for the Stone of Agony: agony_switch) */
-static int worn_flag(uint32_t hash) {
-    const uint64_t e = oot_data_entry(gw(), 0, 0x18, hash);
-    uint8_t b = 0;
-    return e && oot_data_rd(gw(), e + 0x16, &b, 1) && (b & 1);
+static int worn_flag(const OotDataMem *m, uint32_t hash) {
+    int on = 0;
+    return oot_data_flag_hash(m, hash, &on) && on;
 }
-static void worn_set(Ctx *c, uint32_t hash, int on) {
+static void worn_set(Ctx *c, const OotDataMem *m, uint32_t hash, int on) {
     A64Fn set = a64_lookup(0x806a2b20ULL);
-    const uint64_t mgr = oot_data_gdm(gw());
+    const uint64_t mgr = oot_data_gdm(m);
     if (!set || !mgr) return;
     const Ctx saved = *c;
     c->x[31] = (c->x[31] - 0x100) & ~0xfULL;
@@ -155,22 +165,22 @@ static void worn_set(Ctx *c, uint32_t hash, int on) {
 
 /* a gear on the D-pad put on (radial_menu.h radial_menu_dpad_gear): the boots, a mask or the Lens of Truth already on are
    taken off (their flag cleared, the piece kept, as the game's own D-pad does) */
-static void agony_switch(Ctx *c);
-static void gear_put_on(Ctx *c, const char *member, const char *gear) {
+static void agony_switch(Ctx *c, const OotDataMem *m);
+static void gear_put_on(Ctx *c, const OotDataMem *m, const char *member, const char *gear) {
     if (!strcmp(member, AGONY_MEMBER)) {   /* (the Stone of Agony: switched, not put on) */
-        agony_switch(c);
+        agony_switch(c, m);
         return;
     }
     char key[48], now[64] = "";
     snprintf(key, sizeof key, "PlayerStatus.%s", member);
-    oot_data_text(gw(), key, now);
+    oot_data_text(m, key, now);
     const uint32_t worn = !strcmp(member, "EquipBoot") ? WORN_BOOT : !strcmp(member, "EquipHeadArmor") ? WORN_HEAD : 0;
-    const int on = !strcmp(now, gear) && (!worn || worn_flag(worn));
+    const int on = !strcmp(now, gear) && (!worn || worn_flag(m, worn));
     if (on && !worn) return;
-    if (!on) oot_text_member_set(c, "PlayerStatus", member, gear);
-    if (worn) worn_set(c, worn, !on);
+    if (!on) oot_text_member_set(c, m, "PlayerStatus", member, gear);
+    if (worn) worn_set(c, m, worn, !on);
     snprintf(sync_key, sizeof sync_key, "%s", key), snprintf(sync_value, sizeof sync_value, "%s", gear);
-    pouch_sync = 60;
+    sync_until = hos_now_ns() + 1000000000LL;
 }
 
 /* ((Triforce) The Stone of Agony (the Echo Gem in some of the game's text), from the N64 item menu's Equipment page or a D-pad
@@ -180,12 +190,12 @@ static void gear_put_on(Ctx *c, const char *member, const char *gear) {
    set, as when it is got); off: it unequips it (f_833c6a40: IsActiveAgonyStone cleared, IsEquipAgonyStone kept). Link reads
    both (f_80a98d40), and so does the menu's cell (radial_menu.cpp agony_on): switched from what it shows. The name and its
    pointer go below the stack */
-static void agony_switch(Ctx *c) {
+static void agony_switch(Ctx *c, const OotDataMem *m) {
     A64Fn set = a64_lookup(0x833c77f0ULL);
-    const uint64_t slot = rd_ptr(0x84c9e0d0ULL), pouch = slot ? rd_ptr(slot) : 0;
+    const uint64_t slot = rd_ptr(m, 0x84c9e0d0ULL), pouch = slot ? rd_ptr(m, slot) : 0;
     if (!set || !pouch) return;
     static const char name[] = "Item_AgonyStone";
-    const int on = !(worn_flag(AGONY_EQUIP) && worn_flag(AGONY_ACTIVE));
+    const int on = !(worn_flag(m, AGONY_EQUIP) && worn_flag(m, AGONY_ACTIVE));
     const Ctx saved = *c;
     c->x[31] = (c->x[31] - 0x100) & ~0xfULL;
     const uint64_t ref = c->x[31] + 0x80, text = ref + 0x10;
@@ -196,6 +206,65 @@ static void agony_switch(Ctx *c) {
     *c = saved;
 }
 
+/* ---- what the pad read asks of the game, made at Link's next update (hos_radial_player) */
+
+enum { ACT_ASSIGN = 1, ACT_GEAR };
+typedef struct {
+    int kind;
+    uint32_t ticket;
+    char member[24], value[48];   /* (ACT_ASSIGN: the AssignableItem value; ACT_GEAR: its PlayerStatus member and the gear) */
+} Act;
+static SRWLOCK act_lock = SRWLOCK_INIT;
+static Act acts[4];
+static int act_n;
+static uint32_t act_queued;            /* (the last ticket given: the pad read's alone) */
+static volatile uint32_t act_taken;    /* (the last ticket made: hos_radial_player) */
+
+/* (the pad read) an act for the game; its ticket, 0 when none is free (four already wait) */
+static uint32_t act_put(int kind, const char *member, const char *value) {
+    uint32_t ticket = 0;
+    AcquireSRWLockExclusive(&act_lock);
+    if (act_n < 4) {
+        Act *a = &acts[act_n++];
+        memset(a, 0, sizeof *a);
+        if (++act_queued == 0) ++act_queued;   /* (0 is none) */
+        a->kind = kind, a->ticket = ticket = act_queued;
+        snprintf(a->member, sizeof a->member, "%s", member ? member : "");
+        snprintf(a->value, sizeof a->value, "%s", value ? value : "");
+    }
+    ReleaseSRWLockExclusive(&act_lock);
+    return ticket;
+}
+static int act_done(uint32_t ticket) { return (int32_t)(__atomic_load_n(&act_taken, __ATOMIC_ACQUIRE) - ticket) >= 0; }
+
+void hos_radial_player(Ctx *c) {
+    Act got[4];
+    int n = 0;
+    if (__atomic_load_n(&act_n, __ATOMIC_RELAXED) || sync_until) {
+        AcquireSRWLockExclusive(&act_lock);
+        n = act_n;
+        memcpy(got, acts, sizeof acts);
+        act_n = 0;
+        ReleaseSRWLockExclusive(&act_lock);
+    }
+    if (!n && !sync_until) return;
+    const OotDataMem m = mem_now();
+    for (int i = 0; i < n; i++) {
+        if (got[i].kind == ACT_ASSIGN) {
+            int child = 1;
+            oot_data_flag(&m, "Sequence_IsChildhood", &child);
+            oot_enum_set(c, child ? "PlayerStatus.AssignableItem.Child" : "PlayerStatus.AssignableItem.Adult", got[i].value);
+        } else if (got[i].kind == ACT_GEAR)
+            gear_put_on(c, &m, got[i].member, got[i].value);
+        __atomic_store_n(&act_taken, got[i].ticket, __ATOMIC_RELEASE);
+    }
+    if (sync_until) {   /* (once the change is in the game data, or a second on) */
+        char now[64] = "";
+        oot_data_text(&m, sync_key, now);
+        if (!strcmp(now, sync_value) || hos_now_ns() >= sync_until) sync_until = 0, pouch_take_equipment(c, &m);
+    }
+}
+
 /* the sequence's item bar: its screen opened (hos_radial_screen) and not closed since; the radial menu its L or R asked for
    (the last of the two pressed: 1 the D-pad's, 2 the items') */
 static volatile int bar_open;
@@ -204,9 +273,10 @@ static int last_kind = 2;
 int hos_radial_screen(Ctx *c, int open) {
     const MkwVkRadialMenu *w = rx_radial_menu();
     if (!w || !w->enabled()) return 0;
-    const uint64_t node = c->x[0], param = oot_data_ptr(gw(), node + 32) & ~3ULL, text = param ? oot_data_ptr(gw(), param) : 0;
+    const OotDataMem m = mem_now();
+    const uint64_t node = c->x[0], param = rd_ptr(&m, node + 32) & ~3ULL, text = param ? rd_ptr(&m, param) : 0;
     char name[16] = "";
-    if (!text || !oot_data_rd(gw(), text, name, sizeof name - 1)) return 0;
+    if (!text || !oot_data_rd(&m, text, name, sizeof name - 1)) return 0;
     name[sizeof name - 1] = 0;
     if (strcmp(name, "ShortCut_00")) return 0;   /* (its background, ShortCutBG_00, opens: the paused game's blurred picture) */
     __atomic_store_n(&bar_open, open, __ATOMIC_RELEASE);
@@ -225,14 +295,14 @@ void hos_radial_dpad_hud(uint64_t hud) { __atomic_store_n(&dpad_hud, hud, __ATOM
 /* the D-pad's own picture, the button font's D-pad in its text pane T_ShortCutUD_00, found through the layout's find-pane-by-
    name (f_8045e1e0: the layout, the D-pad's +32; the name), hidden while the radial menus are on: bit 0 of the pane's flags
    (+168) is its visibility, as the game's own hiding of a layout's root shows */
-static void dpad_glyph(Ctx *c, uint64_t hud, int hide) {
+static void dpad_glyph(Ctx *c, const OotDataMem *m, uint64_t hud, int hide) {
     static const char name[] = "T_ShortCutUD_00";
     static uint64_t for_hud, pane;
     static int hidden;
     if (for_hud != hud) {
         for_hud = hud, pane = 0, hidden = 0;
         A64Fn find = a64_lookup(0x8045e1e0ULL);
-        const uint64_t layout = rd_ptr(hud + 32);
+        const uint64_t layout = rd_ptr(m, hud + 32);
         if (!find || !layout) return;
         const Ctx saved = *c;
         c->x[31] = (c->x[31] - 0x100) & ~0xfULL;
@@ -242,6 +312,7 @@ static void dpad_glyph(Ctx *c, uint64_t hud, int hide) {
         find(c);
         pane = c->x[0];
         *c = saved;
+        if (pane && !oot_data_rd(m, pane + 168, &(uint32_t){0}, 4)) pane = 0;
         hos_log("radial menus: the HUD D-pad's picture, pane %#llx", (unsigned long long)pane);
     }
     if (!pane || hide == hidden) return;
@@ -255,13 +326,12 @@ static const int dpad_icon_at[4] = {48, 64, 72, 88};
 /* the Assignable D-Pad turned on while the HUD's own D-pad icons already show: each icon's animation put at its start (f_802f0fe0,
    as hos_radial_dpad_icon does to their next show), which leaves the icon off; the game shows them again itself when it is
    turned off (their next show) */
-static void dpad_icons_off(Ctx *c) {
-    const uint64_t hud = __atomic_load_n(&dpad_hud, __ATOMIC_ACQUIRE);
+static void dpad_icons_off(Ctx *c, const OotDataMem *m, uint64_t hud) {
     A64Fn reset = a64_lookup(0x802f0fe0ULL);
     if (!hud || !reset) return;
     for (int i = 0; i < 4; i++) {
         if (dpad_icon_at[i] == 88 && navi_kept()) continue;   /* (Navi's, the game's right: kept, moved to C-up or the D-pad's up) */
-        const uint64_t anim = rd_ptr(hud + dpad_icon_at[i]);
+        const uint64_t anim = rd_ptr(m, hud + dpad_icon_at[i]);
         if (!anim) continue;
         const Ctx saved = *c;
         c->x[31] = (c->x[31] - 0x100) & ~0xfULL;
@@ -269,20 +339,38 @@ static void dpad_icons_off(Ctx *c) {
         reset(c);
         *c = saved;
     }
-    dpad_glyph(c, hud, 1);
 }
 
 int hos_radial_dpad_icon(Ctx *c, uint64_t anim) {
     static const int *const at = dpad_icon_at;
     const uint64_t hud = __atomic_load_n(&dpad_hud, __ATOMIC_ACQUIRE);
     if (!hud || !anim) return 0;
+    const OotDataMem m = mem_now();
     int mine = 0;
-    for (int i = 0; i < 4 && !mine; i++) mine = !(at[i] == 88 && navi_kept()) && rd_ptr(hud + at[i]) == anim;   /* (Navi's kept) */
+    for (int i = 0; i < 4 && !mine; i++) mine = !(at[i] == 88 && navi_kept()) && rd_ptr(&m, hud + at[i]) == anim;   /* (Navi's kept) */
     if (!mine) return 0;
     const MkwVkRadialMenu *w = rx_radial_menu();
     const int on = w && w->dpad_mode();   /* (with an Assignable D-Pad: the game's own D-pad otherwise) */
-    dpad_glyph(c, hud, on);
+    dpad_glyph(c, &m, hud, on);
     return on;
+}
+
+/* the HUD's screen: the one whose +816 is the D-pad's controller (its setup, f_83415d20, makes the controller, keeps it there
+   and hands it to f_833dad80). On its update (host/oot_menu.c) the icons go off when the Assignable D-Pad comes on, and its
+   picture shows again when it goes off */
+void hos_radial_screen_tick(Ctx *c, uint64_t screen) {
+    const uint64_t hud = __atomic_load_n(&dpad_hud, __ATOMIC_ACQUIRE);
+    if (!hud || !screen) return;
+    const OotDataMem m = mem_now();
+    if (rd_ptr(&m, screen + 816) != hud) return;
+    const MkwVkRadialMenu *w = rx_radial_menu();
+    const int mode = w && w->dpad_mode();
+    static uint64_t for_hud;
+    static int mode_was;
+    if (for_hud == hud && mode == mode_was) return;
+    if (mode) dpad_icons_off(c, &m, hud);
+    dpad_glyph(c, &m, hud, mode);
+    for_hud = hud, mode_was = mode;
 }
 
 /* the pause menu's page (0 Collection, 1 Equipment, 2 Items, 3 System; -1 none seen) and its focused pane, as its focus
@@ -292,9 +380,9 @@ static volatile int menu_page = -1;
 static volatile uint64_t menu_pane, menu_screen;
 
 
-static const char *guest_text(uint64_t a, char *buf, size_t cap) {
+static const char *guest_text(const OotDataMem *m, uint64_t a, char *buf, size_t cap) {
     buf[0] = 0;
-    if (!a || !oot_data_rd(gw(), a, buf, cap - 1)) return buf;
+    if (!a || !oot_data_rd(m, a, buf, cap - 1)) return buf;
     buf[cap - 1] = 0;
     for (size_t i = 0; buf[i]; i++)
         if ((unsigned char)buf[i] < 32 || (unsigned char)buf[i] > 126) return buf[i] = 0, buf;
@@ -303,20 +391,20 @@ static const char *guest_text(uint64_t a, char *buf, size_t cap) {
 
 /* the item or gear's name of the slot that holds the pane on the Items page (the pause menu's screen +776: its slots'
    count +112, list +120; a slot's pane +232, its item's name +144) or the Equipment page (+784: +72, +80; +216, +136) */
-static const char *page_slot_name(int at, int count, int list, int pane_at, int name_at, char *buf, size_t cap) {
+static const char *page_slot_name(const OotDataMem *m, int at, int count, int list, int pane_at, int name_at, char *buf, size_t cap) {
     const uint64_t screen = __atomic_load_n(&menu_screen, __ATOMIC_ACQUIRE), pane = __atomic_load_n(&menu_pane, __ATOMIC_ACQUIRE);
-    const uint64_t pg = screen ? rd_ptr(screen + at) : 0, arr = pg ? rd_ptr(pg + list) : 0;
+    const uint64_t pg = screen ? rd_ptr(m, screen + at) : 0, arr = pg ? rd_ptr(m, pg + list) : 0;
     int32_t n = 0;
     buf[0] = 0;
-    if (!arr || !oot_data_rd(gw(), pg + count, &n, 4) || n <= 0 || n > 200) return NULL;
+    if (!arr || !oot_data_rd(m, pg + count, &n, 4) || n <= 0 || n > 200) return NULL;
     int bottles = 0;   /* (the Items page's bottles are Item_Bottle, or named by what they hold: the first in its list is bottle A...) */
     for (int i = 0; i < n; i++) {
-        const uint64_t slot = rd_ptr(arr + 8ull * i);
+        const uint64_t slot = rd_ptr(m, arr + 8ull * i);
         char name[32];
-        const int bottle = slot && !strncmp(guest_text(rd_ptr(slot + name_at), name, sizeof name), "Item_Bottle", 11);
-        if (slot && rd_ptr(slot + pane_at) == pane) {
+        const int bottle = slot && !strncmp(guest_text(m, rd_ptr(m, slot + name_at), name, sizeof name), "Item_Bottle", 11);
+        if (slot && rd_ptr(m, slot + pane_at) == pane) {
             if (bottle && bottles < 5) return snprintf(buf, cap, "Bottle%c", 'A' + bottles), buf;
-            return guest_text(rd_ptr(slot + name_at), buf, cap)[0] ? buf : NULL;
+            return guest_text(m, rd_ptr(m, slot + name_at), buf, cap)[0] ? buf : NULL;
         }
         bottles += bottle;
     }
@@ -325,11 +413,11 @@ static const char *page_slot_name(int at, int count, int list, int pane_at, int 
 
 /* the slot's item under the cursor on the Items page (2), the Equipment page (1) or the Collection page (0: +792, two lists,
    the upgrades' (+72, +80) and the ocarinas' (+88, +96); a slot's pane +200, its name +120) */
-static const char *menu_slot_name(int page, char *buf, size_t cap) {
-    if (page == 2) return page_slot_name(776, 112, 120, 232, 144, buf, cap);
-    if (page == 1) return page_slot_name(784, 72, 80, 216, 136, buf, cap);
-    if (page == 0 && page_slot_name(792, 88, 96, 200, 120, buf, cap)) return buf;
-    return page == 0 ? page_slot_name(792, 72, 80, 200, 120, buf, cap) : NULL;
+static const char *menu_slot_name(const OotDataMem *m, int page, char *buf, size_t cap) {
+    if (page == 2) return page_slot_name(m, 776, 112, 120, 232, 144, buf, cap);
+    if (page == 1) return page_slot_name(m, 784, 72, 80, 216, 136, buf, cap);
+    if (page == 0 && page_slot_name(m, 792, 88, 96, 200, 120, buf, cap)) return buf;
+    return page == 0 ? page_slot_name(m, 792, 72, 80, 200, 120, buf, cap) : NULL;
 }
 
 /* the middle of a pause menu button's picture, in the layout's units (3840 x 2160, from the screen's middle, y up), as
@@ -337,14 +425,14 @@ static const char *menu_slot_name(int page, char *buf, size_t cap) {
    translation m[9], m[10]; its rectangle at +0x84), or the second box's translation (+0xfc, +0x100) when that box is shown
    (its scale, +0xd8) and near the hit box (a hit box over a side of its picture). The Items page keeps the other age's
    pictures away from their slots (off the screen): the hit box then. 1 when it has one */
-static int button_middle(uint64_t button, float *x, float *y) {
+static int button_middle(const OotDataMem *mem, uint64_t button, float *x, float *y) {
     float m[12], b[4], c[2], s2 = 0;
-    const uint64_t box = button ? rd_ptr(button + 0x58) : 0;
-    if (!box || !oot_data_rd(gw(), box + 0x28, m, sizeof m) || !oot_data_rd(gw(), box + 0x84, b, sizeof b)) return 0;
+    const uint64_t box = button ? rd_ptr(mem, button + 0x58) : 0;
+    if (!box || !oot_data_rd(mem, box + 0x28, m, sizeof m) || !oot_data_rd(mem, box + 0x84, b, sizeof b)) return 0;
     if (!(m[0] > 1e-3f) || !(m[4] > 1e-3f)) return 0;
     const float w = m[0] * b[2], h = m[4] * b[3];
     *x = m[9] + m[0] * b[0] + w * 0.5f, *y = m[10] + m[4] * b[1] + h * 0.5f;
-    if (oot_data_rd(gw(), box + 0xd8, &s2, 4) && s2 > 1e-3f && oot_data_rd(gw(), box + 0xfc, c, sizeof c) &&
+    if (oot_data_rd(mem, box + 0xd8, &s2, 4) && s2 > 1e-3f && oot_data_rd(mem, box + 0xfc, c, sizeof c) &&
         c[0] - *x < w && *x - c[0] < w && c[1] - *y < h && *y - c[1] < h)
         *x = c[0], *y = c[1];
     return 1;
@@ -352,11 +440,13 @@ static int button_middle(uint64_t button, float *x, float *y) {
 
 void hos_radial_menu_focus(uint64_t screen, uint64_t pane) {
     static const char *const pages[] = {"PaCollectMenu_00", "PaEquipmentMenu_00", "PaItemMenu_00", "PaSystemMenu_00"};
+    const OotDataMem m = mem_now();
     uint8_t flags = 0;
-    oot_data_rd(gw(), pane + 65, &flags, 1);
-    const uint64_t at = (flags & 0x20) ? rd_ptr(pane + 32) + 48 : pane + 32, obj = rd_ptr(at);
+    if (!pane || !oot_data_rd(&m, pane + 65, &flags, 1)) return;
+    const uint64_t part = (flags & 0x20) ? rd_ptr(&m, pane + 32) : 0;
+    const uint64_t at = (flags & 0x20) ? (part ? part + 48 : 0) : pane + 32, obj = at ? rd_ptr(&m, at) : 0;
     char page[64];
-    guest_text(rd_ptr(rd_ptr(rd_ptr(obj + 128) + 248) + 24), page, sizeof page);
+    guest_text(&m, obj ? rd_ptr(&m, rd_ptr(&m, rd_ptr(&m, obj + 128) + 248) + 24) : 0, page, sizeof page);
     int p = -1;
     for (int i = 0; i < 4; i++)
         if (!strcmp(page, pages[i])) p = i;
@@ -370,14 +460,14 @@ void hos_radial_menu_focus(uint64_t screen, uint64_t pane) {
 static int game_dpad_bit = -1, game_dpad_reads;
 
 /* a value from a radial menu or the D-pad used: an ocarina played (the game's D-pad left), a gear worn (or taken off: the
-   boots, a mask, the Lens), the rest assigned to ZR (the game's manager takes it at its next update). 1 for one held on ZR */
-static int use_value(Ctx *c, const MkwVkRadialMenu *w, const char *value) {
+   boots, a mask, the Lens), the rest put on the game's own item button, ZR (its AssignableItem, at Link's next update). The
+   ticket of that last one, 0 for the others */
+static uint32_t use_value(const MkwVkRadialMenu *w, const char *value) {
     if (!value) return 0;
     if (!strncmp(value, "Item_Ocarina_", 13)) return game_dpad_bit = 12, game_dpad_reads = 0, 0;
     const char *member = w->gear_member(value);
-    if (member) return gear_put_on(c, member, value), 0;
-    oot_enum_set(c, oot_childhood() ? "PlayerStatus.AssignableItem.Child" : "PlayerStatus.AssignableItem.Adult", value);
-    return 1;
+    if (member) return act_put(ACT_GEAR, member, value), 0;
+    return act_put(ACT_ASSIGN, NULL, value);
 }
 
 /* ((Triforce) the R Stick Mode C buttons' first person (below), on; and an item that aims (a C button's or the D-pad's, used
@@ -399,17 +489,24 @@ void hos_radial_save_slot(const char *guest, int writing) {
     if (w && w->save_slot) w->save_slot((p[5] - '0') * 10 + (p[6] - '0'), writing);
 }
 
-void radial_menu_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
+void hos_radial_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
+    (void)c;
     const MkwVkRadialMenu *w = rx_radial_menu();
     if (!w) return;
-    const int mode = w->dpad_mode();   /* (the Assignable D-Pad: 0 the game's own, 1 three slots and Navi, 2 four slots) */
-    {
-        static int mode_was;
-        if (mode && !mode_was && !oot_paused()) dpad_icons_off(c);
-        if (!oot_paused()) mode_was = mode;
+    if (hos_input_movie_active()) {   /* (an input recording: the pad as it is; the radial menus' changes are not presses it keeps) */
+        w->menu_page(-1);
+        return;
     }
-    if (hos_dpad_off() && oot_data_player(gw()) && !oot_paused()) {   /* (Dpad Off: the directions kept from the game in play, but
-                                                                         the hand controllers' gestures' own, a mask's) */
+    const OotDataMem mem = mem_now();
+    {
+        const int64_t seen = hos_oot_player_seen_ns();
+        const int updating = seen && hos_now_ns() - seen < 250000000LL;   /* (Link's update runs: in play, not paused) */
+        w->game_state(mem.heap_lo, mem.heap_hi, mem.image_lo, mem.image_hi, updating);
+    }
+    const int mode = w->dpad_mode();   /* (the Assignable D-Pad: 0 the game's own, 1 three slots and Navi, 2 four slots) */
+    const int paused = oot_data_paused(&mem), player = oot_data_player(&mem) != 0;
+    if (hos_dpad_off() && player && !paused) {   /* (Dpad Off: the directions kept from the game in play, but the hand
+                                                    controllers' gestures' own, a mask's) */
         uint64_t vr_pad_dpad(void);
         *buttons &= ~(0xfull << 12 & ~vr_pad_dpad());
     }
@@ -430,7 +527,7 @@ void radial_menu_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
        the game's there meanwhile (no turning of the item's picture)) */
     {
         int page = __atomic_load_n(&menu_page, __ATOMIC_ACQUIRE);
-        if (!oot_paused()) __atomic_store_n(&menu_page, -1, __ATOMIC_RELEASE), page = -1;
+        if (!paused) __atomic_store_n(&menu_page, -1, __ATOMIC_RELEASE), page = -1;
         if (page != 0 && page != 1 && page != 2) page = -1;
         w->menu_page(page == 0 ? 3 : page);
         if (page >= 0 && mode) {
@@ -439,8 +536,8 @@ void radial_menu_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
                 if (pressed >> bits[d] & 1) {
                     char name[64];
                     float x, y;
-                    if (menu_slot_name(page, name, sizeof name)) {
-                        const int at = button_middle(__atomic_load_n(&menu_pane, __ATOMIC_ACQUIRE), &x, &y);
+                    if (menu_slot_name(&mem, page, name, sizeof name)) {
+                        const int at = button_middle(&mem, __atomic_load_n(&menu_pane, __ATOMIC_ACQUIRE), &x, &y);
                         w->dpad_put_item(d, name, at, x, y);
                     }
                 }
@@ -455,8 +552,8 @@ void radial_menu_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
                 const int d = fabs(sx) > fabs(sy) ? (sx < 0 ? 4 : 5) : (sy < 0 ? 6 : -1);   /* (up: no C button) */
                 char name[64];
                 float x, y;
-                if (d >= 0 && menu_slot_name(page, name, sizeof name)) {
-                    const int at = button_middle(__atomic_load_n(&menu_pane, __ATOMIC_ACQUIRE), &x, &y);
+                if (d >= 0 && menu_slot_name(&mem, page, name, sizeof name)) {
+                    const int at = button_middle(&mem, __atomic_load_n(&menu_pane, __ATOMIC_ACQUIRE), &x, &y);
                     w->dpad_put_item(d, name, at, x, y);
                 }
             }
@@ -468,7 +565,9 @@ void radial_menu_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
        slots and Navi, up held is the game's right held (Navi) */
     static const int item_bits[4] = {13, 14, 15, 12};
     static int use_dir = -1, use_reads;
-    if (mode && !open && oot_data_player(gw()) && !oot_paused() && !oot_event_playing()) {
+    static uint32_t use_ticket;
+    static int64_t use_at;
+    if (mode && !open && player && !paused && !oot_data_event(&mem)) {
         uint64_t vr_pad_dpad(void);   /* ((Triforce VR) vr_game.c: the hand controllers' gestures' D-pad, the game's own */
         const uint64_t gesture = vr_pad_dpad();
         const uint64_t mine = *buttons & ~gesture;
@@ -482,20 +581,23 @@ void radial_menu_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
                     flat_fp = 0, oot_fp(0);
                     if (!aims_value(item)) break;
                 }
-                if (gear) gear_put_on(c, member, gear);
+                if (gear) act_put(ACT_GEAR, member, gear);
                 else if (fg_dpad_assign_only()) {   /* ((Triforce VR) Full Gesture: put on ZR alone, its use the hands' gesture */
-                    if (item && strncmp(item, "Item_Ocarina_", 13) && !w->gear_member(item))
-                        oot_enum_set(c, oot_childhood() ? "PlayerStatus.AssignableItem.Child" : "PlayerStatus.AssignableItem.Adult", item);
-                } else if (use_value(c, w, item)) use_dir = d, use_reads = 0;
+                    if (item && strncmp(item, "Item_Ocarina_", 13) && !w->gear_member(item)) act_put(ACT_ASSIGN, NULL, item);
+                } else if ((use_ticket = use_value(w, item))) use_dir = d, use_reads = 0, use_at = hos_now_ns();
                 break;
             }
         const int held = use_dir >= 0 && (mine >> item_bits[use_dir] & 1);
         *buttons &= ~(0xfull << 12);
         *buttons |= gesture;
         if (navi) *buttons |= 1ull << 14;
-        if (use_dir >= 0) {
-            if (++use_reads > 3 && (held || use_reads <= 9)) *buttons |= 1ull << 9;
-            if (!held && use_reads > 9) use_dir = -1;
+        if (use_dir >= 0) {   /* (ZR once Link's update has put the item on it; given up a second on) */
+            if (!act_done(use_ticket)) {
+                if (hos_now_ns() - use_at > 1000000000LL) use_dir = -1;
+            } else {
+                if (++use_reads > 3 && (held || use_reads <= 9)) *buttons |= 1ull << 9;
+                if (!held && use_reads > 9) use_dir = -1;
+            }
         }
     } else use_dir = -1;
     /* ((Triforce) R Stick Mode C Buttons, in play (the D-pad's own: no menu, conversation or cutscene; swimming and on the horse
@@ -506,12 +608,14 @@ void radial_menu_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
        oot_fp: the camera at his eyes, the left stick turning the view and him with it), until any C button or A, B,
        X or Y (that press kept from the game until let go), or play stops (a menu, an event) */
     static int c_dir = -1, c_reads, c_was = -1, up_was, any_was, up_navi, stick_eat;
+    static uint32_t c_ticket;
+    static int64_t c_at;
     static uint64_t eat;   /* (the face buttons that ended first person: kept from the game until let go) */
     int vr_session_on(void), hos_shield_right_stick(int32_t out[2]), hos_navi_has_advice(void);
     void oot_fp(int on);
     eat &= *buttons;
     *buttons &= ~eat;
-    if (rstick_c() && !open && !oot_paused() && !oot_event_playing() && oot_data_player(gw()) && !vr_session_on()) {
+    if (rstick_c() && !open && !paused && !oot_data_event(&mem) && player && !vr_session_on()) {
         char st[48];
         oot_link_state_at(st, 0x244);
         const int scripted = !strncmp(st, "Demo", 4) || !strncmp(st, "Evt", 3);
@@ -597,14 +701,18 @@ void radial_menu_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
         a_was = a_now;
         if (now_dir >= 0 && now_dir != c_was && c_dir < 0) {   /* (a fresh push: its item) */
             const char *member = NULL, *item = w->dpad_equip(now_dir), *gear = item ? NULL : w->dpad_gear(now_dir, &member);
-            if (gear) gear_put_on(c, member, gear);
-            else if (use_value(c, w, item)) c_dir = now_dir, c_reads = 0;
+            if (gear) act_put(ACT_GEAR, member, gear);
+            else if ((c_ticket = use_value(w, item))) c_dir = now_dir, c_reads = 0, c_at = hos_now_ns();
         }
         c_was = now_dir;
         if (c_dir >= 0) {
             const int held = now_dir == c_dir;
-            if (++c_reads > 3 && (held || c_reads <= 9)) *buttons |= 1ull << 9;
-            if (!held && c_reads > 9) c_dir = -1;
+            if (!act_done(c_ticket)) {
+                if (hos_now_ns() - c_at > 1000000000LL) c_dir = -1;
+            } else {
+                if (++c_reads > 3 && (held || c_reads <= 9)) *buttons |= 1ull << 9;
+                if (!held && c_reads > 9) c_dir = -1;
+            }
         }
     c_done:;
     } else {
@@ -613,12 +721,7 @@ void radial_menu_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
         c_dir = -1, c_was = -1, up_was = 0, any_was = 0, up_navi = 0, stick_eat = 0;
         if (flat_fp) flat_fp = 0, oot_fp(0);
     }
-    if (pouch_sync > 0) {   /* (once the change is in the game data, or a second on) */
-        char now[64] = "";
-        oot_data_text(gw(), sync_key, now);
-        if (!strcmp(now, sync_value) || --pouch_sync == 0) pouch_sync = 0, pouch_take_equipment(c);
-    }
-    if (game_dpad_bit >= 0 && !open && !oot_paused() && game_dpad_reads < 8) *buttons |= 1ull << game_dpad_bit, game_dpad_reads++;
+    if (game_dpad_bit >= 0 && !open && !paused && game_dpad_reads < 8) *buttons |= 1ull << game_dpad_bit, game_dpad_reads++;
     if (game_dpad_reads >= 8) game_dpad_bit = -1, game_dpad_reads = 0;
     int vr_prompts_scheme(void);   /* ((Triforce VR) vr_game.c: the hand controllers play now, not a gamepad */
     menu_up = w->pad(buttons, stick, stick + 2, (open ? last_kind : 0) | (vr_prompts_scheme() ? 0x100 : 0));   /* (radial_menu.h RADIAL_MENU_HANDS) */
@@ -629,9 +732,9 @@ void radial_menu_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
     if (w->used(&used_kind, &used_slot)) pending_kind = used_kind, pending_slot = used_slot, pending_wait = 12;
     if (pending_slot >= 0 && --pending_wait <= 0) {
         const char *member = NULL, *gear = pending_kind == 1 ? w->gear_equip(pending_slot, &member) : NULL;
-        if (gear) gear_put_on(c, member, gear);
-        else if (pending_kind == 2) use_value(c, w, w->equip(pending_slot));
-        else if (pending_kind == 3) use_value(c, w, w->equip(100 + pending_slot));   /* ((Triforce) the N64 item menu's cell */
+        if (gear) act_put(ACT_GEAR, member, gear);
+        else if (pending_kind == 2) use_value(w, w->equip(pending_slot));
+        else if (pending_kind == 3) use_value(w, w->equip(100 + pending_slot));   /* ((Triforce) the N64 item menu's cell */
         pending_slot = -1;
     }
 }

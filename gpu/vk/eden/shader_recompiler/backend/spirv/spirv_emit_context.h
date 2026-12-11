@@ -462,6 +462,7 @@ public:
     Id mesh_fallback_word_ptr{};   ///< PhysicalStorageBuffer pointer to a block of one u32
     u32 mesh_fallback_payload_member_index{};
     u32 mesh_fallback_records_member_index{};
+    u32 mesh_fallback_fit_shift_member_index{};
     u32 mesh_fallback_indirect_input_member_index{};
     /// (hookshot) RuntimeInfo::capture_position: the push block's capture members, the vertex index and a vec4 pointer type
     bool wants_capture{};

@@ -359,7 +359,8 @@ def main():
     check("volatile float hos_wide_ratio, hos_wide_squeeze, hos_wide_margin;" in main_c and
           "hos_wide_ratio = (float)ow / (float)oh;" in main_c, "host/hos_main.c no longer sets hos_wide_ratio as oot_fov.c reads it")
     # (the help: the menu's two rows say it, the launcher's copy is the menu's, and the 16:10 and 4:3 lines no longer say less)
-    for name, words in (("Aspect ratio", "a narrower one above and below"), ("Field of view", "It sets the 16:9 view")):
+    # ((12-06) the help's words since the options' rework)
+    for name, words in (("Aspect ratio", "narrower ones more above and below"), ("Field of view", "the same on any screen shape")):
         menu = table_help(name)
         check(menu and words in menu, "the menu's %s help does not say %r" % (name, words))
         check(launcher_help(name) == menu, "the launcher's %s help is not the menu's (D:/src/lab sync_schema_help.py)" % name)

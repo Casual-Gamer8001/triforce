@@ -50,8 +50,13 @@ def main():
     symbols = sorted(set(re.findall(r"\bNVN_[A-Z0-9_]+", actual)))
     enums = "enum { " + ", ".join(name + "=" + str(i + 1) for i, name in enumerate(symbols)) + " };"
     fixture = (ROOT / "tests/sampler_admission_test.cpp").read_text(encoding="utf-8")
+    # ((Triforce) RX_VK_PUSH_WORDS_BULK: words_of and the full push's store, as bind_descriptors calls them)
+    checks_at = source.index("std::atomic<uint64_t> push_words_checks{0}")
     descriptors = block(source, "struct Pushed {") + ";\n" + "\n".join(block(source, marker) for marker in [
-        "void write_words(", "void words_append(", "int words_same_store(", "bool bind_descriptors("])
+        "inline size_t words_of(", "void write_words(", "void words_append(", "int words_same_store(",
+        "inline void words_store_all(", "int push_words_bulk_mode("]) + "\n" + source[checks_at:source.index("\n", checks_at)] + \
+        "\n" + "\n".join(block(source, marker) for marker in [
+            "[[gnu::noinline]] void push_words_bulk_check(", "inline void pushed_words_store(", "bool bind_descriptors("])
     fixture = fixture.replace("/* DESCRIPTORS */", descriptors)
     fixture = fixture.replace("/* PARAMS */", params).replace("/* ENUMS */", enums).replace("/* ACTUAL */", actual)
     # ((Triforce, S8) sampler_make adds the upscaler's texture LOD bias by sharpen_rules.h's rule, in the scene's draws only:

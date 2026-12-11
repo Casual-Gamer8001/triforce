@@ -118,7 +118,7 @@ def check_source(tex, replay, dev):
     if replay.count("frame_work.fetch_add(1, std::memory_order_relaxed);") != 1:
         raise SystemExit("vk_replay.cpp: the frame's work is not counted in one place")
     in_order(replay, ["stream_work++;", "frame_work.fetch_add(1, std::memory_order_relaxed);"], "vk_replay.cpp replay")
-    in_order(replay, ["texture_frame(completed());",
+    in_order(replay, ["texture_frame(retired ? swept_upto : completed());",
                       "last_frame_work.store(frame_work.exchange(0, std::memory_order_relaxed), std::memory_order_relaxed);"],
              "vk_replay.cpp do_present")
     run = block(replay, "bool run_submit(const uint64_t* handles, int n, uint64_t value, uint64_t queue, bool memory_work, int cb = 0,")

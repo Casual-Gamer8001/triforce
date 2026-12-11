@@ -28,6 +28,7 @@ function Obj([string]$src, [string[]]$f, [string]$compiler = $clang) {
 # (the menu and the stand-in always: their headers change)
 $script:force = $true
 Obj "$vk\vk_menu.cpp" $flags
+Obj "$vk\vk_menu_i18n.cpp" $flags   # ((Triforce, 12-06) the menu's languages: their tables, menu_i18n.h)
 Obj "$vk\perf_machine.cpp" $flags   # ((Triforce) the Full overlay's machine sampler: the PC's own numbers in the picture)
 Obj "$PSScriptRoot\ui_preview.cpp" $flags
 Obj "$vk\vk_mods.cpp" $flags   # (Triforce: the Mods page's engine)

@@ -2,6 +2,7 @@
    known gain. No audio device or game is opened. Run with HOS_AUDIO_AUX=0 it checks that an Aux is accepted and passed
    through, as before. */
 #include <math.h>
+#include <stddef.h>   /* ((Triforce, 12-08) the effects' offsetof */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>

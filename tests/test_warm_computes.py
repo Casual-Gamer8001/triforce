@@ -4,7 +4,10 @@ The pass (gpu/vk/vk_draw.cpp prepare_run) had the driver compile every compute p
 on an Arc A750: 5175 s of its 5858 s pass (an RTX 4070 SUPER takes 170 s for the whole pass), where play dispatched 166
 programs (920 pipelines), which the precompile builds from triforce_computes.bin anyway.
 
-What must hold: gpu/vk/warm_computes.h's rule (compiled and run here, no game or GPU): listed only on Intel unless
+(Triforce, 12-03) And on AMD's: the Radeon 890M of a ROG Xbox Ally X spent its first update's translation phase in the
+driver's compute compiles, for pipelines play never asks for.
+
+What must hold: gpu/vk/warm_computes.h's rule (compiled and run here, no game or GPU): listed only on Intel and AMD unless
 RX_VK_WARM_COMPUTES says listed or all; with listed, every one while there is no list, else the listed ones. And
 vk_draw.cpp: prepare_run's warm_compute asks the rule with the list computes_read gives, before the carry's note and the
 build, and says what it left; the switch is in docs/development.md.

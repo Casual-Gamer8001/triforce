@@ -39,11 +39,13 @@
 #include "import_budget.h"   // ((Triforce, 11-22, MEM-22) what the idle imports' valve measures the heap against)
 #include "dmabuf_gate.h"     // ((Triforce, 11-22) the performance audit's OS-08: no udmabuf dma-bufs offered to NVIDIA's driver
 #include "linux_pressure.h"  // ((Triforce, 11-22) the performance audit's MEM-141: the swap-aware pressure hold, RX_VK_SWAP_RESERVE_MB
+#include "gpu_clock.h"       // ((Triforce, 12-06) deck_apu: the Steam Deck's defaults for the hold and the pipeline cache's letting go
 #include "mirror_inherit.h"
 #include "write_gen_table.h"
 #include "wb_lazy_state.h"   // (the lazy write-back's page states)
 #include "lab_ab.h"          // (Triforce, lab: in-run A/B switches, RX_VK_LAB_AB)
 #include "mirror_budget.h"   // ((Triforce) the VRAM mirrors' budget by the card: mirror_budget)
+#include "mirror_small.h"    // ((Triforce, 12-08) RX_VK_MIRROR_SMALL: few mirrors on AMD's Windows driver on GCN)
 #include "lock_census.h"     // ((Triforce, 11-22, THREAD-68) who holds the lock a thread waits for, RX_VK_LOCK_CENSUS)
 #include "page_marks.h"      // ((Triforce, 11-22, THREAD-25) the pages a write-back ever reached, asked without a lock: wb_pages_note)
 #include "new_wait.h"        // ((Triforce, 11-22, OS-04) a nothrow new that must answer at once: NoWait)
@@ -71,6 +73,7 @@
 #include "capgap.h"          // ((Triforce, 11-26) the left-out check from the gaps found before, RX_VK_CAP_EXCL_GAP)
 #include "capunion.h"        // ((Triforce, 11-26, C22) one union of the captures' range lists a version, its sorts as merges, RX_VK_CAP_UNION_SHARED)
 #include "bindspan.h"        // ((Triforce, 11-26, C08) a read binding answered from a span of its pool's mirror, RX_VK_BIND_SPAN)
+#include "late_gpu_hold.h"   // ((Triforce, 12-10) the late pages' second copy held with frame generation or a ray tracing part on
 #ifdef __linux__
 #include <cerrno>
 #include <dlfcn.h>
@@ -84,10 +87,12 @@
 #include "vk_work.h"   // (after the others: counts the commands that do GPU work, for full_barrier)
 
 namespace mkwvk { int64_t gpu_time_total_ns(); }   // (vk_replay.cpp)
+namespace mkwvk::rt { VkBufferUsageFlags scene_buffer_usage(); }   // ((Triforce, 12-08) vk_rt.h: pool_usage)
 namespace mkwvk {   // ((Triforce, 12-05) late_gpu_held: whether frame generation makes frames)
 bool framegen_on();   // (vk_framegen.cpp: the renderer's own, AMD FSR 3.1's and NGX's)
 namespace dlssg { bool active(); }   // (vk_dlssg.cpp: NVIDIA DLSS frame generation through Streamline)
 namespace fsr4fg { bool frames_wanted(); }   // (vk_fsr4.cpp: AMD FSR 4's)
+namespace rt { int mode(); }   // ((Triforce, 12-10) vk_rt_scene.cpp: the ray tracing parts the frame draws, 0 for none)
 }
 
 namespace mkwvk {
@@ -201,11 +206,52 @@ struct Pool {
 };
 uint64_t mem_rec_value = 0, mem_completed = 0;   // (the recording being made, and the GPU's progress)
 
+// (Triforce) The pool table's lookups. The pools may overlap: the game makes pools over other pools' memory, and the host lists
+// each one (host/nvdrv.c hos_gpu_pools). Every lookup took the last pool starting at or below an address; with a short pool
+// starting inside a long one, that is the short one, which doesn't hold an address in the long one past its end, and the lookup
+// found no pool: a binding there got no import. A lookup now takes that pool when it holds what is asked, as before, and else
+// the nearest pool below it that does, by `outer`: the last pool before this one whose end is past this one's start. The pools
+// between the two end before this one starts, so none of them holds an address at or above its start; a lookup goes down that
+// chain, one step for each pool that doesn't hold all it asks (a short pool inside a long one points at the long one).
 struct GuestPool {
+    static constexpr uint32_t kNone = UINT32_MAX;
     uint64_t lo = 0, hi = 0;   // (aligned outwards the same way, so an import covers what the lookup found)
+    uint32_t outer = kNone;    // (the index of the last pool before this one in the table whose end is past its start)
+    uint64_t reach = UINT64_MAX;   // (the furthest end of this pool and its outers' chain: a lookup stops where it's behind;
+                                   // unlinked, none)
+
+    /// Each pool's outer and reach, in a table sorted by lo, then hi
+    static void link(std::vector<GuestPool>& pools) {
+        std::vector<uint32_t> open;   // (the pools whose end may be past a later one's start, the last one on top)
+        for (size_t i = 0; i < pools.size(); i++) {
+            while (!open.empty() && pools[open.back()].hi <= pools[i].lo) open.pop_back();   // (and past every later start)
+            pools[i].outer = open.empty() ? kNone : open.back();
+            pools[i].reach = open.empty() ? pools[i].hi : std::max(pools[i].hi, pools[open.back()].reach);
+            open.push_back((uint32_t)i);
+        }
+    }
+    /// The index of the pool holding [a, a + n): the last one starting at or below a when it does, else the nearest one below it
+    /// that does; -1 when none does or n is 0
+    static long holding(const std::vector<GuestPool>& pools, uint64_t a, uint64_t n) {
+        if (!n) return -1;
+        const auto at = std::upper_bound(pools.begin(), pools.end(), a, [](uint64_t v, const GuestPool& p) { return v < p.lo; });
+        for (uint32_t i = at == pools.begin() ? kNone : (uint32_t)(at - pools.begin() - 1); i != kNone; i = pools[i].outer) {
+            if (pools[i].reach <= a || pools[i].reach - a < n) break;   // (no pool left on the chain reaches a + n)
+            if (pools[i].hi > a && pools[i].hi - a >= n) return (long)i;
+        }
+        return -1;
+    }
+    /// Whether a pool overlaps [a, b)
+    static bool overlapping(const std::vector<GuestPool>& pools, uint64_t a, uint64_t b) {
+        const auto at = std::lower_bound(pools.begin(), pools.end(), b, [](const GuestPool& p, uint64_t v) { return p.lo < v; });
+        for (uint32_t i = at == pools.begin() ? kNone : (uint32_t)(at - pools.begin() - 1); i != kNone && pools[i].reach > a;
+             i = pools[i].outer)
+            if (pools[i].hi > a) return true;
+        return false;
+    }
 };
 
-std::vector<GuestPool> guest_pools;   // by lo, from the host
+std::vector<GuestPool> guest_pools;   // by lo, then hi, from the host, linked (GuestPool::link); they may overlap
 std::atomic<uint64_t> guest_pools_gen{1};   // (bumped when that table is replaced: a span cached without the lock goes stale)
 std::map<uint64_t, Pool> imported;    // by lo, made on first use
 // ((Triforce, 12-01) the ranges whose imports' memory was freed, for the host's give-back of the zero pages in them
@@ -282,6 +328,10 @@ constexpr VkBufferUsageFlags kUsage =
     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
     VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
     VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT;
+// ((Triforce, 12-08) on a device that traces (vk_rt.h scene_supported: offered the Ray tracing rows, RX_VK_RT not 0), the pools
+// and their mirrors are acceleration structure build inputs too, whatever the rows say: vk_rt_scene.cpp builds bottom levels
+// from the game's vertex and index buffers where they are, and a row turned on takes no restart. kUsage alone everywhere else)
+VkBufferUsageFlags pool_usage() { return kUsage | rt::scene_buffer_usage(); }
 
 #ifdef __linux__
 // Guest memory handed to the GPU as a dma-buf over the game's own pages: the window is a memfd's (host/hos_main.c),
@@ -370,7 +420,7 @@ bool import_dma_buf_pieces(uint64_t lo, uint64_t hi, uint64_t piece, Pool& p) {
     bi.pNext = &eb;
     bi.flags = VK_BUFFER_CREATE_SPARSE_BINDING_BIT;
     bi.size = hi - lo;
-    bi.usage = kUsage;
+    bi.usage = pool_usage();
     VkBuffer buffer = VK_NULL_HANDLE;
     if (vkCreateBuffer(dev.device, &bi, nullptr, &buffer) != VK_SUCCESS) {
         if (dmabuf_failures++ < 8) logf("vk: pool %#llx..%#llx: no sparse buffer for its dma-bufs", (unsigned long long)lo, (unsigned long long)hi);
@@ -478,7 +528,7 @@ bool import_dma_buf(uint64_t lo, uint64_t hi, Pool& p) {
         VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
         bi.pNext = &eb;
         bi.size = hi - lo;
-        bi.usage = kUsage;
+        bi.usage = pool_usage();
         VkBuffer buffer = VK_NULL_HANDLE;
         if (vkCreateBuffer(dev.device, &bi, nullptr, &buffer) != VK_SUCCESS) return false;
         const VkDeviceMemory memory = dma_buf_memory(lo, hi - lo);
@@ -627,7 +677,7 @@ bool import_pool(uint64_t lo, uint64_t hi, Pool& p) {
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bi.pNext = &eb;
     bi.size = bytes;
-    bi.usage = kUsage;
+    bi.usage = pool_usage();
     if (vkCreateBuffer(dev.device, &bi, nullptr, &p.buffer) != VK_SUCCESS) {
         import_remember_failure(lo, hi);
         return false;
@@ -887,6 +937,7 @@ void memory_trial_refused(MemoryTrialPart part) {
 }
 /// (Triforce) The menu's Restart and Exit, before the window closes: an orderly end, no verdict (see at_quick_exit above)
 std::atomic<bool> startup_work_on{false};   // (vk_internal.h: the start's own shader work is running)
+std::atomic<bool> startup_work_over{false};   // ((Triforce, 12-08) vk_internal.h: and over (the title's guard)
 void memory_trial_orderly_end() {
     using namespace memtrial;
     std::lock_guard lk(mu);
@@ -1253,7 +1304,9 @@ void memory_sync() {
     if (g == generation) return;
     generation = g;
     static thread_local std::vector<std::array<uint64_t, 2>> list(8192);
-    const int n = host->gpu_pools(reinterpret_cast<uint64_t(*)[2]>(list.data()), (int)list.size());
+    int n;   // ((Triforce) a full list left the highest pools out, so it is asked again, twice as long)
+    while ((n = host->gpu_pools(reinterpret_cast<uint64_t(*)[2]>(list.data()), (int)list.size())) == (int)list.size())
+        list.resize(list.size() * 2);
     std::vector<GuestPool> next;
     next.reserve(n > 0 ? (size_t)n : 0);
     for (int i = 0; i < n; i++) {
@@ -1263,7 +1316,8 @@ void memory_sync() {
         p.hi = (list[i][0] + list[i][1] + align - 1) & ~(align - 1);
         next.push_back(p);
     }
-    std::sort(next.begin(), next.end(), [](const GuestPool& a, const GuestPool& b) { return a.lo < b.lo; });
+    std::sort(next.begin(), next.end(), [](const GuestPool& a, const GuestPool& b) { return a.lo != b.lo ? a.lo < b.lo : a.hi < b.hi; });
+    GuestPool::link(next);   // ((Triforce) the lookups' way past a short pool inside a long one)
     {   // ((Triforce) a line for each pool that came outside the page table's windows, the first 30 of them: page_table_census.h)
         std::lock_guard ck(page_census_mu);
         for (const std::string& line : page_census.refresh(next)) logf("%s", line.c_str());
@@ -2262,7 +2316,13 @@ uint64_t cap_spare_max() {
         const bool small_card = vram_usage(&used, &allowed) && allowed <= (6ull << 30) + (512ull << 20);
         // (not on AMD: there a capture buffer made anew costs about 100 ms, and with the spares capped more captures make one:
         // a hitch each, where the RAM rule was measured on an NVIDIA laptop alone. AMD keeps its spares, as before)
-        if (!ram_now(&avail, &total) || dev.props.vendorID == 0x1002) total = 0;
+        // ((Triforce, 12-03, AMD handheld) AMD's discrete cards only: on its integrated GPUs a new one costs 0-12 ms (the Ally X's
+        // 890M), and the spares grew past 1.6 GB of the allocator's system memory in a run, on a 16 GB PC at 0.3-0.6 GB of RAM
+        // available in play. Capped there: the four scenes' average 44.4 fps against 41.5, the 1% low 26.8 against 24.0, the
+        // stall frames from the save's load on 27 and 6.7 s a run against 32 and 8.7 s (queue10, tb_cs* against tb_ref*). With
+        // 20 GB of RAM or more an AMD integrated GPU takes the 128 MB below, as every other PC)
+        const bool amd_discrete = dev.props.vendorID == 0x1002 && dev.props.deviceType != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+        if (!ram_now(&avail, &total) || amd_discrete) total = 0;
         const bool capped = mem_parts::spare_capped(small_card, total);
         if (capped && !small_card)
             logf("vk: capture buffers: 32 MB of spares at most, a PC of %llu MB of RAM (RX_VK_CAP_SPARE_MB=0: as before)",
@@ -2460,10 +2520,10 @@ bool cap_prewarm_on() {
 }
 // ((Triforce, 11-21, the performance audit's MEM-48, after Source A's) A mirror sync's pages from the captures go to the
 // mirror by the write-back diff's compute pass, one dispatch a sync, not as copy regions: msync_pass.h, msync_pass_add below.
-// RX_VK_MSYNC_PASS: on for NVIDIA when not set, 1 on every GPU, 0 the copies as before
+// RX_VK_MSYNC_PASS: on for NVIDIA and (12-03) AMD when not set, 1 on every GPU, 0 the copies as before
 bool msync_pass_on() {
     static const bool on = [] {
-        const bool v = msync_pass::on(getenv("RX_VK_MSYNC_PASS"), dev.props.vendorID == 0x10DE);
+        const bool v = msync_pass::on(getenv("RX_VK_MSYNC_PASS"), dev.props.vendorID);
         logf("vk: mirror syncs' pages from the captures %s (RX_VK_MSYNC_PASS: 1 the pass on every GPU, 0 copy regions)",
              v ? "by a compute pass" : "as copy regions, as before");
         return v;
@@ -2851,7 +2911,9 @@ void refresh_pool_ranges_locked() {   // (cap_ranges_mu held)
     if (g == pool_cap_gen && captures_made - pool_cap_built < 64) return;   // (and every 64: the old ones out)
     pool_cap_gen = g, pool_cap_built = captures_made;
     static std::vector<std::array<uint64_t, 2>> list(8192);
-    const int n = host->gpu_pools(reinterpret_cast<uint64_t(*)[2]>(list.data()), (int)list.size());
+    int n;   // ((Triforce) a full list left the highest pools out, so it is asked again, twice as long)
+    while ((n = host->gpu_pools(reinterpret_cast<uint64_t(*)[2]>(list.data()), (int)list.size())) == (int)list.size())
+        list.resize(list.size() * 2);
     std::vector<std::pair<uint64_t, uint64_t>> v, every;
     std::unordered_map<uint64_t, uint64_t, PoolStartHash> seen;
     // ((Triforce, 11-26, C22) a pool's first capture is read by RX_VK_CAPTURE_EAGER alone: without it (the default) the map
@@ -3039,9 +3101,19 @@ int late_gpu_mode() {
 // late pages' second copy land after the game's read there, and the exposure meter swings (its white flashes of 11-26 were the
 // same readback read early). The wait cost nothing there (103.6 fps against 102.7 with frame generation). Checked at every
 // take, so a change of the Frame generation row takes effect at the next. RX_VK_LATE_GPU_FG=1: as before, on with it)
+// ((Triforce, 12-10) And not while a ray tracing part is on (late_gpu_hold.h): its passes' GPU work made the late copy land after
+// the game's read the same way, and OoT's hemisphere ambient (the light block's sky word) ran away to white with any part on,
+// 0 of 3391 Graveyard frames with the CPU's wait. RX_VK_LATE_GPU_RT=1: as before, on with it. A change of the reason is logged
 bool late_gpu_held() {
-    static const bool keep = getenv("RX_VK_LATE_GPU_FG") && atoi(getenv("RX_VK_LATE_GPU_FG")) != 0;
-    return !keep && (framegen_on() || dlssg::active() || fsr4fg::frames_wanted());
+    static const bool keep_fg = late_gpu_hold::keep(getenv("RX_VK_LATE_GPU_FG")), keep_rt = late_gpu_hold::keep(getenv("RX_VK_LATE_GPU_RT"));
+    const unsigned why = late_gpu_hold::why(framegen_on() || dlssg::active() || fsr4fg::frames_wanted(), keep_fg, rt::mode() != 0, keep_rt);
+    static std::atomic<unsigned> told{0};
+    if (told.load(std::memory_order_relaxed) != why && told.exchange(why) != why && late_gpu_mode() != 0)
+        logf("vk: the late pages' second copy on the GPU %s", why == 0 ? "goes on (RX_VK_LATE_GPU)"
+             : why == late_gpu_hold::kRayTracing ? "held while a ray tracing part is on: the CPU waits for them (RX_VK_LATE_GPU_RT=1: kept)"
+             : why == late_gpu_hold::kFrameGeneration ? "held while frame generation makes frames: the CPU waits for them (RX_VK_LATE_GPU_FG=1: kept)"
+             : "held while frame generation makes frames and a ray tracing part is on: the CPU waits for them");
+    return why != 0;
 }
 bool late_gpu_on() { return late_gpu_mode() != 0 && !late_gpu_held(); }
 bool late_gpu_ranges() { return (late_gpu_mode() == 2 || late_gpu_mode() == 3) && !late_gpu_held(); }   // (2 or 3: the in-flight ranges only)
@@ -3315,11 +3387,9 @@ void memory_note_texture_upload(uint64_t guest, uint64_t size) {
     uint64_t lo, hi;
     {   // (the pool it is in, when that is at most 256 MB; else the 2 MB regions it spans)
         std::lock_guard lk(pools_mu);
-        auto it = std::upper_bound(guest_pools.begin(), guest_pools.end(), guest,
-                                   [](uint64_t g, const GuestPool& p) { return g < p.lo; });
-        if (it != guest_pools.begin() && guest >= std::prev(it)->lo && guest + size <= std::prev(it)->hi &&
-            std::prev(it)->hi - std::prev(it)->lo <= (256ull << 20)) {
-            lo = std::prev(it)->lo, hi = std::prev(it)->hi;
+        const long at = GuestPool::holding(guest_pools, guest, size);
+        if (at >= 0 && guest_pools[at].hi - guest_pools[at].lo <= (256ull << 20)) {
+            lo = guest_pools[at].lo, hi = guest_pools[at].hi;
         } else {
             lo = guest & ~((2ull << 20) - 1), hi = (guest + size + (2ull << 20) - 1) & ~((2ull << 20) - 1);
         }
@@ -5687,10 +5757,7 @@ void bg_drain() {
 void prefetch_chunks(uint64_t lo, uint64_t hi, uint64_t chunk) {
     static const int n = getenv("RX_VK_PREFETCH_CHUNKS") ? std::max(0, atoi(getenv("RX_VK_PREFETCH_CHUNKS"))) : 0;
     if (n <= 0 || !chunk || !dev.external_memory_host || hi <= lo) return;
-    auto in_game_pool = [](uint64_t a, uint64_t b) {
-        auto g = std::lower_bound(guest_pools.begin(), guest_pools.end(), b, [](const GuestPool& p, uint64_t v) { return p.lo < v; });
-        return g != guest_pools.begin() && std::prev(g)->hi > a;
-    };
+    auto in_game_pool = [](uint64_t a, uint64_t b) { return GuestPool::overlapping(guest_pools, a, b); };
     auto imported_over = [](uint64_t a, uint64_t b) {
         for (auto o = imported.lower_bound(b); o != imported.begin();) {
             --o;
@@ -5898,11 +5965,9 @@ int pools_flag_overlapping(std::map<uint64_t, Pool>::iterator n) {
 Pool* pool_lookup(uint64_t guest, uint64_t size) {
     if (guest_pools.empty()) return nullptr;
     bg_drain();
-    auto it = std::upper_bound(guest_pools.begin(), guest_pools.end(), guest,
-                               [](uint64_t a, const GuestPool& p) { return a < p.lo; });
-    if (it == guest_pools.begin()) return nullptr;
-    --it;
-    if (guest < it->lo || guest >= it->hi || !size || size > it->hi - guest) return nullptr;
+    const long held = GuestPool::holding(guest_pools, guest, size);   // (the game pool holding the range)
+    if (held < 0) return nullptr;
+    const auto it = guest_pools.begin() + held;
     const uint64_t chunk = import_chunk();
     const GuestPool range = chunk ? GuestPool{guest, guest + size} : *it;
     auto covering = [&]() {
@@ -6113,10 +6178,7 @@ bool import_in_background(uint64_t guest, uint64_t size, const char** why) {
     *why = "outside the game's pools";
     if (guest_pools.empty() || !size || !dev.external_memory_host) return false;
     bg_drain();
-    auto it = std::upper_bound(guest_pools.begin(), guest_pools.end(), guest, [](uint64_t a, const GuestPool& p) { return a < p.lo; });
-    if (it == guest_pools.begin()) return false;
-    --it;
-    if (guest < it->lo || guest >= it->hi || size > it->hi - guest) return false;
+    if (GuestPool::holding(guest_pools, guest, size) < 0) return false;
     const uint64_t chunk = import_chunk();
     if (!chunk || guest + size > UINT64_MAX - chunk) return false;
     if (auto c = imported.upper_bound(guest); c != imported.begin() && std::prev(c)->second.lo <= guest &&
@@ -6158,12 +6220,37 @@ uint64_t device_vram_bytes() {
 bool preset_caps_memory() { return false; }
 namespace {
 uint64_t mirror_heat_extra = 0;   // ((Triforce, RX_VK_MIRROR_HEAT_EXTRA) room past the budget for the hottest pool left out)
+/// ((Triforce, 12-08) RX_VK_MIRROR_SMALL: AMD's Windows driver on a GCN 1 to 4 GPU stops the PC paging mirrors in; there the
+/// budget is 256 MB and no mirror is made while VRAM is over 90% full (mirror_small.h has the rule and why). Read once
+bool mirror_small_on() {
+    static const bool on = [] {
+#ifdef _WIN32
+        const bool windows = true;
+#else
+        const bool windows = false;
+#endif
+        const mirror_small::Choice c = mirror_small::choose(getenv("RX_VK_MIRROR_SMALL"), windows,
+                                                            dev.driver_id == VK_DRIVER_ID_AMD_PROPRIETARY, dev.props.vendorID,
+                                                            dev.props.deviceID);
+        if (c.on || (getenv("RX_VK_MIRROR_SMALL") && *getenv("RX_VK_MIRROR_SMALL")))
+            logf("vk: few pool mirrors: %s (%s): a budget of %llu MB unless RX_VK_MIRROR_MB sets it, none made while VRAM is over "
+                 "%d%% of what the driver allows", c.on ? "on" : "off", c.why,
+                 (unsigned long long)(mirror_small::kBudgetBytes >> 20), mirror_small::kTightPct);
+        return c.on;
+    }();
+    return on;
+}
 uint64_t mirror_budget() {
     // (by the card, mirror_budget.h: a quarter on discrete cards over 4.5 GB, at most 3 GB; an eighth on smaller ones and on
     // integrated GPUs up to 6.5 GB. On 8 GB cards, a 3070 or a 4060, the game's memory read over PCIe instead of mirrored left the
     // GPU at a few percent and the frame stuttering)
     static const uint64_t b = [] {
         if (const char* e = getenv("RX_VK_MIRROR_MB")) return (uint64_t)atoi(e) << 20;
+        if (mirror_small_on()) {   // ((Triforce, 12-08) mirror_small.h: AMD's Windows driver on GCN)
+            logf("vk: VRAM mirrors' budget %llu MB (RX_VK_MIRROR_SMALL; RX_VK_MIRROR_MB=<MB> sets it)",
+                 (unsigned long long)(mirror_small::kBudgetBytes >> 20));
+            return mirror_small::kBudgetBytes;
+        }
         const uint64_t vram = device_vram_bytes();
         const bool discrete = dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
         const uint64_t n = mirror_size::bytes(vram, discrete);
@@ -7412,11 +7499,9 @@ void publish_cap_ranges() {
 // bare entries stopped there, the grass's programs read their records 12-18 MB further on as 0 and culled every blade
 static bool game_pool_of(uint64_t gpu, uint64_t& lo, uint64_t& hi) {   // (pools_mu held)
     if (gpu >= (1ull << 40) || guest_pools.empty()) return false;
-    auto it = std::upper_bound(guest_pools.begin(), guest_pools.end(), gpu, [](uint64_t a, const GuestPool& p) { return a < p.lo; });
-    if (it == guest_pools.begin()) return false;
-    --it;
-    if (gpu < it->lo || gpu >= it->hi) return false;
-    lo = it->lo, hi = it->hi;
+    const long at = GuestPool::holding(guest_pools, gpu, 1);
+    if (at < 0) return false;
+    lo = guest_pools[at].lo, hi = guest_pools[at].hi;
     return true;
 }
 /// True when gpu sits in [lo, hi) and that span was cached from the guest-pool table this generation still is.
@@ -8926,6 +9011,66 @@ bool memory_mirror_bind_wait(VkSemaphoreSubmitInfo* wait) {
     wait->semaphore = piece_bind_tl, wait->value = v, wait->stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
     return true;
 }
+/// (Triforce) The binds' timeline made once: the pieces' flush and a sparse texture's bind (memory_sparse_texture_bind) may
+/// each be first, on two threads. False: it could not be made
+bool piece_bind_tl_make() {
+    static std::mutex make_mu;
+    std::lock_guard lk(make_mu);
+    if (piece_bind_tl) return true;
+    VkSemaphoreTypeCreateInfo ti{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
+    ti.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+    VkSemaphoreCreateInfo tsi{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    tsi.pNext = &ti;
+    VkSemaphore made = VK_NULL_HANDLE;
+    if (vkCreateSemaphore(dev.device, &tsi, nullptr, &made) != VK_SUCCESS) return false;
+    piece_bind_tl = made;
+    return true;
+}
+/// ((Triforce) RX_VK_SPARSE_TEX_TIMELINE=1, off unless set) A sparse texture's binds (vk_texture.cpp sparse_flush) signal the
+/// mirrors' binds timeline, which every submission of recordings after them waits for on the GPU (memory_mirror_bind_wait),
+/// as the mirrors' pieces' binds do, where the recording thread waited for each bind on a fence of its own, and the bind,
+/// queued after everything submitted before, waited for the whole queue. A texture's memory is not freed before its latest
+/// bind is done (memory_sparse_texture_done). False (unset, =0, RX_VK_PIECE_BIND_WAIT, no timeline): the fence's wait, as
+/// before. It changes when the recording thread waits, so it is off until measured
+bool memory_sparse_texture_timeline() {
+    static const bool asked = [] {
+        const char* e = getenv("RX_VK_SPARSE_TEX_TIMELINE");
+        const bool on = e && atoi(e) != 0 && getenv("RX_VK_PIECE_BIND_WAIT") == nullptr;
+        if (on) logf("vk: sparse textures' binds on the mirrors' binds timeline, waited for by the submissions after them "
+                     "(RX_VK_SPARSE_TEX_TIMELINE)");
+        return on;
+    }();
+    return asked && piece_bind_tl_make();
+}
+/// One vkQueueBindSparse of a sparse texture's blocks that signals the binds' next timeline value (*signaled; 0 when it
+/// failed). idle: the queue's work submitted before is waited for first (RX_VK_SPARSE_IDLE=1)
+VkResult memory_sparse_texture_bind(const VkBindSparseInfo& bi, bool idle, uint64_t* signaled) {
+    VkBindSparseInfo si = bi;
+    uint64_t v = 0;
+    VkTimelineSemaphoreSubmitInfo tl{VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
+    tl.pNext = si.pNext;
+    tl.signalSemaphoreValueCount = 1, tl.pSignalSemaphoreValues = &v;
+    si.pNext = &tl, si.signalSemaphoreCount = 1, si.pSignalSemaphores = &piece_bind_tl;
+    VkResult res;
+    {   // (under the queue's lock, as the pieces' flush: the submits after it wait for the value it stores)
+        std::lock_guard qk(dev.present_mu);
+        queue_flush_locked();
+        if (idle) vkQueueWaitIdle(dev.queue);
+        v = piece_bind_value.load(std::memory_order_relaxed) + 1;
+        res = vkQueueBindSparse(dev.queue, 1, &si, VK_NULL_HANDLE);
+        if (res == VK_SUCCESS) piece_bind_value.store(v, std::memory_order_release);
+    }
+    *signaled = res == VK_SUCCESS ? v : 0;
+    return res;
+}
+/// The CPU waits until the binds' timeline reaches `value` (at once when it has, as nearly always: the texture's last
+/// submission waited for its binds): memory a bind may still use is not freed
+void memory_sparse_texture_done(uint64_t value) {
+    if (!value || !piece_bind_tl || piece_binds_reached() >= value) return;
+    VkSemaphoreWaitInfo wi{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
+    wi.semaphoreCount = 1, wi.pSemaphores = &piece_bind_tl, wi.pValues = &value;
+    vkWaitSemaphores(dev.device, &wi, UINT64_MAX);
+}
 void memory_mirror_binds_flush() {
     // ((Triforce) and a capture's copies behind (BehindCopy), done and flushed: this recording, about to be submitted (submit_recording,
     // a parallel replay's segment: texture_uploads_recorded), may copy from them into the mirrors)
@@ -8988,13 +9133,7 @@ void memory_mirror_binds_flush() {
         VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
         vkCreateFence(dev.device, &fi, nullptr, &fence);
     }
-    if (!wait_here && !piece_bind_tl) {
-        VkSemaphoreTypeCreateInfo ti{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
-        ti.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
-        VkSemaphoreCreateInfo tsi{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-        tsi.pNext = &ti;
-        if (vkCreateSemaphore(dev.device, &tsi, nullptr, &piece_bind_tl) != VK_SUCCESS) piece_bind_tl = VK_NULL_HANDLE;
-    }
+    if (!wait_here) piece_bind_tl_make();   // ((Triforce) one maker: a sparse texture's bind may make it first)
     const bool by_semaphore = !wait_here && piece_bind_tl;
     if (!by_semaphore && !fence) {
         VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
@@ -9275,9 +9414,10 @@ bool mirror_make(Pool& pool) {
         const uint64_t n = p->hi - p->lo;
         // (hookshot: RX_VK_MIRROR_TIGHT=1, none while VRAM is 90% full. Off: 8 GB cards sit there all the time, and without their mirrors
         // the GPU read game memory over PCIe)
-        static const bool tight_rule = getenv("RX_VK_MIRROR_TIGHT") != nullptr;
+        // ((Triforce, 12-08) and on by default with RX_VK_MIRROR_SMALL: AMD's Windows driver on GCN, mirror_small.h)
+        static const bool tight_rule = getenv("RX_VK_MIRROR_TIGHT") != nullptr || mirror_small_on();
         uint64_t used = 0, allowed = 0;
-        const bool tight = tight_rule && vram_usage(&used, &allowed) && allowed && used > allowed / 100 * 90;
+        const bool tight = tight_rule && vram_usage(&used, &allowed) && allowed && used > allowed / 100 * mirror_small::kTightPct;
         // (Triforce) in pieces: a sparse buffer with no memory yet (mirrors in pieces, above); its pieces count against the
         // budget as they are made. A pool of under four pieces gets a whole mirror
         static const uint64_t piece_cfg = [] {
@@ -9289,7 +9429,7 @@ bool mirror_make(Pool& pool) {
             VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
             bi.flags = VK_BUFFER_CREATE_SPARSE_BINDING_BIT | VK_BUFFER_CREATE_SPARSE_RESIDENCY_BIT;
             bi.size = n;
-            bi.usage = kUsage;
+            bi.usage = pool_usage();
             VkBuffer sb = VK_NULL_HANDLE;
             // ((Triforce, RX_VK_SPARSE_SPARE_MB) a spare of exactly this size first: its requirements as they were made, its
             // pieces' binds after its unbinding (memory_mirror_binds_flush)
@@ -9371,7 +9511,7 @@ bool mirror_make(Pool& pool) {
         }
         if (!in_pieces) {
             p->mpieces = false;
-            if (!create_device_buffer(n, kUsage, p->mirror, p->mirror_alloc)) {
+            if (!create_device_buffer(n, pool_usage(), p->mirror, p->mirror_alloc)) {
                 // ((Triforce, RX_VK_MIRROR_HEAT) again after 256, 512, ... submissions, eight times at most, as the textures give
                 // VRAM back; without it never, as before)
                 const bool again = mirror_heat_on() && p->refusals < 8;
@@ -10261,7 +10401,18 @@ void memory_end_submission(VkCommandBuffer cmd) {
                 // owner's device losses stopped somewhere after that one, checkpoint_kinds.h)
                 checkpoint_mark(cmd, chunks.size(), 'w');
                 vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, wbd_pipe.pipe);
-                const struct { uint64_t table; uint32_t count, pad; } pc{t->address, (uint32_t)chunks.size(), 0};
+                // ((Triforce, 12-08) on unless RX_VK_WB_DIFF_MERGE=0: a word the CPU wrote since the shadow knew it stays the
+                // CPU's (shaders/wb_diff.comp merge; the lock-on arrows re-made as targets change). Measured in the lab at the
+                // standard spot: 101.2 fps against 100.8 without, the same draw and GPU times, 0 cell blinks against 3. =0: the
+                // GPU's word goes over it, as before. The msync pass above takes the other direction and never merges)
+                static const uint32_t merge = [] {
+                    const char* e = getenv("RX_VK_WB_DIFF_MERGE");
+                    const uint32_t on = e && atoi(e) == 0 ? 0u : 1u;
+                    logf("vk: write-back diff: %s", on ? "a word the CPU wrote since keeps the CPU's value (RX_VK_WB_DIFF_MERGE=0: off)"
+                                                       : "the GPU's words go over the CPU's since (RX_VK_WB_DIFF_MERGE=0)");
+                    return on;
+                }();
+                const struct { uint64_t table; uint32_t count, merge; } pc{t->address, (uint32_t)chunks.size(), merge};
                 vkCmdPushConstants(cmd, wbd_pipe.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, &pc);
                 const uint32_t n = (uint32_t)chunks.size();
                 vkCmdDispatch(cmd, std::min<uint32_t>(n, 65535u), (n + 65534u) / 65535u, 1);
@@ -10544,8 +10695,19 @@ void memory_process(uint64_t* working_set, uint64_t* private_bytes) {
     if (K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*)&pm, sizeof pm))
         *working_set = pm.WorkingSetSize, *private_bytes = pm.PrivateUsage;
 }
+/// ((Triforce, 12-03, AMD handheld) RX_VK_RAM_LOW_MB / RX_VK_RAM_SHORT_MB: the RAM's floors set outright (MB available), over
+/// mem_parts.h's low (3 GB) and short (1.5 GB). On a 16 GB handheld whose GPU shares the RAM, play runs at 0.25-0.8 GB
+/// available with the usual programs open, so the read-ahead and the pipelines made ahead (which rest while the RAM is low or
+/// short) never ran in play: an area's first frames then linked hundreds of pipelines at once (0.6-1.9 s). Unset or 0: the rules
+static uint64_t ram_floor_env(const char* name) {
+    const char* e = getenv(name);
+    const long long v = e ? atoll(e) : 0;
+    return v > 0 ? (uint64_t)v << 20 : 0;
+}
 bool memory_ram_low() {
+    static const uint64_t floor = ram_floor_env("RX_VK_RAM_LOW_MB");
     const uint64_t avail = ram_avail_seen.load(std::memory_order_relaxed), total = ram_total_seen.load(std::memory_order_relaxed);
+    if (floor) return total && avail < floor;
     return total && mem_parts::low_now(avail, total);
 }
 bool memory_ram_fits(uint64_t bytes) {
@@ -10560,11 +10722,44 @@ bool memory_ram_fits_now(uint64_t bytes) {
 }
 namespace {
 std::atomic<int> ram_short_looks{0};   // (the looks in a row that found the RAM short)
+std::atomic<int> ram_short_made_looks{0};   // ((Triforce, 12-03) the same under the floor of what was made ahead: ram_made_floor)
 }
 bool memory_ram_short() { return ram_short_looks.load(std::memory_order_relaxed) >= 2; }
+bool memory_ram_short_made() { return ram_short_made_looks.load(std::memory_order_relaxed) >= 2; }
+/// ((Triforce, 12-03, AMD handheld) The floor (bytes available) under which what was made ahead and no draw has had yet is given
+/// back (memory_ram_short_made): the programs read ahead in the sessions' order (vk_shader.cpp ahead_ram_let_go_locked, and an
+/// ask's read kept with them), the warm's links and stage libraries (vk_draw.cpp warm_let_go; the builder just ahead of the
+/// draws' too, ahead_main) and the kept pipelines no draw has had (pipelines_release_tick). 0: the short floor's
+/// (memory_ram_short). RX_VK_RAM_SHORT_MADE_MB sets it outright; not set, on AMD's integrated GPUs 128 MB (or the short floor
+/// where that is lower), elsewhere the short floor.
+/// Why: a 16 GB handheld whose GPU shares the RAM (Radeon 890M, 8 GB of it the GPU's) plays at 0.25-0.8 GB available. At the
+/// save's load the RAM turned short and the title's read-ahead (2,441 programs) and warm (990 links, 1,090 stage libraries)
+/// were given back, just before the first area's draws would have had them: they read and linked them again. Kept, the
+/// working set is ~230 MB larger at the end of the four scenes; 44.93 -> 46.19 fps, the frame's host waits 6.79 -> 6.33 ms
+/// (queue8, ks: RX_VK_RAM_SHORT_MB=128, N=3). Nothing more is read or made ahead under the short floor (ahead_more_locked, the
+/// warms and the builder just ahead ask memory_ram_low and memory_ram_short), and the pipeline cache's let-go keeps the short
+/// floor (pcache_let_go)
+static uint64_t ram_made_floor(uint64_t short_floor) {
+    if (const uint64_t f = ram_floor_env("RX_VK_RAM_SHORT_MADE_MB")) return f;
+    if (dev.props.vendorID != 0x1002 || dev.props.deviceType != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) return 0;
+    constexpr uint64_t kAmdIntegrated = 128ull << 20;
+    return std::min<uint64_t>(short_floor ? short_floor : mem_parts::kShortBytes, kAmdIntegrated);
+}
+
+/// ((Triforce, 12-06, after Casual Gamer's #dev-fixes post) The Steam Deck's APU, as the GPU clock's rule finds it (gpu_clock.h
+/// deck_apu: its Vulkan name, or SteamDeck=1 on an integrated GPU): there the swap hold below and the pipeline cache's letting
+/// go (vk_draw.cpp pcache_let_go) are on unless RX_VK_SWAP_RESERVE_MB and RX_VK_PCACHE_RAM say otherwise. False before the
+/// device is made; decided once after
+bool memory_on_deck() {
+    if (dev.device == VK_NULL_HANDLE) return false;
+    static const bool deck = mkwvk::gpu_clock::deck_apu(dev.props.deviceName, dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU,
+                                                        getenv("SteamDeck"));
+    return deck;
+}
 
 // ---- (Triforce, 11-22, the performance audit's MEM-141, after Source A's) The swap-aware pressure hold (linux_pressure.h has
-// the rule and the numbers). Off unless RX_VK_SWAP_RESERVE_MB is set; stepped off Windows only, every 30 presents, from
+// the rule and the numbers). Off unless RX_VK_SWAP_RESERVE_MB is set, or on the Steam Deck (12-06: memory_on_deck,
+// linux_pressure.h reserve_with_default); stepped off Windows only, every 30 presents, from
 // memory_ram_watch. Its valves ask memory_swap_hold(): the capture spares (cap_buf_free), the idle imports
 // (imports_give_back, by memory_swap_episode_want), and in vk_texture.cpp the staging arenas, malloc_trim and an integrated
 // GPU's texture budget (memory_swap_cut). Windows keeps its own rules: the hold is never on there ----
@@ -10576,7 +10771,7 @@ std::atomic<uint64_t> swap_cut{0};              // (swap_hold.cut)
 std::atomic<uint64_t> swap_valve_bytes[3];      // (this episode's: imports given back, staging arenas freed, capture spares not kept)
 /// One look at /proc/meminfo and one step of the hold; its beginning and its end logged, the end with what each valve gave
 void swap_hold_step(uint64_t presents) {
-    static const uint64_t reserve = linux_pressure::reserve_of(getenv("RX_VK_SWAP_RESERVE_MB"));
+    static const uint64_t reserve = linux_pressure::reserve_with_default(getenv("RX_VK_SWAP_RESERVE_MB"), memory_on_deck());
     if (!reserve || presents % linux_pressure::kSampleEvery) return;
     static const long long test_avail = getenv("RX_VK_TEST_AVAIL_MB") ? atoll(getenv("RX_VK_TEST_AVAIL_MB")) : -1;
     static const long long test_swap = getenv("RX_VK_TEST_SWAP_MB") ? atoll(getenv("RX_VK_TEST_SWAP_MB")) : -1;
@@ -10627,16 +10822,29 @@ void memory_swap_gave(uint64_t bytes) {
 
 void memory_ram_watch(uint64_t presents) {
 #ifndef _WIN32
-    swap_hold_step(presents);   // ((Triforce, 11-22, MEM-141) every 30 presents, and only with RX_VK_SWAP_RESERVE_MB set
+    swap_hold_step(presents);   // ((Triforce, 11-22, MEM-141) every 30 presents, and only with RX_VK_SWAP_RESERVE_MB set or on the Deck
 #endif
     if (presents % 60) return;
     uint64_t avail = 0, total = 0;
     if (!ram_now(&avail, &total)) return;
     ram_avail_seen.store(avail, std::memory_order_relaxed), ram_total_seen.store(total, std::memory_order_relaxed);
     // (short at two looks in a row, a second apart: a moment's dip, a file copied by another program, is not reason enough)
-    const int short_looks = mem_parts::short_now(avail) ? ram_short_looks.load(std::memory_order_relaxed) + 1 : 0;
+    static const uint64_t short_floor = ram_floor_env("RX_VK_RAM_SHORT_MB");   // ((Triforce, 12-03) memory_ram_low has why)
+    const bool short_avail = short_floor ? avail < short_floor : mem_parts::short_now(avail);
+    const int short_looks = short_avail ? ram_short_looks.load(std::memory_order_relaxed) + 1 : 0;
     ram_short_looks.store(short_looks, std::memory_order_relaxed);
     if (short_looks >= 2) pcache_let_go(avail);
+    static const uint64_t made_floor = [] {   // ((Triforce, 12-03) what was made ahead: ram_made_floor)
+        const uint64_t f = ram_made_floor(short_floor);
+        if (f) logf("vk: what was made ahead and no draw has had yet (programs read ahead, the warm's links and libraries, kept "
+                    "pipelines) is given back under %llu MB available, the rest of the RAM's short rules under %llu MB "
+                    "(RX_VK_RAM_SHORT_MADE_MB)", (unsigned long long)(f >> 20),
+                    (unsigned long long)((short_floor ? short_floor : mem_parts::kShortBytes) >> 20));
+        return f;
+    }();
+    const bool made_avail = made_floor ? avail < made_floor : short_avail;
+    ram_short_made_looks.store(made_avail ? ram_short_made_looks.load(std::memory_order_relaxed) + 1 : 0,
+                               std::memory_order_relaxed);
     if (presents % 600 == 0) memory_line_ask();
 }
 

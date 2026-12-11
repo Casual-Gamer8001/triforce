@@ -98,6 +98,9 @@ int radial_menu_navi_advice_now(void);         // ((Triforce) as last told: the 
 // play): the D-pad's (dx, dy) and the ZR item's (rx, ry); and as last told (out: those four), for the D-pad's items and the C
 // buttons (vk_menu.cpp hud_map). 0 until told: the HUD's 16:9 places
 void radial_menu_hud_moves(float dx, float dy, float rx, float ry);
+/* the host's pad read, each time: the guest memory the game may be read from (the heap's range, the program image's), and
+   whether Link's update runs */
+void radial_menu_game_state(uint64_t heap_lo, uint64_t heap_hi, uint64_t image_lo, uint64_t image_hi, int link_updating);
 void radial_menu_hud_moves_now(float out[4]);
 // The pause menu's page shown now (host/radial_menu_game.c: 1 Equipment, 2 Items, 3 Collection; -1 none or another): on those the D-pad's
 // items show (vk_menu.cpp), and a D-pad press puts the item the cursor is on (its item name, the game's: "Item_DekuStick")

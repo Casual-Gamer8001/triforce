@@ -11,12 +11,19 @@
 // whose lines are not chrg6's: its behaviour only, none of its code); there the blit is the thread's as well, and every later
 // submission waits for it. Here the blit stays where it was, so nothing else of the replay has to wait for the thread.
 //
-// Not for frame generation's display thread nor NVIDIA DLSS frame generation (presents of their own), nor with AMD
-// Anti-Lag 2 (its present stage would come after the next frame's input stage); NVIDIA Reflex carries the frame's id with
-// its submit's end (vk_reflex.cpp shown_id), so its present's markers are that frame's on either thread.
+// Not for frame generation's display thread nor NVIDIA DLSS frame generation (presents of their own). NVIDIA Reflex carries
+// the frame's id with its submit's end (vk_reflex.cpp shown_id), so its present's markers are that frame's on either thread.
+//
+// Not with AMD Anti-Lag 2 either unless RX_VK_ANTILAG_THREAD=1 (its present stage would come after the next frame's input
+// stage). ((Triforce, 12-03) With RX_VK_ANTILAG_THREAD=1 each present carries its frame's index from the hand-over
+// (PresentOut::antilag, vk_replay.cpp) and the thread gives that one, as frame generation's display thread has since 11-24
+// (vk_antilag.cpp antilag_present_frame); VK_AMD_anti_lag ties the two stages by that index alone. Off, the thread stays off
+// while Anti-Lag 2 runs, and with it the next image acquired ahead, which the source records as +7.9% fps on an RX 9070 XT
+// (vk_replay.cpp acquire_ahead_wanted). Off by default: not measured on an AMD card yet.)
 #pragma once
 
 #include <stdint.h>
+#include <stdlib.h>
 
 #include <chrono>
 #include <condition_variable>
@@ -24,10 +31,16 @@
 
 /// Whether a present goes out from the present thread. on: RX_VK_PRESENT_THREAD (on unless =0); games: one of the game's
 /// own pictures (do_present, smooth_mine), not the start-up screen's nor frame generation's display thread's; framegen,
-/// dlssg: frame generation or NVIDIA DLSS frame generation runs; antilag: AMD Anti-Lag 2 gives its stages
+/// dlssg: frame generation or NVIDIA DLSS frame generation runs; antilag: AMD Anti-Lag 2 gives its stages and keeps the
+/// presents off the thread (present_thread_antilag_off)
 static inline int present_thread_use(int on, int games, int framegen, int dlssg, int antilag) {
     return on && games && !framegen && !dlssg && !antilag;
 }
+
+/// ((Triforce, 12-03) Whether AMD Anti-Lag 2 keeps the presents off the present thread: asked, RX_VK_ANTILAG_THREAD's value.
+/// Not set, empty or 0: it does, as before 12-03 (the default: not measured on an AMD card); any other number: it does not,
+/// each present carrying its frame's index
+static inline int present_thread_antilag_off(const char* asked) { return !(asked && *asked && atoi(asked) != 0); }
 
 namespace present_thread {
 

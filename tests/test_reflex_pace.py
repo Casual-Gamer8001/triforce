@@ -62,7 +62,8 @@ FIXTURE = r'''#define VK_NO_PROTOTYPES
 #include "dlssg_pace.h"
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s (frame %d)\n", __LINE__, #x, frame_no); std::exit(1); } } while (0)
 static int frame_no;
-namespace gpu_wait_kinds { struct Exclude { Exclude() {} }; }   /* ((Triforce, 11-22, SYNC-27) the sleep's wait is left out of the GPU waits' count: tests/test_gpu_waits.py) */
+namespace gpu_wait_kinds { struct Exclude { Exclude() {} }; }
+namespace rec { struct Settled { Settled() {} }; }   /* ((Triforce) Threaded rendering's settle before the sleep's wait: nothing here */   /* ((Triforce, 11-22, SYNC-27) the sleep's wait is left out of the GPU waits' count: tests/test_gpu_waits.py) */
 /* ---- the clock, the host, the device, the menu */
 static int64_t clock_ns = 1000000000ll;
 static int64_t now_ns() { return clock_ns; }
@@ -87,12 +88,14 @@ static bool logged(const char* part) {
 /* ---- the fake driver: its sleep ends no sooner than the interval after the last frame's start (honours) */
 static struct {
     bool honours = true, refuses = false;
+    int refuse_modes = 0;   /* ((Triforce, 12-08) the next n sleep modes refused, whatever they ask */
     uint32_t interval_us = 0;
     int low = -1, boost = -1, modes = 0, sleeps = 0, markers = 0;
     int64_t last_start = 0, wake = 0;
 } D;
 static VkResult VKAPI_CALL set_mode(VkDevice, VkSwapchainKHR, const VkLatencySleepModeInfoNV* m) {
     if (D.refuses && m->minimumIntervalUs) return VK_ERROR_INITIALIZATION_FAILED;
+    if (D.refuse_modes > 0) return D.refuse_modes--, VK_ERROR_INITIALIZATION_FAILED;
     D.modes++, D.low = m->lowLatencyMode, D.boost = m->lowLatencyBoost, D.interval_us = m->minimumIntervalUs;
     return VK_SUCCESS;
 }
@@ -211,6 +214,19 @@ int main(int argc, char** argv) {
         CHECK(logged("the game's own wait holds it (the driver refused the frame limit)"));
         return 0;
     }
+    if (c == "mode_refused") {   /* ((Triforce, 12-08) a sleep mode refused a few times: not taken as set, asked again, said once */
+        D.refuse_modes = 3;
+        for (int i = 0; i < 3; i++) {
+            CHECK(!frame(P, 1000000));
+            CHECK(rx().mode == -1 && D.modes == 0);
+        }
+        CHECK(!frame(P, 1000000));
+        CHECK(rx().mode == 2 && D.modes == 1 && D.low == 1 && D.boost == 1 && rx().refused == -1);
+        int said = 0;
+        for (auto& l : lines) said += l.find("on + boost refused by the driver") != std::string::npos;
+        CHECK(said == 1 && logged("vk: NVIDIA Reflex: on + boost"));
+        return 0;
+    }
     std::fprintf(stderr, "no case %s\n", c.c_str());
     return 2;
 }
@@ -223,7 +239,11 @@ def check_source(reflex, pace, dev):
     mode = block(reflex, "void apply_mode() {")
     check("m.minimumIntervalUs = us;" in mode and "r.want_us.load(std::memory_order_acquire)" in mode,
           "the sleep mode does not carry the interval asked for")
-    check('if (want != r.mode)\n        logf("vk: NVIDIA Reflex: %s%s"' in mode, "the row's change is not logged as before")
+    check('if (want != r.mode) logf("vk: NVIDIA Reflex: %s", name);' in mode, "the row's change is not logged as before")
+    # ((Triforce, 12-08) a refused sleep mode is not taken as set: asked again at the next frame's sleep, said once a mode)
+    refused = mode.find("if (res != VK_SUCCESS) {\n        if (want != r.refused)")
+    check(0 <= refused < mode.index("r.mode = want;") and "r.refused = want;\n        return;" in mode and "r.refused = -1;" in mode,
+          "a sleep mode the driver refused is taken as set")
     check("if (r.game_sleeps.load(std::memory_order_acquire)) return;" in block(reflex, "void reflex_sleep() {") and
           "if (sleep_now()) r.slept_after.store(true, std::memory_order_release);" in block(reflex, "void reflex_sleep() {"),
           "the sleep after the present is not left out while the frame's start takes it")
@@ -256,7 +276,7 @@ def main():
         src.write_text(FIXTURE.replace("@CODE@", code), encoding="utf-8")
         subprocess.run([args.cxx, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-missing-field-initializers",
                         "-I", str(ROOT / "gpu/vk"), "-I", str(headers), str(src), "-o", str(exe)], check=True)
-        for case, env_on in (("off", False), ("holds", True), ("ignores", True), ("refused", True)):
+        for case, env_on in (("off", False), ("holds", True), ("ignores", True), ("refused", True), ("mode_refused", False)):
             env = {k: v for k, v in os.environ.items() if k != "RX_VK_REFLEX_LIMIT"}
             if env_on:
                 env["RX_VK_REFLEX_LIMIT"] = "1"

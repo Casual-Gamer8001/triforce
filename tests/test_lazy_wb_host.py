@@ -35,6 +35,9 @@ GUEST = re.compile(r"\b(GP|A64_MEM|HZ_PTR|hos_guest_range|G8P|G16P|G32P|G64P)\b"
 # (file, function, call): why its buffer or pages are never guest memory. Reviewed one by one (2026-11-15)
 ALLOWED = {
     ("achievements.c", "read_text", "fread"): "into a buffer it mallocs",
+    ("prompts.c", "live_textures_start", "fread"): "samples of the prompt file into the static tex.want array (host memory)",
+    ("prompts.c", "live_layouts_start", "fread"): "the layout file's first and last bytes into the static lay_head and lay_tail arrays",
+    ("startup_guard.c", "hos_startup_guard_start", "fread"): "the title guard's marker file into a 512-byte array on its stack (12-08)",
     ("mkw_glue.c", "stack_on_touch", "VirtualAlloc"): "a thread's own stack, the 64 KB below its limit: never guest memory",
     ("mkw_glue.c", "stack_on_touch", "VirtualFree"): "the 1 MB of the host's own kept for a stack that never grew",
     ("mkw_glue.c", "hos_commit_init", "VirtualAlloc"): "that 1 MB, the host's own, at the start",

@@ -20,6 +20,8 @@ gamefile/
 build/
 # (but launcher/Logic/Build/ is source: git on Windows ignores case, so build/ hid it and v0.5.2 was committed without it)
 !launcher/Logic/Build/
+# (and launcher-rs/crates/tf-logic/src/build/: the Rust launcher's build runner, source too)
+!launcher-rs/crates/tf-logic/src/build/
 __pycache__/
 *.pyc
 *.o

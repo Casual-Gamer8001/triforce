@@ -119,18 +119,18 @@ int main() {
     windows_says = 0;
     pick(sdr);
     CHECK(dev.hdr_sdr_why == hdr_sdr_os_off && lines == 3 && std::strstr(said.c_str(), "HDR is off for this display"));
-    CHECK(std::strstr(hn_hdr_mode(1, -1), "HDR is off for this display"));
+    CHECK(std::strstr(hn_hdr_mode(1, -1), "HDR is off for this screen"));   // ((12-06) the line's words)
     // (not known: the question as before)
     windows_says = -1;
     pick(sdr);
     CHECK(dev.hdr_sdr_why == hdr_sdr_unknown && lines == 4 && std::strstr(said.c_str(), "is HDR on in the display settings?"));
-    CHECK(std::strstr(hn_hdr_mode(1, -1), "Is HDR on in the display settings?"));
+    CHECK(std::strstr(hn_hdr_mode(1, -1), "Is HDR on in its display settings?"));
     // (no VK_EXT_swapchain_colorspace: Windows not asked)
     dev.swapchain_colorspace = false, windows_says = 1;
     pick(sdr);
     CHECK(dev.hdr_sdr_why == hdr_sdr_no_extension && lines == 5 && std::strstr(said.c_str(), "no VK_EXT_swapchain_colorspace"));
     CHECK(std::strstr(said.c_str(), "the display lists no HDR10 surface"));   // (no display asked about: none named)
-    CHECK(std::strstr(hn_hdr_mode(1, -1), "VK_EXT_swapchain_colorspace"));
+    CHECK(std::strstr(hn_hdr_mode(1, -1), "your graphics driver offers no HDR output"));   // ((12-06) no extension's name: the log has it)
     // (HDR turned on in Windows while the game runs: said again)
     dev.swapchain_colorspace = true;
     pick(hdr);

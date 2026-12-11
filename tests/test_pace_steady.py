@@ -554,8 +554,9 @@ def check_source():
     # its key, steady_frame_rate, in a row no tab shows. ((11-26) It changes at once now: the host reads it each present)
     row = re.search(r'\{TAB_HIDDEN, "Steady frame rate", &opts\.steady_fps, 0, 2, 1, tx_steady_fps, nullptr\},', menu)
     check(row is not None, "the Steady frame rate's value is not kept under its key, 0 to 2")
-    pacing = re.search(r'\{TAB_GRAPHICS, "Frame pacing", &merged\.pacing, 0, 3, 1, tx_pacing,(.*?)\n     hn_pacing\},', menu, re.S)
-    check(pacing is not None, "the Graphics tab has no Frame pacing row of four values, changed at once")
+    # ((Triforce, 12-06) the Performance tab's since the options' rework)
+    pacing = re.search(r'\{TAB_PERFORMANCE, "Frame pacing", &merged\.pacing, 0, 3, 1, tx_pacing,(.*?)\n     hn_pacing\},', menu, re.S)
+    check(pacing is not None, "the Performance tab has no Frame pacing row of four values, changed at once")
     check(menu.index('"Frame rate cap", &opts.fps_cap') < menu.index('"Frame pacing", &merged.pacing'),
           "the Frame pacing row is not in the Frame rate cap's group")
     check("merged.pacing" not in block(menu, "int restart_value_of(const Row& r) {") and

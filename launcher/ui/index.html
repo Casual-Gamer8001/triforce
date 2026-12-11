@@ -1,6 +1,8 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><title>Triforce</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<link rel="stylesheet" href="ui.css"><link rel="stylesheet" href="theme.css"><link rel="stylesheet" href="v3.css"><link rel="stylesheet" href="proto.css"><link rel="stylesheet" href="app.css"><link rel="stylesheet" href="char.css"><link rel="stylesheet" href="season.css"></head>
+<link rel="stylesheet" href="ui.css"><link rel="stylesheet" href="theme.css"><link rel="stylesheet" href="v3.css"><link rel="stylesheet" href="proto.css"><link rel="stylesheet" href="app.css"><link rel="stylesheet" href="char.css"><link rel="stylesheet" href="polish.css"><link rel="stylesheet" href="season.css"><link rel="stylesheet" href="lite.css">
+<script>/* ((Triforce, 12-08) Linux: the light look, lite.css (WebKitGTK draws the page on the processor there) */
+if (/Linux/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent)) document.documentElement.classList.add('lite');</script></head>
 <body>
 <div id="fit"><div class="win" id="win">
 
@@ -76,7 +78,7 @@
 </section>
 
 <!-- ============ SAVES ============ -->
-<section class="screen" id="s-saves" data-first="sc0" data-back="home" data-tab="4">
+<section class="screen" id="s-saves" data-first="sc0" data-back="home" data-tab="5">
 <div class="scene"><div class="img" id="savesImg" style="filter:blur(26px) saturate(1.1) brightness(.5)"></div><div class="grade"></div><div class="grain"></div></div>
 <div style="position:absolute;left:64px;top:96px"><div class="cont" style="position:static;width:auto"><div class="eb" id="savesEb"></div><h1 style="font-size:54px">Your files</h1></div></div>
 <div class="sgrid" id="sgrid"></div>
@@ -105,6 +107,14 @@
 <div class="rside"><div class="benchcard fbox rcard" id="randoCard"></div><div class="rupd fbox" id="randoUpd"></div><div class="rtip fbox" id="randoTip"></div></div>
 </section>
 
+<!-- ============ VR ((Triforce, 12-06) vr.js; launcher-rs backend/vr.rs: the VR version, its own folder and updates) ============ -->
+<section class="screen" id="s-vr" data-first="vrInstall" data-back="home" data-tab="4">
+<div class="scene"><div class="img" id="vrImg" style="filter:blur(26px) saturate(1.1) brightness(.45)"></div><div class="grade"></div><div class="grain"></div></div>
+<div style="position:absolute;left:64px;top:96px"><div class="cont" style="position:static;width:auto"><div class="eb">Triforce &#183; in virtual reality</div><h1 style="font-size:54px">Triforce VR</h1></div></div>
+<div class="vrinfo fbox" id="vrInfo"></div>
+<div class="rside"><div class="benchcard fbox rcard" id="vrCard"></div><div class="rupd fbox" id="vrUpd"></div></div>
+</section>
+
 <!-- ============ CHARACTER (char.js + char3d.js; launcher/App/Backend.Character.cs) ============ -->
 <section class="screen" id="s-char" data-first="chHero0" data-back="home" data-tab="3">
 <div class="chstage"><canvas id="chCanvas"></canvas><div class="chglow"></div></div>
@@ -122,40 +132,54 @@
 </section>
 
 <!-- ============ SETTINGS ============ -->
-<section class="screen" id="s-settings" data-first="row0" data-back="home" data-tab="5">
+<section class="screen" id="s-settings" data-first="row0" data-back="home" data-tab="6">
 <div class="scene"><div class="img" id="setImg" style="filter:blur(26px) saturate(1.1) brightness(.45)"></div><div class="grade"></div><div class="grain"></div></div>
 <div style="position:absolute;left:64px;top:96px"><div class="cont" style="position:static;width:auto"><div class="eb" id="setEb">The launcher and your game</div><h1 style="font-size:54px">Settings</h1></div></div>
 <div class="settabs" id="setTabs"></div>
 <div class="set" id="set"></div>
-<div class="benchcard fbox" id="benchCard"><h3>Find my best settings</h3><p>Your game flies through four places in about 2 minutes with its own panel on screen, then this tells you what your PC runs best.</p>
+<div class="benchcard fbox" id="benchCard"><h3>Find my best settings</h3><p>Pick what you want from your PC. Your game visits four places, tests your settings live, and this tells you what really helps.</p>
 <div class="play sm" style="width:100%;font-size:21px;height:52px" data-f id="benchGo" data-act="bench">Find my best settings</div>
-<p style="margin:14px 0 0;font-size:12.5px;color:var(--text3)" id="benchLast"></p></div>
+<p style="margin:14px 0 0;font-size:12.5px;color:var(--text3)"><span id="benchLast"></span><span class="qlink blast" data-f id="benchSeen" data-act="bench.results">See the results</span></p></div>
+</section>
+
+<!-- ============ BENCHMARK GOAL ((Triforce, 12-07) the benchmark's second version: the player's goal first) ============ -->
+<section class="screen" id="s-bgoal" data-first="bStart" data-back="settings" data-tab="6">
+<div class="scene"><div class="img" id="bgoalImg" style="filter:blur(26px) saturate(1.1) brightness(.45)"></div><div class="grade"></div><div class="grain"></div></div>
+<div style="position:absolute;left:64px;top:96px"><div class="cont" style="position:static;width:auto"><div class="eb">Find my best settings</div><h1 style="font-size:54px">What do you want from your PC?</h1></div></div>
+<div class="bgoals" id="bgoals"></div>
+<div class="bgfoot">
+<div class="bgnote"><p>The game opens full screen, loads your newest save by itself and visits Hyrule Field, Castle Town Market, Kokiri Forest and Lake Hylia. At each it measures your settings, then switches each setting it tests on a still view and measures again.</p>
+<p>Leave the controls alone meanwhile. Your saves are not touched, and your settings are put back as they were.</p>
+<span class="bhelp" data-f id="bHelp" data-act="bhelp"><i></i>Also test the replay helper threads <em id="bHelpEst"></em></span></div>
+<div class="act" style="position:static;justify-content:flex-end"><span class="qlink" data-f data-act="go:settings" data-back-sound>Not now</span>
+<div class="play sm" style="width:240px" data-f id="bStart" data-act="bstart">Start</div></div></div>
 </section>
 
 <!-- ============ BENCHMARK RUN ============ -->
 <section class="screen" id="s-brun" data-first="bStop" data-back="benchstop">
 <div class="brun"><div class="placebig" id="bPlace"></div><div class="grade"></div><div class="grain"></div>
 <span class="stop lnk" data-f id="bStop" data-act="benchstop">Stop · Esc</span>
-<div class="hud"><div class="eb" id="bPass"></div><h1 id="bName"></h1><p class="bline" id="bLine"></p><p class="bhint">About 2 minutes. The game shows where it is and the frame rate. Esc in the game, or Stop here, ends it.</p></div>
+<div class="hud"><div class="eb" id="bPass"></div><h1 id="bName"></h1><p class="bline" id="bLine"></p><p class="bhint" id="bHint">About 2 minutes. The game shows where it is and the frame rate. Esc in the game, or Stop here, ends it.</p></div>
 <div class="prog"><i id="bProg"></i></div></div>
 </section>
 
 <!-- ============ BENCHMARK RESULTS ============ -->
-<section class="screen" id="s-bench" data-first="applyBtn" data-back="settings" data-tab="5">
+<section class="screen" id="s-bench" data-first="applyBtn" data-back="settings" data-tab="6">
 <div class="scene"><div class="img" id="benchImg" style="filter:blur(26px) saturate(1.1) brightness(.5)"></div><div class="grade"></div><div class="grain"></div></div>
-<div style="position:absolute;left:64px;top:96px"><div class="cont" style="position:static;width:auto"><div class="eb" id="benchEb"></div><h1 style="font-size:54px">Your best settings</h1></div></div>
-<div class="bench"><div><div class="places" id="places"></div>
-<p class="verdict" id="verdict"></p></div>
-<div class="recs"><h3>Recommended</h3><div class="fbox" id="recs"></div>
-<div class="qbtn compare" data-f data-act="bench.compare" id="compareBtn"></div>
-<div class="act" style="position:static;margin-top:22px;justify-content:flex-end"><span class="qlink" data-f data-act="go:settings">Keep mine</span><span class="qlink" data-f data-act="bench">Run again</span>
-<div class="play sm" style="width:220px" data-f id="applyBtn" data-act="benchapply">Apply</div></div></div></div>
+<div style="position:absolute;left:64px;top:96px"><div class="cont" style="position:static;width:auto"><div class="eb" id="benchEb"></div><h1 style="font-size:54px" id="benchTitle">Your best settings</h1></div></div>
+<div class="bench"><div class="bleft"><div class="bkey" id="bkey"></div><div class="places" id="places"></div>
+<p class="verdict checked" id="bChecked"></p><p class="verdict" id="verdict"></p></div>
+<div class="recs"><h3 id="testsTitle">What it tested</h3><div class="fbox tests" id="recs"></div>
+<div class="bcap" id="bcap"></div><div class="bfollow" id="bfollow"></div><div class="bsum" id="bsum"></div>
+<div class="act" style="position:static;margin-top:16px;justify-content:flex-end"><span class="qlink" data-f data-act="go:settings">Keep mine</span><span class="qlink" data-f data-act="bench">Run again</span><span class="qlink" data-f id="undoBtn" data-act="bench.undo">Put mine back</span>
+<span class="qbtn" data-f id="applyOnly" data-act="bapply:0">Apply</span>
+<div class="play sm" style="width:220px" data-f id="applyBtn" data-act="bapply:1">Apply and check</div></div></div></div>
 </section>
 
 <!-- ============ shared: the season's snow (season.js), the bar, the sound panel, the sheet ============ -->
 <canvas id="snow" width="1280" height="800"></canvas>
 <div class="bar" id="bar"><div class="brand flair"><div class="mark"></div><span>Triforce</span><em class="sline"><i></i><b>Merry Christmas</b><i></i></em></div>
-<div class="nav" id="nav"><a data-f data-go="home">Play</a><a data-f data-go="mods">Mods</a><a data-f data-go="rando">Randomizer</a><a data-f data-go="char">Character</a><a data-f data-go="saves">Saves</a><a data-f data-go="settings">Settings</a></div>
+<div class="nav" id="nav"><a data-f data-go="home">Play</a><a data-f data-go="mods">Mods</a><a data-f data-go="rando">Randomizer</a><a data-f data-go="char">Character</a><a data-f data-go="vr" class="vrnav">Triforce VR</a><a data-f data-go="saves">Saves</a><a data-f data-go="settings">Settings</a></div>
 <div class="grow"></div><div class="state" id="pill"></div>
 <div class="spk on" id="spk" data-f data-act="vol"><svg viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4.5 4.5 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11"/></svg></div>
 <div class="wc"><span data-act="win:min"><svg viewBox="0 0 12 12"><path d="M1 6.5h10"/></svg></span><span data-act="win:max"><svg viewBox="0 0 12 12"><rect x="1.5" y="1.5" width="9" height="9"/></svg></span><span data-act="win:close"><svg viewBox="0 0 12 12"><path d="M1.5 1.5l9 9M10.5 1.5l-9 9"/></svg></span></div></div>
@@ -168,6 +192,7 @@
 
 <div class="sheet-bg" id="sheetBg"><div class="sheet fbox" id="sheet"></div></div>
 <div id="toastHost"></div>
+<div id="ring" aria-hidden="true"></div>
 </div></div>
 
 <div id="protonote"><b>Preview</b> · a stand-in answers instead of the launcher: nothing here touches your game · <u style="cursor:pointer" id="jumpBtn">jump to a screen (F2)</u></div>
@@ -176,6 +201,7 @@
 <script src="season.js"></script>
 <script src="app.js"></script>
 <script src="rando.js"></script>
+<script src="vr.js"></script>
 <script src="char3d.js"></script>
 <script src="char.js"></script>
 </body></html>

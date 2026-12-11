@@ -4,6 +4,10 @@ stderr is unbuffered, so each line was a write of its own: 30-90 a second in pla
 slow game disk busy. The writer now waits a little after a line and writes the lines of that time in one write
 (HOS_LOG_BATCH_MS, default 250). Checked: the lines of that time go in one write, in order; with no setting a line waits about
 250 ms; 0 keeps the old timing; a queue half full goes out without the wait; a way out (log_flush) writes what waits, once.
+(Triforce, 12-08) And: a flush holding the write lock as the writer goes for it with a batch does not hang (the writer held the
+queue's lock then: each held the lock the other wanted); HOS_LOG_BATCH_MS is read as the queue starts, not by the writer later,
+and as a number clamped before it narrows (text: 250); the writer is woken for a batch's first line and a half-full queue,
+not each line; its handle is closed; after the last flush (Linux's log_close) a line is written by its own thread, not left.
 Windows only (SRW locks, threads).
 
 python -I -B tests/test_log_batch.py [--cc gcc] [--source host/hos_thread.c]
@@ -21,7 +25,10 @@ RUN_ALL_SKIP = {"linux": "the Windows log writer: SRW locks and threads"}
 
 ROOT = Path(__file__).resolve().parents[1]
 # (the batch case on a 1 s wait: its 120 ms of lines and checks stay well inside it on a busy runner)
-CASES = {"batch": "1000", "default": None, "off": "0", "burst": "2000", "flush": "2000"}
+CASES = {"batch": "1000", "default": None, "off": "0", "burst": "2000", "flush": "2000",
+         # ((Triforce, 12-08) the lock order (a hang before), the setting's parse, the wakes, the setting read as the
+         # queue starts, the last flush's closed queue)
+         "order": "0", "parse": None, "wakes": "2000", "env": "2000", "close": "2000"}
 
 
 def log_block(source):

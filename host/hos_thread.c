@@ -211,9 +211,13 @@ int hos_thread_priority(HosThread *t, int set, int value) {
 static SRWLOCK log_lock = SRWLOCK_INIT, log_write_lock = SRWLOCK_INIT;
 static CONDITION_VARIABLE log_cv = CONDITION_VARIABLE_INIT;
 static char *log_q[2048];
-static int log_head, log_count;
-static volatile LONG log_async = -1;
-static volatile DWORD log_writer;   /* log_main's thread */
+static int log_head, log_count, log_closed;   /* ((Triforce, 12-08) log_closed: log_close, the process ending; under log_lock) */
+/* ((Triforce, 12-08) published once with release and read with acquire, outside the locks) */
+static LONG log_async = -1;
+static LONG log_async_now(void) { return __atomic_load_n(&log_async, __ATOMIC_ACQUIRE); }
+/* ((Triforce, 12-08) log_main's thread, by a flag of its own. Not GetCurrentThreadId: on Linux the shim's registers a thread it
+   meets first, an allocation, in a crash report from a signal handler too) */
+static _Thread_local int log_on_writer;
 
 static int log_take_locked(char **out) {
     int n = 0;
@@ -255,34 +259,41 @@ static void log_write(char **lines, int n) {
 /* (hookshot) and the writer waits a little after the line it is woken for, so the lines of that time go out together: a few
    writes a second however many lines there are. A queue half full goes out at once, before a burst can fill it (a full
    queue has the thread that logs write the line itself). HOS_LOG_BATCH_MS=<ms> (default 250, at most 2000; 0: the lines
-   there are at each wake, as before). Nothing waiting is lost: every way out writes the queue first (log_flush,
-   log_crash_filter), and the writer holds no lock while it waits */
+   there are at each wake, as before; ((Triforce, 12-08)) not a number: the default). Nothing waiting is lost: every way out
+   writes the queue first (log_flush, log_close, log_crash_filter), and the writer holds no lock while it waits.
+   ((Triforce, 12-08) Its starter reads the delay and hands it over: on Linux the writer reading the environment itself, at
+   its first batch, could walk it while game_main's setenv moves it; and read with strtoll, clamped before it narrows: atoi
+   made 4294967296 a 0 on Linux) */
 enum { LOG_BATCH_FULL = 1024 };
 static DWORD log_batch_ms(void) {
-    static int ms = -1;
-    if (ms < 0) {
-        const char *e = getenv("HOS_LOG_BATCH_MS");
-        const int v = e && *e ? atoi(e) : 250;
-        ms = v < 0 ? 0 : v > 2000 ? 2000 : v;
-    }
-    return (DWORD)ms;
+    const char *e = getenv("HOS_LOG_BATCH_MS");
+    if (!e || !*e) return 250;
+    char *end;
+    const long long v = strtoll(e, &end, 10);
+    return end == e ? 250 : (DWORD)(v < 0 ? 0 : v > 2000 ? 2000 : v);
 }
 
 static DWORD WINAPI log_main(void *p) {
-    (void)p;
+    const DWORD ms = (DWORD)(uintptr_t)p;   /* (log_batch_ms, read by log_queue) */
     static char *batch[2048];
-    log_writer = GetCurrentThreadId();
+    log_on_writer = 1;
     for (;;) {
         AcquireSRWLockExclusive(&log_lock);
         while (!log_count) SleepConditionVariableSRW(&log_cv, &log_lock, INFINITE, 0);
-        /* (log_queue wakes it at each line: until the time is up or the queue half full) */
-        const ULONGLONG until = GetTickCount64() + log_batch_ms();
+        /* (log_queue wakes it at the first line and at half full: until the time is up or the queue half full) */
+        const ULONGLONG until = GetTickCount64() + ms;
         for (ULONGLONG now; log_count < LOG_BATCH_FULL && (now = GetTickCount64()) < until;)
             SleepConditionVariableSRW(&log_cv, &log_lock, (DWORD)(until - now), 0);
-        const int n = log_take_locked(batch);
-        AcquireSRWLockExclusive(&log_write_lock);
+        /* ((Triforce, 12-08) the write lock first, then the queue's, as log_flush takes them: holding the queue's while it
+           waited for the write lock, it and a flush (a full queue, the window's close, svcExitProcess, a crash report) each
+           held the lock the other wanted, and the game hung. A flush in between writes the lines itself, in order; the batch
+           taken under the write lock keeps them in order after it) */
         ReleaseSRWLockExclusive(&log_lock);
-        log_write(batch, n);
+        AcquireSRWLockExclusive(&log_write_lock);
+        AcquireSRWLockExclusive(&log_lock);
+        const int n = log_take_locked(batch);
+        ReleaseSRWLockExclusive(&log_lock);
+        if (n) log_write(batch, n);
         ReleaseSRWLockExclusive(&log_write_lock);
     }
 }
@@ -301,23 +312,32 @@ static void log_drain_raw(void) {
     ReleaseSRWLockExclusive(&log_lock);
 }
 
-static void log_flush(void) {
-    if (log_async <= 0) return;
+static void log_out(int close) {
+    if (log_async_now() <= 0) return;
     /* (a crash report on the writer itself, in its own write: it holds log_write_lock) */
-    if (GetCurrentThreadId() == log_writer) { log_drain_raw(); return; }
+    if (log_on_writer) { log_drain_raw(); return; }
     static char *batch[2048];
     AcquireSRWLockExclusive(&log_write_lock);
     AcquireSRWLockExclusive(&log_lock);
+    if (close) log_closed = 1;
     const int n = log_take_locked(batch);
     ReleaseSRWLockExclusive(&log_lock);
     log_write(batch, n);
     ReleaseSRWLockExclusive(&log_write_lock);
 }
+static void log_flush(void) { log_out(0); }
+#ifndef _WIN32
+/* ((Triforce, 12-08) the process's last flush (Linux's ExitProcess, the shim's quick_exit: at_quick_exit): the queue takes no
+   line after its last batch. A line logged after it is written by its own thread, after that batch (log_queue), until the
+   process ends; it was left in the queue, and the process ended without it. On Windows the host's ways out flush the queue
+   before ExitProcess (hos_fatal, svcExitProcess, the window's close) and the CRT's atexit does at a return from main */
+static void log_close(void) { log_out(1); }
+#endif
 
 static LPTOP_LEVEL_EXCEPTION_FILTER log_prev_filter;
 
 static LONG WINAPI log_crash_filter(EXCEPTION_POINTERS *e) {
-    if (GetCurrentThreadId() == log_writer) log_drain_raw();
+    if (log_on_writer) log_drain_raw();
     else {
         /* the writer may be in the middle of a batch: it finishes first (at most 2 s: a write stuck on the disk), then the
            rest of the queue goes out (before: the queue was left unwritten whenever the writer was busy) */
@@ -332,37 +352,53 @@ static LONG WINAPI log_crash_filter(EXCEPTION_POINTERS *e) {
 /* Lines are written by log_main, not by the thread that logs: a write that blocks (a console; the log file while the
    disk is busy: the render thread was seen held 140-310 ms in one line's write) holds no game thread. Nothing queued is
    lost when the game ends or crashes: hos_fatal, report_crash/report_fatal (mkw_glue.c), log_crash_filter,
-   svcExitProcess, the window's close and the process's exit (atexit) write the queue first. HOS_LOG_SYNC=1: each line
-   written by the thread that logs it, as files and pipes were before */
+   svcExitProcess, the window's close and the process's exit (atexit; Linux's ExitProcess: at_quick_exit, log_close) write
+   the queue first. HOS_LOG_SYNC=1: each line written by the thread that logs it, as files and pipes were before */
 static int log_queue(const char *line) {
-    if (log_async < 0) {
+    LONG on_now = log_async_now();
+    if (on_now < 0) {
         AcquireSRWLockExclusive(&log_lock);
         if (log_async < 0) {
             int on = !getenv("HOS_LOG_SYNC");
-            if (on && !CreateThread(NULL, 0, log_main, NULL, 0, NULL)) on = 0;
+            HANDLE writer = on ? CreateThread(NULL, 0, log_main, (void *)(uintptr_t)log_batch_ms(), 0, NULL) : NULL;
+            if (!writer) on = 0;
+            else CloseHandle(writer);   /* ((Triforce, 12-08) never waited for: it runs as long as the process) */
             if (on) log_prev_filter = SetUnhandledExceptionFilter(log_crash_filter);
             if (on) atexit(log_flush);
 #ifndef _WIN32
-            /* ((Triforce, 11-22) THREAD-56: the shim's ExitProcess is quick_exit, which runs these and not atexit's) */
-            if (on) at_quick_exit(log_flush);
+            /* ((Triforce, 11-22) THREAD-56: the shim's ExitProcess is quick_exit, which runs these and not atexit's;
+               (12-08) the last flush, which closes the queue) */
+            if (on) at_quick_exit(log_close);
 #endif
-            log_async = on;
+            __atomic_store_n(&log_async, on, __ATOMIC_RELEASE);
         }
+        on_now = log_async;
         ReleaseSRWLockExclusive(&log_lock);
     }
-    if (!log_async) return 0;
+    if (!on_now) return 0;
     char *s = _strdup(line);
     if (!s) return 0;
     AcquireSRWLockExclusive(&log_lock);
-    if (log_count < 2048) {
+    if (!log_closed && log_count < 2048) {
         log_q[(log_head + log_count) % 2048] = s;
         log_count++;
+        /* ((Triforce, 12-08) the writer woken for the first line and a half-full queue only: between those it waits out its
+           time anyway, and on Linux each wake is a futex call on the thread that logs) */
+        const int wake = log_count == 1 || log_count == LOG_BATCH_FULL;
         ReleaseSRWLockExclusive(&log_lock);
-        WakeConditionVariable(&log_cv);
+        if (wake) WakeConditionVariable(&log_cv);
         return 1;
     }
+    const int closed = log_closed;
     ReleaseSRWLockExclusive(&log_lock);
     free(s);
+    if (closed) {   /* ((Triforce, 12-08) after the last batch, not before it: its write holds log_write_lock) */
+        AcquireSRWLockExclusive(&log_write_lock);
+        fputs(line, stderr);
+        fflush(stderr);
+        ReleaseSRWLockExclusive(&log_write_lock);
+        return 1;
+    }
     log_flush();
     return 0;
 }
@@ -661,10 +697,21 @@ Ctx *hos_boot_main_thread(uint64_t stack_size) {
                     DUPLICATE_SAME_ACCESS);   /* a real handle, for the profiler */
 #if defined(_WIN32)
     {   /* ((Triforce, 12-05) HOS_PROCESS_PRIORITY=1: the process above normal, so Windows' background threads do not take the
-           game's cores mid-frame (measured elsewhere with HOS_CORES=auto: 1 % lows 40 -> 61 fps); off by default, for the lab) */
+           game's cores mid-frame (measured elsewhere with HOS_CORES=auto: 1 % lows 40 -> 61 fps).
+           ((Triforce, 12-08) ON by default where the PC has 16 logical processors or more: the lab's i7-13700K (24), the Market
+           spot, two pairs: fps the same (106.0 against 106.3), 1 % low 77.4 -> 80.9, 0.1 % low 57.8 -> 68.6, frames over 20 ms
+           1 -> 0, no flicker. Not below 16: the game keeps a few threads spinning (the recorder, the light events' waits), and
+           above normal they would take a smaller CPU from the player's other programs (a voice chat's audio). =0: normal
+           priority everywhere; =1: above normal everywhere) */
         const char *e = getenv("HOS_PROCESS_PRIORITY");
-        if (e && atoi(e) == 1 && !getenv("HOS_NO_PRIORITIES") && SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS))
-            hos_log("thread: the process runs above normal priority (HOS_PROCESS_PRIORITY=1)");
+        const DWORD cpus = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+        const int want = e ? atoi(e) == 1 : cpus >= 16;
+        if (want && !getenv("HOS_NO_PRIORITIES") && SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS))
+            hos_log("thread: the process runs above normal priority (%s; HOS_PROCESS_PRIORITY=0: normal)",
+                    e ? "HOS_PROCESS_PRIORITY=1" : "16 logical processors or more");
+        else if (!e)
+            hos_log("thread: the process runs at normal priority (%lu logical processors, under 16; HOS_PROCESS_PRIORITY=1: above "
+                    "normal)", (unsigned long)cpus);
     }
 #endif
     SetThreadDescription(GetCurrentThread(), L"MainThread");   /* (HOS_SAMPLE finds threads by it) */
@@ -1876,6 +1923,20 @@ void hos_thread_snapshot(const char *why) {
         const char *what = t->wait_what;
         if (what) snprintf(waits, sizeof waits, ", waits on %s %#llx", what, (unsigned long long)t->wait_key);
         else waits[0] = 0;
+        /* ((Triforce, 12-08) a thread in no wait of ours may be inside one of our host calls: the game's indirect call left its target
+           in x8 (or x16/x17, the linker's veneers), so the call it is in is named. A stuck start's loading threads sat at lr
+           0x809e9e58 in every dump, and only this says which call that is) */
+        if (!what && !sleeping) {
+            const char *hos_hostcall_name(uint64_t addr);
+            const int regs[3] = {8, 16, 17};
+            for (int k = 0; k < 3; k++) {
+                const char *call = hos_hostcall_name(c->x[regs[k]]);
+                if (call) {
+                    snprintf(waits, sizeof waits, ", in %.60s (x%d)", call, regs[k]);
+                    break;
+                }
+            }
+        }
         hos_log("threads:   %s (id %#llx, host %lu)%s: lr %#llx x0 %#llx%s%s, core %d; frames:%s", t->name,
                 (unsigned long long)t->id, t->host_tid, fib, (unsigned long long)c->x[30], (unsigned long long)c->x[0], waits,
                 !sleeping ? "" : sleeping == hos_sync_waitany_cv() ? ", asleep in a WaitAny" : ", asleep in a wait",

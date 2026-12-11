@@ -11,6 +11,10 @@
 // frame it was made at (antilag_frame), and only the set's game frame gives that frame's present stage (antilag_present_frame);
 // the made frames' presents give none. Before, Anti-Lag 2 was off whenever frame generation was on.
 //
+// ((Triforce, 12-03) The present thread (present_thread.h) the same way with RX_VK_ANTILAG_THREAD=1: its present of a frame
+// comes after the next frame's input stage, so the presenting thread takes the frame's index at the hand-over (antilag_frame)
+// and the present thread gives that one. Unset, as before: the present thread stays off while Anti-Lag 2 runs.)
+//
 // As with Reflex, the input stage stands for the game's simulation start only roughly: OoT simulates on its main thread and
 // renders on its presentation thread, and the wait holds the presentation thread, which the main thread waits for.
 #include "vk_antilag.h"

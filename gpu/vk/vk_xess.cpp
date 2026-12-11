@@ -59,6 +59,10 @@
 
 namespace mkwvk {
 
+// (vk_draw.cpp: a pipeline cache of XeSS's own beside the pipeline cache's file, as AMD FSR 4's, apart from the translator's)
+VkPipelineCache own_pipeline_cache(const char* name, size_t* read, bool* refused);
+bool own_pipeline_cache_save(VkPipelineCache cache, const char* name, size_t* saved);
+
 namespace {
 // (what is known of XeSS on this device: -1 not yet, else an XessWhy. Set when Intel's library has been asked)
 std::atomic<int> g_why{-1};
@@ -264,6 +268,27 @@ void ranges_for(uint32_t ow, uint32_t oh, xess_rules::Range* out) {
     }
 }
 
+/// ((Triforce) a stutter) XeSS's pipelines kept across runs: each context's init compiled them again, inside the frame that
+/// made it (the first frame of play, and each preset change of the dynamic resolution). Read once; written at the window's
+/// close after XeSS's inits are done (xess_close; own_pipeline_cache_save writes only a changed size). The driver keys each
+/// pipeline by everything it was made from, so what it gives back is what XeSS would have compiled
+constexpr const char* kOwnCacheFile = "mkw_vk_xess_pipelines.bin";
+size_t own_cache_saved = 0;   // (the bytes last read or written)
+std::mutex own_cache_mu;      // (an init and the close: no save beside XeSS's pipeline creates)
+VkPipelineCache own_cache_handle = VK_NULL_HANDLE;
+bool own_cache_closed = false;
+VkPipelineCache own_cache() {   // (own_cache_mu held)
+    static VkPipelineCache cache = [] {
+        size_t read = 0;
+        bool refused = false;
+        const VkPipelineCache made = own_pipeline_cache(kOwnCacheFile, &read, &refused);
+        own_cache_saved = read;
+        logf("vk: Intel XeSS: its pipeline cache: %s", read ? "read" : refused ? "made by another driver or GPU: starts empty" : "starts empty");
+        return own_cache_handle = made;
+    }();
+    return cache;
+}
+
 std::shared_ptr<Context> make_context(uint32_t ow, uint32_t oh, int preset, const xess_rules::Range& range, bool hdr) {
     Library& l = lib();
     auto c = std::make_shared<Context>();
@@ -282,8 +307,12 @@ std::shared_ptr<Context> make_context(uint32_t ow, uint32_t oh, int preset, cons
     // Depth not inverted, motion at the render size in pixels, the jitter taken off it: the defaults. The file's head says why)
     ip.initFlags = hdr ? (uint32_t)XESS_INIT_FLAG_ENABLE_AUTOEXPOSURE : (uint32_t)XESS_INIT_FLAG_LDR_INPUT_COLOR;
     ip.tempBufferHeap = VK_NULL_HANDLE, ip.tempTextureHeap = VK_NULL_HANDLE;   // (XeSS's own)
-    ip.pipelineCache = VK_NULL_HANDLE;
-    r = l.init(c->context, &ip);
+    {
+        std::lock_guard lk(own_cache_mu);
+        if (own_cache_closed) return nullptr;   // (the window is closing: no new context)
+        ip.pipelineCache = own_cache();
+        r = l.init(c->context, &ip);
+    }
     if (r != XESS_RESULT_SUCCESS) {
         logf("vk: Intel XeSS: not initialised for %ux%u, %s (%d, %s)", ow, oh, xess_rules::kName[preset], (int)r, result_name(r));
         return nullptr;   // (the context destroyed with it)
@@ -432,6 +461,14 @@ uint64_t memory() {
 const TemporalEngine kEngine{"Intel XeSS", "XeSS", start, prepare, evaluate, release, memory};
 
 }  // namespace
+
+void xess_close() {
+    std::lock_guard lk(own_cache_mu);
+    if (own_cache_closed) return;
+    own_cache_closed = true;
+    if (own_cache_handle && !own_pipeline_cache_save(own_cache_handle, kOwnCacheFile, &own_cache_saved))
+        logf("vk: Intel XeSS: its pipeline cache was not written");
+}
 
 bool xess_built() { return true; }
 const TemporalEngine* xess_engine() { return &kEngine; }
@@ -674,6 +711,7 @@ bool xess_device_refused() {
 #else  // (not Windows: Intel makes no XeSS library for Linux. XeSS is not there)
 
 bool xess_built() { return false; }
+void xess_close() {}
 const TemporalEngine* xess_engine() { return nullptr; }
 bool xess_library_loaded() { return false; }
 void xess_probe() {}

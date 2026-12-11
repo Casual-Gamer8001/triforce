@@ -148,6 +148,25 @@ static const char *text_at(uint64_t a, char *buf, size_t cap) {
     return buf[0] ? buf : "-";
 }
 
+/* ((Triforce) The object a pane is part of: its owner (pane+32), or with its flags' bit 0x20 (pane+65) its owner's
+   holder's (+48) */
+static uint64_t pane_owner(uint64_t pane) {
+    uint8_t flags = 0;
+    peek(pane + 65, &flags, 1);
+    return peek64((flags & 0x20) ? peek64(pane + 32) + 48 : pane + 32);
+}
+/* ((Triforce) The pause menu's page a page object is (0 Collection, 1 Equipment, 2 Items, 3 System; -1 none), by its name
+   (f_807923a0's: obj+128 -> +248 -> +24), and the page a pane is on */
+static int page_of(uint64_t obj) {
+    static const char *const pages[] = {"PaCollectMenu_00", "PaEquipmentMenu_00", "PaItemMenu_00", "PaSystemMenu_00"};
+    char a[96];
+    const char *page = text_at(peek64(peek64(peek64(obj + 128) + 248) + 24), a, sizeof a);
+    for (int i = 0; i < 4; i++)
+        if (!strcmp(page, pages[i])) return i;
+    return -1;
+}
+static int pause_page(uint64_t pane) { return page_of(pane_owner(pane)); }
+
 static int trace = -1;
 /* (the screen f_802ed660 ran for: written under mouse_lock, read by every screen's update under seen_lock or none,
    so read and written whole) */
@@ -254,6 +273,10 @@ static struct { uint64_t screen, pane, lr; int set; } pending;
 static void focus_locked(uint64_t screen, uint64_t pane, uint64_t lr);
 void hos_oot_menu_focus(Ctx *c, uint64_t screen, uint64_t pane, uint64_t lr) {
     (void)c;
+    /* ((Triforce) the radial menus' D-pad puts from the pause menu's pages: told every focus this hook sees, before the
+       mouse's lock, so the pane they read is the newest, the one focus_locked keeps (host/radial_menu_game.c) */
+    void hos_radial_menu_focus(uint64_t screen, uint64_t pane);
+    hos_radial_menu_focus(screen, pane);
     if (trace < 0) trace = getenv("HOS_MENU_TRACE") != NULL;
     if (mouse_owner == GetCurrentThreadId()) {   /* (inside mouse_tick's setter, on its thread: the lock is this thread's) */
         focus_locked(screen, pane, lr);
@@ -278,20 +301,12 @@ static void focus_pending(void) {
 }
 static void focus_locked(uint64_t screen, uint64_t pane, uint64_t lr) {
     if (screen != pause_screen_now()) InterlockedExchange64(&pause_screen, (LONG64)screen), InterlockedExchange(&ticks, 0);
-    uint8_t flags = 0;
-    peek(pane + 65, &flags, 1);
-    const uint64_t at = (flags & 0x20) ? peek64(pane + 32) + 48 : pane + 32;
-    const uint64_t obj = peek64(at);
+    const uint64_t obj = pane_owner(pane);
     focus_page = obj;
     focused_button = pane, asked = 0;
-    /* (f_807923a0's name: obj+128 -> +248 -> +24) */
     char a[96], b[64];
-    {
-        static const char *const pages[] = {"PaCollectMenu_00", "PaEquipmentMenu_00", "PaItemMenu_00", "PaSystemMenu_00"};
-        const char *page = text_at(peek64(peek64(peek64(obj + 128) + 248) + 24), a, sizeof a);
-        for (int i = 0; i < 4; i++)
-            if (!strcmp(page, pages[i])) page_now = i;
-    }
+    const int page = page_of(obj);   /* (f_807923a0's name: obj+128 -> +248 -> +24) */
+    if (page >= 0) page_now = page;
     if (!trace) return;
     hos_log("menu: focus (caller %#llx, tick %u) screen %#llx pane %#llx %s page %#llx %s; owner screen %#llx",
             (unsigned long long)lr, (unsigned)ticks, (unsigned long long)screen, (unsigned long long)pane,
@@ -326,6 +341,14 @@ static int panel_page(uint64_t screen) { return panel_page_vt(peek64(screen)); }
    many floors, +0x1370 the lowest; the top is the lowest + the count - 1. Kept as the screens are seen */
 #define HUD_SCREEN_VTABLE 0x84c08300ULL
 static volatile LONG64 options_seen_ns;
+/* ((Triforce, 12-06) one of the game's menus in front within the last 150 ms: a screen the mouse is for (hos_oot_menu_tick's
+   front: a focused button, a panel's page, the Options, the item carousel), so not the HUD's in play. host/nn_hid.c
+   bound_pad_buttons: A and B stay on the Layout preset's face buttons there */
+static volatile LONG64 menu_front_ns;
+int hos_oot_menu_front(void) {
+    const LONG64 t = InterlockedCompareExchange64(&menu_front_ns, 0, 0);
+    return t && (LONG64)hos_now_ns() - t < 150000000LL;
+}
 int hos_oot_options_front(void) {
     const LONG64 t = InterlockedCompareExchange64(&options_seen_ns, 0, 0);
     return t && (LONG64)hos_now_ns() - t < 200000000LL;
@@ -385,20 +408,98 @@ static void item_found(const char *key, float x, float y, void *arg) {
             *a->found |= 1 << i, a->x[i] = x, a->y[i] = y;
     }
 }
-typedef struct { float x, y; uint64_t hit; float area; int n; uint64_t button[128]; Rect rect[128]; } Hit;
+/* ((Triforce) The pause menu's slots' frames as drawn (an item or its count reaching past its frame is not the slot's: the
+   Deku sticks, the slingshot, the bow), measured from the menu as shown, each slot's frame hidden in turn (an item an age
+   can't use: its grey cover; one set to a button: its square): about the slot layout's root pane, over its scale, in the
+   layout's units (x0, x1, y0, y1). A slot's own hit box (B_Hit_00) is the game's touch box, and many are far from the frame:
+   Pa_HeadEquip_00's is 800 wide for a hexagon 308 across (button_rect mirrored it to 1200), Pa_ItemIcon_05's 100 wide on the
+   right of a frame 268 wide, Pa_SkullSign_00's 280 for a frame 430 */
+typedef struct { const char *name; short x0, x1, y0, y1; } PauseSlot;
+static const PauseSlot PAUSE_SLOTS[] = {
+    /* (System) */
+    {"Pa_Button_00", -344, 344, -84, 86}, {"Pa_Button_01", -344, 344, -84, 86}, {"Pa_Button_02", -344, 344, -84, 86},
+    {"Pa_Button_03", -344, 344, -84, 86}, {"Pa_Button_04", -344, 344, -84, 86}, {"Pa_Button_05", -344, 344, -84, 86},
+    /* (Items) */
+    {"Pa_ItemIcon_00", -126, 122, -236, 236}, {"Pa_ItemIcon_01", -144, 146, -158, 158}, {"Pa_ItemIcon_02", -138, 134, -178, 178},
+    {"Pa_ItemIcon_04", -134, 134, -124, 124}, {"Pa_ItemIcon_05", -134, 134, -124, 124}, {"Pa_ItemIcon_17", -134, 134, -124, 124},
+    {"Pa_ItemIcon_18", -134, 134, -124, 124}, {"Pa_ItemIcon_19", -134, 134, -124, 124}, {"Pa_ItemIcon_20", -134, 134, -124, 124},
+    {"Pa_ItemIcon_21", -134, 134, -124, 124}, {"Pa_ItemIcon_06", -234, 234, -432, 192}, {"Pa_ItemIcon_07", -198, 202, -168, 168},
+    {"Pa_ItemIcon_08", -226, 226, -228, 226}, {"Pa_ItemIcon_09", -228, 224, -70, 70}, {"Pa_ItemIcon_10", -228, 224, -70, 70},
+    {"Pa_ItemIcon_11", -228, 224, -70, 70}, {"Pa_ItemIcon_12", -142, 142, -100, 100}, {"Pa_ItemIcon_14", -148, 148, -170, 170},
+    {"Pa_ItemIcon_15", -148, 148, -170, 170}, {"Pa_ItemIcon_16", -148, 148, -170, 170}, {"Pa_ItemIcon_03", -136, 136, -106, 106},
+    {"Pa_ItemIcon_22", -136, 136, -106, 106}, {"Pa_ItemIcon_23", -120, 120, -126, 126}, {"Pa_ItemIcon_24", -118, 118, -120, 120},
+    /* (Equipment) */
+    {"Pa_Epuipment_00", -130, 130, -266, 266}, {"Pa_Epuipment_01", -130, 130, -266, 266}, {"Pa_Epuipment_02", -130, 130, -266, 266},
+    {"Pa_Epuipment_03", -160, 160, -226, 232}, {"Pa_Epuipment_04", -160, 160, -226, 232}, {"Pa_Epuipment_05", -160, 160, -226, 232},
+    {"Pa_Epuipment_06", -170, 170, -196, 192}, {"Pa_Epuipment_07", -170, 170, -196, 192}, {"Pa_Epuipment_08", -170, 170, -196, 192},
+    {"Pa_FootEquip_00", -172, 172, -192, 192}, {"Pa_FootEquip_01", -172, 172, -192, 192}, {"Pa_HeadEquip_01", -172, 172, -192, 192},
+    {"Pa_HeadEquip_02", -172, 172, -192, 192}, {"Pa_HeadEquip_00", -154, 154, -134, 134},
+    /* (Collection) */
+    {"Pa_Bag_00", -116, 116, -122, 114}, {"Pa_Bag_01", -116, 116, -122, 114}, {"Pa_Bag_02", -116, 116, -122, 114},
+    {"Pa_Bag_03", -116, 116, -122, 114}, {"Pa_Bag_04", -116, 116, -122, 114}, {"Pa_Bag_05", -116, 116, -122, 114},
+    {"Pa_Fairy_00", -230, 230, -154, 156}, {"Pa_Fairy_01", -230, 230, -154, 156}, {"Pa_Fairy_02", -230, 230, -154, 156},
+    {"Pa_Gauntlet_00", -166, 166, -168, 168}, {"Pa_Scales_00", -166, 166, -168, 168}, {"Pa_Gauntlet_01", -162, 170, -250, 230},
+    {"Pa_HeartPiece_00", -252, 248, -240, 214}, {"Pa_Membership_00", -166, 166, -178, 172}, {"Pa_Ocarina_00", -284, 286, -202, 204},
+    {"Pa_Ocarina_01", -284, 286, -202, 204}, {"Pa_SkullSign_00", -216, 214, -222, 230},
+};
+/* ((Triforce) A pause menu slot's box: its frame as drawn (PAUSE_SLOTS) about its slot layout's root pane (the first of the
+   layout's panes, *(layout+0x100): at the slot's centre), through that pane's matrix (+0x28), so it follows the page
+   wherever it is drawn (Menu sides at any row) and at its scale. The slot layout is its hit box's (box+0x18). 0 for a slot
+   not listed (a mod's), or with no root pane shown: it keeps the box the mouse took before (button_rect, list_boxes) */
+static int slot_rect(uint64_t button, Rect *r) {
+    char name[64];
+    const char *n = text_at(peek64(button + 0x18), name, sizeof name);
+    const PauseSlot *s = NULL;
+    for (size_t i = 0; i < sizeof PAUSE_SLOTS / sizeof *PAUSE_SLOTS && !s; i++)
+        if (!strcmp(n, PAUSE_SLOTS[i].name)) s = &PAUSE_SLOTS[i];
+    if (!s) return 0;
+    const uint64_t root = peek64(peek64(peek64(button + 0x58) + 0x18) + 0x100);
+    float m[12];
+    if (!peek(root + 0x28, m, sizeof m) || !(m[0] > 1e-3f) || !(m[4] > 1e-3f)) return 0;
+    r->x0 = m[9] + m[0] * s->x0, r->x1 = m[9] + m[0] * s->x1;
+    r->y0 = m[10] + m[4] * s->y0, r->y1 = m[10] + m[4] * s->y1;
+    return 1;
+}
+
+/* (fixed: boxes taken as they are, the pause menu's slots as drawn: not widened or grown, and no other's neighbour.
+   shown: (Triforce) the pause menu's page shown, -1 none) */
+typedef struct { float x, y; uint64_t hit; float area; int n, shown; uint64_t button[128]; Rect rect[128]; uint8_t fixed[128]; } Hit;
+/* ((Triforce) the page of the focused button, the first one on a pause menu's page: the page shown (the focus moves to the
+   new page as it starts to slide in) */
+static void shown_page_entry(int i, uint64_t entry, uint64_t button, void *arg) {
+    (void)i, (void)entry;
+    int *shown = arg;
+    uint8_t state = 0;
+    if (*shown < 0 && peek(button + 56, &state, 1) && state) *shown = pause_page(button);
+}
 static void shown_entry(int i, uint64_t entry, uint64_t button, void *arg) {
     (void)i, (void)entry;
     Hit *h = arg;
-    if (h->n < 128 && button_rect(button, &h->rect[h->n])) h->button[h->n++] = button;
+    if (h->n >= 128) return;
+    /* ((Triforce) on the pause menu only the page shown: a page turned away from keeps its buttons' boxes where it was
+       last drawn, partway through its slide (the game stops drawing it a little before the end), and on a picture wider
+       than 16:9 the mouse reaches them: at 21:9 on Collection the Items page's slots at the right, over Collection's own
+       column and past it. A button on no pause page (every other screen's) is taken as before */
+    const int page = pause_page(button);
+    if (h->shown >= 0 && page >= 0 && page != h->shown) return;
+    Rect r;
+    if (!button_rect(button, &r)) return;
+    Rect frame;
+    const int fixed = page >= 0 && slot_rect(button, &frame);   /* ((Triforce) a page's slot: over its frame, and only there) */
+    h->rect[h->n] = fixed ? frame : r;
+    h->fixed[h->n] = (uint8_t)fixed;
+    h->button[h->n++] = button;
 }
 
 /* The boxes as the mouse takes them, from the game's: a box under 100 x 100 (the title's: 60 x 60, a cursor's mark at the
    middle of a line of text) made 1100 wide; then boxes one above the other (centres less than 60 apart across) grown to
    meet halfway across a gap under 240, and the column's ends by as much as the gap they have (no dead lines between
-   the rows of a list, and its first and last rows as tall as the others) */
+   the rows of a list, and its first and last rows as tall as the others). ((Triforce) The fixed boxes stay as they are: the
+   gaps between the pause menu's slots are no slot's) */
 static void list_boxes(Hit *h) {
     for (int i = 0; i < h->n; i++) {
         Rect *r = &h->rect[i];
+        if (h->fixed[i]) continue;
         if (r->x1 - r->x0 < 100 && r->y1 - r->y0 < 100) {
             const float cx = (r->x0 + r->x1) / 2;
             r->x0 = cx - 550, r->x1 = cx + 550;
@@ -407,17 +508,18 @@ static void list_boxes(Hit *h) {
     Rect out[128];
     for (int i = 0; i < h->n; i++) {
         const Rect *r = &h->rect[i];
+        out[i] = *r;
+        if (h->fixed[i]) continue;
         const float cx = (r->x0 + r->x1) / 2;
         float above = -1, below = -1;   /* (the gaps to the nearest box above and below in the column) */
         for (int j = 0; j < h->n; j++) {
             const Rect *o = &h->rect[j];
             const float ox = (o->x0 + o->x1) / 2;
-            if (j == i || ox - cx > 60 || cx - ox > 60) continue;
+            if (j == i || h->fixed[j] || ox - cx > 60 || cx - ox > 60) continue;
             const float up = o->y0 - r->y1, down = r->y0 - o->y1;
             if (up >= 0 && up < 240 && (above < 0 || up < above)) above = up;
             if (down >= 0 && down < 240 && (below < 0 || down < below)) below = down;
         }
-        out[i] = *r;
         if (above >= 0) out[i].y1 += above / 2;
         if (below >= 0) out[i].y0 -= below / 2;
         if (above >= 0 && below < 0) out[i].y0 -= above / 2;   /* (an end of the column) */
@@ -469,7 +571,8 @@ static const char *options_click(int kind, float x) {
 }
 
 static void hit_test(uint64_t screen, Hit *h) {
-    h->n = 0, h->hit = 0;
+    h->n = 0, h->hit = 0, h->shown = -1;
+    each_entry(screen, 400, shown_page_entry, &h->shown);
     each_entry(screen, 400, shown_entry, h);
     list_boxes(h);
     if (h->y > -1080 && h->y < -960 && h->x >= 1600 && h->x < 1900) return;   /* (the "Back" prompt's: no button's) */
@@ -483,15 +586,42 @@ static void hit_test(uint64_t screen, Hit *h) {
     }
 }
 
+/* ((Triforce) How far the tab bars (the pause menu's and the panel's, MenuOverlay_00) are spread across: 1 as the game draws
+   them; with Menu sides at Extended on a wider picture, the menus' width factor host/hos_wide_ui.c draws each tab and the L
+   and R signs at, times their places across (hos_wide_ui_tab_spread, each present). A click's place is taken back by it */
+float hos_wide_ui_tab_spread(void);
+static float tab_spread(void) {
+    const float k = hos_wide_ui_tab_spread();
+    return k > 0.0f && k < 64.0f ? k : 1.0f;   /* (not a number, or none: the game's places) */
+}
+
 /* The tab bar across the top (no buttons of the screen's list: the pages' names and the L and R signs), in the layout's
-   units, measured from the menu as shown (the Items page): the names centred at about -696, -228, 240, 708 (468 apart),
-   L at -1002 and R at 1014; the boxes meet halfway between */
+   units. ((Triforce) Each tab's highlight measured from the menu as shown (21:9 in the middle 16:9, 2 units a pixel):
+   Collection -917 to -462, Equipment -457 to -2, Items 3 to 458, System 463 to 918; the boxes meet in the gaps between, and
+   the L and R signs (at -990 and 990) take the bar past them. Before, the boxes were the names' places with the boxes
+   meeting halfway (-926, -462, 6, 474, 942): System's ran 474 to 942 for a highlight of 463 to 918. A spread bar's places are
+   taken back to these, tab_spread) */
 enum { TAB_L = 4, TAB_R = 5 };
 static int tab_at(float x, float y) {
     if (y < 900 || y > 1080) return -1;
-    if (x >= -1100 && x < -926) return TAB_L;
-    if (x >= -926 && x < 942) return x < -462 ? 0 : x < 6 ? 1 : x < 474 ? 2 : 3;
-    if (x >= 942 && x <= 1100) return TAB_R;
+    x /= tab_spread();
+    if (x >= -1100 && x < -917) return TAB_L;
+    if (x >= -917 && x < 918) return x < -460 ? 0 : x < 0 ? 1 : x < 460 ? 2 : 3;
+    if (x >= 918 && x <= 1100) return TAB_R;
+    return -1;
+}
+/* ((Triforce) The panel's tab bar (Key Items, Threads of Time, Map; L and R) across: its tabs 520 apart, Map's highlight
+   measured from the panel as shown (as tab_at's) 259 to 784, the others as wide; the boxes meet halfway between the tabs,
+   and the L and R signs (at -990 and 990) take the bar past them. Before, they met at -300 and 345 and the signs' stopped at
+   -850 and 850: a click on the left sixth of Map turned to the tab before it. A spread bar's places are taken back as
+   tab_at's: the tab (0 to 2), TAB_L, TAB_R, or -1 (none) */
+static int panel_tab_at(float x) {
+    x /= tab_spread();
+    if (x >= -1100 && x < -784) return TAB_L;
+    if (x >= 784 && x < 1100) return TAB_R;
+    if (x >= -784 && x < -261) return 0;
+    if (x >= -261 && x < 259) return 1;
+    if (x >= 259 && x < 784) return 2;
     return -1;
 }
 
@@ -530,37 +660,24 @@ static void mouse_tick(Ctx *c, uint64_t screen) {
    play, turned by the D-pad's or the left stick's left and right, not wrapping; its items move from one end to the
    other as it turns, so no row stays the next). The mouse stays the camera's (the menu does not free it: no cursor, no
    pointing); the wheel turns it (hos_mouse_wheel_take, captured or not): the D-pad's right (the wheel down) or left, a
-   notch each. Each press after the last one queued has been let go (60 ms down, 60 up: a notch the next frame would
-   otherwise press while the last is held, and the game sees one press), at most 0.72 s ahead, so the row stops soon
-   after the wheel */
+   notch each. ((Triforce) The host presses them, in turn with the mouse's steps (nn_hid.c item_choice_buttons): each 60 ms
+   down, the next 120 ms after the last began (a notch the next frame would otherwise press while the last is held, and the
+   game sees one press), at most 6 waiting, so the row stops soon after the wheel) */
 #define ITEM_CHOICE_VTABLE 0x84c0d430ULL
 int hos_mouse_wheel_take(void);   /* (display.c) */
 /* ((Triforce) every frame of the carousel told to the host (host/nn_hid.c): the captured mouse's motion is a pointing right
    stick while L or R is held, and held over it ran the choice to the row's end, so while the carousel is shown the motion
-   steers nothing; the wheel turns it. Windows' alone: Linux has no carousel wheel (display_sdl.c's hos_mouse_wheel_take
-   gives none), so there the mouse still steers as it did */
+   is no stick: it steps the row, one item a step (nn_hid.c item_choice_buttons, Mouse turns items), and so does the wheel.
+   Windows and Linux alike (Linux has no carousel wheel: display_sdl.c's hos_mouse_wheel_take gives none) */
 void hos_mouse_item_choice_shown(void);   /* (host/nn_hid.c) */
+void hos_mouse_item_wheel(int notches);   /* (host/nn_hid.c) */
 static void item_choice_seen(uint64_t screen) {
-#ifdef _WIN32
     if (peek64(screen) == ITEM_CHOICE_VTABLE) hos_mouse_item_choice_shown();
-#endif
-    (void)screen;   /* (no #else here: tests/test_oot_menu_linux_half.py splits the file at the first one) */
 }
 static void item_choice_tick(void) {
-    static int64_t dpad_free_ns;   /* (when the last press queued here has been let go) */
     const int wheel = hos_mouse_wheel_take();
     if (!wheel) return;
-    const int64_t now = hos_now_ns();
-    const int k = wheel < 0 ? -wheel : wheel;
-    char taps[128];
-    int n = 0;
-    if (dpad_free_ns < now) dpad_free_ns = now;
-    for (int i = 0; i < k && i < 6 && dpad_free_ns - now < 720000000; i++) {
-        n += snprintf(taps + n, sizeof taps - (size_t)n, "%s%.3f:%s/60", n ? "," : "", (double)(dpad_free_ns - now) / 1e9,
-                      wheel < 0 ? "RIGHT" : "LEFT");
-        dpad_free_ns += 120000000;
-    }
-    if (n) hos_hid_tap(taps);
+    hos_mouse_item_wheel(wheel);   /* ((Triforce) the host presses the row with them, in turn with the mouse's steps */
     if (trace) hos_log("menu: wheel %d: the item choice turned %s", wheel, wheel < 0 ? "right" : "left");
 }
 
@@ -914,13 +1031,12 @@ static void mouse_tick_locked(Ctx *c, uint64_t screen) {
                     n += snprintf(tap + n, sizeof tap - (size_t)n, "%s%.2f:%s/60", n ? "," : "", i * 0.15, steps > 0 ? "UP" : "DOWN");
                 if (trace) hos_log("menu: map floors %d..%d, floor %d; row %d clicked: floor %d", bottom, top, cur, row, want);
             }
-        } else if (hit.y > 900 && hit.y < 1080) {   /* (the tabs: Key Items, Threads of Time, Map; L and R) */
-            if (hit.x >= -1100 && hit.x < -850) strcpy(tap, "0:L/75");
-            else if (hit.x >= 850 && hit.x < 1100) strcpy(tap, "0:R/75");
-            else {   /* (L to the left, R to the right: stepped toward it, above) */
-                const int to = hit.x >= -850 && hit.x < -300 ? 0 : hit.x >= -300 && hit.x < 345 ? 1 : hit.x >= 345 && hit.x < 850 ? 2 : page;
-                if (to != page) tab_goal = to, tab_pages = 3, goal_ns = now, tab_from = -9;
-            }
+        } else if (hit.y > 900 && hit.y < 1080) {   /* (the tabs: Key Items, Threads of Time, Map; L and R: panel_tab_at) */
+            const int to = panel_tab_at(hit.x);
+            if (to == TAB_L) strcpy(tap, "0:L/75");
+            else if (to == TAB_R) strcpy(tap, "0:R/75");
+            else if (to >= 0 && to != page) tab_goal = to, tab_pages = 3, goal_ns = now, tab_from = -9;   /* (L to the left, R to
+                                                                                                         the right: stepped toward it, above) */
         }
         if (tap[0]) hos_hid_tap(tap);
         if (trace) hos_log("menu: panel page %d click (%.0f, %.0f): %s", page, hit.x, hit.y, tap[0] ? tap : "-");
@@ -1218,6 +1334,8 @@ static Seen *screen_seen(uint64_t screen, int64_t now) {
 
 void hos_oot_menu_tick(Ctx *c, uint64_t screen) {
     if (!screen) return;
+    void hos_radial_screen_tick(Ctx *c, uint64_t screen);   /* ((Triforce) the HUD's D-pad icons, on its own screen's update */
+    hos_radial_screen_tick(c, screen);
     if (trace < 0) trace = getenv("HOS_MENU_TRACE") != NULL;
     oot_menu_screen_tick(peek64(screen));   /* ((Triforce) the screen's class, each frame it runs: oot_title_movie.h) */
     item_choice_seen(screen);
@@ -1281,6 +1399,8 @@ void hos_oot_menu_tick(Ctx *c, uint64_t screen) {
             seen[i].running && now - seen[i].seen_ns < 100000000 &&
             (!front || seen[i].first_ns > front->first_ns))   /* (its focus gone for under 0.5 s: a list's moment between rows) */
             front = &seen[i];
+    /* ((Triforce, 12-06) a game menu in front, for the pads' A and B (hos_oot_menu_front): the same screens the mouse takes */
+    if (front) InterlockedExchange64(&menu_front_ns, (LONG64)now);
     static uint64_t front_was;
     if (trace && front && front->screen != front_was) hos_log("menu: the mouse is for screen %#llx", (unsigned long long)front->screen);
     front_was = front ? front->screen : 0;
@@ -1336,6 +1456,8 @@ void hos_input_clear_toggles(void);   /* ((Triforce) 11-24: host/nn_hid.c, hold-
 void hos_oot_menu_focus(Ctx *c, uint64_t screen, uint64_t pane, uint64_t lr) {
     (void)c, (void)screen, (void)pane, (void)lr;
     hos_input_clear_toggles();
+    void hos_radial_menu_focus(uint64_t screen, uint64_t pane);   /* ((Triforce) the radial menus' D-pad puts, as the Windows half */
+    hos_radial_menu_focus(screen, pane);
 }
 /* ((Triforce, 11-22) benchmark mode: a screen's focused button as the Windows half's focus_entry finds it (its state set and its
    box shown, the screen's focus manager there), then bench_menu as there */
@@ -1348,6 +1470,8 @@ static void bench_focus_entry(int i, uint64_t entry, uint64_t button, void *arg)
 void hos_oot_menu_tick(Ctx *c, uint64_t screen) {
     uint64_t vt = 0;
     if (screen < 0x100000 || screen >= HOS_GUEST_SPACE - 8) return;
+    void hos_radial_screen_tick(Ctx *c, uint64_t screen);   /* ((Triforce) the HUD's D-pad icons, as the Windows half */
+    hos_radial_screen_tick(c, screen);
     memcpy(&vt, GP(screen), 8);
     if (hos_bench_on()) {
         int focus = 0;
@@ -1383,6 +1507,9 @@ int hos_oot_pause_front(void) {   /* ((Triforce, 11-30) the Windows half's, nn_h
     const int64_t t = __atomic_load_n(&pause_seen_ns, __ATOMIC_RELAXED);
     return t && hos_now_ns() - t < 200000000LL;
 }
+/* ((Triforce, 12-06) the Windows half tracks the screens the mouse is for; here the two it is sure of: the pause menu and the
+   Options (nn_hid.c bound_pad_buttons) */
+int hos_oot_menu_front(void) { return hos_oot_pause_front() || hos_oot_options_front(); }
 /* ((Triforce, 11-18) the Mods entry under the game's lists is the Windows half's (mods_list_tick): here no list's last button
    has the cursor, so nn_hid.c never keeps a Down from the game. Without it every Linux build of v0.5.0 stopped at the link,
    "undefined reference to hos_oot_mods_down" (#bug-tracker, 11-18). tests/test_oot_menu_linux_half.py) */

@@ -4,7 +4,9 @@
 
    A thread of its own (on Linux the window's, which runs SDL there too) opens every controller SDL knows (and ones
    plugged in later), polls them every 4 ms and keeps
-   the merged state; nn_hid.c ORs it into the input with XInput, keyboard and mouse. Without SDL nothing
+   the merged state; nn_hid.c ORs it into the input with XInput, keyboard and mouse. ((Triforce, 12-03) Each poll also
+   notes the buttons that went down, so a press let go between two of the game's frames is still given to the next one:
+   host/tap_hold.h, hos_sdl_pads_taps.) Without SDL nothing
    changes. HOS_NO_SDL=1 leaves SDL out. The inputs go by position (HOS_PAD_*, SDL's own order: the bottom face button
    first, cross on a DualSense, A on an Xbox pad); nn_hid.c's controls make them the Switch's buttons.
 
@@ -32,6 +34,7 @@
 #include "hos_motion.h"
 #include "deck_imu.h"
 #include "steam_pads.h"
+#include "tap_hold.h"           /* ((Triforce, 12-03) a quick press held through the game's next frame) */
 #include "../gpu/vk/vk_api.h"   /* (HOS_PAD_*) */
 
 void hos_host_thread_register_self(const char *name);   /* hos_prof.c */
@@ -79,6 +82,7 @@ static struct {
     int64_t trig_rest_ns[2];  /* now), and what the log said of them (trigger_pull) */
     uint8_t trig_said;
     uint32_t serial;
+    int8_t virtual_pad;   /* ((Triforce) SDL made it up (hos_sdl_pad_virtual), for the log */
     float bias[3], bias_t;
     int has_bias;
     /* ((Triforce) 11-24, host/steam_pads.h) its USB vendor and product, and its Steam Input handle: not 0 for a Steam
@@ -93,6 +97,7 @@ static uint64_t state_buttons;
 static int32_t state_stick[4];
 static int state_count;
 static int state_deck_builtin;   /* ((Triforce) 11-24) the Steam Deck's built-in controls gave the input of that poll */
+static TapEdges state_taps;      /* ((Triforce, 12-03) the presses since nn_hid.c last took them: host/tap_hold.h */
 static char state_name[128];   /* the first controller's name (host/prompts.c: the button prompts' Auto) */
 static char state_last_name[128];   /* ((Triforce) the name of the open controller used last (used_ns), "" none */
 /* ((Triforce) and their SDL types (the loaded SDL's own numbers, 0 unknown or none), for Auto's face where a name says no
@@ -618,6 +623,53 @@ static int trigger_pull(int i, int t, int a, int64_t now) {
 /* one poll: controllers plugged in or gone (each second; (Triforce) each quarter second for the first two, while the
    button prompts' Auto waits for them: SCANS_FAST), then every open one's buttons, sticks and rumble */
 #define SCANS_FAST 8
+/* ((Triforce) A controller SDL lists and will not open, in the log: the first failure for its id at once, then at most one line
+   each 30 s with the count left out meanwhile (a pad another program holds, or one going, fails at every scan). Up to
+   PAD_OPEN_FAIL_CAP ids are followed; more failing at once share one line each 30 s. pad_open_ok forgets an id that opens */
+#define PAD_OPEN_FAIL_CAP 8
+#define PAD_OPEN_FAIL_COOLDOWN_NS 30000000000LL
+static struct { int32_t id; int64_t next_ns; uint32_t suppressed; } pad_open_fail[PAD_OPEN_FAIL_CAP];
+static int64_t pad_open_fail_overflow_ns;
+static uint32_t pad_open_fail_overflow_n;
+static void pad_open_failed(int32_t id, int open_what, int64_t now, const char *err) {
+    int slot = -1, oldest = 0;
+    for (int i = 0; i < PAD_OPEN_FAIL_CAP; i++) {
+        if (pad_open_fail[i].next_ns && pad_open_fail[i].id == id) { slot = i; break; }
+        if (!pad_open_fail[i].next_ns && slot < 0) slot = i;
+        if (pad_open_fail[i].next_ns < pad_open_fail[oldest].next_ns) oldest = i;
+    }
+    const char *why = err && *err ? err : "unknown";
+    if (slot < 0) {   /* (every place taken) */
+        if (now < pad_open_fail[oldest].next_ns) {
+            if (pad_open_fail_overflow_ns && now < pad_open_fail_overflow_ns) {
+                pad_open_fail_overflow_n++;
+                return;
+            }
+            const uint32_t left_out = pad_open_fail_overflow_n;
+            pad_open_fail_overflow_ns = now + PAD_OPEN_FAIL_COOLDOWN_NS, pad_open_fail_overflow_n = 0;
+            hos_log("hid: SDL could not open controller id=%d (open=%d): %.256s (%u more left out, too many controllers failing)",
+                    (int)id, open_what, why, (unsigned)left_out);
+            return;
+        }
+        slot = oldest;
+    }
+    if (pad_open_fail[slot].next_ns && pad_open_fail[slot].id == id && now < pad_open_fail[slot].next_ns) {
+        pad_open_fail[slot].suppressed++;
+        return;
+    }
+    const uint32_t left_out = pad_open_fail[slot].next_ns && pad_open_fail[slot].id == id ? pad_open_fail[slot].suppressed : 0;
+    pad_open_fail[slot].id = id, pad_open_fail[slot].next_ns = now + PAD_OPEN_FAIL_COOLDOWN_NS, pad_open_fail[slot].suppressed = 0;
+    if (left_out)
+        hos_log("hid: SDL could not open controller id=%d (open=%d): %.256s (%u times more since the last line)", (int)id,
+                open_what, why, (unsigned)left_out);
+    else
+        hos_log("hid: SDL could not open controller id=%d (open=%d): %.256s", (int)id, open_what, why);
+}
+static void pad_open_ok(int32_t id) {
+    for (int i = 0; i < PAD_OPEN_FAIL_CAP; i++)
+        if (pad_open_fail[i].next_ns && pad_open_fail[i].id == id) pad_open_fail[i].next_ns = 0;
+}
+
 static void pads_poll(void) {
     static int64_t next_scan = 0;
     static int64_t gone_ns;   /* (Triforce) when a controller last disconnected, for the log */
@@ -631,8 +683,9 @@ static void pads_poll(void) {
                 if (pads[i].gc && !hos_sdl_pad_connected(pads[i].gc)) {
                     /* (Triforce) how long it had been connected: a pad that leaves after seconds or minutes, again and
                        again, is its link, its battery or another program taking it, and the log then shows the rhythm */
-                    hos_log("hid: controller \"%s\" disconnected (SDL), %.0f s after it connected", hos_sdl_pad_name(pads[i].gc),
-                            (now - pads[i].opened_ns) / 1e9);
+                    hos_log("hid: controller \"%s\" disconnected (SDL), %.0f s after it connected; id=%d; serial=%u; transport=%s",
+                            hos_sdl_pad_name(pads[i].gc), (now - pads[i].opened_ns) / 1e9, (int)pads[i].id,
+                            (unsigned)pads[i].serial, hos_sdl_pad_transport(pads[i].wireless));
                     gone_ns = now;
                     hos_pad_speaker_forget(pads[i].gc);   /* ((Triforce) the controller speaker lets go of it first */
                     vib_leave(i, now);   /* (and what played its vibration) */
@@ -654,7 +707,11 @@ static void pads_poll(void) {
                 }
                 if (have || slot < 0) continue;
                 void *gc = hos_sdl_pad_open(opens[j]);
-                if (!gc) continue;
+                if (!gc) {   /* ((Triforce) said, at most each 30 s for one controller: pad_open_failed) */
+                    pad_open_failed(id, opens[j], now, hos_sdl_error());
+                    continue;
+                }
+                pad_open_ok(id);
                 pads[slot].gc = gc;
                 pads[slot].id = hos_sdl_pad_id(gc);
                 pads[slot].rumble_lo = pads[slot].rumble_hi = 0;
@@ -681,6 +738,7 @@ static void pads_poll(void) {
                 pads[slot].trig_rest_ns[0] = pads[slot].trig_rest_ns[1] = 0;
                 pads[slot].trig_said = 0;
                 pads[slot].serial = ++pads_opened;
+                pads[slot].virtual_pad = (int8_t)hos_sdl_pad_virtual(id, opens[j]);
                 pads[slot].has_bias = 0;
                 /* ((Triforce) 11-24: who it is, for host/steam_pads.h's rules; all 0 with HOS_STEAM_PADS=0, and from an
                    SDL that cannot say, so no rule takes it) */
@@ -688,7 +746,10 @@ static void pads_poll(void) {
                 pads[slot].product = steam_rules() ? hos_sdl_pad_product(gc) : 0;
                 pads[slot].steam = steam_rules() ? hos_sdl_pad_steam_handle(gc) : 0;
                 pads[slot].motion_only = 0;   /* (the poll below decides, and says so) */
-                hos_sdl_pad_log_connection(gc, pads[slot].motion);   /* ((Triforce) with its GUID and mapping: host/hos_sdl.c) */
+                /* ((Triforce) with its GUID and mapping, and what is known of it: host/hos_sdl.c) */
+                hos_sdl_pad_log_connection(gc, pads[slot].motion, &(HosSdlPadDiag){
+                    pads[slot].id, pads[slot].serial, hos_sdl_pad_vendor(gc), pads[slot].vib_product,
+                    pads[slot].wireless, pads[slot].virtual_pad, hos_sdl_pad_type(gc), pads[slot].vib_kind});
                 if (pads[slot].steam) hos_log("hid: that controller is Steam Input's");
                 pads[slot].opened_ns = now;
                 if (gone_ns && now - gone_ns < 60000000000LL)
@@ -903,6 +964,7 @@ static void pads_poll(void) {
         }
         motion_poll(now, count);
         AcquireSRWLockExclusive(&state_lock);
+        tap_edges_poll(&state_taps, b, now);   /* ((Triforce, 12-03) a press noted, for a game frame that comes after it */
         state_buttons = b;
         memcpy(state_stick, s, sizeof s);
         state_count = count;
@@ -990,6 +1052,16 @@ int hos_sdl_pads_deck_builtin(void) {
     const int deck = state_deck_builtin;
     ReleaseSRWLockShared(&state_lock);
     return deck;
+}
+
+/* ((Triforce, 12-03) nn_hid.c pads_read, at the game's first read of a frame: the buttons that went down since the last
+   take and that no read has seen down since (seen_ns), by position (1 << HOS_PAD_*), and none kept (host/tap_hold.h).
+   0 without SDL */
+uint64_t hos_sdl_pads_taps(int64_t now, const int64_t seen_ns[64]) {
+    AcquireSRWLockExclusive(&state_lock);
+    const uint64_t taken = tap_edges_take(&state_taps, now, seen_ns);
+    ReleaseSRWLockExclusive(&state_lock);
+    return taken;
 }
 
 /* (motion) the latest readings for nn_hid.c's GetSixAxisSensorStates, newest first: up to max, how many there are; 0

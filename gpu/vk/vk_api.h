@@ -348,20 +348,51 @@ enum { HOS_OPT_RES_HELD = 431 };
    function: MKWVK_API_VERSION stays */
 enum { HOS_OPT_COMPARE_PLAY = 432 };
 /* ((Triforce) HOS_OPT_SHIELD_BUTTON: the Shield button row (0 none, 1 ZR), host/oot_shield_button.c) */
-enum { HOS_OPT_SHIELD_BUTTON = 436 };
+enum { HOS_OPT_SHIELD_BUTTON = 460 };
 /* ((Triforce) HOS_OPT_SHIELD_CROUCH: the Shield crouch row under it (0 off, 1 on): the shield alone crouches) */
-enum { HOS_OPT_SHIELD_CROUCH = 437 };
+enum { HOS_OPT_SHIELD_CROUCH = 461 };
 /* ((Triforce) HOS_OPT_RSTICK_MODE: the R Stick Mode row (0 default, 1 C buttons: the N64's C buttons on the HUD's right) */
-enum { HOS_OPT_RSTICK_MODE = 438 };
+enum { HOS_OPT_RSTICK_MODE = 462 };
 /* ((Triforce) HOS_OPT_DPAD: the Dpad row (0 Default, the game's own; 1 Off, none drawn or pressed in play; 2 Assignable; 3
    Assignable+Navi) */
-enum { HOS_OPT_DPAD = 439 };
+enum { HOS_OPT_DPAD = 463 };
 /* ((Triforce) HOS_OPT_LEDGE_JUMP: the Ledge Jump row (0 Off, the game's own; 1 Auto: running off a ledge jumps,
    host/oot_ledge_jump.c) */
-enum { HOS_OPT_LEDGE_JUMP = 440 };
+enum { HOS_OPT_LEDGE_JUMP = 464 };
 /* ((Triforce) HOS_OPT_AIM_VIEW: the Aim view row, with R Stick Mode C Buttons (1 First person, the default: aiming a ranged item
-   looks from Link's eyes, ZL held its third person; 0 Third person, the game's own: host/vr_game.c aim_fp_camera) */
-enum { HOS_OPT_AIM_VIEW = 441 };
+   looks from Link's eyes, ZL held its third person; 0 Third person, the game's own: host/oot_first_person.c aim_fp_camera) */
+enum { HOS_OPT_AIM_VIEW = 465 };
+/* ((Triforce, 12-06) HOS_OPT_MENU_FACE, option: the face buttons that confirm and go back in the game's menus and in ours,
+   HOS_PAD_* positions, confirm | back << 4: where the Layout preset puts A and B (the last preset chosen, while the Controls
+   page has made it Custom). In the game's menus host/nn_hid.c presses A and B with those two whatever A and B are bound to
+   in play, so moving A to a trigger does not take A from the title's and the pause menu's lists. No new function:
+   MKWVK_API_VERSION stays */
+enum { HOS_OPT_MENU_FACE = 433 };
+/* ((Triforce) HOS_OPT_PAD_LAYOUT, option: the Layout preset row's value (gpu/vk/vk_menu.cpp opts.pad_layout: 0 Nintendo, 1 Xbox /
+   PC, 2 Swap Face, 3 Custom, 4 Auto), -1 until the menu has read the options file. With Auto, host/nn_hid.c puts A, B, X and Y
+   where the first controller's maker has them (layout_auto_tick). No new function: MKWVK_API_VERSION stays */
+enum { HOS_OPT_PAD_LAYOUT = 450 };
+/* ((Triforce) HOS_OPT_MOUSE_ITEM_CHOICE, option: the Controls tab's Mouse turns items row, 1 (the default) on: while the item
+   carousel shows (L or R held in play), the captured mouse's motion across turns it one item a step (host/nn_hid.c
+   item_choice_buttons); 0: the motion leaves it, the wheel alone turns it. No new function: MKWVK_API_VERSION stays */
+enum { HOS_OPT_MOUSE_ITEM_CHOICE = 451 };
+/* ((Triforce, 12-07) The benchmark's figures (host/hos_bench.c, HOS_BENCHMARK): why a place is slow, over each window it
+   measures. Each an option read, a running total the renderer keeps (gpu/vk/vk_menu.cpp menu_bench_option), cut to an int:
+   the host takes a window's change unsigned, so a wrap between its two reads is harmless. HOS_OPT_BENCH_FRAMES: the game's
+   frames shown (the count the performance overlay divides by); HOS_OPT_BENCH_PREP_US: microseconds of the replay's recording
+   and presenting of them (the overlay's GPU frame prep: the CPU's part); HOS_OPT_BENCH_GPU_US: of the GPU's busy time (its
+   timestamps: 0 throughout without them); HOS_OPT_BENCH_PIPE_US and HOS_OPT_BENCH_SHADER_US: of the replay's waits for
+   pipelines and for shader translations. A renderer without them answers 0. No new function: MKWVK_API_VERSION stays */
+enum { HOS_OPT_BENCH_FRAMES = 434, HOS_OPT_BENCH_PREP_US, HOS_OPT_BENCH_GPU_US, HOS_OPT_BENCH_PIPE_US, HOS_OPT_BENCH_SHADER_US };
+/* ((Triforce, 12-07) The benchmark's live trials (host/hos_bench.c HOS_BENCH_TRIALS): settings rows set in play for a window
+   and put back, the way the player sets them, and never saved (gpu/vk/vk_menu.cpp bench_set_tick). HOS_OPT_BENCH_SET_TEXT,
+   option_set: the next byte of "key=value,key=value" (the rows' keys in triforce_options.ini, and their values).
+   HOS_OPT_BENCH_SET_APPLY, option_set: 1 those rows set (each row's value before the trial's first change kept), 2 every row
+   changed since put back as it was; the menu takes either at its next tick. HOS_OPT_BENCH_SET_STATE, option: after an apply,
+   -2 until the menu has taken it and while the change settles (an upscaler made anew), then the keys taken (0 to n: a row
+   that takes a restart is refused), or -1 when one was no row's key (nothing set). A renderer without them answers 0:
+   nothing taken. No new function: MKWVK_API_VERSION stays */
+enum { HOS_OPT_BENCH_SET_TEXT = 439, HOS_OPT_BENCH_SET_APPLY, HOS_OPT_BENCH_SET_STATE };
 /* (Triforce) More rows of how the game plays (gpu/vk/vk_menu.cpp; 200 to 239 are theirs), each an option: what the row is
    set to, the game's own at its default. HOS_OPT_FOV: the System tab's Field of view row, percent of the game's own vertical
    angle in play, 50 to 150, 100 the game's own (host/oot_fov.c). HOS_OPT_TEXT_SIZE: its Text size row, 0 the game's own
@@ -413,7 +444,9 @@ typedef struct MkwVkPointer {
    (gpu/vk/vk_menu.cpp draw_bench), read each frame through MkwVkHost.bench. phase: MKWVK_BENCH_*; scene: the place gone to or
    measured, 1 to scenes (0 before the first); name: its name; progress: the whole run done, 0 to 1; fps: the frame rate of
    the last second, low1: the 1% low of the scene so far (-1 under 100 frames); graph_ms: the newest graph_n frame times,
-   oldest first; line: what the panel says under the title when the phase has its own words (a failure's reason) */
+   oldest first; line: what the panel says under the title when the phase has its own words (a failure's reason);
+   ((Triforce, 12-07) and while a scene settles or is measured, what runs in place of its name: the still view, a live trial
+   ("Testing ..."), HOS_BENCH_TRIALS; empty otherwise. A renderer from before shows the name) */
 enum { MKWVK_BENCH_OFF, MKWVK_BENCH_BOOT, MKWVK_BENCH_TRAVEL, MKWVK_BENCH_SETTLE, MKWVK_BENCH_MEASURE, MKWVK_BENCH_DONE,
        MKWVK_BENCH_STOPPED, MKWVK_BENCH_FAILED };
 #define MKWVK_BENCH_GRAPH 240
@@ -572,6 +605,8 @@ typedef struct MkwVkJitter {
     uint32_t width, height, phases;
 } MkwVkJitter;
 
+typedef struct MkwVkRadialMenu MkwVkRadialMenu;   /* ((Triforce, version 27) below the renderer's table */
+
 /* what the back end gives the executable: the rx_* functions (gpu/render/rx_nvn.h, rx_core) */
 typedef struct MkwVkRenderer {
     uint32_t version;
@@ -645,12 +680,13 @@ typedef struct MkwVkRenderer {
        RX_VK_LOAD=create; without it, only RX_VK_LOG_PROGRAM_LIFE's log). Its stages' code and control sections are in the
        game's memory at this call */
     void (*nvn_program_created)(const nvn_prog *p);
-    /* (Triforce) the radial menus' table (gpu/vk/radial_menu.cpp), for the game's side (host/radial_menu_game.c) */
-    const struct MkwVkRadialMenu *(*radial_menu)(void);
     /* ((Triforce, 12-03) whether the game may run one frame ahead of the GPU now (host/nvn_native.c HOS_SYNC_AHEAD_LR): no read
        binding was given guest memory itself (no mirror, no capture: the GPU reads what the CPU holds then) in the last presents.
        Appended: 0 when absent */
     int (*nvn_ahead_ok)(void);
+    /* ((Triforce, version 27) the radial menus' and the Assignable D-Pad's table (gpu/vk/radial_menu.cpp), for the game's side
+       (host/radial_menu_game.c); NULL: none */
+    const MkwVkRadialMenu *(*radial_menu)(void);
 } MkwVkRenderer;
 
 /* (Triforce VR) the Simplified item panel's list, by the game's side at its open: each item's actor (its picture and name), its count
@@ -718,8 +754,10 @@ typedef struct MkwVkXr {
                                   (host/vr_body.c sling_pouch, bow_string) */
 } MkwVkXr;
 
-/* (Triforce) the radial menus (gpu/vk/radial_menu.h has what each does): the pad read's L and R open them in play */
-typedef struct MkwVkRadialMenu {
+/* ((Triforce, version 27) the radial menus and the Assignable D-Pad (gpu/vk/radial_menu.h has what each does): the pad read's L
+   and R open them in play, the D-pad uses what is put on it. Every call reads the game (gpu/vk/oot_game_data.h) inside the
+   ranges guest_ranges told; none of them changes the game: the host does, through the game's own setters */
+struct MkwVkRadialMenu {
     int (*pad)(uint64_t *buttons, int32_t left[2], int32_t right[2], int want);
     int (*used)(int *kind, int *slot);
     const char *(*equip)(int slot);
@@ -738,7 +776,10 @@ typedef struct MkwVkRadialMenu {
        (rx, ry), in the layouts' canvas units (host/oot_shield_button.c, each frame of play): the D-pad's items and the C buttons
        are drawn there (vk_menu.cpp hud_map). All 0 while the HUD keeps its 16:9 places */
     void (*hud_moves)(float dx, float dy, float rx, float ry);
-} MkwVkRadialMenu;
+    /* told at each pad read: the guest memory the game is read from, the heap's range and the program image's (host/hos_mem.c:
+       always readable), and whether Link's update runs (hos_main.c hos_oot_player_seen_ns: in the last quarter second) */
+    void (*game_state)(uint64_t heap_lo, uint64_t heap_hi, uint64_t image_lo, uint64_t image_hi, int link_updating);
+};
 
 /* the DLL's one export: null when Vulkan is not usable (the executable then falls back to WebGPU) */
 typedef const MkwVkRenderer *(*mkwvk_init_fn)(const MkwVkHost *host);

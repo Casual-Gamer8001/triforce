@@ -101,6 +101,9 @@ int hos_bench_menu(uint64_t screen, uint64_t vt, int focus, int focused_entry, i
 static char taps[256];
 void hos_hid_tap(const char *press) { strncat(taps, press, sizeof taps - strlen(taps) - 2), strcat(taps, ";"); }
 void hos_input_clear_toggles(void) {}   /* ((Triforce) 11-24: host/nn_hid.c's hold-to-toggle latches, dropped by the focus hook) */
+/* ((Triforce) host/radial_menu_game.c: the radial menus' pause page focus and the HUD's D-pad icons, told by both hooks: none here */
+void hos_radial_menu_focus(uint64_t screen, uint64_t pane) { (void)screen, (void)pane; }
+void hos_radial_screen_tick(Ctx *c, uint64_t screen) { (void)c, (void)screen; }
 /* ((Triforce) the Skip title screen row, host/oot_autoload.c: asked the same way while benchmark mode is off) */
 static int skip, skip_asked, skip_entry;
 static uint64_t skip_vt;

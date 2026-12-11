@@ -2,8 +2,8 @@
 
 Under memory pressure Windows trimmed a player's game to about 1.1 GB of its 20 GB, and the game's frames waited on its
 threads' page faults. The host now asks for a working-set minimum at start: a quarter of the RAM, at most 4096 MB, never over
-half; HOS_WS_FLOOR_MB=<MB> another (at most half the RAM), 0/off/no/false none (Windows' own minimum), anything else the
-default.
+half; on a PC of 12 GB to under 20 GB of RAM half of it (12-04: a 16 GB handheld at its commit limit in play); HOS_WS_FLOOR_MB=<MB>
+another (at most half the RAM), 0/off/no/false none (Windows' own minimum), anything else the default.
 
 The rule (the header, compiled alone): the default by the RAM, the switch's values, the half-RAM cap. On Windows the call too,
 in a process of its own: the minimum Windows reports afterwards is the rule's and is a soft one (QUOTA_LIMITS_HARDWS_MIN_DISABLE,
@@ -32,11 +32,15 @@ RULE = r"""
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); fails++; } } while (0)
 int main(void) {
-    /* (the default: a quarter of the RAM, at most 4096 MB) */
+    /* (the default: a quarter of the RAM, at most 4096 MB; from 12 GB and under 20 GB of RAM half of it, 12-04) */
     CHECK(ws_floor_mb(32768, NULL) == 4096);
     CHECK(ws_floor_mb(65536, "") == 4096);
-    CHECK(ws_floor_mb(16384, NULL) == 4096);
-    CHECK(ws_floor_mb(12288, NULL) == 3072);
+    CHECK(ws_floor_mb(20480, NULL) == 4096);
+    CHECK(ws_floor_mb(20479, NULL) == 10239);
+    CHECK(ws_floor_mb(16384, NULL) == 8192);
+    CHECK(ws_floor_mb(15992, NULL) == 7996);
+    CHECK(ws_floor_mb(12288, NULL) == 6144);
+    CHECK(ws_floor_mb(12287, NULL) == 3071);
     CHECK(ws_floor_mb(8192, NULL) == 2048);
     CHECK(ws_floor_mb(0, NULL) == 0);
     /* (the switch: a number of MB, at most half the RAM; 0 and the words for off: none; anything else the default) */

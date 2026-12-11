@@ -16,8 +16,19 @@
 
 #include <atomic>
 #include <cstdint>
+#include <cstdlib>
 
 namespace pcache_gate {
+
+/// ((Triforce, 12-06, after Casual Gamer's #dev-fixes post) Whether the cache is let go for the RAM (vk_draw.cpp pcache_let_go):
+/// RX_VK_PCACHE_RAM's answer when it is set (0: never), else on the Steam Deck only (deck: vk_memory.cpp memory_on_deck). There
+/// the driver holds the file's 700-750 MB for the session, a 16 GB Deck in play had 170-200 MB of RAM available and the game's
+/// own memory went to swap; let go with the swap hold (linux_pressure.h reserve_with_default), the four scenes of the official
+/// benchmark had 1-6% of their time in frames over 250 ms instead of 19-30%
+inline bool let_go_wanted(const char* e, bool deck) {
+    if (e && *e) return atoi(e) != 0;
+    return deck;
+}
 
 class Gate {
 public:

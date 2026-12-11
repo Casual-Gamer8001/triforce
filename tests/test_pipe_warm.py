@@ -75,6 +75,7 @@ inline void logf(const char*, ...) {}
 inline void warm_line(const char*) {}
 std::atomic<bool> ram_short{false};
 inline bool memory_ram_short() { return ram_short.load(); }
+inline bool memory_ram_short_made() { return ram_short.load(); }   // ((Triforce, 12-03) warm_let_go's floor: one RAM here)
 inline bool gpl_ask_only() { return true; }
 bool readahead_computes_let_go(std::vector<uint64_t>&) { return true; }   // (vk_shader.cpp's: none on the shelf here)
 // (the stand-in driver: the handles alive, and the programs whose shader libraries its caches have)
@@ -572,7 +573,7 @@ def check_source(draw, shader):
     if tick.index("warm_let_go();") > tick.index("if (!on ||"):
         raise SystemExit("vk_draw.cpp pipelines_release_tick: the warm's give-back is not asked at each present")
     let_go = between(draw, "void warm_let_go() {", "\n}\n")
-    for need in ("memory_ram_short()", "std::unique_lock wl(warm_mu, std::try_to_lock);", "std::thread([gone] {"):
+    for need in ("memory_ram_short_made()", "std::unique_lock wl(warm_mu, std::try_to_lock);", "std::thread([gone] {"):
         if need not in let_go:
             raise SystemExit("vk_draw.cpp warm_let_go lacks: " + need)
     pre = between(draw, "void precompile_run(void (*progress)(size_t done, size_t total)) {", "\n}\n")

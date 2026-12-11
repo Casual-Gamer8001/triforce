@@ -56,6 +56,15 @@ inline bool predict_now(Level l, bool prepared, bool owed) { return l == kAll &&
 /// Whether a preparation that skips the prediction leaves the mark: on Most, where it would have run on All
 inline bool mark_owed(Level l, bool prepared) { return l == kMost && prepared; }
 
+/// ((Triforce, 12-03) Whether the prediction may run before the title on this driver at all (predict_now says when): not on
+/// AMD's drivers but RADV (amd_slow) unless RX_VK_PREDICT_TITLE=1 (env); RX_VK_PREDICT_TITLE=0: on none. On AMD's Windows
+/// driver the up to 90 s of predicted pipelines (RX_VK_PREDICT_S) build few at its compile speed, and its cache kept 30 to
+/// 44% of what was prepared so (predict_check.h): behind the game in light frames instead, as on Most (predict_background)
+inline bool predict_title_ok(const char* env, bool amd_slow) {
+    if (env && *env) return std::atoi(env) != 0;
+    return !amd_slow;
+}
+
 /// The compute programs' rule where its switch is not set (RX_VK_WARM_COMPUTES, RX_VK_PRECOMPILE_COMPUTES: asked, null when
 /// unset): "listed" on Most, else what the switch says or nullptr (the rule of before: the caller's own default)
 inline const char* computes(Level l, const char* asked) {

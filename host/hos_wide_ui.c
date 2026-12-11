@@ -56,7 +56,7 @@ enum {
     PANE_LAYOUT = 0x18, PANE_XX = 0x28, PANE_YY = 0x38, PANE_X = 0x4c, PANE_Y = 0x50, PANE_W = 0x58, PANE_H = 0x5c,
     PANE_FLAGS = 0xa8,
     PANE_TYPE_NULL = 0, PANE_TYPE_SCISSOR = 4, PANE_TYPE_CAPTURE = 5, PANE_TYPE_PART = 6, PANE_TYPE_HOST = 7,   /* (7: holds other layouts, a list) */
-    PANE_DIRTY_RECT = 4,
+    PANE_DIRTY_RECT = 4, PANE_DIRTY_TRANSFORM = 0x40,   /* (the bits that have the game remake a pane's rectangle; its transform, f_8154caa0) */
 };
 static const float CANVAS_HALF = 1920.0f;   /* (every layout's canvas is 3840 x 2160) */
 static const float CANVAS_HALF_Y = 1080.0f;
@@ -144,6 +144,25 @@ static volatile float ui_ex, ui_ey, ui_wx = 1.0f, ui_fit = 1.0f;
 static volatile float ui_mex, ui_mwx = 1.0f;
 static volatile int ui_menus, ui_overlay;   /* (ui_overlay: the system overlay's layout planned as a menu's) */
 static int menus_fast;   /* (avoid taking the planner lock in menu-only hooks while off) */
+/* ((Triforce) A picture wider than 16:9 with this file not off (HOS_WIDE_UI=0): a list kept at the screen's width (the item
+   quick select's carousel) is set up at ui_list_wx, the picture's ratio over 16:9 (Extended's ui_mwx), whatever Menu sides is.
+   Its engine counts its item slots from that width once (hos_wide_ui_list_setup); its build gives it the width of the shape
+   now (hos_wide_ui_built). lists_fast: the list sites take the planner lock only then */
+static volatile float ui_list_wx = 1.0f;
+static int lists_fast;
+/* ((Triforce) the tab bars' spread across (RULE_SPREAD): the menus' width factor at Extended, else 1. Set each present,
+   read by host/oot_menu.c's clicks on the tabs (hos_wide_ui_tab_spread) */
+static volatile float ui_tab_spread = 1.0f;
+float hos_wide_ui_tab_spread(void) { return ui_tab_spread; }
+/* ((Triforce) the lists set up at ui_list_wx: its own pane, its layout, its width as the game made it (under ui_lock) */
+typedef struct { uint64_t pane, layout; float game_w; } Kept;
+enum { KEPT_MAX = 16 };
+static Kept kept[KEPT_MAX];
+static int kept_n;
+/* ((Triforce) the shape changed at a present: the next screen update marks every pane of the layouts noted (remake_changed) */
+static int remake_owed;
+static int kept_has(uint64_t pane);
+static void remake_changed(Ctx *c);
 static unsigned menu_generation;
 /* (the loading fade's pane that spans its canvas, drawn the whole picture: ui_fill_x wider (a wider screen, its layout in the
    middle 16:9), ui_fill_y taller (a narrower one, its layout at the HUD's size): in the centred Ultrawide menus modes the
@@ -248,12 +267,13 @@ static Node *node_take(uint64_t key) {
 enum { LK_PLAIN, LK_WORLD, LK_WHOLE, LK_HELD, LK_PAGE, LK_CANVAS };   /* (a layout placed by code from the world; on a screen kept
                                                                         whole; held; a pause page: by hand; its own canvas) */
 enum { RULE_NONE, RULE_KEEP, RULE_KEEP_LOOK, RULE_WIDEN, RULE_LEFT, RULE_RIGHT, RULE_SLIDE, RULE_KEEP_ORIGIN, RULE_HELD_RIGHT,
-       RULE_KEEP_WIDE, RULE_GROW, RULE_KEEP_TAB, RULE_STRIP, RULE_PAGES, RULE_SPLIT, RULE_TITLE_FRAME };
+       RULE_KEEP_WIDE, RULE_GROW, RULE_KEEP_TAB, RULE_STRIP, RULE_PAGES, RULE_SPLIT, RULE_TITLE_FRAME, RULE_SPREAD, RULE_SPREAD_WIDE };
        /* (RULE_SLIDE: a pane the game slides in from beside its parent, planned where it comes to rest. RULE_HELD_RIGHT: a
           held layout's group at its canvas's right edge, moved in to the screen's right side where the HUD's canvas is
           wider than the screen (ui_ex < 0: 16:10 and narrower), so it keeps 16:9's distance from it; on a wider screen held
           beside its box with the rest. The menus' (Extended): a strip of pages; a pane in one whose children are its pages'
-          too; the pages' background, drawn in pieces) */
+          too; the pages' background, drawn in pieces. ((Triforce) RULE_SPREAD: a tab of the menus' header or its L or R
+          sign, at the menus' width factor times its place across; RULE_SPREAD_WIDE: a tab's highlight, drawn as much wider) */
 
 /* These siblings use one horizontal delta, independent of their visibility or bounds. */
 static int live_map_anchor(const Node *n) {
@@ -296,6 +316,14 @@ static const PaneRule RULES[] = {
     {"PlusMenu_00", "P_InfoBg_01", RULE_GROW}, {"PlusMenu_00", "P_InfoBg_02", RULE_GROW},
     {"PlusMenu_00", "P_InfoBg_03", RULE_RIGHT}, {"PlusMenu_00", "P_MenuBgAmiibo_00", RULE_LEFT},
     {"PlusMenu_00", "P_MenuBgArrow_00", RULE_LEFT}, {"PlusMenu_00", "P_SystemBg_00", RULE_LEFT},
+    /* ((Triforce) the menus' header, the pause menu's and the panel's (Key Items, Threads of Time, Map): at Extended it reaches
+       the picture's edges, and its tabs and L and R signs stayed bunched in the middle 16:9, a narrow strip in a wide bar.
+       They are spread over it, each tab's highlight (in the tab's own layout) as much wider: the bar keeps its share of the
+       header, as at 16:9. host/oot_menu.c tab_at and panel_tab_at take a click back by the factor (hos_wide_ui_tab_spread) */
+    {"MenuOverlay_00", "Pa_Category_00", RULE_SPREAD}, {"MenuOverlay_00", "Pa_Category_01", RULE_SPREAD},
+    {"MenuOverlay_00", "Pa_Category_02", RULE_SPREAD}, {"MenuOverlay_00", "Pa_Category_03", RULE_SPREAD},
+    {"MenuOverlay_00", "T_BtnL_00", RULE_SPREAD}, {"MenuOverlay_00", "T_BtnR_00", RULE_SPREAD},
+    {"PaMenuCategory_00", "P_PlusMenuBg_00", RULE_SPREAD_WIDE}, {"PaMenuCategory_00", "P_MinusMenuBg_00", RULE_SPREAD_WIDE},
     {"PaCollectMenu_00", "N_ItemAll_00", RULE_RIGHT}, {"PaCollectMenu_00", "N_Arrow_00", RULE_RIGHT},
     {"PaItemMenu_00", "N_ItemAll_00", RULE_LEFT}, {"PaItemMenu_00", "N_Arrow_00", RULE_LEFT},
     {"PaEquipmentMenu_00", "Pa_HeadEquip_00", RULE_LEFT}, {"PaEquipmentMenu_00", "Pa_HeadEquip_01", RULE_LEFT},
@@ -429,12 +457,13 @@ static int drawn(const Node *n) { return n->type != PANE_TYPE_NULL && n->type !=
 
 /* A pane noted is still one of its layout's: a layout let go (a menu closed) leaves its panes noted, and their addresses
    are used again by others */
-static int alive(const Node *n) {
-    if (!n->layout || recomp_load64(NULL, n->key + PANE_LAYOUT) != n->layout) return 0;
-    const uint64_t base = recomp_load64(NULL, n->layout + LAYOUT_PANES);
-    const uint32_t count = (uint32_t)recomp_load32(NULL, n->layout + LAYOUT_COUNT) & 0xffff;
-    return n->key >= base && (n->key - base) % PANE_SIZE == 0 && (n->key - base) / PANE_SIZE < count;
+static int pane_alive(uint64_t pane, uint64_t layout) {
+    if (!layout || recomp_load64(NULL, pane + PANE_LAYOUT) != layout) return 0;
+    const uint64_t base = recomp_load64(NULL, layout + LAYOUT_PANES);
+    const uint32_t count = (uint32_t)recomp_load32(NULL, layout + LAYOUT_COUNT) & 0xffff;
+    return pane >= base && (pane - base) % PANE_SIZE == 0 && (pane - base) / PANE_SIZE < count;
 }
+static int alive(const Node *n) { return pane_alive(n->key, n->layout); }
 
 /* A page's own canvas: its root, the pane whose parent is in another layout */
 static int canvas_root(int i) {
@@ -516,7 +545,8 @@ static void visit(int p, int depth) {
             continue;   /* (the map page's: kept over the map) */
         if (n->lkind == LK_WORLD || n->lkind == LK_WHOLE || n->lkind == LK_HELD || n->lkind == LK_PAGE || n->rule == RULE_KEEP ||
             n->rule == RULE_KEEP_WIDE || n->rule == RULE_GROW || n->rule == RULE_LEFT || n->rule == RULE_RIGHT ||
-            n->rule == RULE_STRIP || n->rule == RULE_PAGES || n->rule == RULE_SPLIT)
+            n->rule == RULE_STRIP || n->rule == RULE_PAGES || n->rule == RULE_SPLIT || n->rule == RULE_SPREAD ||
+            n->rule == RULE_SPREAD_WIDE)
             continue;   /* (placed by code, by hand, or by name: below) */
         if (n->rule == RULE_KEEP_LOOK) {
             visit(c, depth + 1);
@@ -714,11 +744,17 @@ static void plan(int custom) {
         /* (a page's own canvas, from its root) */
         if (ui_menus) FOR_USED(i)
             if (nodes[i].key && nodes[i].layout && nodes[i].in_menu && canvas_root(i)) visit(i, 0);
-        /* (by name: moved out, unless an ancestor already is; preview panels grown by the screen's extra width) */
+        /* (by name: moved out, unless an ancestor already is; preview panels grown by the screen's extra width; ((Triforce) the
+           menus' tabs and their L and R signs spread about the middle, each tab's highlight as much wider) */
         FOR_USED(i) {
             const Node *n = &nodes[i];
             if (!n->key || !n->layout || !(n->in_hud || n->in_menu)) continue;
             if (n->rule == RULE_GROW && n->x1 > n->x0) wide_new[i] = (n->x1 - n->x0 + 2.0f * ui_mex) / (n->x1 - n->x0);
+            if (n->in_menu && n->rule == RULE_SPREAD) {
+                const float mid = n->x1 > n->x0 ? (n->x0 + n->x1) * 0.5f : n->ox;
+                plan_new[i] = (mid - rest[i]) * (ui_mwx - 1.0f);
+            }
+            if (n->in_menu && n->rule == RULE_SPREAD_WIDE) wide_new[i] = ui_mwx;
             if (n->rule != RULE_LEFT && n->rule != RULE_RIGHT) continue;
             int moved = 0;
             for (int a = parent_of[i], d = 0; a >= 0 && d < 64 && !moved; a = parent_of[a], d++) moved = plan_new[a] != 0.0f;
@@ -1255,6 +1291,7 @@ void hos_wide_ui_tick(void) {
     }
     (void)hud_full;
     const float mex = menus ? CANVAS_HALF * (r / GAME - 1.0f) : 0.0f;
+    ui_tab_spread = menus ? 1.0f + mex / CANVAS_HALF : 1.0f;   /* ((Triforce) the tab bars' clicks: as the plan spreads them) */
     /* ((Triforce) the large area frame reaches the picture's sides with the HUD at Screen edges; Middle keeps the original) */
     title_plan_tick(hud ? CANVAS_HALF * (r / GAME - 1.0f) : 0.0f);
     /* ((Triforce) the system overlay's screen is never planned (its header and footer stay where this game's options line up
@@ -1299,6 +1336,13 @@ void hos_wide_ui_tick(void) {
             n->reclassify = 1;
         }
         hos_wide_ui_force = 3;   /* (a few frames: the layouts not drawn this frame catch up when they are) */
+        /* ((Triforce) and a menu closed now (the pause menu, the item wheel) at its next opening: the forced frames reach only
+           the layouts drawn in them, and the game remakes a pane's transform only when that pane is marked, not a marked
+           root's panes. Each pane of the layouts noted is marked at the next screen update (remake_changed); before, Menu sides
+           changed in the game left a closed menu at the shape it was last opened at until the next start) */
+        ui_list_wx = wider ? r / GAME : 1.0f;
+        __atomic_store_n(&lists_fast, wider, __ATOMIC_RELEASE);
+        __atomic_store_n(&remake_owed, 1, __ATOMIC_RELEASE);
         log_left = log_each;
         hos_log("wide ui: picture %.4f: the HUD's sides moved %.0f canvas units (HUD position %s), the menus' %.0f (Menu sides %s)",
                 (double)r, (double)ex, hud ? "Screen edges" : "Middle", (double)mex, menus ? "Extended" : "not Extended");
@@ -1360,7 +1404,10 @@ void hos_wide_ui_placed(Ctx *c, uint64_t pane) {
     if (!__atomic_load_n(&ui_ever, __ATOMIC_ACQUIRE)) return;   /* ((Triforce) nothing planned this session: the game's own) */
     ui_lock();
     Node *previous = node_find(pane);
-    if (previous && (!ui_menus || !previous->in_menu || previous->wide <= 1.0f)) restore_width(c, previous, pane);
+    /* ((Triforce) a list kept at the screen's width keeps the menus' width given at the change (remake_changed): the plan
+       reaches it only at the next present, after it has laid its items out as it opens) */
+    if (previous && (!ui_menus || !previous->in_menu || previous->wide <= 1.0f) && !(ui_menus && kept_has(pane)))
+        restore_width(c, previous, pane);
     if (!ui_on) { ui_unlock(); return; }   /* (off: the transforms are the game's) */
     const Node *pn = parent ? node_find(parent) : NULL;
     if (parent && !(pn && pn->layout && !pn->dead && pn->tree)) {   /* (a menu's pane, or a HUD part in one: not noted. A pane
@@ -1525,6 +1572,7 @@ static void refresh_map_mode(uint64_t screen, uint8_t mode) {
 /* UIMapMenuScreen runs both maps. IsMiniMap scopes the live minimap's clip, contents and small-key counter to their
    shared transform. The full map's Boss Key and small-key badges stay in its equipment strip. */
 void hos_gameplay_hud_screen(Ctx *c, A64Fn update) {
+    remake_changed(c);   /* ((Triforce) after a change of the shape: once, on the game's thread, before this frame's screens) */
     const int hidden = __atomic_load_n(&hos_gameplay_hud_hidden, __ATOMIC_RELAXED) != 0;
     const int packed = __atomic_load_n(&hud_minimap_placement, __ATOMIC_RELAXED);
     const uint64_t screen = c->x[0];
@@ -1573,13 +1621,18 @@ void hos_wide_ui_size(Ctx *c, uint64_t pane) {
     ui_unlock();
 }
 
+/* ((Triforce) A layout's pane is a list kept at the screen's width (the item quick select's carousel: RULE_KEEP_WIDE, a host pane) */
+static int kept_list(Ctx *c, uint64_t layout, uint64_t pane) {
+    if ((((uint32_t)recomp_load32(c, pane + PANE_FLAGS) >> 22) & 0xf) != PANE_TYPE_HOST) return 0;
+    Node probe = {0};
+    classify(&probe, pane, layout);
+    return probe.rule == RULE_KEEP_WIDE;
+}
+
 /* Pane i of a layout, a list kept at the screen's width, widened now (once: what an earlier call widened is put back
    first). 0 when no node is left for it. Under ui_lock, with ui_menus on */
 static int widen_kept_list(Ctx *c, uint64_t layout, uint64_t pane) {
-    if ((((uint32_t)recomp_load32(c, pane + PANE_FLAGS) >> 22) & 0xf) != PANE_TYPE_HOST) return 1;
-    Node probe = {0};
-    classify(&probe, pane, layout);
-    if (probe.rule != RULE_KEEP_WIDE) return 1;
+    if (!kept_list(c, layout, pane)) return 1;
     Node *n = node_take(pane);
     if (!n) return 0;
     restore_width(c, n, pane);
@@ -1590,17 +1643,39 @@ static int widen_kept_list(Ctx *c, uint64_t layout, uint64_t pane) {
     return 1;
 }
 
-/* A layout's panes just built (f_81545d60 returned, the layout x19): a list kept at the screen's width is widened now. It
-   lays out its items by its width as it opens, before it is first placed: widened only then, its items stayed where the
-   16:9 width put them, one item off the selection, until the selection moved */
+/* ((Triforce) The lists set up at ui_list_wx (under ui_lock): one noted, the ones of layouts let go forgotten; whether a pane is one */
+static void kept_note(uint64_t pane, uint64_t layout, float game_w) {
+    int k = 0;
+    for (int i = 0; i < kept_n; i++)
+        if (kept[i].pane != pane && pane_alive(kept[i].pane, kept[i].layout)) kept[k++] = kept[i];
+    kept_n = k;
+    if (kept_n < KEPT_MAX) kept[kept_n++] = (Kept){pane, layout, game_w};
+}
+static int kept_has(uint64_t pane) {
+    for (int i = 0; i < kept_n; i++)
+        if (kept[i].pane == pane) return 1;
+    return 0;
+}
+
+/* A layout's panes just built (f_81545d60 returned, the layout x19): a list kept at the screen's width is given the width
+   of the shape now. It lays out its items by its width as it opens, before it is first placed: widened only then, its
+   items stayed where the 16:9 width put them, one item off the selection, until the selection moved. ((Triforce) With the
+   menus not placed (Menu sides not Extended), a list set up wider for its slots (hos_wide_ui_list_setup) is put back to the
+   game's width, the slots past it cut off) */
 void hos_wide_ui_built(Ctx *c, uint64_t layout) {
-    if (!__atomic_load_n(&menus_fast, __ATOMIC_ACQUIRE)) return;
+    if (!__atomic_load_n(&lists_fast, __ATOMIC_ACQUIRE)) return;
     ui_lock();
-    if (!ui_menus) { ui_unlock(); return; }
-    const uint64_t base = recomp_load64(c, layout + LAYOUT_PANES);
-    const uint32_t count = (uint32_t)recomp_load32(c, layout + LAYOUT_COUNT) & 0xffff;
-    for (uint32_t i = 0; base && i < count; i++)
-        if (!widen_kept_list(c, layout, base + (uint64_t)i * PANE_SIZE)) break;
+    if (ui_menus) {
+        const uint64_t base = recomp_load64(c, layout + LAYOUT_PANES);
+        const uint32_t count = (uint32_t)recomp_load32(c, layout + LAYOUT_COUNT) & 0xffff;
+        for (uint32_t i = 0; base && i < count; i++)
+            if (!widen_kept_list(c, layout, base + (uint64_t)i * PANE_SIZE)) break;
+    } else {
+        const float wx = ui_list_wx;
+        for (int k = 0; k < kept_n; k++)
+            if (kept[k].layout == layout && pane_alive(kept[k].pane, layout) && load_f(c, kept[k].pane + PANE_W) == kept[k].game_w * wx)
+                store_f(c, kept[k].pane + PANE_W, kept[k].game_w);
+    }
     ui_unlock();
 }
 
@@ -1608,17 +1683,77 @@ void hos_wide_ui_built(Ctx *c, uint64_t layout) {
    index at engine + 0x28): a list kept at the screen's width is widened now, before the layout is built. The engine
    counts its item slots here from its pane's width, once: counted at 16:9, the item quick select's carousel kept 10
    slots, and with every slot holding an item on screen, the items past them on a wider screen got none and were not
-   drawn (the right side cut off as the selection moved right; Menu sides at Extended) */
+   drawn (the right side cut off as the selection moved right; Menu sides at Extended). ((Triforce) On a wider picture it
+   is widened to the widest shape's width (ui_list_wx) whatever Menu sides is: set up at 16:9's with the menus in the middle,
+   Extended chosen in the game later found too few slots (its right side cut off). Its build gives it the width of the shape
+   now (hos_wide_ui_built) */
 void hos_wide_ui_list_setup(Ctx *c, uint64_t engine) {
-    if (!engine || !__atomic_load_n(&menus_fast, __ATOMIC_ACQUIRE)) return;
+    if (!engine || !__atomic_load_n(&lists_fast, __ATOMIC_ACQUIRE)) return;
     const uint64_t owner = recomp_load64(c, engine + LIST_OWNER);
     const uint64_t layout = owner ? recomp_load64(c, owner + OWNER_LAYOUT) : 0;
     const uint64_t base = layout ? recomp_load64(c, layout + LAYOUT_PANES) : 0;
     const uint32_t i = (uint32_t)recomp_load32(c, engine + LIST_PANE);
     if (!base || i >= ((uint32_t)recomp_load32(c, layout + LAYOUT_COUNT) & 0xffff)) return;
+    const uint64_t pane = base + (uint64_t)i * PANE_SIZE;
     ui_lock();
-    if (ui_menus) widen_kept_list(c, layout, base + (uint64_t)i * PANE_SIZE);
+    const float wx = ui_list_wx;
+    if (wx > 1.0f && kept_list(c, layout, pane)) {
+        /* (its width as the game made it: a node's, where ours is on it now) */
+        const Node *n = node_find(pane);
+        const float now = load_f(c, pane + PANE_W);
+        const float game_w = n && n->size_set != 0.0f && now == n->size_set ? n->size_game : now;
+        kept_note(pane, layout, game_w);
+        if (ui_menus) widen_kept_list(c, layout, pane);
+        else store_f(c, pane + PANE_W, game_w * wx);
+    }
     ui_unlock();
+}
+
+/* ((Triforce) The shape changed (a row changed while the game runs, or the picture: hos_wide_ui_tick): every pane of every
+   layout noted marked for its transform to be made again, at the first screen update after it (hos_gameplay_hud_screen, the
+   game's thread). The game remakes a pane's transform only when it is marked, and not a marked root's panes; the forced
+   frames reach only the layouts drawn in them, so a menu closed then kept the shape it was opened at (Extended chosen in
+   the game left the pause menu and the item wheel in the middle 16:9 until the next start, and the middle 16:9 chosen left
+   them spread). Marked, each is made again the next time it is drawn, by the plan of the new shape. A layout the game let
+   go is left alone. A list set up at ui_list_wx is given the new shape's width at once, closed or not: it lays its items
+   out around the selection from its width as it next opens, before the plan reaches it */
+enum { REMAKE_LAYOUTS = 256 };
+static void remake_changed(Ctx *c) {
+    if (!__atomic_load_n(&remake_owed, __ATOMIC_ACQUIRE) || !__atomic_exchange_n(&remake_owed, 0, __ATOMIC_ACQ_REL)) return;
+    static uint64_t layouts[REMAKE_LAYOUTS];
+    int nl = 0, marked = 0;
+    ui_lock();
+    for (int w = 0; w < NODES / 64; w++)
+        for (uint64_t b = __atomic_load_n(&used_bits[w], __ATOMIC_ACQUIRE); b; b &= b - 1) {
+            const Node *n = &nodes[w * 64 + __builtin_ctzll(b)];
+            if (!__atomic_load_n(&n->key, __ATOMIC_ACQUIRE) || n->dead || !n->layout || !alive(n)) continue;
+            int known = 0;
+            for (int k = 0; k < nl && !known; k++) known = layouts[k] == n->layout;
+            if (!known && nl < REMAKE_LAYOUTS) layouts[nl++] = n->layout;
+        }
+    for (int k = 0; k < nl; k++) {
+        const uint64_t base = recomp_load64(c, layouts[k] + LAYOUT_PANES);
+        const uint32_t count = (uint32_t)recomp_load32(c, layouts[k] + LAYOUT_COUNT) & 0xffff;
+        for (uint32_t i = 0; base && i < count; i++, marked++) {
+            const uint64_t pane = base + (uint64_t)i * PANE_SIZE;
+            recomp_store32(c, pane, (uint32_t)recomp_load32(c, pane) | PANE_DIRTY_TRANSFORM);
+        }
+    }
+    int lists = 0;
+    for (int k = 0; k < kept_n; k++) {
+        if (!pane_alive(kept[k].pane, kept[k].layout)) continue;
+        kept[lists++] = kept[k];
+        const uint64_t pane = kept[k].pane;
+        store_f(c, pane + PANE_W, kept[k].game_w);
+        Node *n = node_find(pane);
+        if (n) n->size_set = 0.0f;
+        if (ui_menus) widen_kept_list(c, kept[k].layout, pane);
+        recomp_store32(c, pane, (uint32_t)recomp_load32(c, pane) | PANE_DIRTY_RECT);
+    }
+    kept_n = lists;
+    ui_unlock();
+    if (log_each > 0)
+        hos_log("wide ui: the shape changed: %d panes of %d layouts noted made again, %d lists at the new width", marked, nl, lists);
 }
 
 /* ---- the pause menu's background in pieces ----

@@ -49,7 +49,31 @@ inline void guard_renderer(MkwVkRenderer& t) {
     MKWVK_GUARD(xr);   // ((Triforce VR) its table: vk_xr.cpp
     MKWVK_GUARD(radial_menu);   // ((Triforce) its table: radial_menu.cpp
     MKWVK_GUARD(nvn_ahead_ok);   // ((Triforce, 12-03) one frame ahead allowed now: host/nvn_native.c
+    MKWVK_GUARD(radial_menu);    // ((Triforce, version 27) the radial menus' table: host/radial_menu_game.c
 #undef MKWVK_GUARD
+}
+
+/// ((Triforce) the radial menus' table (vk_api.h MkwVkRadialMenu, gpu/vk/radial_menu.cpp), which the host's pad read and its
+/// hooks in the game call: each of its functions behind the same Entry, once (radial_menu_table)
+inline void guard_radial_menu(MkwVkRadialMenu& t) {
+#define MKWVK_GUARD_RADIAL(m) cxx_escape::Entry<&MkwVkRadialMenu::m>::wrap(t, "radial_menu." #m)
+    MKWVK_GUARD_RADIAL(pad);
+    MKWVK_GUARD_RADIAL(used);
+    MKWVK_GUARD_RADIAL(equip);
+    MKWVK_GUARD_RADIAL(open);
+    MKWVK_GUARD_RADIAL(enabled);
+    MKWVK_GUARD_RADIAL(dpad_equip);
+    MKWVK_GUARD_RADIAL(menu_page);
+    MKWVK_GUARD_RADIAL(dpad_put_item);
+    MKWVK_GUARD_RADIAL(dpad_gear);
+    MKWVK_GUARD_RADIAL(dpad_mode);
+    MKWVK_GUARD_RADIAL(gear_member);
+    MKWVK_GUARD_RADIAL(gear_equip);
+    MKWVK_GUARD_RADIAL(navi_advice);
+    MKWVK_GUARD_RADIAL(save_slot);
+    MKWVK_GUARD_RADIAL(hud_moves);
+    MKWVK_GUARD_RADIAL(game_state);
+#undef MKWVK_GUARD_RADIAL
 }
 
 }   // namespace mkwvk

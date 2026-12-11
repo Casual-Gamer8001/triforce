@@ -191,6 +191,11 @@ inline void (*g_wake_by_address)(void* addr) = nullptr;
 inline std::atomic<bool> g_parts{false};
 /// (the switch unset: this one's say; null, as vk_replay.cpp leaves it since 11-27: off)
 inline bool (*g_parts_default)() = nullptr;
+/// ((Triforce) THREAD, RX_VK_RECORDER_RETIRED=1, off unless set) a pooled render target's image and views destroyed, when its
+/// memory is taken by size (vk_texture.cpp pool_take_memory, RX_VK_TARGET_REUSE_MEMORY), without the wait for the recorder
+/// (Retired, below). mode_init stores it from the switch before it publishes the mode (release; mode() reads the mode with
+/// acquire), so a thread that sees THREAD through mode() sees the switch; false until then, as unset. Tests change it
+inline std::atomic<bool> g_retired{false};
 /// (parts) a part's packets published in chunks of this many bytes while it is translated (a part of 512 draws is ~100-200 KB:
 /// most go over at their end, in one batch; a longer one is begun on by the recorder before its end). Tests change it
 inline size_t g_chunk_bytes = size_t(256) << 10;
@@ -224,9 +229,13 @@ inline int mode_init() {
         g_idle_wait = idle && !strcmp(idle, "wait");
         const char* pe = getenv("RX_VK_RECORDER_PARTS");    // ((Triforce) unset: Threaded rendering's say)
         g_parts.store(pe && *pe ? atoi(pe) != 0 : g_parts_default && g_parts_default(), std::memory_order_relaxed);
+        const char* re = getenv("RX_VK_RECORDER_RETIRED");  // ((Triforce) off unless set: it changes when the destroys run)
+        g_retired.store(re && atoi(re) != 0, std::memory_order_relaxed);
     }
     int was = -1;
-    if (!g_mode.compare_exchange_strong(was, m, std::memory_order_relaxed)) return was;   // (another thread read it first)
+    // (release: a thread that reads the mode through mode() sees the switches stored above; acquire when another thread read it
+    // first: its stores)
+    if (!g_mode.compare_exchange_strong(was, m, std::memory_order_release, std::memory_order_acquire)) return was;
     if (m == DEFER)   // (once: the thread that set the mode)
         ::mkwvk::logf("vk: RX_VK_RECORDER=defer: vkCmd* packed and held, drained in order at each command buffer begin, end and "
                       "reset, submit, wait, readback, destruction and replay lock release (a parallel replay's segments: made "
@@ -236,20 +245,24 @@ inline int mode_init() {
         ::mkwvk::logf("vk: RX_VK_RECORDER=thread: vkCmd* packed on the replay thread and run in order by a recorder thread, "
                       "handed over by part (RX_VK_RECORDER_PARTS): a part's packets at its end, and its end and submit made by "
                       "the recorder; the replay waits for it at a reset, begin, destruction or direct recording, and for a part's "
-                      "submit where a wait, a fence or the queue needs it; ring %zu KB, the recorder waits on the ring after %llu us%s",
+                      "submit where a wait, a fence or the queue needs it; ring %zu KB, the recorder waits on the ring after %llu us%s%s",
                       g_ring_bytes >> 10, (unsigned long long)(kPartsSpin / 1000),
-                      g_poison.load(std::memory_order_relaxed) ? "; packets poisoned once run" : "");
+                      g_poison.load(std::memory_order_relaxed) ? "; packets poisoned once run" : "",
+                      g_retired.load(std::memory_order_relaxed)
+                          ? "; RX_VK_RECORDER_RETIRED=1: a pooled target's destroys past its ring mark wait for nothing" : "");
     else if (m == THREAD)
         ::mkwvk::logf("vk: RX_VK_RECORDER=thread: vkCmd* packed on the replay thread and run in order by a recorder thread; the "
                       "replay waits for it at each command buffer begin, end and reset, submit, wait, readback, destruction and "
                       "replay lock release (a parallel replay's segments: made directly, the recorder idle); ring %zu KB, spin "
-                      "%s%llu us%s",
+                      "%s%llu us%s%s",
                       g_ring_bytes >> 10, g_spin_ns ? "" : "adaptive 20-", (unsigned long long)(g_spin_ns ? g_spin_ns / 1000 : 200),
-                      g_poison.load(std::memory_order_relaxed) ? "; packets poisoned once run" : "");
+                      g_poison.load(std::memory_order_relaxed) ? "; packets poisoned once run" : "",
+                      g_retired.load(std::memory_order_relaxed)
+                          ? "; RX_VK_RECORDER_RETIRED=1: a pooled target's destroys past its ring mark wait for nothing" : "");
     return m;
 }
 inline int mode() {
-    const int m = g_mode.load(std::memory_order_relaxed);
+    const int m = g_mode.load(std::memory_order_acquire);   // (mode_init's release: the switches it stored)
     return m >= 0 ? m : mode_init();
 }
 inline bool on() { return mode() != OFF; }
@@ -897,6 +910,36 @@ struct OwnSlot {
     OwnSlot& operator=(const OwnSlot&) = delete;
 };
 
+/// ((Triforce) THREAD, RX_VK_RECORDER_RETIRED=1) A pooled render target's image and views destroyed when a new target takes its
+/// memory by size (vk_texture.cpp pool_take_memory). Every packet that names a target was written while it was alive, before it
+/// went into the pool; pool_put keeps the ring's position then (ring_mark). Once the recorder has run past that mark no packet in
+/// the ring names the image or its views, so the destroys go to the driver without the wait for the ring to empty (each
+/// vkDestroy* is a boundary: the replay thread waited at each). Not past it, the switch off, or not the producer: they wait as
+/// before. Every other destroy still waits
+inline constinit thread_local bool t_retired = false;
+/// (RX_VK_RECORDER_RETIRED) whether Retired may let a pooled target's destroys go without the wait: the recorder thread with the
+/// switch on and its ring not broken (broken, every call is made directly). vk_replay.cpp do_present keeps its source past its
+/// sweep's reading only then; otherwise the sweep reads the GPU at its call, as before
+inline bool retired_on() {
+    return mode() == THREAD && g_retired.load(std::memory_order_relaxed) && !g_rec.broken.load(std::memory_order_relaxed);
+}
+constexpr bool retired_call(Bound k) { return k == B_vkDestroyImageView || k == B_vkDestroyImage; }
+/// (the producer) the ring's position after all written so far, for Retired; none (never past) without the ring
+inline uint64_t ring_mark() {
+    const Recorder* g = t_prod;
+    return g ? g->w : UINT64_MAX;
+}
+struct Retired {
+    const bool was = t_retired;
+    explicit Retired(uint64_t mark) {
+        const Recorder* g = t_prod;
+        t_retired = g_retired.load(std::memory_order_relaxed) && g && mark != UINT64_MAX && g->idle_at(mark);
+    }
+    ~Retired() { t_retired = was; }
+    Retired(const Retired&) = delete;
+    Retired& operator=(const Retired&) = delete;
+};
+
 /// (THREAD, parts) the longest a boundary's wait for the parts is (a fence or timeline wait, a fence's reset): a part's submit
 /// can wait behind a present holding the queue's lock; past this the call is made, as it was without the recorder
 constexpr uint64_t kSettleNs = 250000000;
@@ -914,6 +957,7 @@ inline void boundary_parts(Bound k) {
     }
     if (parts_unordered(k)) return;
     if (t_own_slot && own_slot_call(k)) return;   // (a slot's own resets: its part waited for, OwnSlot)
+    if (t_retired && retired_call(k)) return;     // ((Triforce) a pooled target's destroys, the recorder past its mark: Retired)
     if (t_settled && (k == B_vkQueuePresentKHR || k == B_vkAcquireNextImageKHR)) return;   // (the present thread: no part named)
     if (Recorder* g = t_prod) g->wait_idle(k);
     else g_rec.foreign_wait(k);
@@ -936,6 +980,7 @@ inline void boundary(Bound k) {
         if (k == B_vkDestroyDevice || k == B_vkDestroyInstance) g_rec.stop();
         else if (g_parts.load(std::memory_order_relaxed)) boundary_parts(k);
         else if (unordered(k)) return;
+        else if (t_retired && retired_call(k)) return;   // ((Triforce) a pooled target's destroys, the recorder past its mark: Retired)
         else if (Recorder* g = t_prod) g->wait_idle(k);
     }
 }

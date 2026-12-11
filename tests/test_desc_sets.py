@@ -88,7 +88,12 @@ def fixture_of(source):
     counts_at = source.index("std::atomic<int64_t> st_dk_builds{0}")
     counts = source[counts_at:source.index(block(source, "inline int64_t descs_of(")) + len(block(source, "inline int64_t descs_of("))]
     words = block(source, "struct Pushed {") + ";\n" + "\n".join(
-        block(source, m) for m in ["void write_words(", "void words_append(", "int words_same_store("])
+        block(source, m) for m in ["inline size_t words_of(", "void write_words(", "void words_append(", "int words_same_store(",
+                                   "inline void words_store_all(", "int push_words_bulk_mode("])
+    # ((Triforce) RX_VK_PUSH_WORDS_BULK: a full push's words stored as the source stores them)
+    checks_at = source.index("std::atomic<uint64_t> push_words_checks{0}")
+    words += "\n" + source[checks_at:source.index("\n", checks_at)] + "\n" + "\n".join(
+        block(source, m) for m in ["[[gnu::noinline]] void push_words_bulk_check(", "inline void pushed_words_store("])
     sets = source[source.index("// ---- (Triforce) The sets of programs over the push limit"):source.index("bool bind_descriptors(VkCommandBuffer")]
     bind = block(source, "bool bind_descriptors(")
     # (the rules this test stands on, where the cut text must keep them)

@@ -104,6 +104,23 @@ int main() {
     reset(), fault_main = true;
     Info f{0, 7};
     CHECK(create(true, 10, 20, &f, &out, FAIL, COMPILE_REQUIRED, make, &into) == FAULT && calls_play == 0);
+    fault_main = false;
+    // ((Triforce, 12-08) a driver that answers an ask of the caches alone with an error (AMD's RX 400/500 Windows driver: -1),
+    // read through asked_answer as the guards read it: "compile required", so the routed creation compiles into the play cache
+    // (before: -1 came back and nothing was compiled once the preparation was done)
+    const Res OOM = (Res)-1, LOST = (Res)-4;
+    CHECK(asked_answer(OOM, true, COMPILE_REQUIRED, LOST) == COMPILE_REQUIRED);
+    CHECK(asked_answer(OOM, false, COMPILE_REQUIRED, LOST) == OOM);         // (a real compile's error stays)
+    CHECK(asked_answer(LOST, true, COMPILE_REQUIRED, LOST) == LOST);        // (a lost device stays)
+    CHECK(asked_answer(OK, true, COMPILE_REQUIRED, LOST) == OK);
+    CHECK(asked_answer(COMPILE_REQUIRED, true, COMPILE_REQUIRED, LOST) == COMPILE_REQUIRED);
+    auto polaris = [](int cache, const Info* ci, int* o) -> Res {   // (the RX 580's driver, through the guard's reading)
+        const Res r = (cache == 10 && (ci->flags & FAIL) && !main_has.count(ci->key)) ? (Res)-1 : make(cache, ci, o);
+        return asked_answer(r, (ci->flags & FAIL) != 0, COMPILE_REQUIRED, (Res)-4);
+    };
+    reset(), into = false;
+    Info pol{0, 9};
+    CHECK(create(true, 10, 20, &pol, &out, FAIL, COMPILE_REQUIRED, polaris, &into) == OK && out == 209 && compiles == 1 && into);
     std::printf("PASS rules\n");
     return 0;
 }
@@ -230,6 +247,16 @@ def check_source(draw):
           "VK_PIPELINE_COMPILE_REQUIRED", "pcache_main_built++"])
     need("vk_draw.cpp cached_graphics / cached_compute", draw,
          ["return cached_create(cache, ci, pl, guarded_graphics);", "return cached_create(cache, ci, pl, guarded_compute);"])
+    # ((Triforce, 12-08) every guarded creation reads the driver's answer through driver_answer (pcache_play::asked_answer):
+    # Windows' and Linux's guarded_graphics and guarded_compute_once, four in all
+    answer = block(draw, "VkResult driver_answer(VkResult r, VkPipelineCreateFlags flags, VkPipeline* pl) {")
+    need("vk_draw.cpp driver_answer", answer,
+         ["VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT",
+          "pcache_play::asked_answer(r, asked_only, VK_PIPELINE_COMPILE_REQUIRED, VK_ERROR_DEVICE_LOST)"])
+    if draw.count("return driver_answer(vkCreateGraphicsPipelines(dev.device, cache, 1, ci, nullptr, pl), ci->flags, pl);") != 1 or \
+            draw.count("return driver_answer(vkCreateComputePipelines(dev.device, cache, 1, ci, nullptr, pl), ci->flags, pl);") != 1 or \
+            draw.count("return driver_answer(r, ci->flags, pl);") != 2:
+        raise SystemExit("vk_draw.cpp: a guarded creation does not read the driver's answer through driver_answer")
     build = draw[draw.index("VkPipeline build_graphics(const Program& p, const NvnState& s, const Targets& at, VkPrimitiveTopology "
                             "topo, int part, bool* cold) {"):]
     build = build[:build.index("\n}\n")]

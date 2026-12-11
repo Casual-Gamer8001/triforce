@@ -1,0 +1,4 @@
+# (Windows) the C runtime linked in: the launcher and triforce-tool start on a PC without the Visual C++ redistributable,
+# as the .NET launcher's self-contained exe did
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

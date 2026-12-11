@@ -11,6 +11,11 @@ int main() {
     using ur::DLAA;
     using ur::DLSS;
     using ur::GAME;
+    // ((Triforce) DLSS 5 over NVIDIA DLSS and DLAA, AMD FSR 3.1 and FSR 4 at either size; not XeSS, the game's own or Off)
+    CHECK("NR engines", ur::supports_nr(ur::DLSS) && ur::supports_nr(ur::DLAA) && ur::supports_nr(ur::FSR3) &&
+                        ur::supports_nr(ur::FSR3_AA) && ur::supports_nr(ur::FSR4) && ur::supports_nr(ur::FSR4_AA));
+    CHECK("unvalidated NR routes excluded", !ur::supports_nr(ur::GAME) && !ur::supports_nr(ur::OFF) &&
+                        !ur::supports_nr(ur::XESS) && !ur::supports_nr(ur::XESS_AA));
     // (the values saved before keep their shares; the new ones are DLSS's ratios, each a twelfth of the output)
     CHECK("saved values keep their shares", ur::percent(0) == 0 && ur::percent(1) == 100 && ur::percent(2) == 75 &&
                                                 ur::percent(3) == 67 && ur::percent(4) == 50);
@@ -263,14 +268,15 @@ int main() {
     CHECK("preset letters", ur::preset_letter(11) == 'K' && ur::preset_letter(13) == 'M' && ur::preset_letter(0) == '0');
     {   // ((Triforce, 11-22, the performance audit's PRESENT-36) the K row on a card under 7 GB of video memory: preset E, NVIDIA's CNN
         const unsigned long long GiB = 1ull << 30, MiB = 1ull << 20;
-        CHECK("CNN under 7 GB: the K row", ur::kPresetE == 5 && ur::kCnnVramBytes == 7 * GiB && ur::cnn_for_vram(ur::MODEL_K, 6 * GiB) &&
+        CHECK("CNN under 7 GB: the K row", ur::kPresetE == 5 && ur::kCnnVramBytes == 7 * GiB && ur::kCnnQualityVramBytes == 9 * GiB &&
+                                               ur::cnn_for_vram(ur::MODEL_K, 6 * GiB) &&
                                                ur::cnn_for_vram(ur::MODEL_K, 7 * GiB - 1) && !ur::cnn_for_vram(ur::MODEL_K, 7 * GiB) &&
                                                !ur::cnn_for_vram(ur::MODEL_K, 0));
         CHECK("CNN: the preset is E", ur::model_preset(ur::MODEL_K, 6 * GiB) == 5 && ur::model_preset(ur::MODEL_K, 7 * GiB - 1) == 5 &&
                                           ur::model_preset(ur::MODEL_K, 7 * GiB) == 11 && ur::model_preset(ur::MODEL_K, 0) == 11 &&
                                           ur::preset_letter(ur::model_preset(ur::MODEL_K, 6 * GiB)) == 'E');
         // (many cards, by what their drivers report: only the K row, only under 7 GB, never with the rule's memory at 0)
-        const unsigned mb[] = {2048, 3072, 4096, 5892, 6144, 7167, 7168, 8188, 8192, 10240, 11264, 12288, 16376, 24564, 32607};
+        const unsigned mb[] = {2048, 3072, 4096, 5892, 6144, 7167, 7168, 8188, 8192, 9215, 9216, 10240, 11264, 12288, 16376, 24564, 32607};
         for (unsigned m : mb) {
             const unsigned long long v = m * MiB;
             const bool small = m < 7168;
@@ -281,6 +287,15 @@ int main() {
                                                                   ur::model_preset(ur::MODEL_L, v) == 12 && ur::model_preset(ur::MODEL_DEFAULT, v) == 0 &&
                                                                   ur::dlss_preset(ur::MODEL_M, nullptr, v) == 13);
             CHECK("CNN: a value past the row is K, as chosen", ur::model_preset(-1, v) == 11 && ur::model_preset(ur::kModels, v) == 11);
+            // ((Triforce, 12-08) in DLSS's Quality mode the line is 9 GB: the 8 GB cards draw E there, K in the other modes)
+            const bool small_quality = m < 9216;
+            CHECK("CNN in Quality: under 9 GB", ur::cnn_for_vram(ur::MODEL_K, v, true) == small_quality &&
+                                                    ur::model_preset(ur::MODEL_K, v, true) == (small_quality ? 5u : 11u) &&
+                                                    ur::dlss_preset(ur::MODEL_K, nullptr, v, true) == (small_quality ? 5u : 11u) &&
+                                                    ur::cnn_for_vram(ur::MODEL_K, v, false) == small);
+            CHECK("CNN in Quality: M, L, NVIDIA's default and RX_VK_DLSS_PRESET as chosen",
+                  !ur::cnn_for_vram(ur::MODEL_M, v, true) && ur::dlss_preset(ur::MODEL_L, nullptr, v, true) == 12 &&
+                  ur::dlss_preset(ur::MODEL_DEFAULT, nullptr, v, true) == 0 && ur::dlss_preset(ur::MODEL_K, "K", v, true) == 11);
             CHECK("CNN: RX_VK_DLSS_PRESET wins", ur::dlss_preset(ur::MODEL_K, "K", v) == 11 && ur::dlss_preset(ur::MODEL_K, "m", v) == 13 &&
                                                      ur::dlss_preset(ur::MODEL_K, "0", v) == 0 && ur::dlss_preset(ur::MODEL_K, "E", v) == 5 &&
                                                      ur::dlss_preset(ur::MODEL_K, "7", v) == (small ? 5u : 11u));

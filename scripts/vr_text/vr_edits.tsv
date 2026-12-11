@@ -1,0 +1,87 @@
+# made by vr_build.py from vr_text/: MSBT, label, text
+LayoutMsg/CtrlGuide_00.msbt	LockOnAndCamerraReset	Offhand Trigger
+LayoutMsg/CtrlGuide_00.msbt	MoveShield	Move Hand
+LayoutMsg/PlusMenu_00.msbt	Pa_System_00-Pa_SystemController_00-Pa_BtnZL_00-T_IconL_00	[U+F6CC]
+LayoutMsg/PlusMenu_00.msbt	Pa_System_00-Pa_SystemController_00-Pa_BtnZL_00-T_GuideL_00	Target: Offhand Trigger
+LayoutMsg/PlusMenu_00.msbt	Pa_System_00-Pa_SystemController_00-Pa_BtnZR_00-T_IconR_00	[U+F6C3]
+LayoutMsg/PlusMenu_00.msbt	Pa_System_00-Pa_SystemController_00-Pa_BtnL_00-T_IconL_00	[U+F6C0]
+LayoutMsg/PlusMenu_00.msbt	Pa_System_00-Pa_SystemController_00-Pa_BtnR_00-T_IconR_00	[U+F6C1]
+LayoutMsg/PlusMenu_00.msbt	Pa_System_00-Pa_SystemController_00-Pa_BtnMinus_00-T_IconL_00	[U+F6C5]
+LayoutMsg/PlusMenu_00.msbt	Pa_System_00-Pa_SystemController_00-Pa_BtnMinus_00-T_GuideL_00	Open Map (Hold)
+LayoutMsg/PlusMenu_00.msbt	Pa_System_00-Pa_SystemController_00-Pa_BtnA_00-T_IconR_00	[U+F6C6]
+LayoutMsg/PlusMenu_00.msbt	Pa_System_00-Pa_SystemController_00-Pa_BtnB_00-T_IconR_00	[U+F6C7]
+LayoutMsg/PlusMenu_00.msbt	Pa_System_00-Pa_SystemController_00-Pa_BtnX_00-T_IconR_00	[U+F6C2]
+LayoutMsg/PlusMenu_00.msbt	Jump	Draw: Grip Behind Shoulder
+LayoutMsg/PlusMenu_00.msbt	Pa_System_00-Pa_SystemController_00-Pa_BtnY_00-T_IconR_00	[U+F6C4]
+LayoutMsg/PlusMenu_00.msbt	Pa_System_00-Pa_SystemController_00-T_GuideBtnRStick_00	Jump (Press)
+LayoutMsg/PlusMenu_00.msbt	Pa_System_00-Pa_SystemController_00-Pa_BtnPlus_00-T_IconR_00	[U+F6C5]
+LayoutMsg/PlusMenu_00.msbt	Pa_System_00-Pa_SystemController_00-Pa_BtnPlus_00-T_GuideR_00	Open Menu (Tap)
+LayoutMsg/PlusMenu_00.msbt	Pa_System_00-Pa_SystemController_00-Pa_BtnY_00-T_GuideR_00	Attack: Swing Sword
+LayoutMsg/PlusMenu_00.msbt	Pa_System_00-Pa_SystemController_00-Pa_BtnUp_00-T_IconL_00	[U+F6CC]
+LayoutMsg/PlusMenu_00.msbt	Pa_System_00-Pa_SystemController_00-Pa_BtnUp_00-T_GuideL_00	Mask: Grip Head, Lens: Nod
+LayoutMsg/PlusMenu_00.msbt	Pa_System_00-Pa_SystemController_00-Pa_BtnLeft_00-T_IconL_00	[U+F6CC]
+LayoutMsg/PlusMenu_00.msbt	Pa_System_00-Pa_SystemController_00-Pa_BtnLeft_00-T_GuideL_00	Ocarina: Hands at Mouth
+LayoutMsg/PlusMenu_00.msbt	Pa_System_00-Pa_SystemController_00-Pa_BtnRight_00-T_IconL_00	[U+F6CC]
+LayoutMsg/PlusMenu_00.msbt	Pa_System_00-Pa_SystemController_00-Pa_BtnRight_00-T_GuideL_00	Navi: Hands Cover Ears
+LayoutMsg/PlusMenu_00.msbt	Pa_System_00-Pa_SystemController_00-Pa_BtnDown_00-T_IconL_00	[U+F6CC]
+LayoutMsg/PlusMenu_00.msbt	Pa_System_00-Pa_SystemController_00-Pa_BtnDown_00-T_GuideL_00	Boots: Shake Arms Up
+LayoutMsg/SystemOption_00.msbt	LockOnType_Caption	Change the targeting type.\nHold: Target while holding your offhand's trigger.\nToggle: Press your offhand's trigger to target, and\nagain to stop targeting.
+ActorMsg/PouchContent.msbt	Weapon_Sword_Kokiri_GetCaption	It may be the treasure of Kokiri Forest, but you\nneed to borrow it—for the time being, at least!\n\nDraw it with a grip behind your shoulder; let go of\nthe grip to sheath it. A grip low behind your back\nholds your shield: raise it, palm in, to guard.
+LayoutMsg/CtrlGuide_00.msbt	Move	Drop
+StaticMsg/GuideKeyIcon.msbt	RS_Shake	[U+F6C4][U+F6C4]
+StaticMsg/GuideKeyIcon.msbt	LeftDownRight	[U+F6C1][U+F6C4]
+LayoutMsg/ActionGuide_00.msbt	Guide_AgonyStone_00	Tap
+LayoutMsg/ActionGuide_00.msbt	Guide_Backflip_00	Offhand Trigger
+LayoutMsg/ActionGuide_00.msbt	Guide_Bomb_00	Choose
+LayoutMsg/ActionGuide_00.msbt	Guide_Bomb_01	Swing
+LayoutMsg/ActionGuide_00.msbt	Guide_Bombchu_00	Choose
+LayoutMsg/ActionGuide_00.msbt	Guide_Bombchu_01	Swing
+LayoutMsg/ActionGuide_00.msbt	Guide_Boomerang_00	Hold & Release
+LayoutMsg/ActionGuide_00.msbt	Guide_BootShortcut_00	Shake Both Arms Up
+LayoutMsg/ActionGuide_00.msbt	Msg_BootShortcut	Shake both arms upward to equip or unequip boots.
+LayoutMsg/ActionGuide_00.msbt	Guide_Bottle_00	Swing
+LayoutMsg/ActionGuide_00.msbt	Guide_Bow_00	Hold & Release
+LayoutMsg/ActionGuide_00.msbt	Guide_DekuNut_00	Swing
+LayoutMsg/ActionGuide_00.msbt	Guide_DinFire_00	Use
+LayoutMsg/ActionGuide_00.msbt	Guide_EquipmentMenu_00	Tap
+LayoutMsg/ActionGuide_00.msbt	Guide_EquipmentMenuForBoot_00	Tap
+LayoutMsg/ActionGuide_00.msbt	Guide_EquipmentMenuForHeadArmor_00	Tap
+LayoutMsg/ActionGuide_00.msbt	Guide_FaroreWind_00	Use
+LayoutMsg/ActionGuide_00.msbt	Guide_FireArrow_00	Hold & Release
+LayoutMsg/ActionGuide_00.msbt	Guide_Hammer_00	Swing Down
+LayoutMsg/ActionGuide_00.msbt	Guide_HeadShortcut_00	Grip on Top of Head
+LayoutMsg/ActionGuide_00.msbt	Msg_HeadShortcut	Grip on top of your head for a mask, or nod for the\nLens of Truth. Shake your head to take it off.
+LayoutMsg/ActionGuide_00.msbt	Guide_Hookshot_00	Hold & Release
+LayoutMsg/ActionGuide_00.msbt	Guide_HorizontalSlash_00	Swing Sideways
+LayoutMsg/ActionGuide_00.msbt	Guide_IceArrow_00	Hold & Release
+LayoutMsg/ActionGuide_00.msbt	Guide_ItemMenu_00	Tap
+LayoutMsg/ActionGuide_00.msbt	Guide_JumpSlash_00	Offhand Trigger
+LayoutMsg/ActionGuide_00.msbt	Guide_JumpSlash_02	Swing Down
+LayoutMsg/ActionGuide_00.msbt	Guide_Legacy_Backflip_00	Offhand Trigger
+LayoutMsg/ActionGuide_00.msbt	Guide_Legacy_JumpSlash_00	Offhand Trigger
+LayoutMsg/ActionGuide_00.msbt	Guide_Legacy_JumpSlash_02	Swing Down
+LayoutMsg/ActionGuide_00.msbt	Guide_Legacy_SideJump_00	Offhand Trigger
+LayoutMsg/ActionGuide_00.msbt	Guide_LightArrow_00	Hold & Release
+LayoutMsg/ActionGuide_00.msbt	Guide_LockOn_00	Offhand Trigger
+LayoutMsg/ActionGuide_00.msbt	Guide_LockOnShield_00	Raise Shield, Palm In
+LayoutMsg/ActionGuide_00.msbt	Guide_LockOnSideMove_00	Offhand Trigger
+LayoutMsg/ActionGuide_00.msbt	Guide_LockOn_Switch_00	Offhand Trigger
+LayoutMsg/ActionGuide_00.msbt	Guide_Longshot_00	Hold & Release
+LayoutMsg/ActionGuide_00.msbt	Guide_Navi_00	Cover Ears
+LayoutMsg/ActionGuide_00.msbt	Guide_NayruLove_00	Use
+LayoutMsg/ActionGuide_00.msbt	Guide_Ocarina_00	Hands Together at Mouth
+LayoutMsg/ActionGuide_00.msbt	Msg_Ocarina	Hold both hands together at your mouth to play it.
+LayoutMsg/ActionGuide_00.msbt	Guide_RotarySlash_00	Swing Out, Hold, Bring In
+LayoutMsg/ActionGuide_00.msbt	Guide_Save_00	Tap
+LayoutMsg/ActionGuide_00.msbt	Guide_ScrubBusinessSeed_00	Use
+LayoutMsg/ActionGuide_00.msbt	Guide_SideJump_00	Offhand Trigger
+LayoutMsg/ActionGuide_00.msbt	Guide_SlingShot_00	Hold & Release
+LayoutMsg/ActionGuide_00.msbt	Guide_SystemMinus_00	Hold
+LayoutMsg/ActionGuide_00.msbt	Guide_Thrust_00	Offhand Trigger
+LayoutMsg/ActionGuide_00.msbt	Guide_Thrust_02	Stab Forward
+LayoutMsg/ActionGuide_00.msbt	Guide_TimeTrail_00	Hold
+LayoutMsg/ActionGuide_00.msbt	Guide_VerticalSlash_01	Swing Down
+LayoutMsg/ActionGuide_00.msbt	Guide_Weapon_Shield_Mirror_00	Raise Shield, Palm In
+LayoutMsg/ActionGuide_00.msbt	Guide_Weapon_Shield_Mirror_01	Move Hand
+LayoutMsg/SystemOption_00.msbt	+OcarinaKeyAssign_02	N64
+LayoutMsg/SystemOption_00.msbt	OcarinaKeyAssign_Caption	Change button controls for playing the ocarina.\nNormal (two-handed): {1.4:14}{1.4:15}{1.4:0d}{1.4:28}{1.4:0a}\nClassic (one-handed): {1.4:15}{1.4:0d}{1.4:28}{1.4:0a}{1.4:27}\nN64 (one-handed): [RS][A]

@@ -1,5 +1,6 @@
-/* (Triforce) The game as the gameplay features read it (oot_game.h). Reads go through oot_game_data.h, which answers 0 for a
-   page that is not committed; writes only into memory committed read-write (oot_game_poke) */
+/* (Triforce) The game as the gameplay features read it (oot_game.h). Reads: the game data through oot_game_data.h (the heap and
+   the image alone), any other address only where it is committed (oot_game_rd); writes only into memory committed read-write
+   (oot_game_poke) */
 #include "oot_game.h"
 
 #include <string.h>
@@ -9,9 +10,26 @@
 #include "hos.h"
 #include "../gpu/vk/oot_game_data.h"
 
-static const uint8_t *gw(void) { return (const uint8_t *)GP(0); }
-int oot_game_rd(uint64_t a, void *out, size_t n) { return oot_data_rd(gw(), a, out, n); }
-uint64_t oot_game_ptr(uint64_t a) { return oot_data_ptr(gw(), a); }
+#define OOT_DATA_SPACE (1ULL << 39)
+/* (the heap and the image a plain copy (oot_game_data.h's ranges); anywhere else only a committed, readable region's, asked of
+   VirtualQuery: the address regions, a stale pointer) */
+int oot_game_rd(uint64_t a, void *out, size_t n) {
+    const OotDataMem m = oot_data_host_mem();
+    if (oot_data_rd(&m, a, out, n)) return 1;
+    if (!a || !n || a >= OOT_DATA_SPACE || n > OOT_DATA_SPACE - a) return 0;
+    MEMORY_BASIC_INFORMATION mi;
+    for (uint64_t at = a; at < a + n;) {
+        if (!VirtualQuery(GP(at), &mi, sizeof mi) || mi.State != MEM_COMMIT || (mi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) || !mi.Protect)
+            return 0;
+        at = (uint64_t)((const uint8_t *)mi.BaseAddress - (const uint8_t *)GP(0)) + mi.RegionSize;
+    }
+    memcpy(out, GP(a), n);
+    return 1;
+}
+uint64_t oot_game_ptr(uint64_t a) {
+    uint64_t p = 0;
+    return oot_game_rd(a, &p, 8) ? p : 0;
+}
 
 int oot_game_rw(uint64_t a, size_t n) {
     /* (the game's heap is committed read-write whole (host/hos_mem.c): no VirtualQuery there, which costs milliseconds a call in
@@ -34,7 +52,8 @@ int oot_game_poke(uint64_t a, const void *from, size_t n) {
 static uint64_t (*volatile link_find)(void);
 void oot_link_fallback(uint64_t (*find)(void)) { link_find = find; }
 uint64_t oot_link_actor(void) {
-    const uint64_t a = oot_data_player(gw());
+    const OotDataMem m = oot_data_host_mem();
+    const uint64_t a = oot_data_player(&m);
     uint64_t (*find)(void) = link_find;
     return a ? a : find ? find() : 0;
 }
@@ -55,16 +74,15 @@ void oot_link_state_at(char out[48], uint32_t at) {
 }
 
 int oot_game_childhood(void) {
+    const OotDataMem m = oot_data_host_mem();
     int child = 1;
-    oot_data_flag(gw(), "Sequence_IsChildhood", &child);
+    oot_data_flag(&m, "Sequence_IsChildhood", &child);
     return child;
 }
 /* (its three pause steps' flags) */
 int oot_game_paused(void) {
-    int p = 0, pre = 0, post = 0;
-    oot_data_flag(gw(), "Sequence_IsPause", &p), oot_data_flag(gw(), "Sequence_IsPreGamePause", &pre);
-    oot_data_flag(gw(), "Sequence_IsPostGamePause", &post);
-    return p || pre || post;
+    const OotDataMem m = oot_data_host_mem();
+    return oot_data_paused(&m);
 }
 /* (the event manager's singleton (main+0x4c7e090) holds the manager, whose +104 is the event running) */
 uint64_t oot_game_event(void) {

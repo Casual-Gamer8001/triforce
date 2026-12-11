@@ -113,6 +113,10 @@ struct State {
     int reason_repeats = 0;
     bool told = false;
     bool told_chain = false;   // ((Triforce, FG-4) chain_motion's first frame said)
+    // ((Triforce) RX_VK_FG_HOLD_2D: the size of the frame's scene and the frame it was drawn in, by note_scene_draw's checks, for
+    // frame generation's hold alone (scene_seen). Never taken by prepare, as cam is: the gameplay upscale's dispatch asks after)
+    uint32_t seen_w = 0, seen_h = 0;
+    uint64_t seen_frame = 0;
 };
 State& st() {
     static State s;
@@ -280,18 +284,27 @@ void note_scene_draw(const Texture* color0, uint32_t width, uint32_t height, Tex
     // the format this run draws it in, as vk_temporal.cpp's note takes it: B10G11R11, or RGBA16F where the run's scene is
     // (RenoDX's HDR, host/nn_vi.c hos_scene_rgba16f). With B10G11R11 alone no camera was kept in an RGBA16F run, so frame
     // generation's inputs were never made and it stayed paused)
-    if (!temporal_scene_format(color0->format) || !wanted()) return;
+    if (!temporal_scene_format(color0->format)) return;
+    // ((Triforce) RX_VK_FG_HOLD_2D, off unless set: with frame generation on, the scene's size is kept for its hold too
+    // (scene_seen), by the same checks, whatever wanted says. The camera itself is kept only for FSR's inputs, as before)
+    const bool keep = wanted(), seen = framegen_hold_2d() && framegen_on();
+    if (!keep && !seen) return;
     State& s = st();
     std::lock_guard lk(s.mu);
     const uint64_t now = texture_frame_no();
-    if (s.cam.valid && s.cam.frame == now && (uint64_t)width * height <= (uint64_t)s.cam.width * s.cam.height)
-        return;   // (the largest one of the frame wins)
+    const uint64_t area = (uint64_t)width * height;
+    // (the largest one of the frame wins)
+    const bool take = keep && !(s.cam.valid && s.cam.frame == now && area <= (uint64_t)s.cam.width * s.cam.height);
+    const bool seen_take = seen && !(s.seen_frame == now && area <= (uint64_t)s.seen_w * s.seen_h);
+    if (!take && !seen_take) return;
     float c[0x230 / 4];
     if (!memory_read_as_submitted(camera, c, sizeof c)) return;
     // (the target's size at 0x120; the projection at 0x70, its w row (0, 0, -1, 0) at 0xa0)
     if (c[0x120 / 4] != (float)width || c[0x124 / 4] != (float)height || c[0xa0 / 4] != 0.0f || c[0xa4 / 4] != 0.0f ||
         c[0xa8 / 4] != -1.0f || c[0xac / 4] != 0.0f)
         return;
+    if (seen_take) s.seen_w = width, s.seen_h = height, s.seen_frame = now;
+    if (!take) return;
     Camera& k = s.cam;
     std::memcpy(k.current, c + 0x30 / 4, sizeof k.current);
     std::memcpy(k.projection, c + 0x70 / 4, sizeof k.projection);
@@ -308,6 +321,14 @@ bool is_scene(const Texture* in) {
     std::lock_guard lk(s.mu);
     return in && s.cam.valid && texture_frame_no() - s.cam.frame <= 1 && in->width == s.cam.width &&
            in->height == s.cam.height;
+}
+
+bool scene_seen(const Texture* in) {
+    State& s = st();
+    std::lock_guard lk(s.mu);
+    const uint64_t now = texture_frame_no();
+    return in && s.seen_frame && now >= s.seen_frame && now - s.seen_frame <= 1 && in->width == s.seen_w &&
+           in->height == s.seen_h;
 }
 
 bool prepare(VkCommandBuffer cmd, Texture* in, VkImageView in_view, Frame& out, bool linear) {

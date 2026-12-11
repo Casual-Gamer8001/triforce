@@ -78,8 +78,14 @@ def check_source():
           "s.scissor[2] > 0 && s.scissor[3] > 0"])
     need("vk_draw.cpp the switches", draw,
          ['getenv("RX_VK_PIPE_SKIP")', '"RX_VK_PIPE_FRAME_WAIT_MS", pipe_wait::kFrameWaitMs, 500',
-          '"RX_VK_PIPE_LINK_MS", 0, 100', 'getenv("RX_VK_PIPE_ONESHOT_BUDGET")', 'getenv("RX_VK_PIPE_SKIP_NEW")',
+          '"RX_VK_PIPE_LINK_MS", pipe_link_default_ms(), 100', 'getenv("RX_VK_PIPE_ONESHOT_BUDGET")', 'getenv("RX_VK_PIPE_SKIP_NEW")',
           'getenv("RX_VK_PIPE_FAST_WORKERS")', 'getenv("RX_VK_HOLD_PIPELINES")'])
+    # ((Triforce, 12-04, AMD handheld) the link bound's default: 6 ms on AMD's integrated GPUs on Windows, none elsewhere)
+    need("vk_draw.cpp pipe_link_default_ms", block(draw, "int64_t pipe_link_default_ms() {"),
+         ["return dev.props.vendorID == 0x1002 && dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? pipe_wait::kLinkMs : 0;",
+          "#else\n    return 0;"])
+    if draw.count('"RX_VK_PIPE_LINK_MS", 0, 100') != 0:
+        raise SystemExit("vk_draw.cpp: RX_VK_PIPE_LINK_MS read somewhere with no bound by default")
     need("vk_draw.cpp pipe_wait_for", block(draw, "bool pipe_wait_for(const std::atomic<bool>& ready, int64_t ns) {"),
          ["jobs_wait_for(ready,"])
 

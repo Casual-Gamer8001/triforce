@@ -124,6 +124,7 @@ std::array<std::array<BankCache, kNvnStages>, 2>& bank_cache() { static thread_l
 void make_dummies() {}
 thread_local uint64_t desc_rec = 0;   // (vk_draw.cpp: the recording the kept descriptors are of)
 size_t depth_holds_forget(VkCommandBuffer) { return 0; }   // ((Triforce, 12-05) vk_texture.cpp: no depth image held here)
+static void fallback_overlap_recording() {}   // ((Triforce) RX_VK_FALLBACK_OVERLAP: no mesh fallback here)
 /* BEGIN */
 #define FINE_SCOPE(...) ((void)0)
 #define FINE_N(...) ((void)0)

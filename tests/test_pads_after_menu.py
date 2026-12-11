@@ -68,7 +68,16 @@ static void binds_load(void) {}
 static volatile LONG pad_bind[HOS_SW_N][2];   /* (Input 1 and Input 2) */
 static uint64_t hud_pad_mask(void) { return 0; }   /* ((Triforce) Toggle HUD unbound, as out of the box: no input of its own) */
 static uint64_t oc_consumed_pads;   /* ((Triforce) 11-24: the inputs that are ocarina notes at a read: none here) */
+/* ((Triforce, 12-06) no game menu in front: A and B as bound (nn_hid.c menu_face) */
+enum { HOS_OPT_MENU_FACE = 433 };   /* (vk_api.h's) */
+int hos_oot_menu_front(void) { return 0; }
+static int tap_hold_off(const char *v) { (void)v; return 0; }
 static uint64_t pad_after_menu;     /* (nn_hid.c's own, beside pad_raw_now: the inputs the Insert menu had) */
+/* ((Triforce, 12-03) the quick presses' hold pads_read gives (host/tap_hold.h, nn_hid.c quick_press_hold,
+   tests/test_tap_hold.py): the fake pads here have no polls to note a press, so it gives nothing */
+static uint64_t quick_press_hold(int64_t now, uint64_t down, int xinput) { (void)now; (void)down; (void)xinput; return 0; }
+/* ((Triforce) the Layout preset's Auto, which pads_read lets look at the controller (nn_hid.c layout_auto_tick): off here */
+static void layout_auto_tick(int64_t now, int force) { (void)now; (void)force; }
 """
 
 MAIN = r"""
@@ -149,8 +158,13 @@ def main():
         block(api, "enum { HOS_SW_A") + ";", block(api, "enum { HOS_PAD_SOUTH") + ";",
         block(api, "enum { HOS_PAD_LS_UP") + ";",
         PRELUDE,
+        # ((Triforce, 11-27) what last pushed the right stick, which the pad block notes: as nn_hid.c has it)
+        hid[hid.index("enum { RS_SCRIPT"):hid.index("void hos_hid_rstick_said(")],
         block(hid, "static const signed char pad_default[HOS_SW_N] =") + ";",
-        block(hid, "static void stick_max("), state, block(hid, "static uint64_t bound_pad_buttons("),
+        block(hid, "static void stick_max("), state, block(hid, "static void menu_face("),
+        block(hid, "static uint64_t bound_pad_buttons("),
+        # ((Triforce) the left stick's one way at a time for the menus' bits, held until let go)
+        hid[hid.index("#define PAD_LS_ALL"):hid.index("static void pads_read(")],
         block(hid, "static void pads_read("),
         # (the block also notes the pads' buttons down at this read, for read_input's stamp of the player's input)
         "static void game_pads(uint64_t *buttons, int32_t stick[4]) { uint64_t down = 0; " + pads + " (void)down; }",

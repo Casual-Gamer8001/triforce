@@ -133,11 +133,16 @@ Then come your settings, and **Start game**.
 ## <img src="assets/readme/sapphire.svg" alt="" width="26"> Settings
 
 *Choose your path.* Settings live in the game's own **Options** screen (title screen or pause menu): the tabs Display,
-Graphics, Audio, Controls and System sit beside the game's own list, and **L** / **R** switch between them. Each tab's
-settings come in groups under the game's own separator: Display has Screen, Ultrawide, HDR, RenoDX and Overlay; Graphics
-has Evil HD, Upscaling, Anti-aliasing, N64 Classic, Frame generation, Frame rate & latency and Textures. A setting that does nothing with the
-others as they are is not shown (Paper white with HDR off, the DLSS model without DLSS). A few apply at the next start;
-the game asks. They're saved in `triforce_options.ini` beside the game.
+Graphics, Performance, Audio, Controls, Gameplay, System and Debug sit beside the game's own list, and **L** / **R** switch
+between them. Each tab's settings come in groups under the game's own separator: Display has Screen, HDR, Interface and
+Accessibility; Graphics has Quality, Resolution, Detail, Looks (N64 Classic and ReShade) and Advanced; Performance has
+Frame rate and Frame generation; Audio has Volume, Output, Microphone and Controller; Controls has Buttons, Sticks &
+camera, Mouse & keyboard, Vibration and Motion; Gameplay has Game, Achievements, amiibo and Mod cheats; System has
+Language, Saves, Problems and Online. A few long groups have a page of their own, opened from their row: **Color & tone**
+(RenoDX's rows, Display), **HUD layout** (Display), **DualSense speaker** (Audio), **Hold to toggle** and
+**Motion** (Controls), **Remembered settings** (N64 Classic). A setting that does nothing with the others as they are is
+not shown (Paper white with HDR off, the DLSS model without DLSS). A few apply at the next start; the game asks. They're
+saved in `triforce_options.ini` beside the game.
 
 | Setting | Options |
 |---|---|
@@ -158,6 +163,8 @@ the game asks. They're saved in `triforce_options.ini` beside the game.
 | Evil HD | Off, On (Off unless you choose it; F2 in game): the fullest picture for a powerful PC: SMAA Ultra edges, 16x texture filtering, every texture whole, soft shadows in corners and creases, and the grass, plants, flowers and stones drawn 4 times as far (grass to 160 and 240 m instead of 40 and 60 m), so open fields such as Hyrule Field keep their grass into the distance (about 1 ms a frame there). Changes at once; the farther foliage reaches the areas entered after it is turned on. `HOS_EVIL_HD=0` or `1` in `triforce_env.txt` over the row for the foliage, `HOS_EVIL_HD_DIST=<1..4>` for how far (4 when not set) |
 | Texture filtering | Game, 2x, 4x, 8x, 16x anisotropic |
 | Texture detail | Automatic, Full, Reduced, Low: how large the game's textures are kept in video memory. Automatic goes by your card; applies at the next start |
+| Foliage | Full, Reduced, Off: the grass, bushes, ferns, moss and small stones of each place, for a lighter load on lower-end PCs. Reduced has half the grass and no second layer of bushes, no moss and no frost; Off leaves them all out, and the leaves falling from the withered Deku Tree in Kokiri Forest too; the trees stay either way. Setup's build makes the lighter settings from your own game files (the `scenes` folder beside the game), so a game folder built before this row came gets them at Setup's next Update; applies at the next start. `HOS_FOLIAGE=0`, `1` or `2` in `triforce_env.txt` over the row |
+| Rain | On, Off: Off leaves out the rain of rainy weather and the wet ground it leaves (Kakariko's storm, the graveyard's rain, the storm of the escape from Ganon's castle); a rainy day keeps its sky, light and fog. Made with the Foliage row's files; applies at the next start. `HOS_RAIN=1` in `triforce_env.txt` turns it off for a run |
 | Fast pipeline link | Off, On (the Debug tab; on by default): new pipelines are first linked from prepared shader libraries, so fewer draws wait for the graphics driver. The first start with it compiles those libraries once; applies at the next start |
 | Replay helper threads | Automatic, Off, 2 to 8 threads (the Debug tab): more of your processor's cores prepare each frame for the graphics card, where short trials as you play find that faster, or at once where the frame plainly waits for that work (and no trial where it cannot help). Automatic uses 2 or 3 by your processor, none with four cores or fewer; with DLSS or FSR on too, for upscaling or frame generation. Choose Off if frames flicker; applies at the next start |
 | Lazy write-back | Off, On (the Debug tab; on by default, Windows only): what the GPU writes into memory the game shares with it is copied back only when something reads it there, not after every submission. Stays off with an AMD card's driver unless `RX_VK_LAZY_WB=1` is set; applies at the next start |
@@ -182,29 +189,31 @@ the game asks. They're saved in `triforce_options.ini` beside the game.
 | Walk key | Off, Caps Lock, Shift, Ctrl, Tab: hold it with the movement keys and Link walks instead of running |
 | Walk scale | 0.20 to 0.90: how far the movement keys push the stick while the Walk key is held |
 | Invert mouse horizontal | Off, On: swaps left and right for the mouse, with either Mouse camera |
+| Mouse turns items | On, Off: while L or R shows the row of items, moving the captured mouse left or right turns it one item at a time (the wheel turns it too, on Windows). Needs Mouse camera on Native or As the stick |
 | Hold to toggle (Toggle ZL, ZR, L, R, A, B, X, Y, LS, RS) | Off, On, a row for each button: one press holds it and the next lets it go, for whatever is bound to it. Opening a menu or pressing Plus or Minus lets it go too |
 | Camera centering | On, Off: Off stops the camera turning by itself the way Link moves (Controls tab) |
 | Ocarina note (L), (R), (A), (Y), (X) (Controls page) | A gamepad button and up to two keys for each of the ocarina's five notes, none to begin with: the game's own buttons play until you bind one. A bound note answers only its own input while the ocarina waits for a note, and that input does its other job the rest of the time |
+| Layout preset | Auto, Nintendo, Xbox / PC, Swap Face (Controls page; Custom once a face button is bound there): which face button is A, B, X and Y. Auto, a new profile's, follows the first controller: A on the right on a Switch controller, at the bottom on an Xbox, PlayStation, Steam or other PC controller. A profile that had a layout keeps it; Reset to defaults chooses Auto |
 | Button prompts | Auto, Switch, Xbox, PlayStation 4, PlayStation 5, Steam Deck, Keyboard & mouse: the button icons the game shows (Controls page). Auto takes the controller connected when the game starts, or with none the device you used last in the game before (the keyboard and mouse the first time); Keyboard & mouse shows the key or mouse button each control is bound to. Applies at the next start |
 | Text speed | Normal, 2x, 4x, Instant |
 | Text size | Normal, 110%, 125%, 150%, 175%: the text of dialogue, Navi and signs |
-| Damage taken | Half, Normal, Double, Quadruple: how much of his hearts Link loses from a hit (System tab) |
-| Skip title screen | Off, On: the game starts straight on your newest save, Continue and Load pressed for you (System tab) |
-| Skip opening | Off, On: a new game starts without the story movie and Navi waking Link (System tab) |
-| Field of view | 50% to 150% of the game's own (System tab): how much of the world the camera shows while you play. It sets the 16:9 view, so a value looks the same on every screen, and a wider or narrower screen adds to it. Lower it for a closer view: on a 16:10 screen about 90%, on a 4:3 one about 75%, is the closer view those screens had when they cut off the 16:9 view's sides. Cutscenes keep their own view |
-| Autosave | On, Off: Off skips the game's autosaves as you go from one area to another (System tab) |
+| Damage taken | Half, Normal, Double, Quadruple: how much of his hearts Link loses from a hit (Gameplay tab) |
+| Skip title screen | Off, On: the game starts straight on your newest save, Continue and Load pressed for you (Gameplay tab) |
+| Skip opening | Off, On: a new game starts without the story movie and Navi waking Link (Gameplay tab) |
+| Field of view | 50% to 150% of the game's own (Gameplay tab): how much of the world the camera shows while you play. It sets the 16:9 view, so a value looks the same on every screen, and a wider or narrower screen adds to it. Lower it for a closer view: on a 16:10 screen about 90%, on a 4:3 one about 75%, is the closer view those screens had when they cut off the 16:9 view's sides. Cutscenes keep their own view |
+| Autosave | On, Off: Off skips the game's autosaves as you go from one area to another (Gameplay tab) |
 | Export save | Your save as a zip in your Downloads folder (System tab; see *Export and import a save* below) |
 | Export save for a bug report | The same zip with the logs and settings a problem report needs |
 | Import a save | A save export of Triforce or NX2navi becomes your save at the next start |
 | Bug capture (F8) | One folder with what a problem report needs (System tab; see *Bug capture* below) |
-| Scan amiibo | A dump of one of your own figures from a folder `amiibo` beside the game (`.bin`, as the figure's tag has it: 532, 540 or 572 bytes, or a Flipper Zero `.nfc` file of it), put on the reader when the game looks for a figure. Only the figure's serial number and which figure it is are read from the file: no key is needed. Your dump is never written: data a game keeps on a figure goes to `amiibo/areas`. Under NFC tag on the System tab, and on the Debug tab (with Debug tools On) |
-| Unlimited amiibo uses | Off, On: Off keeps the game's own rule, each figure gives its reward once a day. On lets a figure be scanned again at once, any number of times, and it gives its reward each time: choose it again under NFC tag for each scan. Your dumps are not changed; the game still notes each use in your save, so a figure used today with the row On counts as used today once it is Off (System tab, NFC) |
+| Scan amiibo | A dump of one of your own figures from a folder `amiibo` beside the game (`.bin`, as the figure's tag has it: 532, 540 or 572 bytes, or a Flipper Zero `.nfc` file of it), put on the reader when the game looks for a figure. Only the figure's serial number and which figure it is are read from the file: no key is needed. Your dump is never written: data a game keeps on a figure goes to `amiibo/areas`. On the Gameplay tab under amiibo, and on the Debug tab (with Debug tools On) |
+| Unlimited amiibo uses | Off, On: Off keeps the game's own rule, each figure gives its reward once a day. On lets a figure be scanned again at once, any number of times, and it gives its reward each time: choose it again in Scan amiibo for each scan. Your dumps are not changed; the game still notes each use in your save, so a figure used today with the row On counts as used today once it is Off (Gameplay tab, amiibo) |
 | Movement speed | 1x, 1.25x, 1.5x, 2x, 3x: how fast Link walks, runs and swims, a testing tool (Debug tab, with Debug tools on) |
 | Game flags | The game's story and world flags by name, read from your game files: see which are set in your save, and set or clear one (Debug tab) |
 | Cutscenes | The game's events by name, read from your game files: start one (Debug tab) |
 | No-clip flight | With the row on, double-tap Jump to take off and land: X (Space), or B with the game's Swap Jump Controls; hold Jump or R to climb, L to descend (Debug tab) |
 | Inventory | Unlock or relock items and change amounts, given to Link as the game gives them: a sword is equipped, the bracelet and the gauntlets are worn (Debug tab) |
-| Mod cheats | Off, On for each cheat of a mod's cheat file, under its own name (System tab, only with such a mod; see *Mods* below) |
+| Mod cheats | Off, On for each cheat of a mod's cheat file, under its own name (Gameplay tab, only with such a mod; see *Mods* below) |
 
 In game, **F10** or **Alt+Enter** switches between a window and fullscreen. **F1** opens the same options from anywhere.
 **F8** takes a bug capture.
@@ -296,7 +305,7 @@ F8 to one of the controls yourself, the key stays the game's and the row takes t
 
 ## <img src="assets/readme/gold.svg" alt="" width="26"> Achievements
 
-*On by default.* The System tab of the Options opens with an **Achievements** group: **Achievements** turns them off and on, at once, and **Achievement notices** turns off the notice and its sound alone (what you earn is still earned and listed). `HOS_ACHIEVEMENTS=0` in `triforce_env.txt` beside the game turns them off whole. Things you do in the game are marked as earned, as a console's or a store's achievements are: a notice at the
+*On by default.* The Gameplay tab of the Options has an **Achievements** group: **Achievements** turns them off and on, at once, and **Achievement notices** turns off the notice and its sound alone (what you earn is still earned and listed). `HOS_ACHIEVEMENTS=0` in `triforce_env.txt` beside the game turns them off whole. Things you do in the game are marked as earned, as a console's or a store's achievements are: a notice at the
 top of the screen shows the one you earned, with its icon and a sound at the **Menu sounds** row's volume.
 
 - **The list:** **View achievements**, the group's first row, opens a page with every achievement, its icon, the
@@ -411,7 +420,7 @@ game again only when the patches changed.
 - If a build stops in *Translating* or the game misbehaves with a patch, switch the mod off and build again.
 
 **Cheats.** A cheat file is named after the first 16 digits of the game's build id (`E0F3CCFAF50065AE.txt` for the
-supported game); one for another build is not read. Each of its cheats gets a row under **Mod cheats** on the System
+supported game); one for another build is not read. Each of its cheats gets a row under **Mod cheats** on the Gameplay
 tab of the Options, with the file's own name. A cheat is off until you switch it on, and one you switched on stays on
 at the next start (`triforce_cheats.txt` in the game folder keeps the list; delete it to start with all off). A
 master code (`{name}`) always runs.
@@ -541,6 +550,11 @@ style and what a good pull request looks like.
 - **suyu:** the graphics decoders and the AArch64 translator.
 - **The OOTRR team:** the Ocarina of Time Remake Randomizer that the Randomizer page runs
   ([github.com/ootrando/ootrr](https://github.com/ootrando/ootrr), GPL-3.0).
+- **Hyraald:** Hyrule Survivors, *The Village and the Temple*, the fan-made expansion the Play page switches on: new
+  quests through Kakariko Village and Lake Hylia, the Temple of Light, and Sheik and Zelda to play as
+  ([GameBanana](https://gamebanana.com/mods/743269), [source](https://github.com/raald/hyrule-survivors), CC BY-NC-ND 4.0).
+  All of it is his: the launcher downloads his own installer from his page when a player asks for it, and that builds the
+  mod from the player's own game files.
 - **seedds (nxnative):** how task and mesh shaders really behave.
 - **zortos293 (Lichii):** Ampere shader lowering, and the compare-exchange retry fix.
 - **mstorsjo (llvm-mingw):** the Windows compiler that comes with the build, so no Visual Studio is needed.
@@ -569,6 +583,10 @@ Parts of Triforce come from other GPL projects (NotRexed's recompiler, Eden, suy
 GPL. Bundled components with their own GPL-compatible licenses (Sirit, Vulkan Memory Allocator, SDL, Opus, stb, zbic
 and the a64-kit tools) keep their notices in their own folders. Triforce Setup's tools package also carries Python and
 llvm-mingw, under their own licenses.
+
+Hyrule Survivors is Hyraald's work, under his license (CC BY-NC-ND 4.0), and no part of it is in Triforce's source or
+releases: the launcher fetches his unchanged installer from his GameBanana page on the player's request, with the Python
+and packages it names (python.org, PyPI), and it builds the mod on that player's PC.
 
 The optional RenoDX HDR support is worked from RenoDX, which is under the MIT license: its notice is in
 [third_party/renodx/LICENSE.md](third_party/renodx/LICENSE.md). RenoDX's own shaders are never part of Triforce: a

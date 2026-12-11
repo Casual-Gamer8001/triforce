@@ -16,7 +16,14 @@
 // - copies into one buffer are in order among themselves, a dispatch is not: where a mirror is written twice in one
 //   upload command buffer and one of the two is the pass, a full barrier goes between (barrier_first). The pass's own
 //   chunks and a sync's other copies never share a page.
-// RX_VK_MSYNC_PASS: on for NVIDIA when not set (measured there; no gain on an RX 5600 XT), 1: on every GPU, 0: copies.
+// RX_VK_MSYNC_PASS: on for NVIDIA and AMD when not set, 1: on every GPU, 0: copies.
+// ((Triforce, 12-03) AMD too. It was NVIDIA's alone on one RX 5600 XT's "no gain", not a fault, and the shader is the
+// write-back diff's, which AMD's cards run by default. With the replay's other AMD choices forced on an RTX 5090 (the
+// benchmark's seven scenes, the camera turning, two rounds a side interleaved): 185.7 -> 194.1 fps (+4.5%, every scene
+// faster, +1.0% to +7.2%), the 1% lows 126.1 -> 130.9, the frame 5.41 -> 5.17 ms, the uploads' GPU time 0.16 -> 0.05 ms a
+// frame, which is on the frame's path: the game reads each frame's results back. On AMD's driver a copy region is a
+// command processor transfer of its own, so the copies' share there is likely larger. Intel's keep the copies: not measured.)
+// ((Triforce, 12-03, AMD handheld) Radeon 890M, AMD's integrated GPU: +2% fps, the submission -0.3 ms a frame.)
 //
 // No Vulkan here: tests/test_msync_pass.py compiles it.
 #pragma once
@@ -29,9 +36,9 @@ inline constexpr int kBlocks = 16;
 inline constexpr uint64_t kBlockBytes = 256u << 10;   // (8192 chunks of 32 bytes: a frame's syncs took about 1,300)
 inline constexpr uint64_t kChunkBytes = 64u << 10;    // (the pass's chunk at most)
 
-/// Whether the pass is used: asked, RX_VK_MSYNC_PASS's value; not set: on NVIDIA's GPUs
-inline bool on(const char* asked, bool nvidia) {
-    if (!asked || !*asked) return nvidia;
+/// Whether the pass is used: asked, RX_VK_MSYNC_PASS's value; not set: on NVIDIA's and AMD's GPUs (vendor: the PCI vendor id)
+inline bool on(const char* asked, uint32_t vendor) {
+    if (!asked || !*asked) return vendor == 0x10DE || vendor == 0x1002;
     return atoi(asked) != 0;
 }
 

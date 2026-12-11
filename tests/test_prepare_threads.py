@@ -46,7 +46,9 @@ def check_source():
     need("vk_draw.cpp: prepare_workers()", workers,
          ['getenv("RX_VK_PREPARE_THREADS")', "GlobalMemoryStatusEx(&ms)", "ram_free = ms.ullAvailPhys;",
           "GetPriorityClass(GetCurrentProcess())", "cls == ABOVE_NORMAL_PRIORITY_CLASS || cls == HIGH_PRIORITY_CLASS",
-          "prepare_threads::count(cpus, ram_free, above_normal, e ? atoi(e) : 0)", "MemAvailable",
+          "prepare_threads::count(cpus, ram_free, above_normal, e ? atoi(e) : 0, per_worker)", "MemAvailable",
+          # ((Triforce, 12-03) half the RAM a worker past half on AMD's Windows driver: prepare_threads.h kRamAWorkerLlpc)
+          "dev.driver_id == VK_DRIVER_ID_AMD_PROPRIETARY ? prepare_threads::kRamAWorkerLlpc : prepare_threads::kRamAWorker",
           # ((Triforce) which heap the process is on, said in the same line: nx2/win_manifest.py's HOOKSHOT_SEGMENT_HEAP)
           "memcpy(&heap_signature, (const char*)heap + 16, sizeof heap_signature);",
           "prepare_threads::heap_name(heap_signature)", '", the process heap: "'])

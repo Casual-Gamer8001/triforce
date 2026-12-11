@@ -99,7 +99,8 @@ class TextAssetsTests(unittest.TestCase):
 
     def test_a_mod_wins(self):
         mods = (ROOT / "host" / "mods.c").read_text(encoding="utf-8")
-        self.assertIn("if (!e || e->is_dir) return hos_prompts_romfs(key, out, cap);", mods)   # (only where no mod has the file)
+        # (only where no mod has the file; host/scenes.c's Foliage and Rain files come after the prompts: tests/test_scene_assets.py)
+        self.assertIn("if (!e || e->is_dir) return hos_prompts_romfs(key, out, cap)", mods)
         source = (ROOT / "nx2" / "prompt_assets.py").read_text(encoding="utf-8")
         self.assertIn("worded, said, left = pc_texts(new or game)", source)   # (in the title's file: one file a language)
 

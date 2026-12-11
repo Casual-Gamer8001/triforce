@@ -1554,11 +1554,17 @@ void EmitContext::DefineGlobalMemoryFunctions(const Info& info) {
         // though the SPIR-V names the first. That load, the cell's end in the placement file's prefix sums, read 0 outside
         // every buffer, and min(end - start, 256) made every visible cell 256 trees, the next cells' trees drawn in its place:
         // the wall of trees in the sky. The culling's compute programs, with hundreds of global loads, keep the helper
-        // (NVIDIA took 41 s on one inlined, above)
+        // (NVIDIA took 41 s on one inlined, above): with the storage buffer search in it. ((Triforce) A compute stage that reads
+        // through the guest page table alone (table_alone, RX_VK_GP_TABLE=1) inlines it: there the helper is the table's
+        // branchless lookup (page_load, ~25 ops, no search), and inlined the driver shares the lookups of neighbouring loads and
+        // pays no call at each (measured on an RTX 3080: the compute dispatches -6.4% in Kokiri Forest, -4.7% in Hyrule Field;
+        // the compute pipelines' cold precompile +1.4 s of 5,097). Vertex and fragment stages keep the call: inlined in every
+        // stage, the graphics passes took +3.7% (registers))
         static const bool gm_inline{!getenv("EDEN_NX2_GM_INLINE") || getenv("EDEN_NX2_GM_INLINE")[0] != '0'};
         // ((11-28) lab: EDEN_NX2_GM_INLINE=2 inlines them in every stage, for the Jabu-Jabu bars' fragment program a9b0170b)
         static const bool gm_inline_all{gm_inline && getenv("EDEN_NX2_GM_INLINE") && getenv("EDEN_NX2_GM_INLINE")[0] == '2'};
         const bool inline_here{gm_inline_all || gm_inline && (stage == Stage::Task || stage == Stage::Mesh ||
+                                            (stage == Stage::Compute && table_alone) ||
                                             (shift == 4 && runtime_info.inline_global_128_loads))};
         const Id func_id{OpFunction(type, inline_here ? spv::FunctionControlMask::Inline : spv::FunctionControlMask::DontInline,
                                     function_type)};
@@ -1841,6 +1847,8 @@ void EmitContext::DefineRescalingInputPushConstant() {
             members.push_back(U64);
             mesh_fallback_indirect_input_member_index = member_index++;
         }
+        members.push_back(U32[1]);
+        mesh_fallback_fit_shift_member_index = member_index++;
     }
     if (wants_capture) {
         members.push_back(U64);
@@ -1887,6 +1895,9 @@ void EmitContext::DefineRescalingInputPushConstant() {
             MemberDecorate(push_constant_struct, mesh_fallback_indirect_input_member_index, spv::Decoration::Offset,
                            MESH_FALLBACK_INDIRECT_INPUT_PUSH_OFFSET);
         }
+        MemberDecorate(push_constant_struct, mesh_fallback_fit_shift_member_index, spv::Decoration::Offset,
+                       MESH_FALLBACK_FIT_SHIFT_PUSH_OFFSET);
+        MemberName(push_constant_struct, mesh_fallback_fit_shift_member_index, "mesh_fallback_fit_shift");
     }
     if (wants_capture) {
         MemberDecorate(push_constant_struct, capture_address_member_index, spv::Decoration::Offset, CAPTURE_PUSH_OFFSET);

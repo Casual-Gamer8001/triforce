@@ -104,11 +104,20 @@ C_COMMENT_OR_STRING = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|\'(?:\
 UI_RECORD_CALL = re.compile(r"\bui\s*::\s*record(?:_to)?\s*\(")
 # (NVIDIA NGX's create/evaluate: its own commands into cmd; ((Triforce) 12-02) DLSS frame generation's are NGX_VK_CREATE_DLSSG and
 # NGX_VK_EVALUATE_DLSSG, helpers of nvsdk_ngx_helpers_dlssg_vk.h that are not named NGX_VULKAN_*_EXT)
-NGX_RECORD_CALL = re.compile(r"\bNGX_(?:VULKAN_\w+_EXT|VK_(?:CREATE|EVALUATE)_DLSSG)\s*\(")
+# ((Triforce) and DLSS 5's feature 18, through NGX's own create and evaluate: vk_dlss.cpp nr_create_feature, nr_evaluate_feature)
+NGX_RECORD_CALL = re.compile(r"\b(?:NGX_(?:VULKAN_\w+_EXT|VK_(?:CREATE|EVALUATE)_DLSSG)|"
+                             r"NVSDK_NGX_VULKAN_(?:CreateFeature|EvaluateFeature))\s*\("
+                             # ((Triforce) and its direct path, NrDirect: the FP16 model's own create and evaluate, d.create and
+                             # d.evaluate through the forwarder, record into cmd as NGX's do)
+                             r"|\bd\s*\.\s*(?:create|evaluate)\s*\(\s*d\s*\.\s*model_(?:create|evaluate)\b")
 FFX_RECORD_CALL = re.compile(r"\bl\s*\.\s*dispatch\s*\(")   # (AMD FidelityFX's ffxDispatch, through its loaded pointer: its own commands into cmd)
 XESS_RECORD_CALL = re.compile(r"\bl\s*\.\s*execute\s*\(")   # (Intel XeSS's xessVKExecute, through its loaded pointer: its own commands into cmd)
+# ((Triforce, 12-08) vk_rt_scene.cpp: vkCmdBuildAccelerationStructuresKHR, vkCmdBuildMicromapsEXT and the transform feedback
+# calls through the pointers it loads itself (RT_LOAD: as_build, mm_build, xfb_bind, xfb_begin, xfb_end), not vk_work.h: straight
+# into cmd)
+RT_RECORD_CALL = re.compile(r"(?<![\w.>:])(?:as_build|mm_build|xfb_bind|xfb_begin|xfb_end)\s*\(")
 OPAQUE_RECORD_CALL = re.compile(UI_RECORD_CALL.pattern + "|" + NGX_RECORD_CALL.pattern + "|" + FFX_RECORD_CALL.pattern + "|" +
-                                XESS_RECORD_CALL.pattern)
+                                XESS_RECORD_CALL.pattern + "|" + RT_RECORD_CALL.pattern + r"|\bnr_(?:create|evaluate)_feature\s*\(")
 B_DIRECT_BEFORE = re.compile(r"::\s*mkwvk\s*::\s*rec\s*::\s*boundary\s*\(\s*::\s*mkwvk\s*::\s*rec\s*::\s*B_DIRECT\s*\)\s*;\Z")
 
 
@@ -262,6 +271,13 @@ def check_sources():
     problems += direct_unbounded(dlss, "vk_dlss.cpp", NGX_RECORD_CALL)
     if B_DIRECT_STMT in dlss and not direct_unbounded(dlss.replace(B_DIRECT_STMT, "", 1), "vk_dlss.cpp", NGX_RECORD_CALL):
         problems.append("the B_DIRECT check missed an NGX recording without its boundary")
+    # ((Triforce) DLSS 5: feature 18's create and evaluate, each after its own boundary; control: each boundary removed)
+    for name in ("NVSDK_NGX_VULKAN_CreateFeature", "NVSDK_NGX_VULKAN_EvaluateFeature", "d.create", "d.evaluate"):
+        site = dlss.index(name + "(")
+        boundary = dlss.rindex(B_DIRECT_STMT, 0, site)
+        broken = dlss[:boundary] + dlss[boundary + len(B_DIRECT_STMT):]
+        if not direct_unbounded(broken, "vk_dlss.cpp", NGX_RECORD_CALL):
+            problems.append("the B_DIRECT check missed an NR recording without its boundary: " + name)
     # ((Triforce) 12-02) frame generation's create and evaluate are among the NGX calls, each after its own boundary and followed by
     # note_work; control: the boundary before the last of them removed is caught
     fg_calls = [m.start() for m in NGX_RECORD_CALL.finditer(blank_comments(dlss)) if "DLSSG" in m.group(0)]
@@ -290,6 +306,15 @@ def check_sources():
         problems.append("vk_xess.cpp: no xessVKExecute call (l.execute) found: update XESS_RECORD_CALL")
     elif not direct_unbounded(xess.replace(B_DIRECT_STMT, "", 1), "vk_xess.cpp", XESS_RECORD_CALL):
         problems.append("the B_DIRECT check missed an xessVKExecute recording without its boundary")
+    # ((Triforce, 12-08) the ray tracing scene part builds its acceleration structures and micromaps, and its transform feedback
+    # captures, into cmd through its own pointers: each after a B_DIRECT boundary, so the barriers, dispatches and instance
+    # writes recorded before it through vk_work.h reach cmd first; control: one boundary removed)
+    scene = (VK / "vk_rt_scene.cpp").read_text(encoding="utf-8")
+    problems += direct_unbounded(scene, "vk_rt_scene.cpp", RT_RECORD_CALL)
+    if not RT_RECORD_CALL.search(blank_comments(scene)):
+        problems.append("vk_rt_scene.cpp: no as_build / mm_build call found: update RT_RECORD_CALL")
+    elif not direct_unbounded(scene.replace(B_DIRECT_STMT, "", 1), "vk_rt_scene.cpp", RT_RECORD_CALL):
+        problems.append("the B_DIRECT check missed an acceleration structure build without its boundary")
     # (and any other recording vk_work.h does not see must be registered: every hand-written note_work() follows a known one)
     for path in sorted(VK.glob("*.cpp")):
         problems += opaque_unregistered(path.read_text(encoding="utf-8"), path.name)

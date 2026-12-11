@@ -3,15 +3,18 @@ using Triforce.Logic;
 
 namespace Triforce.Launcher;
 
-/// <summary>Settings > Display / Graphics / Audio / Controls / Game: the game's own Options menu (Triforce.Logic
+/// <summary>Settings > Display / Graphics / Performance / Audio / Controls / Gameplay / System: the game's own Options menu (Triforce.Logic
 /// GameOptionsSchema, its rows as the menu has them), read from and written to the game folder's triforce_options.ini the way
 /// the game merges it. Refused while the game runs (it keeps its settings in memory and writes them back).</summary>
 public sealed partial class Backend
 {
     static readonly (GameOptionTab tab, string id, string name)[] GameTabs =
     {
+        // ((Triforce, 12-06) the game's tabs as its menu has them since then: Performance and Gameplay new; System is the
+        // game's language and Discord now, the game's own rules Gameplay's)
         (GameOptionTab.Display, "display", "Display"), (GameOptionTab.Graphics, "graphics", "Graphics"),
-        (GameOptionTab.Audio, "audio", "Audio"), (GameOptionTab.Controls, "controls", "Controls"), (GameOptionTab.System, "system", "Game"),
+        (GameOptionTab.Performance, "performance", "Performance"), (GameOptionTab.Audio, "audio", "Audio"),
+        (GameOptionTab.Controls, "controls", "Controls"), (GameOptionTab.Gameplay, "gameplay", "Gameplay"), (GameOptionTab.System, "system", "System"),
     };
     bool gpusHooked;
 
@@ -22,7 +25,9 @@ public sealed partial class Backend
             var key = (string?)m["key"] ?? "";
             if (!CanChangeGame(out var f) || GameOptionsSchema.ByKey(key) is not { } row) return;
             var now = f!.Get(key);
-            var text = H(row.Help ?? "") + (row.Restart ? "<br><span style=\"color:var(--text3)\">Takes effect the next time the game starts.</span>" : "");
+            // ((Triforce, 12-06) the help says "Needs a restart." itself where the game's row takes one, as the game's menu has it;
+            // from here every change is the next start's anyway (the page's note): no line of its own any more)
+            var text = H(row.Help ?? "");
             var choices = f.ChoicesOf(key).AsEnumerable();
             if (key == Benchmark.KUpscaler)
             {

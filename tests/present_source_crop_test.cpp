@@ -38,8 +38,12 @@ float hdr_uv[4]{};
 int blits = 0, clears = 0, initializations = 0, sizes = 0, dispatches = 0, copies = 0;
 uint32_t allocated_w = 0, allocated_h = 0;
 namespace fsr3fi { bool wanted = false; bool frames_wanted() { return wanted; } }
-// (Triforce) whether RivaTuner Statistics Server holds the display thread's presents (vk_pace.h): not here
-namespace pace { bool display_yields() { return false; } }
+// (Triforce) whether RivaTuner Statistics Server holds the display thread's presents (vk_pace.h): as told (off but for the hold)
+bool rtss_yields = false;
+namespace pace { bool display_yields() { return rtss_yields; } }
+// ((Triforce) RX_VK_FG_HOLD_2D: no 3D scene in the last frames, vk_framegen.cpp fg_holds): as told
+bool holds = false;
+bool fg_holds() { return holds; }
 int fsr_calls = 0, fsr_result = 1;
 // ((Triforce) 11-24) AMD FSR 3.1's frame interpolation at any multiplier (the Frame generation by row): a set's frames at k/m,
 // each into its own slot; made (fsr_result) or none. Its HUD source is recorded first (hud_source: nothing here)
@@ -53,8 +57,14 @@ bool hud_source(VkCommandBuffer, int, uint32_t, uint32_t, int, int, uint32_t w, 
     CHECK(w == allocated_w && h == allocated_h);
     return false;
 }
-enum { kMakerNone = 0, kMakerOwn = 1, kMakerFsr3 = 2, kMakerAmd = 3 };
+enum { kMakerNone = 0, kMakerOwn = 1, kMakerFsr3 = 2, kMakerAmd = 3, kMakerNgx = 4 };
 std::atomic<int> last_maker{0};
+// ((Triforce) 12-02) the Frame generation row as framegen_record reads it, and NVIDIA DLSS frame generation through NGX (Linux):
+// never asked here
+int framegen_row_now() { return opts.framegen; }
+bool framegen_ngx_makes() { return false; }
+bool ngx_ui(VkCommandBuffer, int, uint32_t, uint32_t, int, int, uint32_t, uint32_t) { std::abort(); }
+int ngx_fg_frames(VkCommandBuffer, OutSet&, int, uint32_t, uint32_t, int, bool, bool) { std::abort(); }
 // ((Triforce) 11-24) AMD Anti-Lag 2's frame of a set, and the game's timeline (RX_VK_FG_GAME_TIMELINE, off here)
 uint64_t antilag_frame() { return 0; }
 bool game_timeline() { return false; }
@@ -81,9 +91,18 @@ void vkCmdClearColorImage(VkCommandBuffer, VkImage, VkImageLayout, const VkClear
 }
 bool init() { ++initializations; return true; }
 int multiplier();
+bool ring_mode = false;   // ((Triforce) RX_VK_FG_ZERO_COPY: the ring made, as ensure_size makes it; off: the copies of before)
 bool ensure_size(VkCommandBuffer, uint32_t w, uint32_t h) {
     // (as the real one: the sets' frames are made for the multiplier, which framegen_record holds its own to)
-    ++sizes; allocated_w = w; allocated_h = h; fg.mult = multiplier(); return true;
+    ++sizes; allocated_w = w; allocated_h = h; fg.mult = multiplier();
+    if (ring_mode) {   // (handles of their own, the game's frames 100 + i, the sets' 300 + 10 * set + k)
+        fg.frame_ring = State::kFrameRing, fg.auto_sets = opts.framegen == 1;
+        fg.set_frames = fg.auto_sets ? fg.mult : std::max(1, fg.mult - 1);
+        for (int i = 0; i < State::kFrameRing; i++) fg.frames[i].image = 100 + i, fg.frames[i].view = 200 + i;
+        for (int k = 0; k < 3; k++)
+            for (int f = 0; f < kMaxMult; f++) fg.sets[k].frame[f].image = f < fg.set_frames ? 300 + 10 * k + f : 0;
+    }
+    return true;
 }
 int64_t now_ns() { return 1000000; }
 int multiplier() { return 2; }
@@ -109,6 +128,7 @@ void reset() {
     allocated_w = allocated_h = 0;
     fsr3fi::wanted = false; fsr_calls = 0; fsr_result = 1;
     opts.framegen = 2; fsr4_calls = 0; fsr4_blend = false; fsr4_result = framegen_rows::OWN;
+    holds = false; rtss_yields = false;
     std::memset(copy_pc, 0, sizeof copy_pc);
 }
 void check(uint32_t sw, uint32_t sh, const int* crop, uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
@@ -174,6 +194,32 @@ void check(uint32_t sw, uint32_t sh, const int* crop, uint32_t x, uint32_t y, ui
         CHECK(framegen_record(nullptr, 1, sw, sh, crop) && fg.recorded->made == 1);
         CHECK(dispatches == 31 && copies == 9);
         fg.half.pipe = fg.fine_flow.pipe = fg.fine_pick.pipe = fg.fine_synth.pipe = VK_NULL_HANDLE;
+        // ((Triforce) RX_VK_FG_HOLD_2D) no 3D scene: at a fixed multiplier no maker is asked (AMD FSR 4's row and FSR 3.1 alike),
+        // the game's frame alone (the copy and the luma, the frame into the set), and the next frame has nothing to blend from
+        shown();
+        fg.have_prev = true, holds = true, fsr3fi::wanted = true, opts.framegen = 9, fsr4_result = framegen_rows::MADE;
+        const int f0 = fsr_calls, a0 = fsr4_calls;
+        int d0 = dispatches, c0 = copies;
+        CHECK(framegen_record(nullptr, 1, sw, sh, crop) && fg.recorded->made == 0 && !fg.have_prev);
+        CHECK(fsr_calls == f0 && fsr4_calls == a0 && dispatches == d0 + 2 && copies == c0 + 1);
+        // (RivaTuner holding the presents: the set keeps both, each the game's frame, so the game stays at the cap)
+        shown();
+        rtss_yields = true, opts.framegen = 2, fg.have_prev = true, d0 = dispatches, c0 = copies;
+        CHECK(framegen_record(nullptr, 1, sw, sh, crop) && fg.recorded->made == 1 && !fg.have_prev);
+        CHECK(fsr_calls == f0 && dispatches == d0 + 2 && copies == c0 + 2);
+        rtss_yields = false;
+        // (Auto: the game's frame alone, at its own time, FSR 3.1 not given it)
+        shown();
+        opts.framegen = 1, fg.have_prev = true, d0 = dispatches, c0 = copies;
+        CHECK(framegen_record(nullptr, 1, sw, sh, crop) && fg.recorded->made == 0 && fg.recorded->shown == 1 && !fg.have_prev);
+        CHECK(fsr_calls == f0 && dispatches == d0 + 2 && copies == c0 + 1);
+        // (the first 3D frame after: FSR 3.1 given it as a history alone, nothing made; the one after makes its frame)
+        shown();
+        holds = false, opts.framegen = 2;
+        CHECK(framegen_record(nullptr, 1, sw, sh, crop) && fg.recorded->made == 0 && fg.have_prev && fsr_calls == f0 + 1);
+        shown();
+        CHECK(framegen_record(nullptr, 1, sw, sh, crop) && fg.recorded->made == 1 && fsr_calls == f0 + 2);
+        fsr3fi::wanted = false, fsr4_result = framegen_rows::OWN;
     } else {
         CHECK(dispatches == 0 && copies == 0 && !fg.recorded);
         fsr3fi::wanted = true; fg.have_prev = true;
@@ -190,7 +236,44 @@ void check(uint32_t sw, uint32_t sh, const int* crop, uint32_t x, uint32_t y, ui
         CHECK(hdr_uv[2] == (x + w) / float(sw) && hdr_uv[3] == (y + h) / float(sh));
     }
 }
+// ((Triforce) RX_VK_FG_ZERO_COPY) The game's frame shown from the ring, not copied into its set: at 2x a set holds its made
+// frame alone; each frame's place free of the frame before and of every set still shown; the made frame blends the two
+void check_ring() {
+    reset();
+    ring_mode = true;
+    const auto shown = [](int k) { fg.sets[k].busy = false, fg.sets[k].game_ring = -1; };   // (as display_main lets a set go)
+    CHECK(framegen_record(nullptr, 1, 640, 480, nullptr) && fg.set_frames == 1);   // (nothing before: the game's frame alone)
+    const OutSet& a = fg.sets[0];
+    CHECK(copies == 0 && dispatches == 2 && a.made == 0 && a.game_ring == 0 && a.show_image[0] == 100 && fg.prev_ring == 0);
+    CHECK(framegen_record(nullptr, 1, 640, 480, nullptr));   // (a made frame, between ring 0 and ring 1)
+    const OutSet& b = fg.sets[1];
+    CHECK(copies == 0 && b.made == 1 && b.game_ring == 1 && b.show_image[0] == 310 && b.show_image[1] == 101);
+    CHECK(fg.prev_ring == 1 && dispatches == 2 + 2 + 3);   // (the copy and luma each; the vectors, their median, one frame)
+    CHECK(framegen_record(nullptr, 1, 640, 480, nullptr) && fg.sets[2].game_ring == 2 && fg.prev_ring == 2);
+    shown(0);   // (the first set shown: its place free; the other two and the frame before keep theirs)
+    CHECK(framegen_record(nullptr, 1, 640, 480, nullptr) && fg.sets[0].game_ring == 0 && fg.prev_ring == 0);
+    shown(1), shown(2);
+    CHECK(framegen_record(nullptr, 1, 640, 480, nullptr) && fg.sets[1].game_ring == 1);   // (not 0: the frame before)
+    CHECK(copies == 0);
+    // (every place the set being made may be given, the other two busy or not, each showing any place: never the frame
+    // before's while it blends, never one a set still shows. The set being made is busy with no place yet, as there)
+    for (int mask = 0; mask < 4 * 4 * 4; mask++) {
+        OutSet sets[3];
+        sets[0].busy = true, sets[0].game_ring = -1;
+        sets[1].busy = mask & 1, sets[1].game_ring = (mask >> 2) % 4;
+        sets[2].busy = (mask >> 1) & 1, sets[2].game_ring = (mask >> 4) % 4;
+        for (int prev = -1; prev < State::kFrameRing; prev++)
+            for (bool have : {false, true}) {
+                const int at = pick_frame_ring(have, prev, sets, 3);
+                CHECK(at >= 0 && at < State::kFrameRing && !(have && at == prev));
+                for (const OutSet& set : sets) CHECK(!set.busy || set.game_ring != at);
+            }
+    }
+    ring_mode = false;
+    for (auto& f : fg.frames) f = {};
+}
 int main() {
+    check_ring();
     check(3440, 1440, nullptr, 0, 0, 3440, 1440);
     const int ordinary[] = {160, 90, 2240, 1260}; check(2560, 1440, ordinary, 160, 90, 2240, 1260);
     const int clipped[] = {2500, 1400, 100, 100}; check(2560, 1440, clipped, 2500, 1400, 60, 40);
