@@ -1,4 +1,4 @@
-/* (Triforce) The Shield button row (0 none, the game's controls; 1 ZR; HOS_SHIELD_BUTTON=none|zr over it). ZR: in free play
+/* (Triforce) The N64 Shield row (0 off, the game's controls; 1 on, ZR; HOS_SHIELD_BUTTON=none|zr over it). ZR: in free play
    (oot_game_free_play: not paused, no conversation or cutscene, Link in no scripted state) a press of ZR is kept from the
    game: it no longer uses the item on ZR. The Assignable D-Pad's and the radial menus' presses of ZR come after
    (host/nn_hid.c), so theirs still use it. A press is decided at its start for its whole length; out of free play it is

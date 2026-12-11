@@ -2185,7 +2185,7 @@ static void npad_states(Ctx *c) {
             else toggles.previous = own, toggles.blocked = 0;
         }
         vr_pad_read(c, &buttons, stick);   /* ((Triforce VR) the Touch controllers, first person's strafe: vr_game.c; then host/oot_pad.c) */
-        {   /* ((Triforce) the Shield button row: ZR's press kept from the game's items, before the D-pad's and the radial menus'
+        {   /* ((Triforce) the N64 Shield row: ZR's press kept from the game's items, before the D-pad's and the radial menus'
                own presses of it (host/oot_shield_button.c) */
             void hos_oot_shield_pad(uint64_t *buttons, int32_t stick[4]);
             hos_oot_shield_pad(&buttons, stick);
