@@ -221,6 +221,23 @@ static struct {
     NpSound e[NP_SOUNDS_EVENT_MOST];
 } sounds_in[SOUND_IN_SLOTS];
 static unsigned sounds_in_r, sounds_in_w;
+/* the enemies our game made on its own (NP_EV_SPAWN, host/netplay_spawns.c), as the sounds: ours waiting for the network tick,
+   each with its map; the others' of the network's place (its scene, either age: each event's variant kept with it), an
+   event a slot */
+#define SPAWN_OUT 128
+#define SPAWN_IN_SLOTS 32
+static struct {
+    uint32_t scene;
+    uint8_t variant;
+    NpSpawn e;
+} spawns_out[SPAWN_OUT];
+static unsigned spawns_out_r, spawns_out_w;
+static struct {
+    uint8_t sender, variant;
+    uint16_t count;
+    NpSpawn e[NP_SPAWNS_EVENT_MOST];
+} spawns_in[SPAWN_IN_SLOTS];
+static unsigned spawns_in_r, spawns_in_w;
 
 static void set_status(int st, const char *fmt, ...) {
     char line[sizeof status];
@@ -420,6 +437,7 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
         objs_group.due = 0;
         shots_out_r = shots_out_w, shots_in_r = shots_in_w, breaks_out_r = breaks_out_w, breaks_in_r = breaks_in_w;
         sounds_out_r = sounds_out_w, sounds_in_r = sounds_in_w;
+        spawns_out_r = spawns_out_w, spawns_in_r = spawns_in_w;
         ReleaseSRWLockExclusive(&objs_lock);
         hos_np_rando_joined();   /* (the lobby's seed: this join's, told after its rules) */
         memcpy(lobby_now, p, NP_NAME), lobby_now[NP_NAME] = 0;
@@ -625,6 +643,19 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
                 } else objs_lost++;
             }
             ReleaseSRWLockExclusive(&objs_lock);
+        } else if (n >= 3 + sizeof(NpObjs) && (p[1] | p[2] << 8) == NP_EV_SPAWN) {   /* (another's spawns: kept when of our place, either age) */
+            NpObjs h;
+            memcpy(&h, p + 3, sizeof h);
+            if (h.version != 1 || !h.count || h.count > NP_SPAWNS_EVENT_MOST || n != 3 + sizeof h + (size_t)h.count * sizeof(NpSpawn)) return 1;
+            AcquireSRWLockExclusive(&objs_lock);
+            if (h.scene && h.scene == objs_in_scene) {
+                if (spawns_in_w - spawns_in_r < SPAWN_IN_SLOTS) {
+                    const unsigned at = spawns_in_w++ % SPAWN_IN_SLOTS;
+                    spawns_in[at].sender = p[0], spawns_in[at].variant = h.variant, spawns_in[at].count = h.count;
+                    memcpy(spawns_in[at].e, p + 3 + sizeof h, (size_t)h.count * sizeof(NpSpawn));
+                } else objs_lost++;
+            }
+            ReleaseSRWLockExclusive(&objs_lock);
         }
         return 1;
     case NP_SAVE:   /* (the lobby's items new to us, whole items only) */
@@ -775,6 +806,7 @@ static DWORD WINAPI net_main(void *arg) {
             if (objs_in_scene != sc || objs_in_variant != variant) {
                 objs_in_scene = sc, objs_in_variant = (uint8_t)variant, objs_in_r = objs_in_w, shots_in_r = shots_in_w, breaks_in_r = breaks_in_w;
                 sounds_in_r = sounds_in_w;
+                spawns_in_r = spawns_in_w;
             }
             ReleaseSRWLockExclusive(&objs_lock);
             variant_sent = variant;
@@ -974,6 +1006,23 @@ static DWORD WINAPI net_main(void *arg) {
                 h.scene = scene_sent, h.variant = (uint8_t)variant_sent, h.version = 1, h.count = (uint16_t)k;
                 m[0] = (uint8_t)NP_EV_SOUND, m[1] = (uint8_t)(NP_EV_SOUND >> 8), memcpy(m + 2, &h, sizeof h);
                 const size_t len = 2 + sizeof h + k * sizeof(NpSound);
+                alive = send_frame(conn.fd, NP_EVENT, m, len), objs_tokens -= (double)(len + OBJ_FRAME);
+            }
+            while (alive) {   /* (the enemies our game made on its own: as they came, NP_SPAWNS_EVENT_MOST an event) */
+                size_t k = 0;
+                AcquireSRWLockExclusive(&objs_lock);
+                while (spawns_out_r != spawns_out_w && k < NP_SPAWNS_EVENT_MOST) {
+                    const unsigned at = spawns_out_r++ % SPAWN_OUT;
+                    if (spawns_out[at].scene == scene_sent && spawns_out[at].variant == variant_sent)   /* (another map's: its time is past) */
+                        memcpy(entries + k * sizeof(NpSpawn), &spawns_out[at].e, sizeof(NpSpawn)), k++;
+                }
+                ReleaseSRWLockExclusive(&objs_lock);
+                if (!k) break;
+                NpObjs h;
+                memset(&h, 0, sizeof h);
+                h.scene = scene_sent, h.variant = (uint8_t)variant_sent, h.version = 1, h.count = (uint16_t)k;
+                m[0] = (uint8_t)NP_EV_SPAWN, m[1] = (uint8_t)(NP_EV_SPAWN >> 8), memcpy(m + 2, &h, sizeof h);
+                const size_t len = 2 + sizeof h + k * sizeof(NpSpawn);
                 alive = send_frame(conn.fd, NP_EVENT, m, len), objs_tokens -= (double)(len + OBJ_FRAME);
             }
             AcquireSRWLockExclusive(&objs_lock);   /* (HERE: the newest list, once its map is the network's; before the samples) */
@@ -1263,6 +1312,35 @@ size_t hos_netplay_sounds_in(int session, uint32_t scene, unsigned variant, uint
     if (session && session == objs_session && scene && scene == objs_in_scene && variant == objs_in_variant && sounds_in_r != sounds_in_w) {
         const unsigned at = sounds_in_r++ % SOUND_IN_SLOTS;
         if (sounds_in[at].count <= cap) *sender = sounds_in[at].sender, memcpy(out, sounds_in[at].e, sounds_in[at].count * sizeof *out), n = sounds_in[at].count;
+    }
+    ReleaseSRWLockExclusive(&objs_lock);
+    return n;
+}
+/* host/netplay_spawns.c, the game's thread, as the sounds': the enemies our game made for the network's tick, in order (1; 0
+   not all taken); the others' next event of our place, either age (its sender, its map's variant and entries: its count; 0
+   none) */
+int hos_netplay_spawns_out(int session, uint32_t scene, unsigned variant, const NpSpawn *e, size_t n) {
+    AcquireSRWLockExclusive(&objs_lock);
+    int ok = session && session == objs_session;
+    for (size_t k = 0; ok && k < n; k++) {
+        if (spawns_out_w - spawns_out_r >= SPAWN_OUT) {
+            ok = 0, objs_lost++;
+            break;
+        }
+        const unsigned at = spawns_out_w++ % SPAWN_OUT;
+        spawns_out[at].scene = scene, spawns_out[at].variant = (uint8_t)variant, spawns_out[at].e = e[k];
+    }
+    ReleaseSRWLockExclusive(&objs_lock);
+    return ok;
+}
+size_t hos_netplay_spawns_in(int session, uint32_t scene, uint8_t *sender, uint8_t *variant, NpSpawn *out, size_t cap) {
+    size_t n = 0;
+    AcquireSRWLockExclusive(&objs_lock);
+    if (session && session == objs_session && scene && scene == objs_in_scene && spawns_in_r != spawns_in_w) {
+        const unsigned at = spawns_in_r++ % SPAWN_IN_SLOTS;
+        if (spawns_in[at].count <= cap)
+            *sender = spawns_in[at].sender, *variant = spawns_in[at].variant, memcpy(out, spawns_in[at].e, spawns_in[at].count * sizeof *out),
+            n = spawns_in[at].count;
     }
     ReleaseSRWLockExclusive(&objs_lock);
     return n;

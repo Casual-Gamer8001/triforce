@@ -122,7 +122,24 @@ enum {
        hand-over moves the whole group. A server before relays it to the whole lobby (a kind it does not know): each game drops
        it, and the bosses there are plain enemies (NP_OBJ_BOSS unknown) */
     NP_EV_OBJ_GROUP = 12,
+    /* the enemies a game makes on its own that the enemy sync leaves to each game (the field's Stalchildren and Poes, the
+       Peahat's larvae: host/netplay_spawns.c): NpObjs (the map), then its count NpSpawn; each other game in that place (either
+       age) makes a free copy of its own of each, as it is made. Relayed to the whole lobby by every server (a kind it does not
+       know); a build before drops it */
+    NP_EV_SPAWN = 13,
 };
+typedef struct {
+    uint32_t id;       /* (the maker's own count: with the event's sender, one spawn in every game) */
+    uint8_t step;      /* (NP_SPAWN_MADE: it appeared there; NP_SPAWN_GONE: it left its maker's game alive, its copies go too) */
+    uint8_t pad[3];
+    char name[40];     /* (its actor's name, Enemy_...: terminated) */
+    float pos[3];
+    float yaw;         /* (radians about the up axis: atan2 of its rows' [2] and [0]) */
+} NpSpawn;
+_Static_assert(sizeof(NpSpawn) == 64, "NpSpawn is sent as it is: no padding");
+enum { NP_SPAWN_MADE = 0, NP_SPAWN_GONE = 1 };
+#define NP_SPAWN_NAME 40
+#define NP_SPAWNS_EVENT_MOST 32   /* (an event's entries at most) */
 typedef struct {
     uint8_t len;       /* (the name's length, 1 to NP_SOUND_NAME_MOST) */
     uint8_t flags;     /* (NP_SOUND_OCARINA: an Ocarina note, the game's "Ocarina" sound user's; NP_SOUND_PIECE: a piece's in
