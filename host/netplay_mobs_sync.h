@@ -270,13 +270,19 @@ int npm_lives(const NpmSync *s, NpmActor *out, uint8_t *die, int cap);
 /* what the Life step's hook S cut off a held copy's sums (a hit of ours that would have killed it here): ours, for its owner */
 void npm_life_cut(NpmSync *s, uint64_t key, int32_t amount, int64_t now);
 /* a copy's own animation as read before the owner's is put back on it (each frame it is shown): 1 while the owner's is not to be
-   put over it (a boss's own stun, NPM_STUN_SHOW_NS from its start). A stun is the copy's own only when it begins while the owner's
-   enemy is in none (one it began as the owner's is not, nor while it still plays after the owner's ended: Squadala's
-   TakeOwnStuns); at its start it is said to its owner as a DAMAGE of 0 (once in NPM_STUN_NS at most) */
+   put over it (a boss's own stun, NPM_STUN_SHOW_NS from its start; a boss's own intro, as long as it plays). A stun is the copy's
+   own only when it begins while the owner's enemy is in none (one it began as the owner's is not, nor while it still plays after
+   the owner's ended: Squadala's TakeOwnStuns); at its start it is said to its owner as a DAMAGE of 0 (once in NPM_STUN_NS at
+   most). A boss's own intro (an event's animation, npm_event_anim) begun while its owner's boss still waits for its fight
+   (npm_wait_anim) is said the same way: our game woke it, so the server hands it to us, as to a stunner */
 int npm_own_anim(NpmSync *s, uint64_t key, const char *anim, int64_t now);
 /* an animation a stun of a boss or its part (boss 1), or of a plain enemy (boss 0): Squadala's IsStunAnimation and
    IsPlainStunAnimation */
 int npm_stun_anim(const char *name, int boss);
+/* an animation an event plays on an actor (a cut's "C01-...", "C03_00-...", an AS file's "AS-...", any "Dm_..."), never one of
+   its own moves ("CeilingMove", "Climb_All"); one a boss waits for its fight in (Gohma's "Sleep", "Pre_Battle_...") */
+int npm_event_anim(const char *name);
+int npm_wait_anim(const char *name);
 /* the notes since the last take, for the log (how many; cleared) */
 int npm_take_notes(NpmSync *s, char (*out)[NPM_NOTE], int cap);
 

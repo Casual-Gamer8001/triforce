@@ -1043,6 +1043,10 @@ def check_source():
           "netplay_mobs.c: a dungeon not read at a new map, or our copies of the others' sets kept past another join in the same map")
     check("npm_set_key(h, sync.self) == key) || set_copy_is(a, key)" in mobs,
           "netplay_mobs.c: ours in our set or our copy of another's not told an enemy (not placed, played, held or deleted)")
+    own = block(mobs, "static void own_read(const NpmShow *w, int64_t now) {")
+    check("} else\n                own_read(w, now);" in frame and "sync.o[i].boss == NPB_NONE) return;" in own and
+          "if (npm_event_anim(now_name)) npm_own_anim(&sync, w->key, now_name, now);" in own and "put_pose" not in own and
+          "PLAY_FN" not in own, "netplay_mobs.c: in our own event a boss copy's own intro is not told to the rules, or is written")
     check("npm_walk_seen(&sync, key, a, name, &r, now)" in frame and "if (!key || key == ~0ULL) continue;" in frame and
           "if (!r.has_life && !boss) continue;" in frame and "const int boss = bosses ? npb_kind(name) : NPB_NONE;" in frame,
           "netplay_mobs.c: an enemy the game made, or one with no life, is followed (a boss's alone with HOS_NETPLAY_BOSSES=1)")
