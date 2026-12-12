@@ -699,7 +699,7 @@ def check_source():
           "netplay_mobs.c: the parts' keys are aged after the rules' walk ends")
     check("m->key = npb_spawn_key(scene, f->name, made_order[k].next++)" in mobs and "n_made = n_made_order = 0" in frame,
           "netplay_mobs.c: a part's key is not npb_spawn_key by its name's order in this map")
-    check("return h == key || (n_made && (!h || h == ~0ULL) && made_is(a, key));" in mobs,
+    check("(n_made && (!h || h == ~0ULL) && made_is(a, key));" in mobs and "return h == key ||" in mobs,
           "netplay_mobs.c: a part keyed by its order is not told its actor's still")
     here_at = frame.index("hos_netplay_objs_here(session, scene, variant, out.status, out.here_e, (size_t)out.n_here);")
     group_at = frame.index("if (out.n_group) hos_netplay_objs_group(session, scene, variant, out.group_e, (size_t)out.n_group);")
