@@ -1129,8 +1129,7 @@ static void scaling_frame(int64_t now, int probe) {
     int n = 0, players = 1, boss_awake = 0;
     const int have = hos_netplay_lobby_play(s);
     if (have) {
-        players = __builtin_popcount(hos_netplay_audience());
-        if (players < 1) players = 1;
+        players = 1 + __builtin_popcount(hos_netplay_audience());   /* (the others in our map, as the server tells: and us) */
         const int hp_enemy = s[NP_PLAY_ENEMY_HP] ? s[NP_PLAY_ENEMY_HP] * players : 1, hp_boss = s[NP_PLAY_BOSS_HP] ? s[NP_PLAY_BOSS_HP] * players : 1;
         for (int i = 0; i < sync.n; i++) {
             const NpmObj *o = &sync.o[i];

@@ -127,7 +127,7 @@ def sources():
           "netplay_mobs.c: scaling an enemy we do not run, or a boss by the enemy row")
     check("boss_awake ? NP_PLAY_BOSS_DAMAGE : NP_PLAY_ENEMY_DAMAGE" in frame and "mul[n] = 1" in frame,
           "netplay_mobs.c: our Link's damage not by the boss row while a boss is awake")
-    check("__builtin_popcount(hos_netplay_audience())" in frame, "netplay_mobs.c: the players in the map not counted")
+    check("players = 1 + __builtin_popcount(hos_netplay_audience());" in frame, "netplay_mobs.c: the players in the map not counted (the others and us)")
     each = mobs[mobs.index("if (session && !paused) {   /* (each frame"):]
     check(each.index("scaling_frame(now, probe);") < each.index("put_pose(c, w);"), "netplay_mobs.c: the scaling does not run each frame in a lobby")
 
