@@ -773,6 +773,22 @@ int hos_oot_is_player(Ctx *c, uint64_t actor) {
    saw them at his last update (0: none, which it is at 1x and with the tools off) */
 static uint64_t oot_speed_controller;
 static int oot_speed_percent = 100;
+/* ((Triforce) NetPlay's lobby scaling: the enemies' controllers sped up and their percent, published once a frame) */
+#define ENEMY_SPEED_MOST 96
+static uint64_t enemy_speed_ctl[ENEMY_SPEED_MOST];
+static uint32_t enemy_speed_pct[ENEMY_SPEED_MOST], enemy_speed_n, enemy_speed_scaled;
+/* host/netplay_mobs.c, the game's thread: the enemies' character controllers to speed up and each one's percent (n; 0 none) */
+void hos_oot_enemy_speed_set(const uint64_t *controllers, const uint32_t *percent, size_t n) {
+    uint32_t count = 0;
+    __atomic_store_n(&enemy_speed_n, 0, __ATOMIC_RELEASE);   /* (none read while the list is written) */
+    for (size_t i = 0; i < n && count < ENEMY_SPEED_MOST; i++)
+        if (controllers[i] && percent[i] > 100)
+            __atomic_store_n(&enemy_speed_pct[count], percent[i], __ATOMIC_RELAXED),
+            __atomic_store_n(&enemy_speed_ctl[count], controllers[i], __ATOMIC_RELAXED), count++;
+    __atomic_store_n(&enemy_speed_n, count, __ATOMIC_RELEASE);
+}
+/* the probe's: forward speeds of enemies scaled since the start */
+uint32_t hos_oot_enemy_speed_scaled(void) { return __atomic_load_n(&enemy_speed_scaled, __ATOMIC_RELAXED); }
 
 /* A character controller's forward speed being set (nx2/oot_patches.py patch_cct_speed: s0, in metres a second, or a frame
    when per_second is 0): Link's is scaled by the tool while it is above 1x and the player steers him (a scene's walk, as the
@@ -780,7 +796,26 @@ static int oot_speed_percent = 100;
    run is 4.5): a ledge climb sets some 55 for a frame, and scaled it threw him past the ledge. Every other controller, and
    Link's at 1x, as the game set it: the call returns at its first line */
 void hos_oot_cct_speed(Ctx *c, uint64_t controller, int per_second) {
-    if (!controller || controller != __atomic_load_n(&oot_speed_controller, __ATOMIC_RELAXED)) return;
+    if (!controller) return;
+    if (controller != __atomic_load_n(&oot_speed_controller, __ATOMIC_RELAXED)) {
+        /* ((Triforce) NetPlay's lobby scaling, the Enemy and Boss Speed rows: an enemy our game runs, its controller and percent as
+           host/netplay_mobs.c published them this frame (hos_oot_enemy_speed_set): its forward speed scaled the same way, up to
+           30 m/s as scaled) */
+        const uint32_t n = __atomic_load_n(&enemy_speed_n, __ATOMIC_ACQUIRE);
+        for (uint32_t i = 0; i < n && i < ENEMY_SPEED_MOST; i++) {
+            if (__atomic_load_n(&enemy_speed_ctl[i], __ATOMIC_RELAXED) != controller) continue;
+            const int pct = (int)__atomic_load_n(&enemy_speed_pct[i], __ATOMIC_RELAXED);
+            float speed;
+            memcpy(&speed, &c->vreg[0][0], sizeof speed);
+            const float scaled = speed * (pct / 100.0f);
+            if (pct > 100 && fabsf(scaled) * (per_second ? 1.0f : 60.0f) <= 30.0f) {
+                memcpy(&c->vreg[0][0], &scaled, sizeof scaled);
+                __atomic_fetch_add(&enemy_speed_scaled, 1, __ATOMIC_RELAXED);
+            }
+            return;
+        }
+        return;
+    }
     const int percent = __atomic_load_n(&oot_speed_percent, __ATOMIC_RELAXED);
     int hos_move_stick_held(void);   /* host/nn_hid.c */
     if (percent <= 100 || percent > 400 || !hos_move_stick_held()) return;

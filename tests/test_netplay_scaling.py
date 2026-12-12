@@ -1,0 +1,177 @@
+"""NetPlay's lobby scaling (Amber's 12-11 rows): the NetPlay tab's six rows (enemy HP, damage and speed; boss HP, damage and
+speed: Default, or 1 to 3 times the players in the map), said by the lobby's maker as NP_EV_LOBBY_PLAY and applied in the
+Life step's hook S (host/netplay.c the network, host/netplay_mobs.c the game's thread, host/netplay_mobs_hooks.c the hook,
+gpu/vk the rows; no game).
+
+- The protocol: NP_EV_LOBBY_PLAY is an event kind of its own (not an enemies' one: every server relays it to the lobby), its
+  entry NpLobbyPlay of 8 bytes; NpRules stays 4 bytes (the servers check its size).
+- The harness builds host/netplay_mobs_hooks.c and runs hook S: an enemy's sum divided by its factor with the rest carried
+  to its next step (1 + 1 at 2x: 0 then 1), our Link's multiplied, a heal or nothing left alone, a component not listed or
+  a table not published lately left alone, a slot taken by another component starts its carry at 0, a factor under 2 is
+  never listed.
+- The sources: the maker's six rows are read from the options when it makes the lobby; the maker says them every 3 s, a
+  player holding them after 6 s heard of nothing (and half a second more each player id); a maker never takes another's;
+  a join forgets them unless we made the lobby; the game's side scales the enemies we run (a boss by the boss row) and our
+  Link's damage (the boss row while a boss is awake), each frame in a lobby; the menu has the six rows with their keys.
+"""
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+RUN_ALL_ARGS = ["--cc", "gcc"]
+
+ROOT = Path(__file__).resolve().parents[1]
+HOST = ROOT / "host"
+VK = ROOT / "gpu" / "vk"
+
+failures = []
+
+
+def check(ok, what):
+    if not ok:
+        failures.append(what)
+        print("FAIL:", what)
+
+
+HARNESS = r'''
+#include "netplay_mobs_hooks.c"
+#include <stdio.h>
+static int failures;
+#define CHECK(x) do { if (!(x)) { printf("FAIL line %d: %s\n", __LINE__, #x); failures++; } } while (0)
+int main(void) {
+    const uint64_t enemy = 0x80001000ULL, link = 0x80002000ULL, other = 0x80003000ULL;
+    /* (nothing published: as it was) */
+    CHECK(hos_netplay_mobs_life_step(enemy, 10, 3) == 3);
+    uint64_t lives[3] = {enemy, link, other};
+    uint8_t factor[3] = {2, 3, 1}, mul[3] = {0, 1, 0};
+    hos_netplay_mobs_beat();
+    hos_netplay_mobs_scale_set(lives, factor, mul, 3);
+    CHECK(hos_netplay_mobs_life_step(enemy, 10, 1) == 0);   /* (1 at 2x: 0, the 1 kept) */
+    CHECK(hos_netplay_mobs_life_step(enemy, 10, 1) == 1);   /* (then 1) */
+    CHECK(hos_netplay_mobs_life_step(enemy, 10, 5) == 2);   /* (5: 2, 1 kept) */
+    CHECK(hos_netplay_mobs_life_step(enemy, 10, 1) == 1);
+    CHECK(hos_netplay_mobs_life_step(enemy, 10, 0) == 0 && hos_netplay_mobs_life_step(enemy, 10, -4) == -4);   /* (nothing, a heal) */
+    CHECK(hos_netplay_mobs_life_step(link, 12, 2) == 6);   /* (our Link at 3x) */
+    CHECK(hos_netplay_mobs_life_step(other, 10, 4) == 4);  /* (a factor under 2 is never listed) */
+    CHECK(hos_netplay_mobs_life_step(0x80004000ULL, 10, 4) == 4);   /* (not listed) */
+    /* (another component in the enemy's slot: its carry starts at 0) */
+    CHECK(hos_netplay_mobs_life_step(enemy, 10, 1) == 0);   /* (1 kept for the enemy) */
+    uint64_t two[1] = {other};
+    uint8_t f2[1] = {2}, m2[1] = {0};
+    hos_netplay_mobs_scale_set(two, f2, m2, 1);
+    CHECK(hos_netplay_mobs_life_step(other, 10, 1) == 0);   /* (not the enemy's kept 1) */
+    CHECK(hos_netplay_mobs_life_step(enemy, 10, 4) == 4);   /* (the enemy no longer listed) */
+    /* (not published in the last 4 heads: as it was) */
+    for (int i = 0; i < 6; i++) hos_netplay_mobs_beat();
+    CHECK(hos_netplay_mobs_life_step(other, 10, 6) == 6);
+    uint32_t cn[3];
+    hos_netplay_mobs_scale_counts(cn);
+    CHECK(cn[1] == 6 && cn[2] == 1 && cn[0] == 7);
+    printf("SCALING %d\n", failures);
+    return failures ? 1 : 0;
+}
+'''
+
+
+def build_and_run(cc, tmp):
+    shutil.copy(HOST / "netplay_mobs_hooks.c", tmp / "netplay_mobs_hooks.c")
+    (tmp / "harness.c").write_text(HARNESS, encoding="utf-8")
+    exe = tmp / ("harness.exe" if os.name == "nt" else "harness")
+    cmd = cc.split() + ["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-I", str(tmp),
+                        str(tmp / "harness.c"), "-o", str(exe)]
+    built = subprocess.run(cmd, capture_output=True, text=True)
+    if built.returncode:
+        print(built.stdout, built.stderr)
+        check(False, "the harness does not build")
+        return
+    ran = subprocess.run([str(exe)], capture_output=True, text=True)
+    print(ran.stdout.strip())
+    check(ran.returncode == 0 and "SCALING 0" in ran.stdout, "hook S's scaling")
+
+
+def sources():
+    proto = (HOST / "netplay_proto.h").read_text(encoding="utf-8")
+    check("NP_EV_LOBBY_PLAY = 15," in proto and '_Static_assert(sizeof(NpLobbyPlay) == 8' in proto,
+          "netplay_proto.h: NP_EV_LOBBY_PLAY is not 15, or NpLobbyPlay not 8 bytes")
+    check('_Static_assert(sizeof(NpRules)' not in proto or 'sizeof(NpRules) == 4' in proto, "netplay_proto.h: NpRules changed size")
+    entry = proto[proto.index("static inline size_t np_obj_entry"):]
+    entry = entry[:entry.index("\n}") + 2]
+    check("NP_EV_LOBBY_PLAY" not in entry, "netplay_proto.h: NP_EV_LOBBY_PLAY is an enemies' event")
+
+    net = (HOST / "netplay.c").read_text(encoding="utf-8")
+    create = net[net.index("case NP_CREATE_ASK:"):]
+    create = create[:create.index("return send_frame(conn.fd, NP_CREATE, create, sizeof create);")]
+    for key in ("np_scaling", "np_enemy_damage", "np_enemy_speed", "np_boss_hp", "np_boss_damage", "np_boss_speed"):
+        check('"%s"' % key in create, "netplay.c: the lobby is made without its %s row" % key)
+    check("play_making = 1" in create, "netplay.c: making a lobby does not make us its play's maker")
+    joined = net[net.index("case NP_JOINED: {"):]
+    joined = joined[:joined.index("return 1;")]
+    check("play_maker = play_making, play_making = 0, play_have = play_maker" in joined, "netplay.c: a join keeps another lobby's play")
+    recv = net[net.index("(p[1] | p[2] << 8) == NP_EV_LOBBY_PLAY"):]
+    recv = recv[:recv.index("} else if")]
+    check("!play_maker" in recv and "lp.version == 1" in recv and "lp.scaling[k] <= 3" in recv,
+          "netplay.c: the maker takes another's play, or one unchecked")
+    say = net[net.index("(the lobby's play: said by its maker every 3 s"):]
+    say = say[:say.index("if (alive && my_id && scene_sent && now >= next_objs)")]
+    check("now - play_said_at >= 3000000000LL" in say and "6000000000LL + 500000000LL * (int64_t)my_id" in say and
+          "(play_maker || now - play_heard_at >= quiet)" in say, "netplay.c: the play is not said every 3 s by its maker, or by one holder")
+
+    mobs = (HOST / "netplay_mobs.c").read_text(encoding="utf-8")
+    frame = mobs[mobs.index("static void scaling_frame(int event, int64_t now, int probe) {"):]
+    frame = frame[:frame.index("\n}\n")]
+    check("o->role != NPM_OWNER" in frame and "hp_boss : hp_enemy" in frame and "component(o->actor, 0x2b8)" in frame,
+          "netplay_mobs.c: scaling an enemy we do not run, or a boss by the enemy row")
+    check("boss_awake ? NP_PLAY_BOSS_DAMAGE : NP_PLAY_ENEMY_DAMAGE" in frame and "mul[n] = 1" in frame,
+          "netplay_mobs.c: our Link's damage not by the boss row while a boss is awake")
+    check("players = 1 + __builtin_popcount(hos_netplay_audience());" in frame, "netplay_mobs.c: the players in the map not counted (the others and us)")
+    each = mobs[mobs.index("if (session && !paused) {   /* (each frame"):]
+    check(each.index("scaling_frame(event, now, probe);") < each.index("put_pose(c, w);"), "netplay_mobs.c: the scaling does not run each frame in a lobby")
+
+    main = (HOST / "hos_main.c").read_text(encoding="utf-8")
+    cct = main[main.index("void hos_oot_cct_speed(Ctx *c, uint64_t controller, int per_second) {"):]
+    cct = cct[:cct.index("\n}\n")]
+    check("enemy_speed_ctl[i], __ATOMIC_RELAXED) != controller" in cct and "<= 30.0f" in cct and cct.index("enemy_speed_n") <
+          cct.index("hos_move_stick_held"), "hos_main.c: an enemy's forward speed not scaled by its row, or past 30 m/s")
+    check("hos_oot_enemy_speed_set(ctls, pcts, (size_t)nc);" in frame + mobs and "static uint64_t cct_of(uint64_t actor) {" in mobs and
+          "ld64(p) == CCT_VTABLE" in mobs, "netplay_mobs.c: the enemies we run are not sped up through their controllers")
+    check("rates_frame(sped, sped_keys, sped_by, ns);" in frame + mobs and "sp >= 2 && !event" in mobs and
+          "if (cur == rates[j].wrote) base = rates[j].base;" in mobs and "memcpy(GP(rates[j].slot + 0xd4), &rates[j].base, 4);" in mobs,
+          "netplay_mobs.c: the enemies we run do not play their animations faster by their speed row, or keep it in our events")
+    menu = (VK / "vk_menu.cpp").read_text(encoding="utf-8")
+    for name, key in (("Enemy HP", "np_scaling"), ("Enemy Damage", "np_enemy_damage"), ("Enemy Speed", "np_enemy_speed"),
+                      ("Boss HP", "np_boss_hp"), ("Boss Damage", "np_boss_damage"), ("Boss Speed", "np_boss_speed")):
+        check('{TAB_NETPLAY, "%s", &opts.%s' % (name, key) in menu and '"%s"}' % key in menu, "vk_menu.cpp: no %s row" % name)
+    api = (VK / "vk_api.h").read_text(encoding="utf-8")
+    check("HOS_OPT_NP_ENEMY_DAMAGE = 482" in api and "HOS_OPT_NP_BOSS_SPEED = 486" in api, "vk_api.h: the rows' options")
+    replay = (VK / "vk_replay.cpp").read_text(encoding="utf-8")
+    for opt, field in (("HOS_OPT_NP_ENEMY_DAMAGE", "np_enemy_damage"), ("HOS_OPT_NP_ENEMY_SPEED", "np_enemy_speed"),
+                       ("HOS_OPT_NP_BOSS_HP", "np_boss_hp"), ("HOS_OPT_NP_BOSS_DAMAGE", "np_boss_damage"),
+                       ("HOS_OPT_NP_BOSS_SPEED", "np_boss_speed")):
+        check("if (id == %s) return opts.%s;" % (opt, field) in replay, "vk_replay.cpp: %s not given" % opt)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--cc", default="gcc")
+    a = ap.parse_args()
+    sources()
+    tmp = Path(tempfile.mkdtemp(prefix="np_scaling_"))
+    try:
+        build_and_run(a.cc, tmp)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    if failures:
+        print("%d FAILED" % len(failures))
+        return 1
+    print("PASS: netplay scaling: the protocol (a kind of its own, 8 bytes, NpRules as it was), hook S (an enemy's damage divided "
+          "with its rest carried, our Link's multiplied, a heal, an unlisted or stale one, a slot's new carry), the network (made "
+          "with the six rows, said every 3 s by the maker or one holder, a join forgets), the game's side and the six rows")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -133,7 +133,19 @@ enum {
        AI through the same two game functions, so its AI is in the owner's state (a hit on its weak point counts there as in
        the owner's game). Relayed to the whole lobby by every server (a kind it does not know); a build before drops it */
     NP_EV_BOSS_VERB = 14,
+    /* the lobby's play as its maker chose it (the NetPlay tab's scaling rows: gpu/vk/vk_menu.cpp): NpLobbyPlay, said by the
+       maker every 3 s and by any player holding it once the maker has gone quiet, so a player who joins late has it. A kind of
+       its own, not in NpRules (4 bytes the servers check, its spare bits too few): relayed to the whole lobby by every server;
+       a build before drops it */
+    NP_EV_LOBBY_PLAY = 15,
 };
+typedef struct {
+    uint8_t version;     /* (1) */
+    uint8_t pad;
+    uint8_t scaling[6];  /* (NP_PLAY_*: 0 the game's own, 1 to 3: that many times the players in the map, Amber's 12-11 rule) */
+} NpLobbyPlay;
+_Static_assert(sizeof(NpLobbyPlay) == 8, "NpLobbyPlay is sent as it is: no padding");
+enum { NP_PLAY_ENEMY_HP = 0, NP_PLAY_ENEMY_DAMAGE, NP_PLAY_ENEMY_SPEED, NP_PLAY_BOSS_HP, NP_PLAY_BOSS_DAMAGE, NP_PLAY_BOSS_SPEED };
 typedef struct {
     uint64_t key;      /* (the boss's: its NpObj key, kind 0) */
     uint32_t seq;      /* (the sender's verbs of it, counted from 1 for each run of it it owns) */

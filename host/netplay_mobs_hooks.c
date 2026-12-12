@@ -210,6 +210,64 @@ static int kept_has(uint64_t life) {
         if (__atomic_load_n(&kept[i], __ATOMIC_ACQUIRE) == life) return 1;
     return 0;
 }
+
+/* ---- the lobby's scaling (NP_EV_LOBBY_PLAY, Amber's 12-11 rows): the Life components it applies to, as published once a frame
+   by host/netplay_mobs.c: an enemy our game runs (its damage sum divided by its factor, the rest carried to its next hit:
+   Squadala's coop_difficulty.cpp, its life scaled through the damage it takes, nothing written into it) or our Link (his
+   multiplied). A component no longer listed is let go with its carry; a table not published lately scales nothing ---- */
+#define SCALE_MOST 96
+static uint64_t scale_key[SCALE_MOST];      /* (its component | 1 when multiplied; 0 none) */
+static uint32_t scale_factor[SCALE_MOST];
+static int32_t scale_carry[SCALE_MOST];
+static uint32_t scale_at, scale_n, scale_steps, scale_cut, scale_raised;
+
+/* the game's thread: the components scaled now (n of them; factor 2 to 9 each; mul 1: multiplied, 0: divided) */
+void hos_netplay_mobs_scale_set(const uint64_t *lives, const uint8_t *factor, const uint8_t *mul, size_t n) {
+    uint32_t count = 0;
+    for (size_t j = 0; j < n && count < SCALE_MOST; j++) {
+        if (!lives[j] || (lives[j] & 7) || factor[j] < 2) continue;
+        const uint64_t want = lives[j] | (mul[j] ? 1ULL : 0);
+        if (__atomic_load_n(&scale_key[count], __ATOMIC_RELAXED) != want) {   /* (another's slot now: its carry starts at 0) */
+            __atomic_store_n(&scale_key[count], 0, __ATOMIC_RELEASE);
+            __atomic_store_n(&scale_carry[count], 0, __ATOMIC_RELAXED);
+            __atomic_store_n(&scale_factor[count], factor[j], __ATOMIC_RELAXED);
+            __atomic_store_n(&scale_key[count], want, __ATOMIC_RELEASE);
+        } else __atomic_store_n(&scale_factor[count], factor[j], __ATOMIC_RELAXED);
+        count++;
+    }
+    for (uint32_t i = count; i < SCALE_MOST; i++)
+        if (__atomic_load_n(&scale_key[i], __ATOMIC_RELAXED)) __atomic_store_n(&scale_key[i], 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&scale_n, count, __ATOMIC_RELAXED);
+    __atomic_store_n(&scale_at, __atomic_load_n(&beat, __ATOMIC_RELAXED), __ATOMIC_RELEASE);
+}
+
+/* (this frame's damage sum as the scaling has it: an enemy of ours divided, its remainder carried; our Link multiplied) */
+static int32_t scale_step(uint64_t life, int32_t sum) {
+    if (sum <= 0 || !life || (life & 7) || !__atomic_load_n(&scale_n, __ATOMIC_RELAXED)) return sum;
+    if (__atomic_load_n(&beat, __ATOMIC_RELAXED) - __atomic_load_n(&scale_at, __ATOMIC_ACQUIRE) > HOLD_BEATS) return sum;   /* (not lately) */
+    for (int i = 0; i < SCALE_MOST; i++) {
+        const uint64_t k = __atomic_load_n(&scale_key[i], __ATOMIC_ACQUIRE);
+        if (!k || (k & ~7ULL) != life) continue;
+        const int32_t f = (int32_t)__atomic_load_n(&scale_factor[i], __ATOMIC_RELAXED);
+        if (f < 2) return sum;
+        __atomic_fetch_add(&scale_steps, 1, __ATOMIC_RELAXED);
+        if (k & 1ULL) {   /* (our Link: more) */
+            __atomic_fetch_add(&scale_raised, 1, __ATOMIC_RELAXED);
+            return sum > INT32_MAX / f ? INT32_MAX : sum * f;
+        }
+        const int32_t total = sum + __atomic_load_n(&scale_carry[i], __ATOMIC_RELAXED);   /* (an enemy of ours: less, the rest kept) */
+        __atomic_store_n(&scale_carry[i], total % f, __ATOMIC_RELAXED);
+        __atomic_fetch_add(&scale_cut, 1, __ATOMIC_RELAXED);
+        return total / f;
+    }
+    return sum;
+}
+
+/* the probe's: steps scaled, of them divided (an enemy's) and multiplied (our Link's), since the start */
+void hos_netplay_mobs_scale_counts(uint32_t out[3]) {
+    out[0] = __atomic_load_n(&scale_steps, __ATOMIC_RELAXED), out[1] = __atomic_load_n(&scale_cut, __ATOMIC_RELAXED);
+    out[2] = __atomic_load_n(&scale_raised, __ATOMIC_RELAXED);
+}
 static void kept_add(uint64_t life) {   /* (the newest KEPT_MOST: a new one takes the oldest's slot) */
     if (kept_has(life)) return;
     __atomic_store_n(&kept[__atomic_fetch_add(&kept_next, 1, __ATOMIC_RELAXED) % KEPT_MOST], life, __ATOMIC_RELEASE);
@@ -219,6 +277,7 @@ static void kept_add(uint64_t life) {   /* (the newest KEPT_MOST: a new one take
 /* hook S, any thread: this frame's damage sum for that Life component (now: its life before the step), changed for a copy */
 int32_t hos_netplay_mobs_life_step(uint64_t life, int32_t now, int32_t sum) {
     __atomic_fetch_add(&life_steps, 1, __ATOMIC_RELAXED);
+    sum = scale_step(life, sum);   /* (the lobby's scaling first: an enemy we run takes less, our Link more) */
     if (now > 0 && __atomic_load_n(&kept_any, __ATOMIC_ACQUIRE))   /* (alive again: a death kept before is over) */
         for (int i = 0; i < KEPT_MOST; i++) {
             uint64_t was = life;

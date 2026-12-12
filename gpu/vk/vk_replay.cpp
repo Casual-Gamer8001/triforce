@@ -11751,6 +11751,11 @@ void fill_replay_table(MkwVkRenderer& t) {
         if (id == HOS_OPT_LEDGE_JUMP) return opts.ledge_jump;
         if (id == HOS_OPT_NP_FRIENDLY_FIRE) return opts.np_friendly_fire;
         if (id == HOS_OPT_NP_SCALING) return opts.np_scaling;
+        if (id == HOS_OPT_NP_ENEMY_DAMAGE) return opts.np_enemy_damage;
+        if (id == HOS_OPT_NP_ENEMY_SPEED) return opts.np_enemy_speed;
+        if (id == HOS_OPT_NP_BOSS_HP) return opts.np_boss_hp;
+        if (id == HOS_OPT_NP_BOSS_DAMAGE) return opts.np_boss_damage;
+        if (id == HOS_OPT_NP_BOSS_SPEED) return opts.np_boss_speed;
         if (id == HOS_OPT_AIM_VIEW) return opts.aim_view;
         if (id == HOS_OPT_DISPLAY_CAP) return fps_cap::of_display(display_refresh_mhz());   // (Monitor's rate: host/nn_vi.c fps_max)
         // ((Triforce) the HUD position and Menu sides rows as they are now: host/hos_wide_ui.c, each present)
