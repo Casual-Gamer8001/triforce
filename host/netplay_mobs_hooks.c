@@ -212,27 +212,29 @@ static int kept_has(uint64_t life) {
 }
 
 /* ---- the lobby's scaling (NP_EV_LOBBY_PLAY, Amber's 12-11 rows): the Life components it applies to, as published once a frame
-   by host/netplay_mobs.c: an enemy our game runs (its damage sum divided by its factor, the rest carried to its next hit:
-   Squadala's coop_difficulty.cpp, its life scaled through the damage it takes, nothing written into it) or our Link (his
-   multiplied). A component no longer listed is let go with its carry; a table not published lately scales nothing ---- */
+   by host/netplay_mobs.c: an enemy our game runs (its damage sum divided by its multiplier, a percent over 100, the rest carried
+   to its next hit in hundredths: Squadala's coop_difficulty.cpp, its life scaled through the damage it takes, nothing written into
+   it) or our Link (his multiplied, the rest carried the same). A component no longer listed is let go with its carry; a table not
+   published lately scales nothing ---- */
 #define SCALE_MOST 96
+#define SCALE_PCT_MOST 4000   /* (a multiplier past 40x taken as a mistake: not scaled) */
 static uint64_t scale_key[SCALE_MOST];      /* (its component | 1 when multiplied; 0 none) */
-static uint32_t scale_factor[SCALE_MOST];
+static uint32_t scale_pct[SCALE_MOST];      /* (its multiplier: a percent, over 100) */
 static int32_t scale_carry[SCALE_MOST];
 static uint32_t scale_at, scale_n, scale_steps, scale_cut, scale_raised;
 
-/* the game's thread: the components scaled now (n of them; factor 2 to 9 each; mul 1: multiplied, 0: divided) */
-void hos_netplay_mobs_scale_set(const uint64_t *lives, const uint8_t *factor, const uint8_t *mul, size_t n) {
+/* the game's thread: the components scaled now (n of them; each one's percent, over 100 (110 to 4000); mul 1: multiplied, 0: divided) */
+void hos_netplay_mobs_scale_set(const uint64_t *lives, const uint32_t *pct, const uint8_t *mul, size_t n) {
     uint32_t count = 0;
     for (size_t j = 0; j < n && count < SCALE_MOST; j++) {
-        if (!lives[j] || (lives[j] & 7) || factor[j] < 2) continue;
+        if (!lives[j] || (lives[j] & 7) || pct[j] <= 100 || pct[j] > SCALE_PCT_MOST) continue;
         const uint64_t want = lives[j] | (mul[j] ? 1ULL : 0);
         if (__atomic_load_n(&scale_key[count], __ATOMIC_RELAXED) != want) {   /* (another's slot now: its carry starts at 0) */
             __atomic_store_n(&scale_key[count], 0, __ATOMIC_RELEASE);
             __atomic_store_n(&scale_carry[count], 0, __ATOMIC_RELAXED);
-            __atomic_store_n(&scale_factor[count], factor[j], __ATOMIC_RELAXED);
+            __atomic_store_n(&scale_pct[count], pct[j], __ATOMIC_RELAXED);
             __atomic_store_n(&scale_key[count], want, __ATOMIC_RELEASE);
-        } else __atomic_store_n(&scale_factor[count], factor[j], __ATOMIC_RELAXED);
+        } else __atomic_store_n(&scale_pct[count], pct[j], __ATOMIC_RELAXED);
         count++;
     }
     for (uint32_t i = count; i < SCALE_MOST; i++)
@@ -248,17 +250,20 @@ static int32_t scale_step(uint64_t life, int32_t sum) {
     for (int i = 0; i < SCALE_MOST; i++) {
         const uint64_t k = __atomic_load_n(&scale_key[i], __ATOMIC_ACQUIRE);
         if (!k || (k & ~7ULL) != life) continue;
-        const int32_t f = (int32_t)__atomic_load_n(&scale_factor[i], __ATOMIC_RELAXED);
-        if (f < 2) return sum;
+        const int64_t p = (int64_t)__atomic_load_n(&scale_pct[i], __ATOMIC_RELAXED);
+        if (p <= 100) return sum;
         __atomic_fetch_add(&scale_steps, 1, __ATOMIC_RELAXED);
-        if (k & 1ULL) {   /* (our Link: more) */
+        const int64_t carry = __atomic_load_n(&scale_carry[i], __ATOMIC_RELAXED);
+        if (k & 1ULL) {   /* (our Link: more, the hundredths kept) */
+            const int64_t total = (int64_t)sum * p + carry;
+            __atomic_store_n(&scale_carry[i], (int32_t)(total % 100), __ATOMIC_RELAXED);
             __atomic_fetch_add(&scale_raised, 1, __ATOMIC_RELAXED);
-            return sum > INT32_MAX / f ? INT32_MAX : sum * f;
+            return total / 100 > INT32_MAX ? INT32_MAX : (int32_t)(total / 100);
         }
-        const int32_t total = sum + __atomic_load_n(&scale_carry[i], __ATOMIC_RELAXED);   /* (an enemy of ours: less, the rest kept) */
-        __atomic_store_n(&scale_carry[i], total % f, __ATOMIC_RELAXED);
+        const int64_t total = (int64_t)sum * 100 + carry;   /* (an enemy of ours: less, the rest kept in hundredths) */
+        __atomic_store_n(&scale_carry[i], (int32_t)(total % p), __ATOMIC_RELAXED);
         __atomic_fetch_add(&scale_cut, 1, __ATOMIC_RELAXED);
-        return total / f;
+        return (int32_t)(total / p);
     }
     return sum;
 }

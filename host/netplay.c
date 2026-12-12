@@ -602,8 +602,8 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
                 {HOS_OPT_NP_ENEMY_DAMAGE, "np_enemy_damage"}, {HOS_OPT_NP_ENEMY_SPEED, "np_enemy_speed"}, {HOS_OPT_NP_BOSS_HP, "np_boss_hp"},
                 {HOS_OPT_NP_BOSS_DAMAGE, "np_boss_damage"}, {HOS_OPT_NP_BOSS_SPEED, "np_boss_speed"}};
             NpLobbyPlay mine;
-            memset(&mine, 0, sizeof mine), mine.version = 1;
-            for (int k = 0; k < 6; k++) mine.scaling[k] = (uint8_t)(rx_option(rows[k].id, hos_ini_option(rows[k].key, 0)) & 3);
+            memset(&mine, 0, sizeof mine), mine.version = 2;   /* (tenths: the rows' Default, 1x, 2x, 3x are 0, 10, 20, 30) */
+            for (int k = 0; k < 6; k++) mine.scaling[k] = (uint8_t)(10 * (rx_option(rows[k].id, hos_ini_option(rows[k].key, 0)) & 3));
             AcquireSRWLockExclusive(&save_lock), play_now = mine, play_making = 1, ReleaseSRWLockExclusive(&save_lock);
         }
         set_status(HOS_NETPLAY_CONNECTING, "Making lobby '%.*s'...", NP_NAME, (const char *)conn.join);
@@ -638,16 +638,20 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
             memcpy(&lp, p + 3, sizeof lp);
             int changed = 0;
             AcquireSRWLockExclusive(&save_lock);
-            if (lp.version == 1 && !play_maker) {
-                for (int k = 0; k < 6; k++) lp.scaling[k] = (uint8_t)(lp.scaling[k] <= 3 ? lp.scaling[k] : 0);
+            if ((lp.version == 1 || lp.version == 2) && !play_maker) {   /* (kept in tenths: a 12-11 build's whole settings times 10) */
+                for (int k = 0; k < 6; k++)
+                    lp.scaling[k] = (uint8_t)(lp.version == 1 ? (lp.scaling[k] <= 3 ? 10 * lp.scaling[k] : 0) : lp.scaling[k] <= NP_PLAY_TENTHS_MOST ? lp.scaling[k] : 0);
+                lp.version = 2;
                 changed = !play_have || memcmp(play_now.scaling, lp.scaling, sizeof lp.scaling);
                 play_now = lp, play_have = 1;
             }
-            if (lp.version == 1) play_heard_at = hos_now_ns();
+            if (lp.version == 1 || lp.version == 2) play_heard_at = hos_now_ns();
             ReleaseSRWLockExclusive(&save_lock);
             if (changed)
-                hos_log("netplay: the lobby's scaling (player %u's): enemy HP %ux, damage %ux, speed %ux; boss HP %ux, damage %ux, speed %ux a player (0: the game's own)",
-                        (unsigned)p[0], lp.scaling[0], lp.scaling[1], lp.scaling[2], lp.scaling[3], lp.scaling[4], lp.scaling[5]);
+                hos_log("netplay: the lobby's scaling (player %u's): enemy HP %u.%u, damage %u.%u, speed %u.%u; boss HP %u.%u, damage %u.%u, "
+                        "speed %u.%u (each 100%% + that x 100%% a player in the map; 0: the game's own)", (unsigned)p[0], lp.scaling[0] / 10u,
+                        lp.scaling[0] % 10u, lp.scaling[1] / 10u, lp.scaling[1] % 10u, lp.scaling[2] / 10u, lp.scaling[2] % 10u, lp.scaling[3] / 10u,
+                        lp.scaling[3] % 10u, lp.scaling[4] / 10u, lp.scaling[4] % 10u, lp.scaling[5] / 10u, lp.scaling[5] % 10u);
         } else if (n == 3 + sizeof(NpFlagEvent) && (p[1] | p[2] << 8) == NP_EV_FLAG) {   /* (another's one-off, in our scene) */
             AcquireSRWLockExclusive(&save_lock);
             if (flags_in_w - flags_in_r < FLAG_RING) memcpy(&flags_in[flags_in_w++ % FLAG_RING], p + 3, sizeof(NpFlagEvent));

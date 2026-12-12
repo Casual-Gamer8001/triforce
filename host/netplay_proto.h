@@ -152,12 +152,14 @@ typedef struct {
 _Static_assert(sizeof(NpHatch) == 16, "NpHatch is sent as it is: no padding");
 #define NP_HATCH_EVENT_MOST 16   /* (an event's entries at most) */
 typedef struct {
-    uint8_t version;     /* (1) */
+    uint8_t version;     /* (2: scaling in tenths of a setting; 1, a build of 12-11's: whole settings 0 to 3) */
     uint8_t pad;
-    uint8_t scaling[6];  /* (NP_PLAY_*: 0 the game's own, 1 to 3: that many times the players in the map, Amber's 12-11 rule) */
+    uint8_t scaling[6];  /* (NP_PLAY_*, in tenths of a setting (the rows' 1x is 10): each row's multiplier is 100% + setting x 100% x the
+                            players in the map (Amber's 12-12 rule; 0 the game's own whatever the players: a decimal slider can come later)) */
 } NpLobbyPlay;
 _Static_assert(sizeof(NpLobbyPlay) == 8, "NpLobbyPlay is sent as it is: no padding");
 enum { NP_PLAY_ENEMY_HP = 0, NP_PLAY_ENEMY_DAMAGE, NP_PLAY_ENEMY_SPEED, NP_PLAY_BOSS_HP, NP_PLAY_BOSS_DAMAGE, NP_PLAY_BOSS_SPEED };
+#define NP_PLAY_TENTHS_MOST 100   /* (a setting past 10.0 taken as a mistake: the game's own) */
 typedef struct {
     uint64_t key;      /* (the boss's: its NpObj key, kind 0) */
     uint32_t seq;      /* (the sender's verbs of it, counted from 1 for each run of it it owns) */

@@ -1,14 +1,14 @@
 """NetPlay's lobby scaling (Amber's 12-11 rows): the NetPlay tab's six rows (enemy HP, damage and speed; boss HP, damage and
-speed: Default, or 1 to 3 times the players in the map), said by the lobby's maker as NP_EV_LOBBY_PLAY and applied in the
+speed: Default, or 100% + the setting x 100% x the players in the map, Amber's 12-12 rule, the settings in tenths), said by the lobby's maker as NP_EV_LOBBY_PLAY and applied in the
 Life step's hook S (host/netplay.c the network, host/netplay_mobs.c the game's thread, host/netplay_mobs_hooks.c the hook,
 gpu/vk the rows; no game).
 
 - The protocol: NP_EV_LOBBY_PLAY is an event kind of its own (not an enemies' one: every server relays it to the lobby), its
   entry NpLobbyPlay of 8 bytes; NpRules stays 4 bytes (the servers check its size).
-- The harness builds host/netplay_mobs_hooks.c and runs hook S: an enemy's sum divided by its factor with the rest carried
-  to its next step (1 + 1 at 2x: 0 then 1), our Link's multiplied, a heal or nothing left alone, a component not listed or
-  a table not published lately left alone, a slot taken by another component starts its carry at 0, a factor under 2 is
-  never listed.
+- The harness builds host/netplay_mobs_hooks.c and runs hook S: an enemy's sum divided by its percent with the rest carried
+  to its next step in hundredths (1 + 1 at 200%: 0 then 1; 140%: 0, 1, 1, ...), our Link's multiplied the same way, a heal or
+  nothing left alone, a component not listed or a table not published lately left alone, a slot taken by another component starts
+  its carry at 0, 100% or less is never listed.
 - The sources: the maker's six rows are read from the options when it makes the lobby; the maker says them every 3 s, a
   player holding them after 6 s heard of nothing (and half a second more each player id); a maker never takes another's;
   a join forgets them unless we made the lobby; the game's side scales the enemies we run (a boss by the boss row) and our
@@ -47,21 +47,23 @@ int main(void) {
     /* (nothing published: as it was) */
     CHECK(hos_netplay_mobs_life_step(enemy, 10, 3) == 3);
     uint64_t lives[3] = {enemy, link, other};
-    uint8_t factor[3] = {2, 3, 1}, mul[3] = {0, 1, 0};
+    uint32_t pct[3] = {200, 300, 100};
+    uint8_t mul[3] = {0, 1, 0};
     hos_netplay_mobs_beat();
-    hos_netplay_mobs_scale_set(lives, factor, mul, 3);
+    hos_netplay_mobs_scale_set(lives, pct, mul, 3);
     CHECK(hos_netplay_mobs_life_step(enemy, 10, 1) == 0);   /* (1 at 2x: 0, the 1 kept) */
     CHECK(hos_netplay_mobs_life_step(enemy, 10, 1) == 1);   /* (then 1) */
     CHECK(hos_netplay_mobs_life_step(enemy, 10, 5) == 2);   /* (5: 2, 1 kept) */
     CHECK(hos_netplay_mobs_life_step(enemy, 10, 1) == 1);
     CHECK(hos_netplay_mobs_life_step(enemy, 10, 0) == 0 && hos_netplay_mobs_life_step(enemy, 10, -4) == -4);   /* (nothing, a heal) */
     CHECK(hos_netplay_mobs_life_step(link, 12, 2) == 6);   /* (our Link at 3x) */
-    CHECK(hos_netplay_mobs_life_step(other, 10, 4) == 4);  /* (a factor under 2 is never listed) */
+    CHECK(hos_netplay_mobs_life_step(other, 10, 4) == 4);  /* (100% is never listed) */
     CHECK(hos_netplay_mobs_life_step(0x80004000ULL, 10, 4) == 4);   /* (not listed) */
     /* (another component in the enemy's slot: its carry starts at 0) */
     CHECK(hos_netplay_mobs_life_step(enemy, 10, 1) == 0);   /* (1 kept for the enemy) */
     uint64_t two[1] = {other};
-    uint8_t f2[1] = {2}, m2[1] = {0};
+    uint32_t f2[1] = {200};
+    uint8_t m2[1] = {0};
     hos_netplay_mobs_scale_set(two, f2, m2, 1);
     CHECK(hos_netplay_mobs_life_step(other, 10, 1) == 0);   /* (not the enemy's kept 1) */
     CHECK(hos_netplay_mobs_life_step(enemy, 10, 4) == 4);   /* (the enemy no longer listed) */
@@ -71,6 +73,31 @@ int main(void) {
     uint32_t cn[3];
     hos_netplay_mobs_scale_counts(cn);
     CHECK(cn[1] == 6 && cn[2] == 1 && cn[0] == 7);
+    /* (a decimal setting: 140% (0.2 a player, 2 players); the enemy's hits 1 at a time come through as 0, 1, 1, 0, 1, 1, 1 (5 of 7),
+       our Link's as 1, 1, 2, 1, 2 (7 of 5)) */
+    uint64_t fr[2] = {enemy, link};
+    uint32_t fp[2] = {140, 140};
+    uint8_t fm[2] = {0, 1};
+    hos_netplay_mobs_beat();
+    hos_netplay_mobs_scale_set(fr, fp, fm, 2);
+    int got = 0, raised = 0;
+    static const int want_e[7] = {0, 1, 1, 0, 1, 1, 1};
+    for (int i = 0; i < 7; i++) {
+        const int32_t r = hos_netplay_mobs_life_step(enemy, 10, 1);
+        CHECK(r == want_e[i]);
+        got += r;
+    }
+    CHECK(got == 5);
+    static const int want_l[5] = {1, 1, 2, 1, 2};
+    for (int i = 0; i < 5; i++) {
+        const int32_t r = hos_netplay_mobs_life_step(link, 12, 1);
+        CHECK(r == want_l[i]);
+        raised += r;
+    }
+    CHECK(raised == 7);
+    uint32_t big[1] = {4001};
+    hos_netplay_mobs_scale_set(fr, big, fm, 1);   /* (past 40x: taken as a mistake) */
+    CHECK(hos_netplay_mobs_life_step(enemy, 10, 3) == 3);
     printf("SCALING %d\n", failures);
     return failures ? 1 : 0;
 }
@@ -113,7 +140,8 @@ def sources():
     check("play_maker = play_making, play_making = 0, play_have = play_maker" in joined, "netplay.c: a join keeps another lobby's play")
     recv = net[net.index("(p[1] | p[2] << 8) == NP_EV_LOBBY_PLAY"):]
     recv = recv[:recv.index("} else if")]
-    check("!play_maker" in recv and "lp.version == 1" in recv and "lp.scaling[k] <= 3" in recv,
+    check("!play_maker" in recv and "(lp.version == 1 || lp.version == 2) && !play_maker" in recv and "10 * lp.scaling[k]" in recv and
+          "lp.scaling[k] <= NP_PLAY_TENTHS_MOST" in recv and "mine.version = 2;" in create and "10 * (rx_option(rows[k].id" in create,
           "netplay.c: the maker takes another's play, or one unchecked")
     say = net[net.index("(the lobby's play: said by its maker every 3 s"):]
     say = say[:say.index("if (alive && my_id && scene_sent && now >= next_objs)")]
@@ -138,7 +166,9 @@ def sources():
           cct.index("hos_move_stick_held"), "hos_main.c: an enemy's forward speed not scaled by its row, or past 30 m/s")
     check("hos_oot_enemy_speed_set(ctls, pcts, (size_t)nc);" in frame + mobs and "static uint64_t cct_of(uint64_t actor) {" in mobs and
           "ld64(p) == CCT_VTABLE" in mobs, "netplay_mobs.c: the enemies we run are not sped up through their controllers")
-    check("rates_frame(sped, sped_keys, sped_by, ns);" in frame + mobs and "sp >= 2 && !event" in mobs and
+    check("static uint32_t row_pct(uint8_t tenths, int players) { return 100u + 10u * tenths * (uint32_t)players; }" in mobs,
+          "netplay_mobs.c: a row's multiplier is not 100% + its setting x 100% x the players in the map")
+    check("rates_frame(sped, sped_keys, sped_by, ns);" in frame + mobs and "sp > 100 && !event" in mobs and
           "if (cur == rates[j].wrote) base = rates[j].base;" in mobs and "memcpy(GP(rates[j].slot + 0xd4), &rates[j].base, 4);" in mobs,
           "netplay_mobs.c: the enemies we run do not play their animations faster by their speed row, or keep it in our events")
     menu = (VK / "vk_menu.cpp").read_text(encoding="utf-8")
