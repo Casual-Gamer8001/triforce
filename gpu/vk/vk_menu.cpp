@@ -2448,6 +2448,11 @@ Row rows[] = {
      "The height of a Custom resolution, in pixels. Hold Left or Right to move faster, or type a number and press "
      "Enter. Needs a restart.",
      nullptr, true},
+    {TAB_DISPLAY, "Aspect ratio", &opts.ultrawide, 0, 4, 1, tx_shape,
+     "The picture's shape. Wider shapes show more at the sides, narrower ones more above and below; a screen of "
+     "another shape shows black bars. Needs a restart.", hn_shape, true},
+    {TAB_DISPLAY, "GPU device", &opts.gpu_device, 0, 8, 1, tx_gpu,
+     "Which graphics card runs the game, on a PC with more than one. Needs a restart.", hn_gpu, true, true},
     MENU_HEADING(TAB_DISPLAY, "3D Style"),
     {TAB_DISPLAY, "Mode", &merged.view3d, 0, 5, 1, tx_view3d,
      "How the game is shown on the desktop window. VR is on by itself when a VR server (SteamVR, ALVR, Meta's runtime, "
@@ -2466,11 +2471,6 @@ Row rows[] = {
      "[Experimental] The in-world distance where the depth begins: the line between 3D coming out of the screen and going "
      "into it.", hn_flat3d_screen, false, true, -1, false,
      "flat3d_screen"},
-    {TAB_DISPLAY, "Aspect ratio", &opts.ultrawide, 0, 4, 1, tx_shape,
-     "The picture's shape. Wider shapes show more at the sides, narrower ones more above and below; a screen of "
-     "another shape shows black bars. Needs a restart.", hn_shape, true},
-    {TAB_DISPLAY, "GPU device", &opts.gpu_device, 0, 8, 1, tx_gpu,
-     "Which graphics card runs the game, on a PC with more than one. Needs a restart.", hn_gpu, true, true},
     MENU_HEADING(TAB_DISPLAY, "HDR"),
     // (HDR and RenoDX HDR in one row: merged_rows.h. Off, Expanded and Native change at once, as the HDR row did; Native +
     // RenoDX, which the scene's format and RenoDX's shaders are chosen for at the start (host/nn_vi.c hos_scene_rgba16f),
