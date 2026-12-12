@@ -68,6 +68,8 @@ void hos_netplay_mobs_hold_set(const uint64_t *components, size_t n, uint32_t an
 
 /* the frame's head, once a frame (host/netplay_puppet.c hos_netplay_frame, before anything else) */
 void hos_netplay_mobs_beat(void) { __atomic_fetch_add(&beat, 1, __ATOMIC_RELAXED); }
+/* the frame heads so far (host/netplay_boss_verbs.c: a table not published lately is let go, as the hold's) */
+uint32_t hos_netplay_mobs_beats(void) { return __atomic_load_n(&beat, __ATOMIC_RELAXED); }
 
 /* hook H, any thread: a BSA component's calc bits for this frame, changed when it is held */
 uint32_t hos_netplay_mobs_hold(uint64_t component, uint32_t bits) {

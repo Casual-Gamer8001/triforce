@@ -127,7 +127,26 @@ enum {
        age) makes a free copy of its own of each, as it is made. Relayed to the whole lobby by every server (a kind it does not
        know); a build before drops it */
     NP_EV_SPAWN = 13,
+    /* a boss's brain and action verbs as its owner's game set and asked them (host/netplay_mobs.c, step 2 of the boss plan:
+       Squadala's native boss sync, docs/dungeons-boss.md): NpObjs (the map), then its count NpBossVerb, each once, in the
+       owner's order. Each other game in that map whose copy of the boss is the sender's at that epoch puts them into its own
+       AI through the same two game functions, so its AI is in the owner's state (a hit on its weak point counts there as in
+       the owner's game). Relayed to the whole lobby by every server (a kind it does not know); a build before drops it */
+    NP_EV_BOSS_VERB = 14,
 };
+typedef struct {
+    uint64_t key;      /* (the boss's: its NpObj key, kind 0) */
+    uint32_t seq;      /* (the sender's verbs of it, counted from 1 for each run of it it owns) */
+    uint16_t epoch;    /* (the run of it the sender owns, as its OWNER said) */
+    uint8_t what;      /* (NP_VERB_BRAIN: its brain verb was set; NP_VERB_ACTION: an action verb was asked) */
+    uint8_t arg;       /* (a brain verb's force; an action's "the verb changed") */
+    int32_t verb;
+    uint32_t pad;
+    uint8_t request[96];   /* (an action's request, the game's 0x60 bytes as asked: its asking node and plug are each game's own) */
+} NpBossVerb;
+_Static_assert(sizeof(NpBossVerb) == 120, "NpBossVerb is sent as it is: no padding");
+enum { NP_VERB_BRAIN = 0, NP_VERB_ACTION = 1 };
+#define NP_BOSS_VERBS_EVENT_MOST 32   /* (an event's entries at most) */
 typedef struct {
     uint32_t id;       /* (the maker's own count: with the event's sender, one spawn in every game) */
     uint8_t step;      /* (NP_SPAWN_MADE: it appeared there; NP_SPAWN_GONE: it left its maker's game alive, its copies go too) */

@@ -339,6 +339,15 @@ EMIT_CALL = "    hos_netplay_sound_emit(c);   /* (nx2/oot_patches.py: NetPlay's 
 # ((Triforce) NetPlay's skeleton: a puppet's bones posed from its player's at its world pass, after the mirror's hook (patch_world_pass
 # goes in later, at the head, so it ends up first): host/netplay_skel.c)
 WORLD_NP_CALL = "    hos_netplay_world_pass(c);   /* (nx2/oot_patches.py: NetPlay's skeleton) */\n"
+# ((Triforce) NetPlay's bosses, step 2 (host/netplay_mobs_hooks.c hos_netplay_boss_verb, Squadala's native boss sync: its
+# hookshot/patches/0013-coop-boss-wraps.patch): a BSA component's "set brain verb" (f_806933b0, main+0x6733b0: x0 the BSA,
+# w1 the verb, w2 force, x3 the asking node; its 13 callers read no answer) and "request action verb" (f_800e08f0,
+# main+0xc08f0: x0 the BSA, x1 the 0x60-byte request, w2 1 when the verb changed; 0 a request taken), from any of the game's
+# threads. An owner's boss's are told to the network; a copy's own are skipped (x0 0, as a taken request) but its reactions
+BRAIN_VERB_HEAD = "void f_806933b0(Ctx *__restrict A64_NOESC c) {\n"
+BRAIN_VERB_CALL = "    if (hos_netplay_boss_verb(c, 0)) { c->x[0] = 0; return; }   /* (nx2/oot_patches.py: NetPlay's bosses) */\n"
+ACTION_VERB_HEAD = "void f_800e08f0(Ctx *__restrict A64_NOESC c) {\n"
+ACTION_VERB_CALL = "    if (hos_netplay_boss_verb(c, 1)) { c->x[0] = 0; return; }   /* (nx2/oot_patches.py: NetPlay's bosses) */\n"
 # (the world pass's other forms, the skeleton x0, reached by pointer: an actor's not taken by Link's (f_81501400) goes through one)
 WORLD_FORM_HEADS = tuple("void f_%x(Ctx *__restrict A64_NOESC c) {\n" % a for a in (0x81500560, 0x81500720, 0x81500960, 0x81500a80,
                                                                                       0x81500d00, 0x81500ff0, 0x81501180))
@@ -349,6 +358,8 @@ NETPLAY_HOOKS = ((FRAME_HEAD, FRAME_CALL, "extern void hos_netplay_frame(Ctx *c)
                  (SLING_HEAD, SLING_CALL, "extern int hos_netplay_sling_skip(Ctx *c);"),
                  (SLING_STEP_HEAD, SLING_STEP_CALL, "extern int hos_netplay_sling_skip(Ctx *c);"),
                  (EMIT_HEAD, EMIT_CALL, "extern void hos_netplay_sound_emit(Ctx *c);"),
+                 (BRAIN_VERB_HEAD, BRAIN_VERB_CALL, "extern int hos_netplay_boss_verb(Ctx *c, int what);"),
+                 (ACTION_VERB_HEAD, ACTION_VERB_CALL, "extern int hos_netplay_boss_verb(Ctx *c, int what);"),
                  (WORLD_HEAD, WORLD_NP_CALL, "extern void hos_netplay_world_pass(Ctx *c);")) + tuple(
                  (head, WORLD_NP_CALL, "extern void hos_netplay_world_pass(Ctx *c);") for head in WORLD_FORM_HEADS) + tuple(
                  (head, HOOKSHOT_CALL, "extern int hos_netplay_hookshot_skip(Ctx *c);") for head in HOOKSHOT_HEADS)
