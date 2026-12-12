@@ -1116,8 +1116,9 @@ static void boss_verbs_frame(Ctx *c, int session, int event, uint32_t scene, uns
    the map, 0 the game's own) ---- An enemy our game runs takes its damage divided by its HP factor (a boss by the boss row's),
    so it lasts that many times as long, nothing written into its life (Squadala's way); a hit on a copy goes to its owner and
    is scaled there once. Our Link takes his damage multiplied by the damage factor: the boss row's while a boss of the map is
-   awake (in no wait of its own: Sleep, Pre_Battle_...), else the enemy row's. Speed: an enemy we run has its character
-   controller's forward speed scaled by its speed row (host/hos_main.c hos_oot_cct_speed: its walk and run, not its animations).
+   awake (in no wait of its own: Sleep, Pre_Battle_...), else the enemy row's. Speed: an enemy we run plays its animations at its
+   speed row's factor times their rate (rates_frame: the moves they carry come faster too; not while an event of ours plays), and
+   its character controller's forward speed is scaled the same (host/hos_main.c hos_oot_cct_speed).
    Each frame, in a lobby */
 int hos_netplay_lobby_play(uint8_t out[6]);   /* host/netplay.c */
 uint32_t hos_netplay_audience(void);
@@ -1134,12 +1135,56 @@ static uint64_t cct_of(uint64_t actor) {
     for (unsigned i = 0; p && i < 4; i++) p = ld64(p + offsets[i]);
     return p && ld64(p) == CCT_VTABLE ? p : 0;
 }
-static void scaling_frame(int64_t now, int probe) {
-    static uint64_t lives[SCALED_MOST], ctls[SCALED_MOST];
+/* (its animations' rate: each AS slot's rate +0xd4, as the game set it, times its factor (its moves that the animation carries come
+   faster too: the lab's Gohma walked and ran at the same pace with her controller's speeds scaled alone); the game's own kept, put
+   back once it is no longer sped up (a row back to Default, another owner, an event of ours playing): only while it is still
+   that enemy and the rate still ours) */
+#define RATES_MOST 256
+#define AS_SLOTS_MOST 8
+typedef struct {
+    uint64_t actor, key, slot;
+    float base, wrote;
+} Rate;
+static Rate rates[RATES_MOST];
+static int n_rates;
+static unsigned rates_written;
+static void rates_frame(const uint64_t *actors, const uint64_t *keys, const float *factor, int n) {
+    static Rate next[RATES_MOST];
+    int m = 0;
+    for (int i = 0; i < n; i++) {
+        const uint64_t ctl = as_ctl(actors[i]), arr = ctl ? ld64(ctl + 0x20) : 0;
+        const int32_t count = ctl ? (int32_t)ld32(ctl + 0x18) : 0;
+        for (int k = 0; arr && k < count && k < AS_SLOTS_MOST && m < RATES_MOST; k++) {
+            const uint64_t slot = ld64(arr + 0x48 * (uint64_t)k);
+            if (!slot || !ok(slot + 0xd4, 4)) continue;
+            const float cur = ldf(slot + 0xd4);
+            float base = cur;
+            for (int j = 0; j < n_rates; j++)
+                if (rates[j].slot == slot && rates[j].actor == actors[i]) {
+                    if (cur == rates[j].wrote) base = rates[j].base;   /* (still the rate we wrote: the game's own was base) */
+                    break;
+                }
+            if (!isfinite(base) || fabsf(base) > 8.0f) continue;
+            const float w = base * factor[i];
+            if (w != cur) memcpy(GP(slot + 0xd4), &w, 4), rates_written++;
+            next[m].actor = actors[i], next[m].key = keys[i], next[m].slot = slot, next[m].base = base, next[m].wrote = w, m++;
+        }
+    }
+    for (int j = 0; j < n_rates; j++) {
+        int kept = 0;
+        for (int i = 0; i < m && !kept; i++) kept = next[i].slot == rates[j].slot && next[i].actor == rates[j].actor;
+        if (!kept && is_enemy(rates[j].actor, rates[j].key, 1) && ldf(rates[j].slot + 0xd4) == rates[j].wrote)
+            memcpy(GP(rates[j].slot + 0xd4), &rates[j].base, 4);
+    }
+    memcpy(rates, next, sizeof *next * (size_t)m), n_rates = m;
+}
+static void scaling_frame(int event, int64_t now, int probe) {
+    static uint64_t lives[SCALED_MOST], ctls[SCALED_MOST], sped[SCALED_MOST], sped_keys[SCALED_MOST];
     static uint8_t factor[SCALED_MOST], mul[SCALED_MOST];
     static uint32_t pcts[SCALED_MOST];
+    static float sped_by[SCALED_MOST];
     uint8_t s[6];
-    int n = 0, nc = 0, players = 1, boss_awake = 0;
+    int n = 0, nc = 0, ns = 0, players = 1, boss_awake = 0;
     const int have = hos_netplay_lobby_play(s);
     if (have) {
         players = 1 + __builtin_popcount(hos_netplay_audience());   /* (the others in our map, as the server tells: and us) */
@@ -1149,10 +1194,15 @@ static void scaling_frame(int64_t now, int probe) {
             if (!o->actor || o->dead_at || o->away_until) continue;
             if (o->boss == NPB_ROOT && o->r.anim[0] && !npm_wait_anim(o->r.anim)) boss_awake = 1;
             const int boss = o->boss != NPB_NONE, f = boss ? hp_boss : hp_enemy, row = boss ? NP_PLAY_BOSS_SPEED : NP_PLAY_ENEMY_SPEED;
-            if (o->role == NPM_OWNER && s[row] && nc < SCALED_MOST) {   /* (its speed: its controller's forward speed, scaled in host/hos_main.c) */
+            const int sp = s[row] * players;
+            if (o->role == NPM_OWNER && sp >= 2 && nc < SCALED_MOST) {   /* (its speed: its controller's forward speed, scaled in host/hos_main.c) */
                 const uint64_t ctl = cct_of(o->actor);
-                if (ctl) ctls[nc] = ctl, pcts[nc] = 100u * s[row] * (uint32_t)players, nc++;
+                if (ctl) ctls[nc] = ctl, pcts[nc] = 100u * (uint32_t)sp, nc++;
             }
+            /* (and its animations' rate: ours, and a boss copy that takes its owner's verbs (its own actions play the moves); another
+               copy is played its owner's animation at its owner's rate, sped up there) */
+            if (sp >= 2 && !event && ns < SCALED_MOST && (o->role == NPM_OWNER || (o->boss == NPB_ROOT && boss_verbs_take(o->key))))
+                sped[ns] = o->actor, sped_keys[ns] = o->key, sped_by[ns] = (float)sp, ns++;
             if (o->role != NPM_OWNER || f < 2 || n >= SCALED_MOST - 1) continue;
             const uint64_t life = component(o->actor, 0x2b8);
             if (life) lives[n] = life, factor[n] = (uint8_t)(f < 255 ? f : 255), mul[n] = 0, n++;
@@ -1163,6 +1213,7 @@ static void scaling_frame(int64_t now, int probe) {
     }
     hos_netplay_mobs_scale_set(lives, factor, mul, (size_t)n);
     hos_oot_enemy_speed_set(ctls, pcts, (size_t)nc);
+    rates_frame(sped, sped_keys, sped_by, ns);
     static int64_t said;
     static uint8_t said_s[6];
     static int said_players = -1, said_have = -1;
@@ -1173,9 +1224,9 @@ static void scaling_frame(int64_t now, int probe) {
         hos_netplay_mobs_scale_counts(cn);
         if (have)
             hos_log("netplay: scaling: %d player(s) in the map; enemy HP %ux, damage %ux, speed %ux; boss HP %ux, damage %ux, speed %ux (a player); "
-                    "%d scaled now (a boss awake: %s); steps scaled %u (%u enemies' cut, %u of our Link's raised); %d sped up (%u speeds scaled)", players,
+                    "%d scaled now (a boss awake: %s); steps scaled %u (%u enemies' cut, %u of our Link's raised); %d sped up (%u speeds scaled; %d animation slots at a faster rate, %u rates written)", players,
                     s[NP_PLAY_ENEMY_HP], s[NP_PLAY_ENEMY_DAMAGE], s[NP_PLAY_ENEMY_SPEED], s[NP_PLAY_BOSS_HP], s[NP_PLAY_BOSS_DAMAGE], s[NP_PLAY_BOSS_SPEED], n, boss_awake ? "yes" : "no",
-                    cn[0], cn[1], cn[2], nc, hos_oot_enemy_speed_scaled());
+                    cn[0], cn[1], cn[2], nc, hos_oot_enemy_speed_scaled(), n_rates, rates_written);
         else hos_log("netplay: scaling: none heard from the lobby (the game's own)");
     }
 }
@@ -1375,7 +1426,7 @@ void hos_netplay_mobs_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsi
     if (session && !paused) {   /* (each frame: the copies placed, played and held; those let go) */
         npm_frame(&sync, now, &shown);
         if (bosses) boss_verbs_frame(c, session, event, scene, variant, now, probe);
-        scaling_frame(now, probe);
+        scaling_frame(event, now, probe);
         release(shown.release, shown.n_release);
         int plays = PLAYS_A_FRAME;
         n_held = 0;

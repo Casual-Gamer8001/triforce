@@ -121,7 +121,7 @@ def sources():
           "(play_maker || now - play_heard_at >= quiet)" in say, "netplay.c: the play is not said every 3 s by its maker, or by one holder")
 
     mobs = (HOST / "netplay_mobs.c").read_text(encoding="utf-8")
-    frame = mobs[mobs.index("static void scaling_frame(int64_t now, int probe) {"):]
+    frame = mobs[mobs.index("static void scaling_frame(int event, int64_t now, int probe) {"):]
     frame = frame[:frame.index("\n}\n")]
     check("o->role != NPM_OWNER" in frame and "hp_boss : hp_enemy" in frame and "component(o->actor, 0x2b8)" in frame,
           "netplay_mobs.c: scaling an enemy we do not run, or a boss by the enemy row")
@@ -129,7 +129,7 @@ def sources():
           "netplay_mobs.c: our Link's damage not by the boss row while a boss is awake")
     check("players = 1 + __builtin_popcount(hos_netplay_audience());" in frame, "netplay_mobs.c: the players in the map not counted (the others and us)")
     each = mobs[mobs.index("if (session && !paused) {   /* (each frame"):]
-    check(each.index("scaling_frame(now, probe);") < each.index("put_pose(c, w);"), "netplay_mobs.c: the scaling does not run each frame in a lobby")
+    check(each.index("scaling_frame(event, now, probe);") < each.index("put_pose(c, w);"), "netplay_mobs.c: the scaling does not run each frame in a lobby")
 
     main = (HOST / "hos_main.c").read_text(encoding="utf-8")
     cct = main[main.index("void hos_oot_cct_speed(Ctx *c, uint64_t controller, int per_second) {"):]
@@ -138,6 +138,9 @@ def sources():
           cct.index("hos_move_stick_held"), "hos_main.c: an enemy's forward speed not scaled by its row, or past 30 m/s")
     check("hos_oot_enemy_speed_set(ctls, pcts, (size_t)nc);" in frame + mobs and "static uint64_t cct_of(uint64_t actor) {" in mobs and
           "ld64(p) == CCT_VTABLE" in mobs, "netplay_mobs.c: the enemies we run are not sped up through their controllers")
+    check("rates_frame(sped, sped_keys, sped_by, ns);" in frame + mobs and "sp >= 2 && !event" in mobs and
+          "if (cur == rates[j].wrote) base = rates[j].base;" in mobs and "memcpy(GP(rates[j].slot + 0xd4), &rates[j].base, 4);" in mobs,
+          "netplay_mobs.c: the enemies we run do not play their animations faster by their speed row, or keep it in our events")
     menu = (VK / "vk_menu.cpp").read_text(encoding="utf-8")
     for name, key in (("Enemy HP", "np_scaling"), ("Enemy Damage", "np_enemy_damage"), ("Enemy Speed", "np_enemy_speed"),
                       ("Boss HP", "np_boss_hp"), ("Boss Damage", "np_boss_damage"), ("Boss Speed", "np_boss_speed")):
