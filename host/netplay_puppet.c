@@ -48,6 +48,7 @@ size_t hos_netplay_peer_hands(int id, uint8_t *out, size_t cap, uint32_t *seq);
 void hos_netplay_hands_local(const uint8_t *body, size_t n);
 void hos_netplay_save_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsigned variant);   /* host/netplay_save.c */
 void hos_netplay_mobs_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsigned variant);   /* host/netplay_mobs.c */
+void hos_netplay_spawns_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsigned variant); /* host/netplay_spawns.c */
 void hos_netplay_shots_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsigned variant);  /* host/netplay_shots.c */
 void hos_netplay_breaks_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsigned variant); /* host/netplay_breaks.c */
 void hos_netplay_sound_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsigned variant);  /* host/netplay_sound.c */
@@ -843,6 +844,7 @@ void hos_netplay_frame(Ctx *c) {
     }
     hos_netplay_save_frame(c, event, map_since, scene_now, variant_now);
     hos_netplay_mobs_frame(c, event, map_since, scene_now, variant_now);
+    hos_netplay_spawns_frame(c, event, map_since, scene_now, variant_now);
     hos_netplay_shots_frame(c, event, map_since, scene_now, variant_now);
     hos_netplay_breaks_frame(c, event, map_since, scene_now, variant_now);
     hos_netplay_sound_frame(c, event, map_since, scene_now, variant_now);

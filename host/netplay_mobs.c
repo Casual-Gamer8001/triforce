@@ -31,7 +31,8 @@
      set with 0x837d5d70(controller, slot, s0 the frame); an actor deleted with 0x800c6490(actor, 0).
    - an enemy: Enemy_..., with a placement hash and a life; not a boss nor a boss's part (Enemy_DungeonBoss_, Enemy_MiddleBoss_,
      Enemy_DeadHand and its hands, Twinrova's battle manager, Phantom Ganon's riders, Big Octo's bubbles: their fights come
-     later), not the picture book's (_Dictionary), not one the game rolls (Enemy_Stalchild, Enemy_Stalchild_Big, Enemy_Poe),
+     later), not the picture book's (_Dictionary), not one the game rolls (Enemy_Stalchild, Enemy_Stalchild_Big, Enemy_Poe: host/netplay_spawns.c
+     makes those in every game, as free copies),
      and each game's own, as Squadala keeps them (lichii/hook/coop_objects_sync.cpp IsOwnPuzzle, IsHatchingEgg, SplitsAtZero,
      PartRules): the order puzzles and shops (Enemy_Scrub_Deku_Brothers, Enemy_Scrub_ForestStage, Enemy_Scrub_Business: their
      order and sales are counted by each game's own hits and talks), Gohma's eggs and larvae, the Floormasters (life 0 splits

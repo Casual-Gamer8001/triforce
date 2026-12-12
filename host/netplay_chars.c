@@ -984,6 +984,7 @@ int hos_netplay_link_changed(void) {
 #define ROOM_GAME_SPARE (100ull << 20)
 static volatile uint64_t game_free = ~0ull;   /* (the game's root heap's free bytes, hos_netplay_game_free; ~0 not known) */
 void hos_netplay_game_free(uint64_t bytes) { game_free = bytes; }   /* (host/netplay_puppet.c, once a second) */
+uint64_t hos_netplay_game_free_now(void) { return game_free; }      /* (host/netplay_spawns.c: room for an enemy's files) */
 static uint64_t ram_free(void) {   /* (this PC's memory free for more, bytes; ~0 not known) */
 #ifdef _WIN32
     MEMORYSTATUSEX ms;
