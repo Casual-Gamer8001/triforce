@@ -3318,9 +3318,25 @@ Row rows[] = {
     {TAB_NETPLAY, "Friendly Fire", &opts.np_friendly_fire, 0, 1, 1, tx_onoff,
      "On: players' attacks hurt each other. The lobby's maker's choice, kept for the lobby's life.", nullptr, false, true, -1, false,
      "np_friendly_fire"},
-    {TAB_NETPLAY, "Enemy Scaling", &opts.np_scaling, 0, 3, 1, tx_np_scaling,
-     "How strong enemies are with more players in their map: the game's own, or one, two or three times as much per player. "
-     "The lobby's maker's choice, kept for the lobby's life.", nullptr, false, true, -1, false, "np_scaling"},
+    {TAB_NETPLAY, "Enemy HP", &opts.np_scaling, 0, 3, 1, tx_np_scaling,
+     "How much life enemies have with more players in their map: the game's own, or one, two or three times as much for each "
+     "player there (2 players at 1x: twice). The lobby's maker's choice, kept for the lobby's life.", nullptr, false, true, -1,
+     false, "np_scaling"},
+    {TAB_NETPLAY, "Enemy Damage", &opts.np_enemy_damage, 0, 3, 1, tx_np_scaling,
+     "How much damage enemies deal with more players in their map: the game's own, or one, two or three times as much for each "
+     "player there. The lobby's maker's choice, kept for the lobby's life.", nullptr, false, true, -1, false, "np_enemy_damage"},
+    {TAB_NETPLAY, "Enemy Speed", &opts.np_enemy_speed, 0, 3, 1, tx_np_scaling,
+     "How fast enemies move with more players in their map: the game's own, or one, two or three times as fast for each player "
+     "there. The lobby's maker's choice, kept for the lobby's life.", nullptr, false, true, -1, false, "np_enemy_speed"},
+    {TAB_NETPLAY, "Boss HP", &opts.np_boss_hp, 0, 3, 1, tx_np_scaling,
+     "The same for a boss's life (the dungeon bosses and mini-bosses). The lobby's maker's choice, kept for the lobby's life.",
+     nullptr, false, true, -1, false, "np_boss_hp"},
+    {TAB_NETPLAY, "Boss Damage", &opts.np_boss_damage, 0, 3, 1, tx_np_scaling,
+     "The same for the damage a boss deals. The lobby's maker's choice, kept for the lobby's life.", nullptr, false, true, -1,
+     false, "np_boss_damage"},
+    {TAB_NETPLAY, "Boss Speed", &opts.np_boss_speed, 0, 3, 1, tx_np_scaling,
+     "The same for how fast a boss moves. The lobby's maker's choice, kept for the lobby's life.", nullptr, false, true, -1,
+     false, "np_boss_speed"},
     MENU_HEADING(TAB_NETPLAY, "Connection"),
     {TAB_NETPLAY, kNetStatus, nullptr, 0, 0, 0, nullptr, ""},
     {TAB_NETPLAY, kNetTeleport, nullptr, 0, 0, 0, nullptr,

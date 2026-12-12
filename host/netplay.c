@@ -254,6 +254,12 @@ static struct {
     NpBossVerb e[NP_BOSS_VERBS_EVENT_MOST];
 } verbs_in[VERB_IN_SLOTS];
 static unsigned verbs_in_r, verbs_in_w;
+/* the lobby's play (NP_EV_LOBBY_PLAY): ours as we made the lobby (the NetPlay tab's scaling rows), the lobby's as last heard; said every
+   3 s by its maker, and by a player holding it once nothing was heard for 6 s (and half a second more each player id, so one
+   speaks), so a player who joins after its maker left has it too. Under save_lock */
+static NpLobbyPlay play_now;
+static int play_have, play_making, play_maker;
+static int64_t play_heard_at, play_said_at;
 
 static void set_status(int st, const char *fmt, ...) {
     char line[sizeof status];
@@ -445,6 +451,7 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
         AcquireSRWLockExclusive(&peers_lock), memset(peers, 0, sizeof peers), ReleaseSRWLockExclusive(&peers_lock);
         AcquireSRWLockExclusive(&save_lock), save_out_n = save_in_n = 0, save_session++, save_lost = 0;
         save_ask = save_seeded = save_state = rules_have = 0;
+        play_maker = play_making, play_making = 0, play_have = play_maker, play_heard_at = play_said_at = 0;   /* (ours when we made it) */
         flags_out_r = flags_out_w, flags_in_r = flags_in_w;
         const int joined = save_session;
         ReleaseSRWLockExclusive(&save_lock);
@@ -573,6 +580,15 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
         if (rx_option(HOS_OPT_NP_FRIENDLY_FIRE, hos_ini_option("np_friendly_fire", 0)) == 1) r.sync |= NP_RULE_FRIENDLY_FIRE;
         r.sync |= (uint16_t)((rx_option(HOS_OPT_NP_SCALING, hos_ini_option("np_scaling", 0)) & 3) << NP_RULE_SCALING_SHIFT);
         memcpy(create, conn.join, NP_NAME), memcpy(create + NP_NAME, conn.verifier, 32), memcpy(create + NP_NAME + 32, &r, sizeof r);
+        {   /* (the lobby's play we make it with, said by us once in it) */
+            static const struct { unsigned id; const char *key; } rows[6] = {{HOS_OPT_NP_SCALING, "np_scaling"},
+                {HOS_OPT_NP_ENEMY_DAMAGE, "np_enemy_damage"}, {HOS_OPT_NP_ENEMY_SPEED, "np_enemy_speed"}, {HOS_OPT_NP_BOSS_HP, "np_boss_hp"},
+                {HOS_OPT_NP_BOSS_DAMAGE, "np_boss_damage"}, {HOS_OPT_NP_BOSS_SPEED, "np_boss_speed"}};
+            NpLobbyPlay mine;
+            memset(&mine, 0, sizeof mine), mine.version = 1;
+            for (int k = 0; k < 6; k++) mine.scaling[k] = (uint8_t)(rx_option(rows[k].id, hos_ini_option(rows[k].key, 0)) & 3);
+            AcquireSRWLockExclusive(&save_lock), play_now = mine, play_making = 1, ReleaseSRWLockExclusive(&save_lock);
+        }
         set_status(HOS_NETPLAY_CONNECTING, "Making lobby '%.*s'...", NP_NAME, (const char *)conn.join);
         return send_frame(conn.fd, NP_CREATE, create, sizeof create);
     }
@@ -600,7 +616,22 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
         if (n == 4) audience = (uint32_t)(p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24), lobby_line();
         return 1;
     case NP_EVENT:
-        if (n == 3 + sizeof(NpFlagEvent) && (p[1] | p[2] << 8) == NP_EV_FLAG) {   /* (another's one-off, in our scene) */
+        if (n == 3 + sizeof(NpLobbyPlay) && (p[1] | p[2] << 8) == NP_EV_LOBBY_PLAY) {   /* (the lobby's play: its maker's, or kept by another) */
+            NpLobbyPlay lp;
+            memcpy(&lp, p + 3, sizeof lp);
+            int changed = 0;
+            AcquireSRWLockExclusive(&save_lock);
+            if (lp.version == 1 && !play_maker) {
+                for (int k = 0; k < 6; k++) lp.scaling[k] = (uint8_t)(lp.scaling[k] <= 3 ? lp.scaling[k] : 0);
+                changed = !play_have || memcmp(play_now.scaling, lp.scaling, sizeof lp.scaling);
+                play_now = lp, play_have = 1;
+            }
+            if (lp.version == 1) play_heard_at = hos_now_ns();
+            ReleaseSRWLockExclusive(&save_lock);
+            if (changed)
+                hos_log("netplay: the lobby's scaling (player %u's): enemy HP %ux, damage %ux, speed %ux; boss HP %ux, damage %ux, speed %ux a player (0: the game's own)",
+                        (unsigned)p[0], lp.scaling[0], lp.scaling[1], lp.scaling[2], lp.scaling[3], lp.scaling[4], lp.scaling[5]);
+        } else if (n == 3 + sizeof(NpFlagEvent) && (p[1] | p[2] << 8) == NP_EV_FLAG) {   /* (another's one-off, in our scene) */
             AcquireSRWLockExclusive(&save_lock);
             if (flags_in_w - flags_in_r < FLAG_RING) memcpy(&flags_in[flags_in_w++ % FLAG_RING], p + 3, sizeof(NpFlagEvent));
             ReleaseSRWLockExclusive(&save_lock);
@@ -959,6 +990,19 @@ static DWORD WINAPI net_main(void *arg) {
                 uint8_t m[sizeof(NpSeedHead) + NP_SEED_PART_MOST];
                 const size_t sn = hos_np_rando_next(m, sizeof m);
                 if (sn) alive = send_frame(conn.fd, NP_SEED, m, sn);
+            }
+        }
+        if (alive && my_id) {   /* (the lobby's play: said by its maker every 3 s; by one holding it after 6 s of nothing heard) */
+            AcquireSRWLockExclusive(&save_lock);
+            const int64_t quiet = 6000000000LL + 500000000LL * (int64_t)my_id;
+            const int say_it = play_have && now - play_said_at >= 3000000000LL && (play_maker || now - play_heard_at >= quiet);
+            const NpLobbyPlay lp = play_now;
+            if (say_it) play_said_at = now, play_heard_at = play_maker ? play_heard_at : now;
+            ReleaseSRWLockExclusive(&save_lock);
+            if (say_it) {
+                uint8_t m[2 + sizeof lp] = {(uint8_t)NP_EV_LOBBY_PLAY, (uint8_t)(NP_EV_LOBBY_PLAY >> 8)};
+                memcpy(m + 2, &lp, sizeof lp);
+                alive = send_frame(conn.fd, NP_EVENT, m, sizeof m);
             }
         }
         if (alive && my_id && scene_sent && now >= next_objs) {   /* (the enemies' events of our map: a network tick's) */
@@ -1393,6 +1437,14 @@ size_t hos_netplay_spawns_in(int session, uint32_t scene, uint8_t *sender, uint8
     }
     ReleaseSRWLockExclusive(&objs_lock);
     return n;
+}
+/* the lobby's play now (1; 0 none yet: the game's own everywhere): its six scaling rows, NP_PLAY_* (host/netplay_mobs.c) */
+int hos_netplay_lobby_play(uint8_t out[6]) {
+    AcquireSRWLockShared(&save_lock);
+    const int have = play_have && InterlockedCompareExchange(&state, 0, 0) == HOS_NETPLAY_IN_LOBBY;
+    if (have) memcpy(out, play_now.scaling, 6);
+    ReleaseSRWLockShared(&save_lock);
+    return have;
 }
 /* host/netplay_mobs.c, the game's thread, as the spawns': a boss's verbs our game set and asked, for the network's tick, in order
    (1; 0 not all taken); the others' next event of our map (its sender and entries: its count; 0 none) */
