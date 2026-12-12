@@ -23,8 +23,10 @@ void vk_xr_device_picked(VkPhysicalDevice picked);
 // vk_main.cpp create_device: the device extensions the runtime needs appended to ext[*n..cap), those the device has
 void vk_xr_device_exts(const VkExtensionProperties *have, uint32_t n_have, const char **ext, uint32_t *n, uint32_t cap);
 // vk_main.cpp create_device: the index of the graphics family's queue VR copies on, first_free when the family has it
-// (the device is then made with one queue more), else UINT32_MAX and VR off
+// (the device is then made with one queue more), else UINT32_MAX: a family of one queue shares the replay's
 uint32_t vk_xr_queue(uint32_t family_queues, uint32_t first_free);
+// vk_main.cpp: the replay queue's lock (dev.present_mu) taken (1) or let go (0), for VR on a shared queue
+void vk_xr_queue_hold(int on);
 // vk_main.cpp, the device made: VR's queue and semaphore, and the session's thread started
 void vk_xr_device_ready(VkInstance instance, VkPhysicalDevice phys, VkDevice device, uint32_t family);
 

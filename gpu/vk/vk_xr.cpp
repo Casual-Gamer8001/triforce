@@ -141,6 +141,7 @@ struct Xr {
     VkDevice device = VK_NULL_HANDLE;
     uint32_t family = 0, queue_index = UINT32_MAX;
     VkQueue queue = VK_NULL_HANDLE;
+    bool shared_queue = false;   // (the family has one queue: VR's work on the replay's, under its lock)
     VkSemaphore timeline = VK_NULL_HANDLE;
     // the swapchain's size (the window's, from the first capture) and order; ready once the session's thread made it
     std::atomic<uint32_t> want_w{0}, want_h{0};
@@ -486,6 +487,32 @@ bool running_runtime(std::string &manifest, std::string &who) {
 }   // namespace
 #endif
 bool make_flat_pipelines();   // ((Triforce VR) below, for VR's desktop 3D too
+
+namespace {
+// the replay's queue held while VR or its runtime uses it, when shared (Xr::shared_queue)
+enum { qh_begin, qh_acquire, qh_submit, qh_end, qh_other, qh_count };
+std::atomic<uint64_t> qh_wait[qh_count], qh_held[qh_count], qh_most[qh_count], qh_n[qh_count];
+struct QueueHold {
+    const bool on;
+    const int site;
+    uint64_t t0 = 0, t1 = 0;
+    explicit QueueHold(bool shared, int where = qh_other) : on(shared), site(where) {
+        if (!on) return;
+        t0 = plat_now_ns();
+        vk_xr_queue_hold(1);
+        t1 = plat_now_ns();
+    }
+    ~QueueHold() {
+        if (!on) return;
+        vk_xr_queue_hold(0);
+        const uint64_t held = plat_now_ns() - t1;
+        qh_wait[site] += t1 - t0, qh_held[site] += held, qh_n[site]++;
+        if (held > qh_most[site]) qh_most[site] = held;
+    }
+    QueueHold(const QueueHold &) = delete;
+    QueueHold &operator=(const QueueHold &) = delete;
+};
+}   // namespace
 
 namespace {
 
@@ -3117,7 +3144,10 @@ void run(void *) {
         sw.sampleCount = 1;
         sw.width = 2 * x.width, sw.height = x.height;   // the left eye's picture on the left, the right eye's beside it
         sw.faceCount = sw.arraySize = sw.mipCount = 1;
-        r = x.xrCreateSwapchain(session, &sw, &swapchain);
+        {
+            QueueHold qh(x.shared_queue);
+            r = x.xrCreateSwapchain(session, &sw, &swapchain);
+        }
         if (XR_FAILED(r)) {
             rt_log("vr: xrCreateSwapchain failed (%d): VR off", (int)r);
             return false;
@@ -3126,7 +3156,12 @@ void run(void *) {
         images.assign(n, {XR_TYPE_SWAPCHAIN_IMAGE_VULKAN_KHR});
         x.xrEnumerateSwapchainImages(swapchain, n, &n, (XrSwapchainImageBaseHeader *)images.data());
         sw.width = x.width;
-        if (XR_SUCCEEDED(x.xrCreateSwapchain(session, &sw, &hud_swapchain))) {
+        XrResult hr;
+        {
+            QueueHold qh(x.shared_queue);
+            hr = x.xrCreateSwapchain(session, &sw, &hud_swapchain);
+        }
+        if (XR_SUCCEEDED(hr)) {
             uint32_t hn = 0;
             x.xrEnumerateSwapchainImages(hud_swapchain, 0, &hn, nullptr);
             hud_images.assign(hn, {XR_TYPE_SWAPCHAIN_IMAGE_VULKAN_KHR});
@@ -3222,7 +3257,10 @@ void run(void *) {
             }
         }
         XrFrameBeginInfo bfi{XR_TYPE_FRAME_BEGIN_INFO};
-        x.xrBeginFrame(session, &bfi);
+        {
+            QueueHold qh(x.shared_queue, qh_begin);
+            x.xrBeginFrame(session, &bfi);
+        }
         frames++;
 
         {   // the head and the eyes' lenses at this frame's predicted time: what the game draws its next frame with
@@ -3295,8 +3333,12 @@ void run(void *) {
             XrSwapchainImageAcquireInfo acq{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
             XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
             wait.timeout = XR_INFINITE_DURATION;
-            if (XR_FAILED(x.xrAcquireSwapchainImage(target, &acq, &index)) || XR_FAILED(x.xrWaitSwapchainImage(target, &wait)))
-                return false;
+            XrResult ar;
+            {
+                QueueHold qh(x.shared_queue, qh_acquire);
+                ar = x.xrAcquireSwapchainImage(target, &acq, &index);
+            }
+            if (XR_FAILED(ar) || XR_FAILED(x.xrWaitSwapchainImage(target, &wait))) return false;
             const VkImage dst = imgs[index].image;
             (vkResetCommandPool)(x.device, pool, 0);
             VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -3316,9 +3358,12 @@ void run(void *) {
             VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
             si.waitSemaphoreInfoCount = 1, si.pWaitSemaphoreInfos = &w;
             si.commandBufferInfoCount = 1, si.pCommandBufferInfos = &cbi;
-            (vkQueueSubmit2)(x.queue, 1, &si, fence);
             XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-            x.xrReleaseSwapchainImage(target, &rel);
+            {
+                QueueHold qh(x.shared_queue, qh_submit);
+                (vkQueueSubmit2)(x.queue, 1, &si, fence);
+                x.xrReleaseSwapchainImage(target, &rel);
+            }
             (vkWaitForFences)(x.device, 1, &fence, VK_TRUE, UINT64_MAX);
             (vkResetFences)(x.device, 1, &fence);
             return true;
@@ -3330,8 +3375,12 @@ void run(void *) {
             XrSwapchainImageAcquireInfo acq{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
             XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
             wait.timeout = XR_INFINITE_DURATION;
-            if (XR_SUCCEEDED(x.xrAcquireSwapchainImage(swapchain, &acq, &index)) &&
-                XR_SUCCEEDED(x.xrWaitSwapchainImage(swapchain, &wait))) {
+            XrResult ar;
+            {
+                QueueHold qh(x.shared_queue, qh_acquire);
+                ar = x.xrAcquireSwapchainImage(swapchain, &acq, &index);
+            }
+            if (XR_SUCCEEDED(ar) && XR_SUCCEEDED(x.xrWaitSwapchainImage(swapchain, &wait))) {
                 const VkImage dst = images[index].image;
                 (vkResetCommandPool)(x.device, pool, 0);
                 VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -3357,9 +3406,12 @@ void run(void *) {
                 VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
                 si.waitSemaphoreInfoCount = 1, si.pWaitSemaphoreInfos = &w;
                 si.commandBufferInfoCount = 1, si.pCommandBufferInfos = &cbi;
-                (vkQueueSubmit2)(x.queue, 1, &si, fence);
                 XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-                x.xrReleaseSwapchainImage(swapchain, &rel);
+                {
+                    QueueHold qh(x.shared_queue, qh_submit);
+                    (vkQueueSubmit2)(x.queue, 1, &si, fence);
+                    x.xrReleaseSwapchainImage(swapchain, &rel);
+                }
                 (vkWaitForFences)(x.device, 1, &fence, VK_TRUE, UINT64_MAX);
                 (vkResetFences)(x.device, 1, &fence);
                 have_image = true;
@@ -3464,7 +3516,10 @@ void run(void *) {
         ei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
         ei.layerCount = have_image && fs.shouldRender ? layer_n : 0;
         ei.layers = layers;
-        r = x.xrEndFrame(session, &ei);
+        {
+            QueueHold qh(x.shared_queue, qh_end);
+            r = x.xrEndFrame(session, &ei);
+        }
         if (XR_FAILED(r)) rt_log("vr: xrEndFrame failed (%d)", (int)r);
         const uint64_t now = plat_now_ns();
         if (now - last_log > 10000000000ull) {
@@ -3473,6 +3528,17 @@ void run(void *) {
                    "game's camera %u, lens %u", (unsigned long long)frames, (unsigned long long)tracked_frames,
                    (unsigned long long)copies, x.tracked_pictures.exchange(0), x.panels.exchange(0), x.stereo_pictures.exchange(0),
                    x.stereo_missed.exchange(0), x.menu_pictures.exchange(0), x.camera_given.exchange(0), x.lens_given.exchange(0));
+            if (x.shared_queue) {
+                static const char *const names[qh_count] = {"begin", "acquire", "submit", "end", "other"};
+                char b[512];
+                int k = 0;
+                for (int i = 0; i < qh_count; i++) {
+                    const uint64_t n = qh_n[i].exchange(0), w = qh_wait[i].exchange(0), h = qh_held[i].exchange(0), m = qh_most[i].exchange(0);
+                    if (n) k += snprintf(b + k, sizeof b - k, "%s%s %llu: waited %.2f ms, held %.2f ms each (most %.1f)", k ? "; " : "",
+                                         names[i], (unsigned long long)n, w / 1e6 / n, h / 1e6 / n, m / 1e6);
+                }
+                if (k) rt_log("vr: the shared queue (10 s): %s", b);
+            }
             rt_log("vr: the scene's feed (10 s): gameplay upscales %u (%u taken for VR), scenes kept %u, depths kept %u; panels "
                    "declined: %u without a scene or target, %u with no scene new since the last", x.upscales.exchange(0),
                    x.upscales_vr.exchange(0), x.scenes_kept.exchange(0), x.depths_kept.exchange(0), x.panel_no_scene.exchange(0),
@@ -3550,9 +3616,12 @@ extern "C" void vk_xr_device_exts(const VkExtensionProperties *have, uint32_t n_
 extern "C" uint32_t vk_xr_queue(uint32_t family_queues, uint32_t first_free) {
     Xr &x = xr();
     if (!x.ok) return UINT32_MAX;
-    if (first_free >= family_queues || first_free >= 4) {
-        rt_log("vr: the graphics family has %u queues, none spare for VR: VR off", family_queues);
-        x.ok = false;
+    const char *env = getenv("HOS_VR_SHARED_QUEUE");
+    if (first_free >= family_queues || first_free >= 4 || (env && atoi(env))) {
+        rt_log("vr: the graphics family has %u queues, none spare: VR shares the replay's queue (HOS_VR_SHARED_QUEUE=1: always)",
+               family_queues);
+        x.shared_queue = true;
+        x.queue_index = 0;
         return UINT32_MAX;
     }
     return x.queue_index = first_free;

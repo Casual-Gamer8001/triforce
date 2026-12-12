@@ -2325,3 +2325,8 @@ int display_refresh_mhz() {
     return mhz;
 }
 } // namespace mkwvk
+
+extern "C" void vk_xr_queue_hold(int on) {
+    if (on) mkwvk::dev.present_mu.lock();
+    else mkwvk::dev.present_mu.unlock();
+}

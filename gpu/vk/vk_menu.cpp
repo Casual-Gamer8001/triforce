@@ -8799,6 +8799,31 @@ void draw_ach_notice(ui::Ctx& c) {
     ui::text_mid(c, c.f.body, 12 * s, tx, a.y + 75 * s, ui::kSoft, kAchWhere);
 }
 
+// ((Triforce VR) started on the flat screen: how VR is started, at the top for kVrTipMs from the first frame of the game
+constexpr int64_t kVrTipMs = 15000;
+constexpr char kVrTip[] = "If you were intending to launch with VR, double check the VR Server provider was launched BEFORE starting "
+                          "the game to launch with VR mode.";
+int64_t vr_tip_at = 0;
+bool vr_tip_now(bool start) {
+    static const bool flat = !vr_server_running() || !vk_xr_headset();
+    if (!flat || start) return false;
+    if (!vr_tip_at) vr_tip_at = prof_now();
+    return prof_now() - vr_tip_at < kVrTipMs * 1000000;
+}
+void draw_vr_tip(ui::Ctx& c) {
+    const float k = achievement_rows::notice_in((prof_now() - vr_tip_at) / 1000000, kVrTipMs);
+    if (k <= 0) return;
+    const float s = c.s, in = 1 - (1 - k) * (1 - k), pad = 22 * s, px = 18 * s;
+    const float wrap = std::min(c.w - 80 * s, 760 * s);
+    const float th = ui::para(c, c.f.body, px, ImVec2(), 0, kVrTip, wrap, false);
+    const float w = wrap + 2 * pad, h = th + 2 * pad + 30 * s;
+    const ImVec2 a((c.w - w) * 0.5f, -h + (h + 34 * s) * in), b(a.x + w, a.y + h);
+    ui::plate(c, a, b, true);
+    c.d->AddRect(a, b, ui::alpha(ui::kGoldHi, 0.9f), 0, 0, std::max(1.5f, 1.6f * s));
+    ui::text_mid(c, c.f.strong, 15 * s, a.x + pad, a.y + pad + 4 * s, ui::kGoldHi, "Started without VR");
+    ui::para(c, c.f.body, px, ImVec2(a.x + pad, a.y + pad + 26 * s), ui::kInkBright, kVrTip, wrap);
+}
+
 void draw_ask(ui::Ctx& c) {
     const float s = c.s;
     // ((Triforce, 11-26) Apply's question (ask_kind) is this one's, as the owner asked ("Same prompt as the Restart pop up"):
@@ -13692,6 +13717,7 @@ struct Showing {
     int wheel = 0, wheel_slot = -1, pause_page = -1;   // ((Triforce) a radial menu open and its slot; the pause menu's page (radial_menu.cpp)
     bool dpad = false;   // ((Triforce) the D-pad's items around the HUD's D-pad
     bool cbtn = false;   // ((Triforce) the R Stick Mode's C buttons at the HUD's right (draw_c_buttons)
+    bool vr_tip = false;   // ((Triforce VR) draw_vr_tip
 };
 MkwVkBench overlay_bench;   // ((Triforce) benchmark mode: its panel over everything else)
 Showing showing_now() {
@@ -13711,6 +13737,7 @@ Showing showing_now() {
     s.cbtn = !s.open && !s.start && !s.wheel && menu_rstick_c() && radial_menu_hud_play();   // ((Triforce) the C buttons)
     s.pause_page = s.open || s.start ? -1 : radial_menu_menu_page_now();   // ((Triforce) the pause menu's Equipment 1, Items 2 or Collection 3: the D-pad's items too)
     s.earned = !s.start && ach_notice >= 0 && prof_now() - ach_notice_at < kAchNoticeMs * 1000000;   // ((Triforce) an achievement's notice)
+    s.vr_tip = vr_tip_now(s.start) && !s.open;
     return s;
 }
 /// The overlays of a w x h window, after ui::begin. ((Triforce, 11-22, N64 Classic) under: the list the options' own screens
@@ -13749,6 +13776,7 @@ void draw_overlays(uint32_t w, uint32_t h, const Showing& s, ImDrawList* under) 
     if (s.fps && !full) draw_fps(c, (s.open && page != kModsRowPage) || s.game_tab);   // ((Triforce) the Mods entry: the counter stays where the game list has it)
     if (s.note) draw_notice(c);
     if (s.earned) draw_ach_notice(c);   // ((Triforce, 11-23) flat on top, as the notice
+    else if (s.vr_tip) draw_vr_tip(c);
     {   // ((Triforce) the radial menus and the D-pad's items in a list of their own: over the window after the rest, and onto
         // VR's HUD panel (vk_imgui.h extra_list, vk_xr.cpp overlay_onto_hud))
         static ImDrawList* list = nullptr;
@@ -13822,7 +13850,7 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h) {
     const Showing s = tv_asked ? tv_showing : showing_now();
     tv_asked = false;
     if (!s.start) bugshot_record(cmd, index, w, h);   // (Triforce: a bug capture's picture of this frame, before anything is drawn over it)
-    if (!s.start && !s.fps && !s.open && !s.note && !s.game_tab && !s.mods_row && !s.bench_on && !s.earned && !s.wheel && !s.dpad && !s.cbtn && s.pause_page <= 0) {   // (nothing shows: no ImGui frame, no render pass)
+    if (!s.start && !s.fps && !s.open && !s.note && !s.game_tab && !s.mods_row && !s.bench_on && !s.earned && !s.vr_tip && !s.wheel && !s.dpad && !s.cbtn && s.pause_page <= 0) {   // (nothing shows: no ImGui frame, no render pass)
         // (but a new window size or Menu size since the last bake: one frame with nothing drawn that bakes the menu's glyphs
         // and measures its page for the new size, so the next open has no hitch whatever was resized while nothing showed)
         if (prebake_needed(w, h) && ui::begin(w, h)) {
