@@ -488,6 +488,7 @@ static void put_pose(Ctx *c, const NpmShow *w) {
 /* the owner's slot 0 put on a copy when it shows another, started at the owner's frame near its start; the copy's own slot 0 told
    to the rules each frame first (npm_own_anim: a stun it began on its own, said to its owner; a boss's shown a moment) */
 static int boss_verbs_take(uint64_t key);   /* (below: a boss copy taking its owner's verbs) */
+static void boss_intro_seen(uint64_t key);  /* (below: a boss copy's own intro plays in our event) */
 static int verbs_probe;                     /* (HOS_NETPLAY_MOB_PROBE=1: the bosses' verbs logged) */
 static int put_play(Ctx *c, const NpmShow *w, int64_t now) {
     const uint64_t ctl = as_ctl(w->actor), slot = ctl ? slot0(ctl) : 0;
@@ -526,7 +527,9 @@ static void own_read(const NpmShow *w, int64_t now) {
     char now_name[NPM_NAME];
     if (!slot) return;
     slot_name(slot, now_name, sizeof now_name);
-    if (npm_event_anim(now_name)) npm_own_anim(&sync, w->key, now_name, now);   /* (its intro alone: no stun judged in an event) */
+    if (!npm_event_anim(now_name)) return;
+    npm_own_anim(&sync, w->key, now_name, now);   /* (its intro alone: no stun judged in an event) */
+    boss_intro_seen(w->key);   /* (its own intro plays here: ready once our event is over) */
 }
 
 static uint64_t resolve(uint64_t handle, uint32_t id) {   /* (the actor a hit's attacker handle names, as the Life step finds it) */
@@ -836,7 +839,9 @@ size_t hos_netplay_boss_verbs_in(int session, uint32_t scene, uint8_t *sender, N
 typedef struct {
     uint64_t key, bsa;               /* (the boss's; its BSA this frame) */
     uint8_t role;                    /* (VR_* this frame) */
-    uint8_t seen;                    /* (a copy: its owner's verbs came, so its own are skipped) */
+    uint8_t seen;                    /* (a copy: its owner's verbs came) */
+    uint8_t intro, ready;            /* (a copy: its own intro played in our event; then ready: its own are skipped from then,
+                                        the owner's put in: before, its own AI runs and its owner's pose is put on it, as before) */
     uint8_t owner, resync;           /* (the owner its verbs are of; the owner's state to be put in again) */
     uint16_t epoch, epoch_out;       /* (the run its queued verbs are of; ours: the run our said ones are of) */
     uint32_t seq_in, seq_out;        /* (a copy: the newest of its owner's taken; ours: the verbs of it said in this run) */
@@ -879,7 +884,11 @@ static BossVerbs *bv_bsa(uint64_t bsa) {
 /* (a copy whose own actions play its moves now: the owner's animation not put on it) */
 static int boss_verbs_take(uint64_t key) {
     const BossVerbs *b = verbs_on == 1 ? bv_of(key, 0) : NULL;
-    return b && b->seen && b->role != VR_OURS;
+    return b && b->seen && b->ready && b->role != VR_OURS;
+}
+static void boss_intro_seen(uint64_t key) {
+    BossVerbs *b = bv_of(key, 0);
+    if (b) b->intro = 1;
 }
 static void bv_forget(void) {
     memset(bv, 0, sizeof bv), n_bv = 0;
@@ -965,8 +974,13 @@ static void boss_verbs_frame(Ctx *c, int session, int event, uint32_t scene, uns
         if (o->role == NPM_OWNER) {
             b->role = VR_OURS, b->seen = 0;
             if (b->epoch_out != o->epoch) b->epoch_out = o->epoch, b->seq_out = 0;
-        } else if (!b->seen) b->role = VR_NONE;   /* (its owner's verbs not come: its own run, as before) */
-        else {
+        } else if (!b->seen || !b->ready) {   /* (its owner's verbs not come, or its own intro not played here: its own run) */
+            b->role = VR_NONE;
+            if (b->seen && b->intro && !event) {   /* (its own intro over: ready, the owner's state put in) */
+                b->ready = 1, b->resync = 1;
+                if (probe) hos_log("netplay: bosses: %016llx: its own intro played here: it takes its owner's verbs from now", (unsigned long long)b->key);
+            }
+        } else {
             const int own = event || now < b->own_until;
             b->role = own ? VR_COPY_OWN : VR_COPY;
             if (own) b->resync = 1;
@@ -1056,7 +1070,10 @@ static void boss_verbs_frame(Ctx *c, int session, int event, uint32_t scene, uns
     /* (our copies: the owner's put in; in our event or its own time they wait, and after, its state again) */
     for (int i = 0; i < n_bv; i++) {
         BossVerbs *b = &bv[i];
-        if (!b->bsa || !b->seen || b->role == VR_OURS) continue;
+        if (!b->bsa || !b->seen || !b->ready || b->role == VR_OURS) {
+            if (!b->ready) b->qn = 0;   /* (not ready: the owner's changes not kept; its state put in when it is) */
+            continue;
+        }
         if (b->role == VR_COPY_OWN) {
             b->qn = 0;
             continue;
