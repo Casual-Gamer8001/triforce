@@ -490,10 +490,25 @@ bool make_flat_pipelines();   // ((Triforce VR) below, for VR's desktop 3D too
 
 namespace {
 // the replay's queue held while VR or its runtime uses it, when shared (Xr::shared_queue)
+enum { qh_begin, qh_acquire, qh_submit, qh_end, qh_other, qh_count };
+std::atomic<uint64_t> qh_wait[qh_count], qh_held[qh_count], qh_most[qh_count], qh_n[qh_count];
 struct QueueHold {
     const bool on;
-    explicit QueueHold(bool shared) : on(shared) { if (on) vk_xr_queue_hold(1); }
-    ~QueueHold() { if (on) vk_xr_queue_hold(0); }
+    const int site;
+    uint64_t t0 = 0, t1 = 0;
+    explicit QueueHold(bool shared, int where = qh_other) : on(shared), site(where) {
+        if (!on) return;
+        t0 = plat_now_ns();
+        vk_xr_queue_hold(1);
+        t1 = plat_now_ns();
+    }
+    ~QueueHold() {
+        if (!on) return;
+        vk_xr_queue_hold(0);
+        const uint64_t held = plat_now_ns() - t1;
+        qh_wait[site] += t1 - t0, qh_held[site] += held, qh_n[site]++;
+        if (held > qh_most[site]) qh_most[site] = held;
+    }
     QueueHold(const QueueHold &) = delete;
     QueueHold &operator=(const QueueHold &) = delete;
 };
@@ -3243,7 +3258,7 @@ void run(void *) {
         }
         XrFrameBeginInfo bfi{XR_TYPE_FRAME_BEGIN_INFO};
         {
-            QueueHold qh(x.shared_queue);
+            QueueHold qh(x.shared_queue, qh_begin);
             x.xrBeginFrame(session, &bfi);
         }
         frames++;
@@ -3320,7 +3335,7 @@ void run(void *) {
             wait.timeout = XR_INFINITE_DURATION;
             XrResult ar;
             {
-                QueueHold qh(x.shared_queue);
+                QueueHold qh(x.shared_queue, qh_acquire);
                 ar = x.xrAcquireSwapchainImage(target, &acq, &index);
             }
             if (XR_FAILED(ar) || XR_FAILED(x.xrWaitSwapchainImage(target, &wait))) return false;
@@ -3345,7 +3360,7 @@ void run(void *) {
             si.commandBufferInfoCount = 1, si.pCommandBufferInfos = &cbi;
             XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
             {
-                QueueHold qh(x.shared_queue);
+                QueueHold qh(x.shared_queue, qh_submit);
                 (vkQueueSubmit2)(x.queue, 1, &si, fence);
                 x.xrReleaseSwapchainImage(target, &rel);
             }
@@ -3362,7 +3377,7 @@ void run(void *) {
             wait.timeout = XR_INFINITE_DURATION;
             XrResult ar;
             {
-                QueueHold qh(x.shared_queue);
+                QueueHold qh(x.shared_queue, qh_acquire);
                 ar = x.xrAcquireSwapchainImage(swapchain, &acq, &index);
             }
             if (XR_SUCCEEDED(ar) && XR_SUCCEEDED(x.xrWaitSwapchainImage(swapchain, &wait))) {
@@ -3393,7 +3408,7 @@ void run(void *) {
                 si.commandBufferInfoCount = 1, si.pCommandBufferInfos = &cbi;
                 XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
                 {
-                    QueueHold qh(x.shared_queue);
+                    QueueHold qh(x.shared_queue, qh_submit);
                     (vkQueueSubmit2)(x.queue, 1, &si, fence);
                     x.xrReleaseSwapchainImage(swapchain, &rel);
                 }
@@ -3502,7 +3517,7 @@ void run(void *) {
         ei.layerCount = have_image && fs.shouldRender ? layer_n : 0;
         ei.layers = layers;
         {
-            QueueHold qh(x.shared_queue);
+            QueueHold qh(x.shared_queue, qh_end);
             r = x.xrEndFrame(session, &ei);
         }
         if (XR_FAILED(r)) rt_log("vr: xrEndFrame failed (%d)", (int)r);
@@ -3513,6 +3528,17 @@ void run(void *) {
                    "game's camera %u, lens %u", (unsigned long long)frames, (unsigned long long)tracked_frames,
                    (unsigned long long)copies, x.tracked_pictures.exchange(0), x.panels.exchange(0), x.stereo_pictures.exchange(0),
                    x.stereo_missed.exchange(0), x.menu_pictures.exchange(0), x.camera_given.exchange(0), x.lens_given.exchange(0));
+            if (x.shared_queue) {
+                static const char *const names[qh_count] = {"begin", "acquire", "submit", "end", "other"};
+                char b[512];
+                int k = 0;
+                for (int i = 0; i < qh_count; i++) {
+                    const uint64_t n = qh_n[i].exchange(0), w = qh_wait[i].exchange(0), h = qh_held[i].exchange(0), m = qh_most[i].exchange(0);
+                    if (n) k += snprintf(b + k, sizeof b - k, "%s%s %llu: waited %.2f ms, held %.2f ms each (most %.1f)", k ? "; " : "",
+                                         names[i], (unsigned long long)n, w / 1e6 / n, h / 1e6 / n, m / 1e6);
+                }
+                if (k) rt_log("vr: the shared queue (10 s): %s", b);
+            }
             rt_log("vr: the scene's feed (10 s): gameplay upscales %u (%u taken for VR), scenes kept %u, depths kept %u; panels "
                    "declined: %u without a scene or target, %u with no scene new since the last", x.upscales.exchange(0),
                    x.upscales_vr.exchange(0), x.scenes_kept.exchange(0), x.depths_kept.exchange(0), x.panel_no_scene.exchange(0),
