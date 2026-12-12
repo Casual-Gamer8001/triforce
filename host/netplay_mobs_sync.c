@@ -817,6 +817,17 @@ int npm_stun_anim(const char *name, int boss) {
            starts(first, "DarkChance") || !strcmp(first, "Paralysis") || starts(first, "Freeze") || starts(base, "Tail_Chance");
 }
 
+int npm_event_anim(const char *name) {
+    if (!name || !name[0]) return 0;
+    if (starts(name, "AS-") || strstr(name, "Dm_")) return 1;
+    if (name[0] != 'C' || name[1] < '0' || name[1] > '9') return 0;
+    size_t k = 1;
+    while (name[k] >= '0' && name[k] <= '9') k++;
+    return name[k] == '-' || name[k] == '_';
+}
+
+int npm_wait_anim(const char *name) { return name && (!strcmp(name, "Sleep") || starts(name, "Pre_Battle_")); }
+
 int npm_own_anim(NpmSync *s, uint64_t key, const char *anim, int64_t now) {
     const int i = npm_find(s, key);
     if (i < 0) return 0;
@@ -825,6 +836,23 @@ int npm_own_anim(NpmSync *s, uint64_t key, const char *anim, int64_t now) {
     char was[NPM_NAME];
     snprintf(was, sizeof was, "%s", o->own_anim);
     snprintf(o->own_anim, sizeof o->own_anim, "%s", anim ? anim : "");
+    if (boss && o->role == NPM_COPY && !o->dead_at && npm_event_anim(anim)) {
+        /* (its own intro here while its owner's boss still waits for its fight: our game woke it (12-11 lab: the owner's Link
+           elsewhere, the other player looked up at Gohma, and no fight began in either game). Said to its owner as a stun, which
+           the server's rules hand a boss over by; our intro shown meanwhile, its owner's waiting pose not put over it) */
+        char theirs[NPM_NAME] = "";
+        if (o->rx_real && o->rx_last.anim_n && o->rx_last.anim_n < NPM_NAME) memcpy(theirs, o->rx_last.anim, o->rx_last.anim_n), theirs[o->rx_last.anim_n] = 0;
+        if (npm_wait_anim(theirs)) {
+            if (!npm_event_anim(was)) {
+                o->fight_until = now + NPM_FIGHT_NS;
+                if (!o->stun_at || now - o->stun_at >= NPM_STUN_NS) o->stun_due = 1;
+                note(s, "%s %016llx began its own fight here (%s) while its owner's waits (%s): asked for", o->name, hex(o->key),
+                     o->own_anim, theirs);
+            }
+            o->own_stun = 0;
+            return 1;
+        }
+    }
     if (o->role != NPM_COPY || o->dead_at || !npm_stun_anim(anim, boss)) {
         o->own_stun = 0;
         return 0;

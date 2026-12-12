@@ -595,6 +595,42 @@ static void stuns(void) {   /* (a copy's own stun: shown, said to its owner as a
     CHECK(npm_own_anim(&own, KR, "Stun", 100 * MS) == 0 && npm_own_anim(&cop, 0x9999, "Stun", 0) == 0);   /* (ours; not followed) */
 }
 
+static void own_wake(void) {   /* (12-11 lab: a boss's copy that begins its own intro here while its owner's still waits for its
+                                  fight: our game woke it, so the fight is ours, said as a stun; our own intro shown meanwhile) */
+    CHECK(npm_event_anim("C01-Enemy_DungeonBoss_Gohma-A-0") && npm_event_anim("C03_00-Enemy_DungeonBoss_Gohma-A-0") &&
+          npm_event_anim("AS-C10-Dm_FireTemple_BossIn_Enemy_DungeonBoss_Volvagia-A-0") && npm_event_anim("Dm_Deku_BossIn") &&
+          npm_event_anim("C12_Walk"));
+    CHECK(!npm_event_anim("CeilingMove") && !npm_event_anim("Climb_All") && !npm_event_anim("C") && !npm_event_anim("C1") &&
+          !npm_event_anim("C01") && !npm_event_anim("Chance") && !npm_event_anim("") && !npm_event_anim(NULL));
+    CHECK(npm_wait_anim("Sleep") && npm_wait_anim("Pre_Battle_Ceiling_Wait") && npm_wait_anim("Pre_Battle_Ceiling_Find") &&
+          !npm_wait_anim("Pre_Battle") && !npm_wait_anim("Sleep_End") && !npm_wait_anim("Walk") && !npm_wait_anim(NULL));
+    a_copy(&cop, 1, KR, "Enemy_DungeonBoss_Gohma", 21);
+    sample_as(&cop, 1, KR, 21, 2, "Pre_Battle_Ceiling_Wait", 50 * MS);
+    CHECK(npm_own_anim(&cop, KR, "Pre_Battle_Ceiling_Wait", 60 * MS) == 0 && npm_own_anim(&cop, KR, "Pre_Battle_Ceiling_Find", 80 * MS) == 0);
+    CHECK(npm_own_anim(&cop, KR, "C01-Enemy_DungeonBoss_Gohma-A-0", 100 * MS) == 1);   /* (our own intro: shown, asked for) */
+    npm_tick(&cop, 150 * MS, 0, 1, &out);
+    CHECK(out.n_damages == 1 && damage_amount(&out, 0) == 0 && noted(&cop, "began its own fight here"));
+    CHECK(npm_own_anim(&cop, KR, "C02-Enemy_DungeonBoss_Gohma-A-0", 900 * MS) == 1);   /* (the same intro going on: asked once) */
+    npm_tick(&cop, 950 * MS, 0, 1, &out);
+    CHECK(out.n_damages == 0);
+    CHECK(npm_own_anim(&cop, KR, "Walk_Start", 1000 * MS) == 0);   /* (after it, the owner's put back as before) */
+    /* (its owner's game began the fight first, its intro in its samples: ours is no ask, and the owner's is put on ours) */
+    a_copy(&cop, 1, KR, "Enemy_DungeonBoss_Gohma", 21);
+    sample_as(&cop, 1, KR, 21, 2, "C01-Enemy_DungeonBoss_Gohma-A-0", 50 * MS);
+    CHECK(npm_own_anim(&cop, KR, "C01-Enemy_DungeonBoss_Gohma-A-0", 100 * MS) == 0);
+    sample_as(&cop, 1, KR, 21, 3, "Walk", 200 * MS);
+    CHECK(npm_own_anim(&cop, KR, "C02-Enemy_DungeonBoss_Gohma-A-0", 300 * MS) == 0);   /* (nor while its owner fights) */
+    npm_tick(&cop, 350 * MS, 0, 1, &out);
+    CHECK(out.n_damages == 0 && cop.counts.stuns == 0);
+    /* (a plain enemy in an event's animation: never; nor ours) */
+    a_copy(&cop, 1, KP, "Enemy_Test", 10);
+    sample_as(&cop, 1, KP, 10, 2, "Sleep", 50 * MS);
+    CHECK(npm_own_anim(&cop, KP, "C01-Enemy_Test-A-0", 100 * MS) == 0);
+    npm_tick(&cop, 150 * MS, 0, 1, &out);
+    CHECK(out.n_damages == 0);
+    CHECK(npm_own_anim(&own, KR, "C01-Enemy_DungeonBoss_Gohma-A-0", 100 * MS) == 0);
+}
+
 static void plain_to_the_rules(void) {   /* (the minions and Dead Hand's hands: host/netplay_mobs.c never gives them; plain if given) */
     npm_reset(&own, SCENE, VARIANT, 1), own.bosses = 1;
     const Seen w[] = {seen(KR, "Enemy_DeadHand", rd(0.0f, 1, 10, 1)), seen(KA, "Enemy_DeadHand_Hand", rd(3.0f, 1, 5, 1)),
@@ -631,6 +667,7 @@ int main(void) {
     deaths();
     held_by_its_step();
     stuns();
+    own_wake();
     plain_to_the_rules();
     group_dropped();
     printf("RULES %d\n", failures);
@@ -768,8 +805,8 @@ def main():
         rules = build_and_run(a.cc, tmp, "bosses_rules", RULES, [HOST / "netplay_mobs_sync.c"])
     check("TABLE 0" in table and "RULES 0" in rules, "a harness did not finish")
     print("PASS: netplay bosses: the table (bosses, parts, minions, rules, groups, spawn keys); the rules on and off (HERE's flag, "
-          "GROUP with HERE and on a change, no resend or raise, the kill once, held deletes, GROUP dropped); the game, the network "
-          "and the protocol")
+          "GROUP with HERE and on a change, no resend or raise, the kill once, held deletes, a copy's own intro while its owner's "
+          "waits asked for, GROUP dropped); the game, the network and the protocol")
 
 
 if __name__ == "__main__":

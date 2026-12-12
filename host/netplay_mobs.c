@@ -388,6 +388,18 @@ static int put_play(Ctx *c, const NpmShow *w, int64_t now) {
     return 1;
 }
 
+/* in our own event, which moves and plays the copies itself: a boss copy's own slot 0 still told to the rules (npm_own_anim: its
+   own intro begun here while its owner's boss waits is asked for), nothing put on it */
+static void own_read(const NpmShow *w, int64_t now) {
+    const int i = npm_find(&sync, w->key);
+    if (i < 0 || sync.o[i].boss == NPB_NONE) return;
+    const uint64_t ctl = as_ctl(w->actor), slot = ctl ? slot0(ctl) : 0;
+    char now_name[NPM_NAME];
+    if (!slot) return;
+    slot_name(slot, now_name, sizeof now_name);
+    if (npm_event_anim(now_name)) npm_own_anim(&sync, w->key, now_name, now);   /* (its intro alone: no stun judged in an event) */
+}
+
 static uint64_t resolve(uint64_t handle, uint32_t id) {   /* (the actor a hit's attacker handle names, as the Life step finds it) */
     if (!handle || id == 0xffffffffu || !ok(handle + 0x40, 0x10) || ld32(handle + 0x48) != id) return 0;
     const uint64_t a = ld64(handle + 0x40);
@@ -746,7 +758,8 @@ void hos_netplay_mobs_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsi
             if (!event) {
                 put_pose(c, w);
                 if (plays && put_play(c, w, now)) plays--, plays_put++;
-            }
+            } else
+                own_read(w, now);
             const uint64_t bsa = component(w->actor, 0xb0);
             if (n_held < NPM_HELD_MOST && bsa && ok(bsa + 0xc4, 2)) held[n_held++] = bsa;
         }
