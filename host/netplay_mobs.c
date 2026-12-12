@@ -819,6 +819,9 @@ static void set_copies_step(Ctx *c, int64_t now, int probe) {
 #define BV_QUEUE 128
 #define BV_NODES 24
 #define BV_OWN_NS 2000000000LL           /* (a copy's own reaction runs this long: its stun, played out here) */
+#define BV_STATE_NS 2000000000LL         /* (ours: its state said again this often: a copy that came late, or missed some, takes it) */
+#define BSA_BRAIN_VERB 0x28u             /* (the BSA's brain verb now, s32) */
+#define BSA_ACTION_VERBS 0x54u           /* (its five action slots' verbs now, s32 each) */
 #define BRAIN_VERB_FN 0x806933b0ULL      /* (main+0x6733b0) */
 #define ACTION_VERB_FN 0x800e08f0ULL     /* (main+0xc08f0) */
 enum { VR_NONE = 0, VR_OURS = 1, VR_COPY = 2, VR_COPY_OWN = 3 };
@@ -840,6 +843,8 @@ typedef struct {
     NpBossVerb q[BV_QUEUE], brain, action;
     uint8_t qn, has_brain, has_action;
     int64_t own_until;               /* (a copy: its own reaction runs until) */
+    int64_t state_at;                /* (ours: its brain verb and last action said again then, for a copy that missed them) */
+    uint32_t already;                /* (the probe's: the owner's put in as it was already) */
     struct {
         int32_t verb;
         uint64_t node, plug;
@@ -881,10 +886,20 @@ static void bv_forget(void) {
     hos_netplay_boss_verbs_set(NULL, NULL, 0);
 }
 
-/* one of the owner's changes put into our copy (1 done or not to be done again; 0 to try again next frame: no node yet, or
+/* (an action's slot, as its request names it: 0 to 4; one put a frame each) */
+static int verb_slot(const NpBossVerb *v) {
+    int32_t s;
+    memcpy(&s, v->request + 0x48, 4);
+    return s >= 0 && s < 5 ? s : 0;
+}/* one of the owner's changes put into our copy (1 done or not to be done again; 0 to try again next frame: no node yet, or
    its slot took a request this frame) */
 static int boss_put(Ctx *c, BossVerbs *b, const NpBossVerb *v) {
     if (!b->bsa) return 1;
+    /* (one unforced, unchanged, that the copy is in already: not put again (Squadala's state now: only when it is not so) */
+    if (!v->arg && (int32_t)ld32(b->bsa + (v->what == NP_VERB_BRAIN ? BSA_BRAIN_VERB : BSA_ACTION_VERBS + 4u * (unsigned)verb_slot(v))) == v->verb) {
+        b->already++;
+        return 1;
+    }
     if (v->what == NP_VERB_BRAIN) {
         hos_netplay_boss_verbs_putting(b->bsa);
         call5(c, BRAIN_VERB_FN, b->bsa, (uint64_t)(uint32_t)v->verb, v->arg, 0, 0);
@@ -918,12 +933,7 @@ static int boss_put(Ctx *c, BossVerbs *b, const NpBossVerb *v) {
     else b->put++;
     return 1;
 }
-/* (an action's slot, as its request names it: 0 to 4; one put a frame each) */
-static int verb_slot(const NpBossVerb *v) {
-    int32_t s;
-    memcpy(&s, v->request + 0x48, 4);
-    return s >= 0 && s < 5 ? s : 0;
-}
+
 /* (one of ours the same as the one said before it: a brain verb set again unforced, an action asked again with nothing
    changed, its slot, verb and flags as before; not said again (Squadala's repeated asks)) */
 static int verb_repeat(const BossVerbs *b, const NpBossVerb *v) {
@@ -964,7 +974,20 @@ static void boss_verbs_frame(Ctx *c, int session, int event, uint32_t scene, uns
         bsas[n] = bsa, roles[n] = b->role, n++;
     }
     hos_netplay_boss_verbs_set(bsas, roles, (size_t)n);
-    /* (ours, said in order) */
+    /* (ours, said in order; its state said again every 2 s) */
+    for (int i = 0; i < n_bv; i++) {
+        BossVerbs *b = &bv[i];
+        if (b->role != VR_OURS || now < b->state_at) continue;
+        b->state_at = now + BV_STATE_NS;
+        NpBossVerb st[2];
+        int ns = 0;
+        if (b->has_brain) st[ns] = b->brain, st[ns].arg = 0, ns++;
+        if (b->has_action) st[ns] = b->action, st[ns].arg = 0, ns++;
+        for (int k = 0; k < ns; k++) {
+            st[k].epoch = b->epoch_out, st[k].seq = ++b->seq_out;
+            if (hos_netplay_boss_verbs_out(session, scene, variant, &st[k], 1)) verbs_said++;
+        }
+    }
     uint64_t from[64];
     NpBossVerb vs[64];
     for (size_t got; (got = hos_netplay_boss_verbs_ours(from, vs, 64, &verbs_lost));)
@@ -1064,10 +1087,10 @@ static void boss_verbs_frame(Ctx *c, int session, int event, uint32_t scene, uns
                 "%u put in", verbs_said, verbs_taken, verbs_lost, cn[0], cn[1], cn[2], cn[3], cn[4]);
         for (int i = 0; i < n_bv; i++)
             if (bv[i].bsa)
-                hos_log("netplay: bosses: %016llx (%s): %u said (%u repeats not), %u put in, %u waited for a node, %u slot busy, %u "
+                hos_log("netplay: bosses: %016llx (%s): %u said (%u repeats not), %u put in (%u as it was already), %u waited for a node, %u slot busy, %u "
                         "refused, %u queued (%u at most, %u dropped), %u nodes known",
                         (unsigned long long)bv[i].key, bv[i].role == VR_OURS ? "ours" : bv[i].seen ? "a copy taking verbs" : "a copy",
-                        bv[i].seq_out, bv[i].repeats, bv[i].put, bv[i].waited, bv[i].busy, bv[i].refused, (unsigned)bv[i].qn,
+                        bv[i].seq_out, bv[i].repeats, bv[i].put, bv[i].already, bv[i].waited, bv[i].busy, bv[i].refused, (unsigned)bv[i].qn,
                         bv[i].most, bv[i].dropped, (unsigned)bv[i].n_nodes);
     }
 }
