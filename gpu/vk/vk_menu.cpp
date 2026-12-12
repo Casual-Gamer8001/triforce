@@ -1650,6 +1650,28 @@ const char* tx_sprint(int v) { return v == 1 ? "Left stick click" : v == 2 ? "B"
 const char* tx_sprint_mode(int v) { return v ? "Hold" : "Toggle"; }
 const char* tx_sword_button(int v) { return v ? "B" : "Y"; }
 const char* tx_rstick_mode(int v) { return v ? "C Buttons" : "Camera"; }
+MENU_HINTS(hn_view3d, 0, "The plain picture: the standard way to play.",
+           "A 3D picture for movie theater style red and blue glasses.",
+           "A side-by-side picture for a 3D TV's side-by-side mode.", nullptr, nullptr,
+           "A side-by-side picture for Google Cardboard style viewers.")
+const char* hn_flat3d_screen(int v, int variant) {
+    if (variant > 0) return nullptr;
+    return v == 0 ? "Everything begins at the screen and goes farther into it."
+         : v == 2000 ? "Most things appear to come out of the screen as much as is realistically possible." : nullptr;
+}
+MENU_HINTS(hn_vr_mode, 0, "The game on a large screen floating in front of you, with its own camera.",
+           "The world surrounds you, the game's own camera behind Link, turned by your head.",
+           "The world surrounds you from Link's own eyes; he faces where you look while he stands.")
+MENU_HINTS(hn_vr_cutscenes, 0, "The game's own cutscene camera, turned by your head.", "From Link's eyes.")
+MENU_HINTS(hn_vr_screen_curve, 0, "A flat screen.",
+           "Curved around you, like a cinema's, so its edges stay as near as its middle.")
+MENU_HINTS(hn_vr_stereo, 0,
+           "The game draws one picture and each eye's is made from it and its depth at the game's full rate; edges beside "
+           "near things can smear.",
+           "Each eye is drawn in turn, true depth everywhere, with the game's time standing still for the second eye, so "
+           "both eyes see the same moment; the world moves at half the game's rate. The desktop window shows the left eye.",
+           "The frame is drawn twice, once for each eye, true depth everywhere at the game's full rate, for about twice the "
+           "GPU time. The desktop window shows the right eye.")
 const char* tx_item_overlay(int v) { return v == 1 ? "Radial Menu" : v == 2 ? "N64" : "Item Bar"; }
 // ((Triforce) the gameplay features' rows: what each choice does, shown under the row's own help for the choice now (MENU_HINTS)
 MENU_HINTS(hn_item_overlay, 0, "The game's default inventory bar, in the style of Breath of the Wild and Tears of the Kingdom.",
@@ -2428,12 +2450,10 @@ Row rows[] = {
      nullptr, true},
     MENU_HEADING(TAB_DISPLAY, "3D Style"),
     {TAB_DISPLAY, "Mode", &merged.view3d, 0, 5, 1, tx_view3d,
-     "How the game is shown on the desktop window. Flatscreen: the plain picture (the standard way to play). Red/Blue "
-     "Glasses: a 3D picture for movie theater style red and blue glasses. 3D TV: a side-by-side picture for a 3D TV's "
-     "side-by-side mode. Cardboard: a side-by-side picture for Google Cardboard style viewers. VR is on by itself when a VR "
-     "server (SteamVR, ALVR, Meta's runtime, Virtual Desktop, WiVRn or Monado) runs as the game starts; the window then shows "
-     "this style made from the headset's eyes.",
-     nullptr, false, true},
+     "How the game is shown on the desktop window. VR is on by itself when a VR server (SteamVR, ALVR, Meta's runtime, "
+     "Virtual Desktop, WiVRn or Monado) runs as the game starts; the window then shows this style made from the headset's "
+     "eyes.",
+     hn_view3d, false, true},
     {TAB_DISPLAY, "3D Settings", nullptr, 0, 0, 0, nullptr,   // ((Triforce VR) opens the 3D Settings page, the TAB_3DPAGE rows)
      "Flat Screen 3D: general non-VR 3D settings."},
     {TAB_DISPLAY, "VR Settings", nullptr, 0, 0, 0, nullptr,   // ((Triforce VR) opens the VR Settings page, the TAB_VRSET rows)
@@ -2444,8 +2464,7 @@ Row rows[] = {
      false, "flat3d_depth"},
     {TAB_3DPAGE, "Screen distance", &opts.flat3d_screen, 0, 2000, 10, tx_flat3d_screen,
      "[Experimental] The in-world distance where the depth begins: the line between 3D coming out of the screen and going "
-     "into it. Auto (Nearest): everything begins at the screen and goes farther into it. 2000 cm: most things appear to "
-     "come out of the screen as much as is realistically possible.", nullptr, false, true, -1, false,
+     "into it.", hn_flat3d_screen, false, true, -1, false,
      "flat3d_screen"},
     {TAB_DISPLAY, "Aspect ratio", &opts.ultrawide, 0, 4, 1, tx_shape,
      "The picture's shape. Wider shapes show more at the sides, narrower ones more above and below; a screen of "
@@ -3224,21 +3243,17 @@ Row rows[] = {
     // (Triforce VR) VR through OpenXR (vk_xr.cpp; host/vr_game.c for the camera's rows)
     // ((Triforce VR) Display's VR Settings page (TAB_VRSET; vk_xr.cpp and host/vr_game.c read them through vk_xr_cfg)
     {TAB_VRSET, "VR mode", &merged.vr_mode, 0, 2, 1, tx_vr_mode,
-     "Theater: the game on a large screen floating in front of you, with its own camera. Immersive: the world surrounds you, "
-     "the game's own camera behind Link, turned by your head. Full Dive: the world surrounds you from Link's own eyes; he "
-     "faces where you look while he stands.", nullptr, false, true},
+     "How the game surrounds you in the headset.", hn_vr_mode, false, true},
     {TAB_VRSET, "Cutscenes", &opts.vr_cutscenes, 0, 1, 1, tx_vr_cutscenes,
-     "How cutscenes are seen. Classic: the game's own cutscene camera, turned by your head. First "
-     "person: from Link's eyes. Load zones, conversations, getting an item and showing one are always from Link's eyes.",
-     nullptr, false, true, -1, false, "vr_cutscenes"},
+     "How cutscenes are seen. Load zones, conversations, getting an item and showing one are always from Link's eyes.",
+     hn_vr_cutscenes, false, true, -1, false, "vr_cutscenes"},
     {TAB_VRSET, "HUD size", &opts.vr_hud_size, 40, 200, 5, tx_cm,
      "The width of the HUD's panel, a metre in front of you.", nullptr, false, true, -1, false, "vr_hud_size"},
     MENU_HEADING(TAB_VRSET, "Theater"),
     {TAB_VRSET, "Screen size", &opts.vr_screen_size, 45, 125, 5, tx_degrees,
      "How much of your view the floating screen fills, in degrees across: Theater mode, this menu and the title.", nullptr, false, true, -1, false, "vr_screen_size"},
     {TAB_VRSET, "Curved screen", &opts.vr_screen_curve, 0, 1, 1, tx_onoff,
-     "Curves the floating screen around you, like a cinema's, so its edges stay as near as its middle. Off: a flat "
-     "screen.", nullptr, false, true, -1, false, "vr_screen_curve"},
+     "The floating screen's shape.", hn_vr_screen_curve, false, true, -1, false, "vr_screen_curve"},
     MENU_HEADING(TAB_VRSET, "View"),
     {TAB_VRSET, "Render resolution", &opts.vr_resolution, 0, 7, 1, tx_vr_resolution,
      "The size the game draws at while VR is on, in every stereo mode: the game's native 2048x1152, or your headset's "
@@ -3248,11 +3263,7 @@ Row rows[] = {
     {TAB_HIDDEN, "VR output height", &opts.vr_output_height, 0, 20000, 1, nullptr, nullptr, nullptr, false, true, -1, false,
      "vr_output_height"},
     {TAB_VRSET, "Stereo Vision", &opts.vr_stereo, 0, 2, 1, tx_vr_stereo,
-     "Performant: the game draws one picture and each eye's is made from it and its depth at the game's full rate; "
-     "edges beside near things can smear. Balanced: each eye is drawn in turn, true depth everywhere, with the game's "
-     "time standing still for the second eye, so both eyes see the same moment; the world moves at half the game's "
-     "rate. Accurate: the frame is drawn twice, once for each eye, true depth everywhere at the game's full rate, for about twice "
-     "the GPU time. The desktop window shows the left eye in Balanced and the right eye in Accurate.", nullptr, false, true, -1, false, "vr_stereo"},
+     "How each eye's picture is made.", hn_vr_stereo, false, true, -1, false, "vr_stereo"},
     {TAB_VRSET, "Field of view", &opts.vr_view_scale, 50, 200, 5, tx_percent,
      "How much of the world the view takes in. The default, 100%, matches the headset's lenses exactly. Higher fits "
      "more of the world into your view, so everything looks smaller; lower zooms in. Away from 100%, the world seems "
