@@ -405,6 +405,88 @@ static void set_copy_drop(uint64_t a) {
     for (int i = 0; a && i < NPM_SET_COPIES; i++)
         if (set_copies[i].phase == SC_LIVE && set_copies[i].actor == a) set_copies[i].phase = SC_FREE;
 }
+/* (one of our copies of the others' sets, or one the create just gave for one and not yet taken) */
+static int set_copy_actor(uint64_t a) {
+    for (int i = 0; a && i < NPM_SET_COPIES; i++) {
+        const SetCopy *k = &set_copies[i];
+        if (k->phase == SC_LIVE && k->actor == a) return 1;
+        if (k->phase == SC_ASKED && set_blocks) {
+            const uint64_t req = ld64(set_blocks + SET_BLOCK * (uint64_t)i + SB_HANDLE);
+            if (req && (ld32(req) & 0xffff) == 3 && ld64(req + 8) == a) return 1;
+        }
+    }
+    return 0;
+}
+
+/* ---- (12-11, Amber: "making the larva duplicate a set per player and syncing all of them") a boss's hatchlings as each
+   player's set (host/netplay_bosses.h npb_set_minion): ours are the ones our game's boss made (its eggs hatched: a copy of the
+   boss lays its own on its owner's verbs), each keyed by our own count (npb_minion_key) and listed as a dungeon set's enemy of
+   ours; the others' are made here as copies, as a set's are, by the name their key holds ---- */
+int hos_netplay_hatch_out(int session, uint32_t scene, unsigned variant, const NpHatch *e);   /* host/netplay.c */
+size_t hos_netplay_hatch_in(int session, uint32_t scene, uint8_t *sender, NpHatch *out, size_t cap);
+#define MINIONS_MOST 32
+typedef struct {
+    uint64_t actor, placed;
+    uint32_t actor_id;
+    int seen, from_hatch;   /* (from_hatch: made here on another's hatch, never said) */
+} Minion;
+static Minion minions[MINIONS_MOST];
+static int n_minions;
+static uint64_t minion_count;   /* (ours keyed: from the clock at a new map, so no key of ours is given twice) */
+static unsigned minions_ours;
+/* (the ones of ours made on another's hatch (NP_EV_MINION_HATCH): asked of the game's create, then live a moment, till the walk took them) */
+#define HATCH_MAKES 8
+#define HATCH_LIVE_NS 2000000000LL
+enum { HM_FREE, HM_ASKED, HM_LIVE };
+static struct {
+    int phase;
+    uint64_t actor;
+    int64_t at;
+} hatch_makes[HATCH_MAKES];
+static uint64_t hatch_blocks;
+static unsigned hatch_said, hatch_heard, hatch_made, hatch_failed, hatch_far;
+static int hatch_made_is(uint64_t a) {
+    for (int i = 0; a && i < HATCH_MAKES; i++) {
+        if (hatch_makes[i].phase == HM_LIVE && hatch_makes[i].actor == a) return 1;
+        if (hatch_makes[i].phase == HM_ASKED && hatch_blocks) {
+            const uint64_t req = ld64(hatch_blocks + SET_BLOCK * (uint64_t)i + SB_HANDLE);
+            if (req && (ld32(req) & 0xffff) == 3 && ld64(req + 8) == a) return 1;
+        }
+    }
+    return 0;
+}
+static uint64_t minion_ours(uint64_t a, int k, int *fresh, int *from_hatch) {   /* (its key, a new one given at first; 0 no room) */
+    const uint32_t id = ld32(a + 0x458);
+    *fresh = 0;
+    for (int i = 0; i < n_minions; i++)
+        if (minions[i].actor == a && minions[i].actor_id == id) return *from_hatch = minions[i].from_hatch, minions[i].seen = 1, minions[i].placed;
+    if (n_minions == MINIONS_MOST) return 0;
+    Minion *m = &minions[n_minions++];
+    m->actor = a, m->actor_id = id, m->seen = 1, m->placed = npb_minion_key(k, ++minion_count), minions_ours++;
+    *fresh = 1, *from_hatch = m->from_hatch = hatch_made_is(a);
+    return m->placed;
+}
+/* (a boss of that minion's ours: the first root of its rule, a boss we run) */
+static int minion_boss_ours(const char *name) {
+    const NpbRule *rule = npb_root_rule(name);
+    for (int i = 0; rule && i < sync.n; i++)
+        if (sync.o[i].boss == NPB_ROOT && sync.o[i].role == NPM_OWNER && !strcmp(sync.o[i].name, rule->roots[0])) return 1;
+    return 0;
+}
+static void minions_walked(void) {   /* (off the walk: forgotten) */
+    for (int i = 0; i < n_minions;) {
+        if (!minions[i].seen) {
+            minions[i] = minions[--n_minions];
+            continue;
+        }
+        minions[i++].seen = 0;
+    }
+}
+static int minion_is(uint64_t a, uint64_t key) {
+    for (int i = 0; i < n_minions; i++)
+        if (minions[i].actor == a && npm_set_key(minions[i].placed, sync.self) == key) return ld32(a + 0x458) == minions[i].actor_id;
+    return 0;
+}
 
 /* (still that enemy: alive and its placement's (or, with no placement, the part of ours its key was given, or our copy of
    another's set enemy; ours in a dungeon's set under our key): an address the walk saw may be another actor's by now) */
@@ -412,7 +494,7 @@ static int is_enemy(uint64_t a, uint64_t key, int asleep) {
     if (!alive(a, asleep)) return 0;
     const uint64_t h = hash_of(a);
     return h == key || (in_dungeon && h && h != ~0ULL && npm_set_key(h, sync.self) == key) || set_copy_is(a, key) ||
-           (n_made && (!h || h == ~0ULL) && made_is(a, key));
+           (n_made && (!h || h == ~0ULL) && made_is(a, key)) || (n_minions && (!h || h == ~0ULL) && minion_is(a, key));
 }
 static uint64_t as_ctl(uint64_t actor) {
     const uint64_t as = component(actor, 0x40), inner = as ? ld64(as + 0x18) : 0, ctl = inner ? ld64(inner + 0x18) : 0;
@@ -739,10 +821,9 @@ static uint64_t call5(Ctx *c, uint64_t fn, uint64_t x0, uint64_t x1, uint64_t x2
 }
 /* (one asked of the game's create, upright at its maker's place (its pose comes with its samples), as host/netplay_spawns.c
    asks: 1 asked; 0 no room for its request) */
-static int set_ask(Ctx *c, int slot, const char *name, const float pos[3]) {
+static int create_ask(Ctx *c, uint64_t b, const char *name, const float pos[3]) {   /* (b: its request's block, SET_BLOCK bytes) */
     const uint64_t manager = ld64(MANAGER_AT), dflt = ld64(DEFAULT_STRING_AT);
-    if (!manager || (!set_blocks && !(set_blocks = hos_region_alloc(SET_BLOCK * NPM_SET_COPIES, 0x1000)))) return 0;
-    const uint64_t b = set_blocks + SET_BLOCK * (uint64_t)slot;
+    if (!manager) return 0;
     const float rows[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1}, scale[3] = {1, 1, 1};
     memset(GP(b), 0, SET_BLOCK);
     memcpy(GP(b + SB_ARG + 0x0), pos, 12), memcpy(GP(b + SB_ARG + 0xc), rows, 36), memcpy(GP(b + SB_ARG + 0x30), scale, 12);
@@ -753,6 +834,10 @@ static int set_ask(Ctx *c, int slot, const char *name, const float pos[3]) {
     memcpy(GP(b + SB_NAME), &text, 8), memcpy(GP(b + SB_NAME + 8), &cap, 8);
     call5(c, CREATE_FN, manager, b + SB_NAME, b + SB_ARG, b + SB_HANDLE, 1);
     return 1;
+}
+static int set_ask(Ctx *c, int slot, const char *name, const float pos[3]) {
+    if (!set_blocks && !(set_blocks = hos_region_alloc(SET_BLOCK * NPM_SET_COPIES, 0x1000))) return 0;
+    return create_ask(c, set_blocks + SET_BLOCK * (uint64_t)slot, name, pos);
 }
 static int set_off(uint64_t key) {   /* (its creates failed SET_FAILS_OFF times in this map: not asked again) */
     for (int i = 0; i < n_set_fails; i++)
@@ -799,7 +884,11 @@ static void set_copies_step(Ctx *c, int64_t now, int probe) {
             if (set_copies[i].phase != SC_FREE && set_copies[i].key == w[j].key) have = 1;
             if (set_copies[i].phase == SC_FREE && slot < 0) slot = i;
         }
-        const char *name = have || slot < 0 || set_off(w[j].key) || !placed_here(w[j].placed, now, SCAN_NS * 4) ? NULL : name_for(w[j].placed);
+        const char *name = NULL;
+        if (!have && slot >= 0 && !set_off(w[j].key)) {
+            if ((name = name_for(w[j].placed)) && !placed_here(w[j].placed, now, SCAN_NS * 4)) name = NULL;
+            else if (!name && bosses) name = npb_set_minion_name(npb_minion_of(w[j].placed));   /* (a boss's hatchling of another's set) */
+        }
         if (!name) continue;   /* (one asked or live already, no room, failed, or our own of its placement not on our walk now) */
         SetCopy *k = &set_copies[slot];
         memset(k, 0, sizeof *k);
@@ -807,6 +896,50 @@ static void set_copies_step(Ctx *c, int64_t now, int probe) {
         snprintf(k->name, sizeof k->name, "%s", name);
         if (set_ask(c, slot, name, w[j].pos)) k->phase = SC_ASKED, asks++;
     }
+}
+/* (12-11) the creates asked on the others' hatches taken or failed; then the others' hatches of our map (NP_EV_MINION_HATCH):
+   one of our own made at each, of our set (the walk lists it, never said again), when our Link is within its boss's reach */
+static void hatch_step(Ctx *c, int session, uint32_t scene, int64_t now, int probe) {
+    for (int i = 0; hatch_blocks && i < HATCH_MAKES; i++) {
+        if (hatch_makes[i].phase == HM_LIVE && now - hatch_makes[i].at > HATCH_LIVE_NS) hatch_makes[i].phase = HM_FREE;
+        if (hatch_makes[i].phase != HM_ASKED) continue;
+        const uint64_t b = hatch_blocks + SET_BLOCK * (uint64_t)i, req = ld64(b + SB_HANDLE);
+        const uint32_t st = req ? ld32(req) & 0xffff : 0;
+        if (st == 3) {
+            hatch_makes[i].actor = ld64(req + 8);
+            call5(c, TAKE_FN, req, 1, 0, 0, 0);
+            memset(GP(b + SB_HANDLE), 0, 8);
+            if (probe) hos_log("netplay: bosses: a hatchling of our own made on another's hatch after %lld ms", (long long)((now - hatch_makes[i].at) / 1000000));
+            hatch_makes[i].phase = HM_LIVE, hatch_makes[i].at = now, hatch_made++;
+        } else if (st == 4 || st == 5 || st == 6 || now - hatch_makes[i].at > SET_ASK_NS) {
+            if (st == 4) call5(c, DROP_FN, req, 0, 0, 0, 0);
+            hatch_makes[i].phase = HM_FREE, hatch_failed++;
+            hos_log("netplay: bosses: a hatchling of our own not made on another's hatch (request state %u)", (unsigned)st);
+        }
+    }
+    NpHatch e[NP_HATCH_EVENT_MOST];
+    uint8_t sender = 0;
+    const uint64_t link = oot_link_actor();
+    const float at[3] = {link ? ldf(link + 0x31c) : 0.0f, link ? ldf(link + 0x320) : 0.0f, link ? ldf(link + 0x324) : 0.0f};
+    size_t n;
+    for (int k = 0; k < 8 && (n = hos_netplay_hatch_in(session, scene, &sender, e, NP_HATCH_EVENT_MOST)); k++)
+        for (size_t j = 0; j < n; j++) {
+            const char *name = npb_set_minion_name(e[j].minion);
+            int slot = -1;
+            hatch_heard++;
+            if (!name || !link || !(npb_d2(e[j].pos, at) <= NPB_SUMMONED * NPB_SUMMONED)) {   /* (not one we know, or our Link far from it) */
+                hatch_far++;
+                continue;
+            }
+            for (int i = 0; i < HATCH_MAKES && slot < 0; i++)
+                if (hatch_makes[i].phase == HM_FREE) slot = i;
+            if (slot < 0 || (!hatch_blocks && !(hatch_blocks = hos_region_alloc(SET_BLOCK * HATCH_MAKES, 0x1000)))) {
+                hatch_failed++;
+                continue;
+            }
+            if (create_ask(c, hatch_blocks + SET_BLOCK * (uint64_t)slot, name, e[j].pos)) hatch_makes[slot].phase = HM_ASKED, hatch_makes[slot].at = now;
+            if (probe) hos_log("netplay: bosses: player %u's boss made a %s at %.1f %.1f %.1f: one of our own asked", (unsigned)sender, name, e[j].pos[0], e[j].pos[1], e[j].pos[2]);
+        }
 }
 
 /* ---- the bosses' verbs (step 2 of the boss plan: host/netplay_boss_verbs.c, NP_EV_BOSS_VERB) ----
@@ -1260,6 +1393,13 @@ void hos_netplay_mobs_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsi
         for (int i = 0; map == map_was && i < NPM_SET_COPIES; i++)   /* (the same map: our copies of the others' sets taken away) */
             if (set_copies[i].phase == SC_LIVE && alive(set_copies[i].actor, 1)) call(c, DELETE_FN, set_copies[i].actor, 0);
         memset(set_copies, 0, sizeof set_copies), n_names = 0, n_set_fails = 0;
+        n_minions = 0, minions_ours = 0, minion_count = ((uint64_t)(now / 1000000) & 0xffffffffULL) << 8;
+        for (int i = 0; map == map_was && i < HATCH_MAKES; i++)   /* (the same map: one asked and not yet taken given up) */
+            if (hatch_makes[i].phase == HM_ASKED && hatch_blocks) {
+                const uint64_t req = ld64(hatch_blocks + SET_BLOCK * (uint64_t)i + SB_HANDLE);
+                if (req && (ld32(req) & 0xffff) == 4) call5(c, DROP_FN, req, 0, 0, 0, 0);
+            }
+        memset(hatch_makes, 0, sizeof hatch_makes);
         in_dungeon = dungeon_map();
         hos_netplay_mobs_hold_set(NULL, 0, ~0u, 0);
         hos_netplay_mobs_life_forget(), n_lives = 0;
@@ -1317,7 +1457,27 @@ void hos_netplay_mobs_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsi
                 for (int k = 0; k < n; k++) {
                     const uint64_t a = actors[k];
                     char name[NPM_NAME];
-                    if (!enemy(a, name, sizeof name)) continue;
+                    if (!enemy(a, name, sizeof name)) {
+                        int mk;
+                        if (session && bosses && in_dungeon && (mk = npb_set_minion(name)) >= 0 && !set_copy_actor(a)) {
+                            int fresh = 0, from_hatch = 0;
+                            const uint64_t h = hash_of(a), placed = !h || h == ~0ULL ? minion_ours(a, mk, &fresh, &from_hatch) : 0;   /* (one our game made: ours) */
+                            if (placed) {
+                                NpmRead r;
+                                read_enemy(a, &r);
+                                r.maker = (uint8_t)self, r.placed = placed;
+                                npm_walk_seen(&sync, npm_set_key(placed, (uint8_t)self), a, name, &r, now);
+                                if (probe) probe_seen(a, name, placed, &r);
+                                if (fresh && !from_hatch && minion_boss_ours(name)) {   /* (our boss's: every other game near makes one of its own) */
+                                    NpHatch e;
+                                    memset(&e, 0, sizeof e);
+                                    e.minion = (uint8_t)mk, memcpy(e.pos, r.pos, sizeof e.pos);
+                                    hatch_said += hos_netplay_hatch_out(session, scene, variant, &e);
+                                }
+                            }
+                        }
+                        continue;
+                    }
                     const int boss = bosses ? npb_kind(name) : NPB_NONE;
                     uint64_t key = hash_of(a);
                     NpmRead r;
@@ -1349,7 +1509,7 @@ void hos_netplay_mobs_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsi
                     if (session) npm_walk_seen(&sync, key, fresh[f].actor, fresh[f].name, &r, now);
                     if (probe) probe_seen(fresh[f].actor, fresh[f].name, key, &r);
                 }
-                if (bosses) made_walked();
+                if (bosses) made_walked(), minions_walked();
                 for (int i = 0; session && i < NPM_SET_COPIES; i++) {   /* (our copies of the others' set enemies, on no placement) */
                     SetCopy *k = &set_copies[i];
                     if (k->phase != SC_LIVE) continue;
@@ -1365,7 +1525,7 @@ void hos_netplay_mobs_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsi
                     NpmRead r;
                     read_enemy(k->actor, &r);
                     k->dying = r.has_life && r.life <= 0;
-                    if (!placed_here(k->placed, now, SET_ROOM_NS)) {   /* (our own of its placement long off our walk: its room left behind) */
+                    if (npb_minion_of(k->placed) < 0 && !placed_here(k->placed, now, SET_ROOM_NS)) {   /* (our own of its placement long off our walk: its room left behind) */
                         call(c, DELETE_FN, k->actor, 0);
                         npm_set_lost(&sync, k->key);
                         k->phase = SC_FREE;
@@ -1420,7 +1580,7 @@ void hos_netplay_mobs_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsi
                                                          came at once: present or asleep, as a break is taken away; our copy of
                                                          another's set enemy, its set gone) */
                 if (is_enemy(out.deletes[i].actor, out.deletes[i].key, 1)) call(c, DELETE_FN, out.deletes[i].actor, 0), set_copy_drop(out.deletes[i].actor);
-            if (act && in_dungeon) set_copies_step(c, now, probe);
+            if (act && in_dungeon) set_copies_step(c, now, probe), hatch_step(c, session, scene, now, probe);
         }
     }
     if (session && !paused) {   /* (each frame: the copies placed, played and held; those let go) */
@@ -1493,8 +1653,9 @@ void hos_netplay_mobs_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsi
             int live = 0, asked = 0, ours = 0;
             for (int i = 0; i < NPM_SET_COPIES; i++) live += set_copies[i].phase == SC_LIVE, asked += set_copies[i].phase == SC_ASKED;
             for (int i = 0; i < sync.n; i++) ours += sync.o[i].maker == sync.self;
-            hos_log("netplay: enemies: a dungeon's sets: %d of ours; our copies of the others' %d now (%d asked), %u made, %u not made",
-                    ours, live, asked, set_made, set_failed);
+            hos_log("netplay: enemies: a dungeon's sets: %d of ours; our copies of the others' %d now (%d asked), %u made, %u not made; "
+                    "a boss's hatchlings of ours %d now (%u listed since the map came); hatches said %u, heard %u: %u made here, %u not, %u too far", ours, live, asked,
+                    set_made, set_failed, n_minions, minions_ours, hatch_said, hatch_heard, hatch_made, hatch_failed, hatch_far);
         }
     }
 }

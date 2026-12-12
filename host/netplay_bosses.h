@@ -131,7 +131,29 @@ static inline int npb_is_minion(const char *name) {
         if (!strcmp(name, minions[k])) return 1;
     return 0;
 }
-/* how it is followed: NPB_ROOT a boss, NPB_PART a part its boss's game made as it loaded, NPB_NONE neither (a minion too) */
+/* (12-11, Amber: "making the larva duplicate a set per player and syncing all of them") the minions shared as each player's set:
+   the hatchlings each game's boss makes (Gohma's larvae; a copy of her lays her own eggs too, on her owner's verbs). Their eggs
+   stay each game's own: every game's Gohma lays hers at the same place, so another's eggs would only double them. Its index
+   in this table, -1 none */
+static inline const char *npb_set_minion_name(int k) {
+    static const char *const minions[] = {"Enemy_Gohma_Larva"};
+    return k >= 0 && k < (int)(sizeof minions / sizeof *minions) ? minions[k] : NULL;
+}
+static inline int npb_set_minion(const char *name) {
+    for (int k = 0; name && npb_set_minion_name(k); k++)
+        if (!strcmp(name, npb_set_minion_name(k))) return k;
+    return -1;
+}
+/* such a minion's key on the network (its placement's, as a dungeon set's enemy has): a tag, its index and its maker's count, which
+   no placement hash is but by a 1 in 2^24 chance (and our walk's own placements are looked up first) */
+#define NPB_MINION_TAG 0xa5e7000000000000ULL
+static inline uint64_t npb_minion_key(int k, uint64_t count) {
+    return NPB_MINION_TAG | ((uint64_t)(k & 0xff) << 40) | (count & 0xffffffffffULL);
+}
+static inline int npb_minion_of(uint64_t key) {   /* (its index, -1 no minion's key) */
+    const int k = (int)((key >> 40) & 0xff);
+    return (key & 0xffff000000000000ULL) == NPB_MINION_TAG && npb_set_minion_name(k) ? k : -1;
+}/* how it is followed: NPB_ROOT a boss, NPB_PART a part its boss's game made as it loaded, NPB_NONE neither (a minion too) */
 static inline int npb_kind(const char *name) {
     return npb_is_boss(name) ? NPB_ROOT : npb_is_part(name) && !npb_is_minion(name) ? NPB_PART : NPB_NONE;
 }

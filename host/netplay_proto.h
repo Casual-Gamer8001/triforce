@@ -138,7 +138,19 @@ enum {
        its own, not in NpRules (4 bytes the servers check, its spare bits too few): relayed to the whole lobby by every server;
        a build before drops it */
     NP_EV_LOBBY_PLAY = 15,
+    /* a boss's hatchlings as the boss's owner's game made them (host/netplay_mobs.c: Gohma's larvae, each player's set, Amber's
+       12-11 ask): NpObjs (the map), then its count NpHatch; each other game in that map whose Link is near makes one of its own
+       there, of its own set (listed and synced as its set's enemy), so every player in the fight has a set. Relayed to the whole
+       lobby by every server (a kind it does not know); a build before drops it */
+    NP_EV_MINION_HATCH = 16,
 };
+typedef struct {
+    uint8_t minion;    /* (its index in host/netplay_bosses.h npb_set_minion_name) */
+    uint8_t pad[3];
+    float pos[3];
+} NpHatch;
+_Static_assert(sizeof(NpHatch) == 16, "NpHatch is sent as it is: no padding");
+#define NP_HATCH_EVENT_MOST 16   /* (an event's entries at most) */
 typedef struct {
     uint8_t version;     /* (1) */
     uint8_t pad;

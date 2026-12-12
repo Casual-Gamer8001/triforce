@@ -222,12 +222,26 @@ static void spawn_keys(void) {
     CHECK(unique);
 }
 
+/* (12-11, Amber: a boss's hatchlings as each player's set: Gohma's larvae alone, their eggs each game's own; the key a tag, the
+   index, the maker's count, and back) */
+static void minion_sets(void) {
+    CHECK(npb_set_minion("Enemy_Gohma_Larva") == 0 && !strcmp(npb_set_minion_name(0), "Enemy_Gohma_Larva") && !npb_set_minion_name(1));
+    CHECK(npb_set_minion("Enemy_DungeonBoss_Gohma_Egg") < 0 && npb_set_minion("Enemy_Gohma_Egg") < 0 && npb_set_minion("Enemy_DungeonBoss_Gohma") < 0);
+    CHECK(npb_set_minion(NULL) < 0 && npb_set_minion("") < 0 && !npb_set_minion_name(-1));
+    for (int k = 0; npb_set_minion_name(k); k++) CHECK(npb_is_minion(npb_set_minion_name(k)) && npb_kind(npb_set_minion_name(k)) == NPB_NONE);
+    const uint64_t key = npb_minion_key(0, 0x123456789aULL), next = npb_minion_key(0, 0x123456789bULL);
+    CHECK(key >> 48 == 0xa5e7 && npb_minion_of(key) == 0 && npb_minion_of(next) == 0 && key != next);
+    CHECK(npb_minion_key(0, 0x10000000001ULL) == npb_minion_key(0, 1));   /* (the count kept to 40 bits) */
+    CHECK(npb_minion_of(npb_minion_key(1, 5)) < 0 && npb_minion_of(0) < 0 && npb_minion_of(~0ULL) < 0 && npb_minion_of(0x8000000000000001ULL) < 0);
+    CHECK(npb_minion_of(npb_spawn_key(SCENE, ARM, 0)) < 0 || (npb_spawn_key(SCENE, ARM, 0) >> 48) == 0xa5e7);
+}
+
 int main(void) {
     kinds();
     rules();
     groups();
     spawn_keys();
-    printf("TABLE %d\n", failures);
+    minion_sets();    printf("TABLE %d\n", failures);
     return failures ? 1 : 0;
 }
 """
@@ -730,13 +744,38 @@ def check_source():
     # (a part with no placement keyed by its order, those of a walk taken by name, x, z; lifeless bosses followed by pose)
     check("if (boss == NPB_PART && (!key || key == ~0ULL) && !(key = made_key(a, name))) {" in frame and
           "qsort(fresh, (size_t)n_fresh, sizeof *fresh, fresh_order);" in frame and "if (!r.has_life && !boss) continue;" in frame and
-          "if (r.has_life || o->boss) npm_read(&sync, i, &r, now);" in frame and "if (bosses) made_walked();" in frame,
+          "if (r.has_life || o->boss) npm_read(&sync, i, &r, now);" in frame and "if (bosses) made_walked(), minions_walked();" in frame,
           "netplay_mobs.c: the parts with no placement, or the bosses with no life, are not walked as tested")
-    check(frame.index("if (bosses) made_walked();") < frame.index("if (session) npm_walk_end(&sync, now);"),
+    # (12-11: a boss's hatchlings as each player's set: ours walked and listed as a set's enemy of ours under our count's key, unless
+    # one of our copies of the others'; the others' made by the name their key holds, kept while their maker's lives)
+    check("if (session && bosses && in_dungeon && (mk = npb_set_minion(name)) >= 0 && !set_copy_actor(a)) {" in frame and
+          "placed = !h || h == ~0ULL ? minion_ours(a, mk, &fresh, &from_hatch) : 0;" in frame and
+          "npm_walk_seen(&sync, npm_set_key(placed, (uint8_t)self), a, name, &r, now);" in frame and
+          "(n_minions && (!h || h == ~0ULL) && minion_is(a, key))" in mobs and
+          "else if (!name && bosses) name = npb_set_minion_name(npb_minion_of(w[j].placed));" in mobs and
+          "if (npb_minion_of(k->placed) < 0 && !placed_here(k->placed, now, SET_ROOM_NS)) {" in frame and
+          "n_minions = 0, minions_ours = 0, minion_count = ((uint64_t)(now / 1000000) & 0xffffffffULL) << 8;" in frame and
+          "if (req && (ld32(req) & 0xffff) == 3 && ld64(req + 8) == a) return 1;" in mobs,
+          "netplay_mobs.c: a boss's hatchlings are not each player's set as tested")
+    # (and each player in the fight has a set: our boss's hatchlings said (NP_EV_MINION_HATCH), never one we made on another's; the
+    # others' made here as ours when our Link is near, kept by the walk as ours)
+    proto = (HOST / "netplay_proto.h").read_text(encoding="utf-8")
+    net = (HOST / "netplay.c").read_text(encoding="utf-8")
+    check("NP_EV_MINION_HATCH = 16," in proto and "_Static_assert(sizeof(NpHatch) == 16" in proto, "netplay_proto.h: no hatch event")
+    check("if (fresh && !from_hatch && minion_boss_ours(name)) {" in frame and "hos_netplay_hatch_out(session, scene, variant, &e);" in frame and
+          "*fresh = 1, *from_hatch = m->from_hatch = hatch_made_is(a);" in mobs and
+          "npb_d2(e[j].pos, at) <= NPB_SUMMONED * NPB_SUMMONED" in mobs and
+          "create_ask(c, hatch_blocks + SET_BLOCK * (uint64_t)slot, name, e[j].pos)" in mobs and
+          "set_copies_step(c, now, probe), hatch_step(c, session, scene, now, probe);" in frame,
+          "netplay_mobs.c: our boss's hatchlings are not said, or the others' not made here as ours, as tested")
+    check("(p[1] | p[2] << 8) == NP_EV_MINION_HATCH" in net and "h.scene && h.scene == objs_in_scene && h.variant == objs_in_variant" in net and
+          "m[0] = (uint8_t)NP_EV_MINION_HATCH" in net and "hatch_out_r = hatch_out_w, hatch_in_r = hatch_in_w;" in net and
+          "hatch_in_r = hatch_in_w;" in net, "netplay.c: the hatch event is not sent and taken as the verbs are")
+    check(frame.index("if (bosses) made_walked(), minions_walked();") < frame.index("if (session) npm_walk_end(&sync, now);"),
           "netplay_mobs.c: the parts' keys are aged after the rules' walk ends")
     check("m->key = npb_spawn_key(scene, f->name, made_order[k].next++)" in mobs and "n_made = n_made_order = 0" in frame,
           "netplay_mobs.c: a part's key is not npb_spawn_key by its name's order in this map")
-    check("(n_made && (!h || h == ~0ULL) && made_is(a, key));" in mobs and "return h == key ||" in mobs,
+    check("(n_made && (!h || h == ~0ULL) && made_is(a, key)) ||" in mobs and "return h == key ||" in mobs,
           "netplay_mobs.c: a part keyed by its order is not told its actor's still")
     here_at = frame.index("hos_netplay_objs_here(session, scene, variant, out.status, out.here_e, (size_t)out.n_here);")
     group_at = frame.index("if (out.n_group) hos_netplay_objs_group(session, scene, variant, out.group_e, (size_t)out.n_group);")
