@@ -30,6 +30,8 @@ void vr_body_lift(Ctx *c, uint64_t actor);
 void hos_oot_after_anim(Ctx *c);
 /* vr_game.c: first person's eyes are on Link now (the gameplay camera from his eyes, a moment ago) */
 int vr_first_person_now(void);
+/* (vr_body.c vr_body_lift: Link updated, for first person's freshness counted in his updates) */
+void vr_link_updated(void);
 /* vr_game.c: 1 and Link's feet as they were at the gameplay camera's last update with the head's view (where the hands were
    placed from), while that was a moment ago */
 int vr_play_anchor(double feet[3]);

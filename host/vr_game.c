@@ -304,10 +304,18 @@ static volatile uint64_t fp_eye_at;   /* when first person's eyes were last put 
 static SRWLOCK anchor_lock = SRWLOCK_INIT;
 static double anchor_feet[3];       /* Link's feet at the gameplay camera's last update with the head's view (anchor_lock) */
 static uint64_t anchor_at;
-int vr_first_person_now(void) { return now_ns() - fp_eye_at < 200000000ull; }
+/* (Link's updates since first person's eyes and the anchor were last set: fresh within a few of them however long a
+   frame takes, or 200 ms. Time alone ran out in a lag spike and his head showed for a frame) */
+static volatile LONG updates_since_eye, updates_since_anchor;
+void vr_link_updated(void) {
+    if (updates_since_eye < 1000) InterlockedIncrement(&updates_since_eye);
+    if (updates_since_anchor < 1000) InterlockedIncrement(&updates_since_anchor);
+}
+static int fresh(uint64_t at, LONG updates) { return at && (updates <= 4 || now_ns() - at < 200000000ull); }
+int vr_first_person_now(void) { return fresh(fp_eye_at, updates_since_eye); }
 int vr_play_anchor(double feet[3]) {
     AcquireSRWLockShared(&anchor_lock);
-    const int ok = anchor_at && now_ns() - anchor_at < 200000000ull;
+    const int ok = fresh(anchor_at, updates_since_anchor);
     if (ok) memcpy(feet, anchor_feet, sizeof anchor_feet);
     ReleaseSRWLockShared(&anchor_lock);
     return ok;
@@ -1193,14 +1201,14 @@ void hos_vr_camera(Ctx *c) {
     for (int i = 0; i < 3; i++) set_d(c, i, pos[i]), set_d(c, 3 + i, at[i]), set_s(c, up_reg[i], up[i]);
     memcpy(out_pos[k], pos, sizeof pos), memcpy(out_at[k], at, sizeof at), have_out[k] = 1;
     head_camera = c->x[19];
-    if (fp_eye) fp_eye_at = now_ns();   /* (vr_body.c: his head hidden; his arms on the controllers in play alone: the anchor) */
+    if (fp_eye) fp_eye_at = now_ns(), updates_since_eye = 0;   /* (vr_body.c: his head hidden; his arms on the controllers in play alone: the anchor) */
     if (scene != 1) return;   /* Link turns in play alone */
     {   /* (vr_body.c: where Link stood for this view, the hands' anchor; and first person's eyes on him) */
         float feet[3];
         if (player_pos(feet)) {
             AcquireSRWLockExclusive(&anchor_lock);
             for (int i = 0; i < 3; i++) anchor_feet[i] = feet[i];
-            anchor_at = now_ns();
+            anchor_at = now_ns(), updates_since_anchor = 0;
             ReleaseSRWLockExclusive(&anchor_lock);
         }
     }

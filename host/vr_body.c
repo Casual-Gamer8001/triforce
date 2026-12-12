@@ -586,6 +586,7 @@ void vr_body_lift(Ctx *c, uint64_t actor) {
     if (!hooked) hooked = 1, rh_hooks();
     const MkwVkXr *x = rx_xr();
     if (!x || !x->hands || !x->active) return;
+    vr_link_updated();
     const int on = x->active();   /* (no session: no bones looked for; what was hidden is shown again) */
     if (on) pose_cache(c, actor);
     const int fp = on && vr_first_person_now() && !vr_game_paused();   /* ((Triforce VR) the menus show him whole) */

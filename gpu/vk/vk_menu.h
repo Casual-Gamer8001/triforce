@@ -312,7 +312,7 @@ struct Options {
     int vr_depth = 100;         // the eyes' distance, percent of the wearer's own (0 to 200)
     int vr_eye_up = 0, vr_eye_side = 0, vr_eye_forward = 0;   // first person: the eyes moved from Link's, cm (-30 to 30)
     int vr_event_up = 0;        // cutscenes: the eyes raised this many cm (-50 to 50)
-    int vr_cutscenes = 1;       // Full Dive: cutscenes from 0 the game's camera (Classic), 1 Link's eyes
+    int vr_cutscenes = 0;       // Full Dive: cutscenes from 0 the game's camera (Classic, the default), 1 Link's eyes
     int vr_aim_tilt = 35;       // Motion's pointed aim: the controller's ray tilted down, degrees (0 to 60)
     int vr_turn = 0;            // first person's turning with the right stick: 0 Smooth, 1 Snap (host/vr_game.c vr_turn)
     int vr_snap_angle = 45;     // Snap's turn, degrees (15 to 90)
