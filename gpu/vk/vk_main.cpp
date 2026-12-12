@@ -286,7 +286,11 @@ const threaded::Choice& threaded_choice() {
     static const threaded::Choice choice = [] {
         menu_init();
         const int env = threaded::from_env(getenv("RX_VK_THREADED"));
-        const int setting = env >= 0 ? env : opts.threaded_rendering;
+        // ((Triforce VR) with a headset, Off whatever the row says (vk_xr.h vk_xr_headset): recorded in segments on the workers, the
+        // left eye's picture was taken before it was drawn (Accurate's black frames, Balanced's HUD panel flickering)
+        const bool vr = env < 0 && vk_xr_headset();
+        if (vr) logf("vk: Threaded rendering off with a VR headset (RX_VK_THREADED overrides)");
+        const int setting = env >= 0 ? env : vr ? threaded::OFF : opts.threaded_rendering;
         const unsigned cores = setting == threaded::AUTO ? process_physical_cores() : 0;
         const char* capture = getenv("RX_VK_CAPTURE");
         const char* unsafe = capture && atoi(capture) == 0                               ? "RX_VK_CAPTURE=0"

@@ -4564,6 +4564,7 @@ extern "C" int vk_xr_planes(float planes[2]) {
 }
 
 extern "C" int vk_xr_active(void) { return xr().ok && xr().timeline; }
+extern "C" int vk_xr_headset(void) { return xr().ok; }
 extern "C" int vk_xr_grips(void) { return xr().grip_held.load(); }
 extern "C" void vk_xr_grab_hands(int hands) { xr().grab_hands.store(hands & 3); }
 extern "C" void vk_xr_head_worn(int what) { xr().head_worn.store(what); }

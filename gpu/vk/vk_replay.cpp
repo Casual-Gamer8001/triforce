@@ -3967,7 +3967,7 @@ PassEndParts& pass_end_parts() {
         PassEndParts v;
         const char* e = getenv("RX_VK_PART_PASS_END");
         const bool by_default = threaded_on() || barrier_rules::part_pass_end_default((uint32_t)dev.driver_id);
-        v.on = e && *e ? atoi(e) != 0 : by_default && !getenv("RX_VK_CHUNK");
+        v.on = e && *e ? atoi(e) != 0 : by_default && !getenv("RX_VK_CHUNK") && !vk_xr_headset();   // ((Triforce VR) none with a headset
         const auto num = [](const char* name, int64_t def) { const char* x = getenv(name); return x && *x ? atoll(x) : def; };
         v.min = std::max<int64_t>(1, num("RX_VK_PART_MIN", 120));
         v.max = std::max<int64_t>(v.min, num("RX_VK_PART_MAX", 512));
