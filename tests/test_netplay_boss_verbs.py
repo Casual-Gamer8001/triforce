@@ -244,7 +244,7 @@ def sources():
           < each.index("put_pose(c, w);"), "netplay_mobs.c: the verbs do not run each frame in a lobby, out of the pause menu")
     check("bv_forget();" in frame[:frame.index("const int paused")], "netplay_mobs.c: a new map or join keeps the bosses' verbs")
     play = mobs[mobs.index("static int put_play(Ctx *c, const NpmShow *w, int64_t now) {"):]
-    check(play.index("npm_own_anim(&sync, w->key, now_name, now)") < play.index("if (boss_verbs_take(w->key)) return 0;")
+    check(play.index("npm_own_anim(&sync, w->key, now_name, now)") < play.index("if (boss_verbs_take(w->key)) {")
           < play.index("call(c, PLAY_FN, req, 0);"), "netplay_mobs.c: a copy taking verbs is played the owner's animation, or its stun is not read")
     put = mobs[mobs.index("static int boss_put(Ctx *c, BossVerbs *b, const NpBossVerb *v) {"):]
     put = put[:put.index("\n}\n")]
