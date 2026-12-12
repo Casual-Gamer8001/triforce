@@ -351,7 +351,7 @@ static int recent_at;
 static double tokens = RATE_MOST;
 static int64_t tokens_at;
 static unsigned caught_n, sent_n, same_n, rate_n, lost_n, heard_n, played_n, missing_n, nopuppet_n, killed_n, own_skip_n, busy_n, nopiece_n;
-static char seen[SEEN_MOST][NP_SOUND_NAME_MOST + 1];
+static char seen[SEEN_MOST][NP_SOUND_NAME_MOST + 12];
 static int n_seen;
 
 /* the probe's: a name said once ("caught", "played", "missing") */
