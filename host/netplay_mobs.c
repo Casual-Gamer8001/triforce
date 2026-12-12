@@ -268,6 +268,21 @@ static uint64_t hash_of(uint64_t actor) {
     const uint64_t p = ld64(actor + 0x3d8), h = p ? ld64(p + 0x88) : 0;
     return h && h != ~0ULL ? twin_key(h) : h;
 }
+/* (12-11, Amber: a late joiner's enemies killed before it came go quietly, "u werent there for the drop", and the locked rooms
+   stay cleared: an enemy a room's Obj_EnemyCounter counts (its shutters open once they are dead) is still killed, the death
+   replayed, so the counter counts it. By its placement hash, raw: the table is the Banc files' own) */
+#include "netplay_mob_counted.h"
+static int counted(uint64_t actor) {
+    const uint64_t p = ld64(actor + 0x3d8), h = p ? ld64(p + 0x88) : 0;
+    size_t lo = 0, hi = sizeof mob_counted / sizeof *mob_counted;
+    while (h && lo < hi) {
+        const size_t mid = lo + (hi - lo) / 2;
+        if (mob_counted[mid] == h) return 1;
+        if (mob_counted[mid] < h) lo = mid + 1;
+        else hi = mid;
+    }
+    return 0;
+}
 static uint64_t component(uint64_t actor, uint64_t at) {
     const uint64_t comps = ld64(actor + 0x270);
     return comps ? ld64(comps + at) : 0;
@@ -342,6 +357,7 @@ static void read_enemy(uint64_t a, NpmRead *r) {
     }
     const uint64_t ctl = as_ctl(a), slot = ctl ? slot0(ctl) : 0;
     if (slot) slot_name(slot, r->anim, sizeof r->anim), r->frame = ldf(slot + 0x10c), r->rate = ldf(slot + 0xd4);
+    r->counted = counted(a);
 }
 
 /* ---- the game written ---- */
@@ -732,8 +748,9 @@ void hos_netplay_mobs_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsi
             if (out.n_removes) hos_netplay_objs_out(session, NP_EV_OBJ_REMOVE, scene, variant, out.removes, (size_t)out.n_removes);
             if (out.n_damages) hos_netplay_objs_out(session, NP_EV_OBJ_DAMAGE, scene, variant, out.damages, (size_t)out.n_damages);
             for (int i = 0; i < out.n_life; i++) life_change(&out.life[i], link, now, probe);
-            for (int i = 0; i < out.n_deletes; i++)   /* (copies their owner saw die, still here after the grace) */
-                if (is_enemy(out.deletes[i].actor, out.deletes[i].key, 0)) call(c, DELETE_FN, out.deletes[i].actor, 0);
+            for (int i = 0; i < out.n_deletes; i++)   /* (copies their owner saw die, still here after the grace; one killed before we
+                                                         came at once: present or asleep, as a break is taken away) */
+                if (is_enemy(out.deletes[i].actor, out.deletes[i].key, 1)) call(c, DELETE_FN, out.deletes[i].actor, 0);
         }
     }
     if (session && !paused) {   /* (each frame: the copies placed, played and held; those let go) */

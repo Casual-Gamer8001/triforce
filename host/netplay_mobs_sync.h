@@ -71,6 +71,7 @@ typedef struct {
     uint32_t record[NPM_RECORD];  /* (the hit record its Life holds, words 0, 1 and 3 zeroed: this game's own) */
     int has_taken;
     uint32_t taken[NPM_TAKEN];    /* (that copy itself: told from our replay's word by word, HOS_NETPLAY_MOB_PROBE) */
+    int counted;                  /* (a locked room's Obj_EnemyCounter counts it: host/netplay_mob_counted.h) */
 } NpmRead;
 
 typedef struct {   /* a copy's sample kept */
@@ -140,6 +141,8 @@ typedef struct {
     /* deaths */
     int64_t dead_at;                     /* (its owner said it died: killed here, deleted NPM_DEAD_NS on) */
     int dead_said, dead_due, delete_asked;
+    int before_came;                     /* (that word came before any owner or sample of it: killed before we came, taken away) */
+    int counted;                         /* (a locked room counts it, as last read: killed before we came, it is still killed) */
     /* a boss's (NpmSync.bosses: host/netplay_bosses.h) */
     int boss;                            /* (npb_kind: NPB_ROOT a boss, NPB_PART a part its game made as it loaded; NPB_NONE) */
     uint64_t root, root_sent;            /* (the root it follows, as the last walk grouped it, and as GROUP said it last: 0 none) */

@@ -24,8 +24,13 @@
      the record this game's Life step took; the owner replays it as its own hit. A kill of ours the owner's samples do not
      show is sent again (twice at most, 5 s).
    - Our own enemy's life read falling to 0 is its death: REMOVE dead, once (an enemy first read at 0 never dies so). Another's
-     REMOVE dead (its owner's, a late kill relayed, or the server's for one killed before we came) makes it nobody's and kills
-     ours (the lethal hit replayed: the game's own death, drop and room counters); still here 3 s on, it is deleted.
+     REMOVE dead (its owner's, a late kill relayed) makes it nobody's and kills ours (the lethal hit replayed: the game's own
+     death, drop and room counters); still here 3 s on, it is deleted. One whose REMOVE dead comes before any owner or sample
+     of it was killed before we came (the server keeps a map's dead while anyone is in it and gives them to whoever lists
+     them later): it is taken away at once, as the breaks are (host/netplay_breaks.c), with no death or drop of its own
+     (Amber, 12-10: a late joiner saw it come and die; 12-11: "u werent there for the drop"); a boss's or a part's is killed
+     as before (its own death ends its room), and so is one a locked room counts (NpmRead.counted: an Obj_EnemyCounter names
+     it, host/netplay_mob_counted.h), so the counter counts it and the room stays cleared.
    - HERE lists what we follow (awake, in a fight: a change of life or a hit within 12 s) and our status, on a change (twice a
      second at most; our status at once) and every 2 s; one off the walk two walks in a row, alive, owned and with no delete
      asked is away: listed 2 s more (or it comes back as it was). One the game asked to delete is gone at its first miss. The
@@ -212,7 +217,7 @@ int npm_walk_seen(NpmSync *s, uint64_t key, uint64_t actor, const char *name, co
     }
     snprintf(o->name, sizeof o->name, "%s", name ? name : "");
     o->boss = s->bosses ? npb_kind(o->name) : NPB_NONE;
-    o->seen = 1, o->missed = 0, o->away_until = 0;
+    o->seen = 1, o->missed = 0, o->away_until = 0, o->counted = r->counted;
     take_read(s, o, r, now);
     return i;
 }
@@ -399,7 +404,13 @@ void npm_event(NpmSync *s, uint8_t sender, unsigned kind, unsigned count, const 
             if (e.who == NP_REMOVE_DEAD) {   /* (dead in its owner's game, or before we came: ours dies too; nobody's now) */
                 if (!o->dead_at && !o->dead_said) {
                     o->dead_at = now ? now : 1;
-                    note(s, "%s %016llx died in %s game: ours dies too", o->name, hex(o->key), sender == NP_SERVER_ID ? "another's (before we came)" : "its owner's");
+                    const int before = !o->owner_known && !o->rx_n && !o->has_owner_life;   /* (no owner, no sample of it ever) */
+                    o->before_came = before && !o->counted;
+                    note(s, "%s %016llx died in %s game: ours %s", o->name, hex(o->key),
+                         sender == NP_SERVER_ID ? "another's (before we came)" : "its owner's",
+                         o->before_came ? "taken away (killed before we came)"
+                         : before       ? "dies too (killed before we came, but a locked room counts it)"
+                                        : "dies too");
                 }
                 o->hit_sum = 0, o->hit_has_record = 0, o->dmg_in = 0, o->ask_due = 0;
                 o->owner_known = 0, o->owner = 0, o->role = NPM_NONE, o->rx_n = 0, o->rx_real = 0, o->has_owner_life = 0;
@@ -575,6 +586,14 @@ static const NpmObj *held_by(const NpmSync *s, const NpmObj *o) {
 
 static void dead_step(NpmSync *s, NpmObj *o, int64_t now, int act, NpmOut *out) {
     if (!o->dead_at || !act || o->away_until) return;
+    if (o->before_came && o->boss == NPB_NONE) {   /* (killed before we came: taken away at once, as a break is; no death, no drop) */
+        if (!o->delete_asked && out->n_deletes < NPM_OUT_MOST) {
+            out->deletes[out->n_deletes].key = o->key, out->deletes[out->n_deletes].actor = o->actor, out->n_deletes++;
+            o->delete_asked = 1, s->counts.deletes++;
+            note(s, "%s %016llx was killed before we came: taken away (life %d)", o->name, hex(o->key), o->r.has_life ? (int)o->r.life : -1);
+        }
+        return;
+    }
     if (o->r.has_life && o->r.life > 0 && !o->hurt_until && !o->kill_given && out->n_life < NPM_OUT_MOST) {   /* (the kill, through its game) */
         add_life(out, o, 0, o->r.life, 1, 0, NULL);
         start_hurt(o, o->r.life, now);
