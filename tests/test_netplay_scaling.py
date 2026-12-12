@@ -131,6 +131,13 @@ def sources():
     each = mobs[mobs.index("if (session && !paused) {   /* (each frame"):]
     check(each.index("scaling_frame(now, probe);") < each.index("put_pose(c, w);"), "netplay_mobs.c: the scaling does not run each frame in a lobby")
 
+    main = (HOST / "hos_main.c").read_text(encoding="utf-8")
+    cct = main[main.index("void hos_oot_cct_speed(Ctx *c, uint64_t controller, int per_second) {"):]
+    cct = cct[:cct.index("\n}\n")]
+    check("enemy_speed_ctl[i], __ATOMIC_RELAXED) != controller" in cct and "<= 30.0f" in cct and cct.index("enemy_speed_n") <
+          cct.index("hos_move_stick_held"), "hos_main.c: an enemy's forward speed not scaled by its row, or past 30 m/s")
+    check("hos_oot_enemy_speed_set(ctls, pcts, (size_t)nc);" in frame + mobs and "static uint64_t cct_of(uint64_t actor) {" in mobs and
+          "ld64(p) == CCT_VTABLE" in mobs, "netplay_mobs.c: the enemies we run are not sped up through their controllers")
     menu = (VK / "vk_menu.cpp").read_text(encoding="utf-8")
     for name, key in (("Enemy HP", "np_scaling"), ("Enemy Damage", "np_enemy_damage"), ("Enemy Speed", "np_enemy_speed"),
                       ("Boss HP", "np_boss_hp"), ("Boss Damage", "np_boss_damage"), ("Boss Speed", "np_boss_speed")):

@@ -469,11 +469,12 @@ class PlayRowsTest(unittest.TestCase):
         self.assertEqual(out.replace(frame, "").replace(second, "").replace(oot_patches.SPEED_DECL, ""), lifted)
         other = lifted.replace("c->x[8] + 8);", "c->x[8] + 16);").replace("f_80559df0", "f_80559e00").replace("c->x[0] + 8);", "c->x[0] + 16);")
         self.assertEqual(oot_patches.patch_cct_speed(other), (other, 0))
-        # (the host: nothing but Link's controller, and none is kept at 1x; only while the player steers, up to 15 m/s)
+        # (the host: Link's controller (none kept at 1x; only while the player steers, up to 15 m/s), or an enemy's NetPlay's scaling lists)
         host = (ROOT / "host/hos_main.c").read_text(encoding="utf-8")
         speed = host[host.index("void hos_oot_cct_speed(Ctx *c, uint64_t controller, int per_second) {"):]
         speed = speed[:speed.index("\n}\n")]
-        first = speed.index("if (!controller || controller != __atomic_load_n(&oot_speed_controller, __ATOMIC_RELAXED)) return;")
+        first = speed.index("if (controller != __atomic_load_n(&oot_speed_controller, __ATOMIC_RELAXED)) {")
+        self.assertLess(speed.index("if (!controller) return;"), first)
         self.assertLess(first, speed.index("memcpy("))
         self.assertIn("if (percent <= 100 || percent > 400 || !hos_move_stick_held()) return;", speed)
         self.assertIn("<= 15.0f)) return;", speed)
