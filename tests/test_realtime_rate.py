@@ -32,6 +32,8 @@ def main():
 #include <stdlib.h>
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"FAIL:%d %s\n",__LINE__,#x); exit(1); } } while(0)
 '''
+    fixture += "static void hos_log(const char *fmt, ...) { (void)fmt; }\n"
+    fixture += block(source, "static int step_most(")
     fixture += block(source, "static int realtime_rate(")
     fixture += r'''
 int main(void) {
@@ -97,7 +99,7 @@ int main(void) {
     CHECK(recovered);
     // A long stall drops excess time instead of scheduling an oversized catch-up.
     carry = 0;
-    CHECK(realtime_rate(12.0, 60, &carry) == 15);
+    CHECK(realtime_rate(12.0, 60, &carry) == 60 / step_most());
     CHECK(fabs(carry) < 1e-12);
     CHECK(realtime_rate(1.0, 60, &carry) == 60);
     puts("PASS: jitter preserves elapsed time; slow and high-rate steps stay bounded");

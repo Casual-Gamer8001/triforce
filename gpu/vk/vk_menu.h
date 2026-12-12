@@ -308,7 +308,7 @@ struct Options {
     int flat3d_screen = 0;      // the screen's distance in cm, 0 the nearest thing in the picture's middle
     int vr_resolution = 0;      // (Triforce VR) the game's frame while VR is on: 0 its own 2048 x 1152 (the default: WiVRn's recommendation is its panel's whatever it streams), 1.. the headset's size by kVrScale (SteamVR: 1, its own)
     int vr_output_height = 0;   // (Triforce VR) that frame's height as the host takes it at the next start (host/nn_applet.c), 0 the game's
-    int vr_stereo = 1;          // 0 Performant (each eye from one picture and its depth), 1 Balanced (eyes in turn, the game's time held)
+    int vr_stereo = 0;          // 0 Performant (each eye from one picture and its depth; the default), 1 Balanced (eyes in turn, the game's time held)
     int vr_depth = 100;         // the eyes' distance, percent of the wearer's own (0 to 200)
     int vr_eye_up = 0, vr_eye_side = 0, vr_eye_forward = 0;   // first person: the eyes moved from Link's, cm (-30 to 30)
     int vr_event_up = 0;        // cutscenes: the eyes raised this many cm (-50 to 50)

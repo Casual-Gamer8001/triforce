@@ -120,7 +120,7 @@ int main(int argc, char **argv) {
         CHECK(near(lifted_step(60.0f, (float)*rate), 0.5) && near(lifted_step(30.0f, (float)*rate), 0.25));   /* (half a 60th a frame) */
         CHECK(near(frames(10, 1.0 / 40), 1.0 / 40) && *rate == 40 && near(lifted_step(60.0f, (float)*rate), 1.5));
         CHECK(near(frames(10, 1.0 / 1000), 1.0 / 240));   /* (the shortest step) */
-        CHECK(near(frames(10, 0.2), 4.0 / 60));           /* (the longest, as the rate's 15) */
+        CHECK(near(frames(10, 0.2), step_most() / 60.0));  /* (the longest: HOS_STEP_MOST) */
     } else if (!strcmp(mode, "cap 60")) {
         CHECK(frames(72000, 1.0 / 120) == 0.0f && *rate == 60 && *limit == 60);
         /* A long unpaced stretch must repay only bounded debt, including the five-frame smoothing transition. */
@@ -199,7 +199,7 @@ def main():
 
     vi = (ROOT / "host" / "nn_vi.c").read_text(encoding="utf-8")
     host = "\n".join(block(vi, m) for m in ("static float text_scale(", "static int fps_cap_of(", "static int fps_max(void) {", "static int pace_fps(void) {",
-                                                "static int realtime_rate(", "static void realtime_step("))
+                                                "static int step_most(", "static int realtime_rate(", "static void realtime_step("))
     fixture = FIXTURE.replace("@HOST@", host).replace("@HOOK@", "\n".join(oot_patches.STEP_HOOK.split("\n")[:2]))
     with tempfile.TemporaryDirectory(prefix="cap-step-") as tmp:
         c = Path(tmp) / "fixture.c"

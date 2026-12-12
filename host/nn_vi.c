@@ -693,13 +693,26 @@ volatile uint64_t hos_res_module = 0;   /* (f_831f3200's object, whose +0xe5c is
    step is 1/60: discarding it made alternating short/long frames advance more game time than elapsed wall time.
    Keep at most four nominal frames of debt so unpaced fast presents cannot leave a long recovery. Steps beyond
    1/15 s are still dropped, rather than caught up after a long stall. */
+/* ((Triforce VR) the most frames of game time one update steps (HOS_STEP_MOST=<1-4>, 2 by default; 4 before): a longer step
+   let a fall pass through the floor under ~20 fps. Under 60 / it the game runs slower than real time */
+static int step_most(void) {
+    static int most;
+    if (!most) {
+        const char *e = getenv("HOS_STEP_MOST");
+        most = e && *e ? atoi(e) : 2;
+        most = most < 1 ? 1 : most > 4 ? 4 : most;
+        hos_log("vi: an update steps at most %d frames of game time (HOS_STEP_MOST=<1-4>)", most);
+    }
+    return most;
+}
 static int realtime_rate(double ratio, int maximum, double *carry) {
+    const int most = step_most();
     ratio += *carry;
-    if (ratio > 4.0) ratio = 4.0;
+    if (ratio > most) ratio = most;
     const double least = 60.0 / maximum;
     const double bounded = ratio < least ? least : ratio;
     int fps = (int)(60.0 / bounded + 0.5);
-    fps = fps < 15 ? 15 : fps > maximum ? maximum : fps;
+    fps = fps < 60 / most ? 60 / most : fps > maximum ? maximum : fps;
     *carry = ratio - 60.0 / fps;
     if (*carry < -4.0) *carry = -4.0;
     return fps;
@@ -919,7 +932,7 @@ static void realtime_step(int64_t now) {
             steady_on = !(getenv("HOS_STEP_STEADY") && *getenv("HOS_STEP_STEADY") && atoi(getenv("HOS_STEP_STEADY")) == 0);
             if (steady_on) hos_log("vi: the steady step: 12 intervals without their longest and shortest, the paced period within 3%%, a hitch repaid slowly (HOS_STEP_STEADY=0: off)");
         }
-        if (steady_on) secs_avg = step_steady(&steady, dt, (double)pace_period_ns / 1e9, timed ? shortest : 1.0 / top, 4.0 / 60.0);
+        if (steady_on) secs_avg = step_steady(&steady, dt, (double)pace_period_ns / 1e9, timed ? shortest : 1.0 / top, step_most() / 60.0);
     }
     if (timed) {
         const double secs = secs_avg;
@@ -938,7 +951,7 @@ static void realtime_step(int64_t now) {
                 held = 0, owed = 0;
             }
         }
-        const float f = (float)(given > 4.0 / 60.0 ? 4.0 / 60.0 : given < shortest && !frozen ? shortest : given);
+        const float f = (float)(given > step_most() / 60.0 ? step_most() / 60.0 : given < shortest && !frozen ? shortest : given);
         uint32_t bits;
         memcpy(&bits, &f, 4);
         __atomic_store_n(&hos_frame_seconds_bits, bits, __ATOMIC_RELAXED);   /* (read by the game's threads) */
