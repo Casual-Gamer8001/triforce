@@ -24,6 +24,7 @@
 #include <ctype.h>
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include "../gpu/vk/vr_server.h"   /* ((Triforce VR) VR on by a VR server running at the start */
 
 typedef struct { char *key; char *host; uint64_t size; int is_dir, logged; volatile uint64_t need; } Entry;   /* key: romfs path, lower case, '/'; need: hos_mods_table_size's */
 static Entry *table;
@@ -368,7 +369,7 @@ static void vr_text_scan(void) {
     hos_game_path_a(root, sizeof root);
     char *slash = (char *)last_sep(root);
     if (!slash) return;
-    if (!hos_ini_option("vr", 1)) return;
+    if (!vr_server_running()) return;   /* (VR: a VR server running at the start, vr_server.h) */
     int v = hos_ini_option("vr_control_scheme", -1);   /* (0 Standard, 1 Full Gesture; before 12-02 vr_scheme: 0 Full Gesture, 1 Simplified) */
     if (v < 0) v = hos_ini_option("vr_scheme", 0) == 1 ? 0 : 1;
     const char *scheme = v == 0 ? "simplified" : "gesture";

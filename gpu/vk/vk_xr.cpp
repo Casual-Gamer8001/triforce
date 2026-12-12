@@ -19,6 +19,7 @@
 #define XR_NO_PROTOTYPES
 #define XR_USE_GRAPHICS_API_VULKAN
 #include "xr_port.h"
+#include "vr_server.h"   // ((Triforce VR) VR on by a VR server running at the start
 
 #include "../../third_party/openxr/include/openxr/openxr.h"
 #include "../../third_party/openxr/include/openxr/openxr_platform.h"
@@ -408,21 +409,8 @@ void split(std::string &s, std::vector<const char *> &out) {
 
 }   // namespace
 
-// vr= in triforce_options.ini: VR is decided when the instance is made, before the menu reads the file
-extern "C" int vk_xr_row_on(void) {
-    char exe[MAX_PATH];
-    const DWORD n = mkwvk::game_module_path(exe, MAX_PATH);
-    const std::string dir(exe, n);
-    const std::string path = dir.substr(0, dir.find_last_of("\\/") + 1) + "triforce_options.ini";
-    int v = 0;
-    if (FILE *f = fopen(path.c_str(), "r")) {
-        char line[160];
-        while (fgets(line, sizeof line, f))
-            if (!strncmp(line, "vr=", 3)) v = atoi(line + 3);
-        fclose(f);
-    }
-    return v != 0;
-}
+// ((Triforce VR) VR on by a VR server running as the game starts (vr_server.h), decided when the instance is made
+extern "C" int vk_xr_row_on(void) { return vr_server_running(); }
 
 #ifndef _WIN32
 namespace {
@@ -524,19 +512,14 @@ bool init() {
     }
     if (!lib) lib = plat_lib_open("openxr_loader.dll");
 #else
-    // ((Triforce VR) The VR server running decides (running_runtime), waited for up to 5 s: none, and the game starts on the
+    // ((Triforce VR) The VR server running decides (running_runtime), never waited for: none, and the game starts on the
     // flat screen rather than wait on a runtime with no server (the loader's choice can hang there). Its own manifest is used,
     // so a Flatpak's WiVRn, which registers no runtime outside its sandbox, works as a system one. XR_RUNTIME_JSON set: as named
     char named[8];
     if (!plat_getenv("XR_RUNTIME_JSON", named, sizeof named)) {
         std::string manifest, who;
-        bool found = false;
-        for (int i = 0; i < 50 && !(found = running_runtime(manifest, who)); i++) {
-            if (!i) rt_log("vr: no VR server running (WiVRn, Monado, SteamVR or ALVR): waiting up to 5 s");
-            usleep(100000);
-        }
-        if (!found) {
-            rt_log("vr: no VR server running after 5 s: the flat screen (start WiVRn, Monado, SteamVR or ALVR before the game)");
+        if (!running_runtime(manifest, who)) {   // (looked for once: vr_server.h found one a moment ago, or HOS_VR=1)
+            rt_log("vr: no VR server running: the flat screen (start WiVRn, Monado, SteamVR or ALVR before the game)");
             return false;
         }
         if (!manifest.empty()) plat_setenv("XR_RUNTIME_JSON", manifest.c_str());
@@ -4564,6 +4547,7 @@ extern "C" int vk_xr_planes(float planes[2]) {
 }
 
 extern "C" int vk_xr_active(void) { return xr().ok && xr().timeline; }
+extern "C" int vk_xr_headset(void) { return xr().ok; }
 extern "C" int vk_xr_grips(void) { return xr().grip_held.load(); }
 extern "C" void vk_xr_grab_hands(int hands) { xr().grab_hands.store(hands & 3); }
 extern "C" void vk_xr_head_worn(int what) { xr().head_worn.store(what); }

@@ -2,6 +2,7 @@
    layer, and the display's vsync event, signaled at 60 Hz by a host thread. HDR and VRR are reported unsupported,
    so the game takes its SDR path. Frames are paced at the native NVN layer's window acquire (the end of this file). */
 #include "hos.h"
+#include "../gpu/vk/vr_server.h"   /* ((Triforce VR) VR on by a VR server running at the start */
 #include "pace_wait.h"   /* ((Triforce) the acquire's wait to the frame's time: pace_sleep) */
 #include "vr_game.h"      /* ((Triforce VR) Stereo Balanced's hold: realtime_step) */
 #include "step_steady.h"   /* ((Triforce) HOS_STEP_STEADY=1: realtime_step) */
@@ -482,7 +483,7 @@ int hos_scene_rgba16f(void) {
            over the row, as in gpu/vk/vk_menu.cpp renodx_chosen) */
         /* ((Triforce VR) with VR on, never: VR holds HDR and RenoDX off (gpu/vk/vk_menu.cpp vr_settings_sync), a file from before
            that may still say otherwise) */
-        const LONG v = e ? atoi(e) != 0 : !hos_ini_option("vr", 1) && hos_ini_option("hdr", 0) == 2 &&
+        const LONG v = e ? atoi(e) != 0 : !vr_server_running() && hos_ini_option("hdr", 0) == 2 &&
                                           (r && *r ? atoi(r) != 0 : hos_ini_option("renodx_hdr", 0) == 1);
 #else   /* (a build without RenoDX's shaders, nx2/build.py HOOKSHOT_RENODX: nothing asks for the wider target) */
         const LONG v = e ? atoi(e) != 0 : 0;

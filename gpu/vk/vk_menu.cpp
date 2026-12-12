@@ -106,6 +106,7 @@
 #include "present_mode.h"   // (the VSync row: what its choice comes to on this driver)
 #include "game_language.h"  // (the Game language row: what language.txt chooses and offers)
 #include "vk_xr.h"          // ((Triforce VR) vk_xr_cfg)
+#include "vr_server.h"       // ((Triforce VR) VR on by a VR server running at the start
 #include "vk_menu_i18n.h"   // ((Triforce) the menu's languages: the Menu language row, the texts looked up (vk_ui.h))
 #include "game_assets.h"    // ((Triforce) the radial menus' icons from the game's files)
 #include "radial_menu.h"     // ((Triforce) the radial menus: what each slot holds, which is open)
@@ -307,11 +308,9 @@ const char* tx_tenths(int v) {   // ((Triforce VR) tenths as a decimal: 10 is "1
     return b;
 }
 const char* tx_vr_mode(int v) { return v >= 2 ? "Full Dive" : v ? "Immersive" : "Theater"; }
-const char* tx_view3d(int v) {   // ((Triforce VR) each flat screen 3D style followed by VR with it on the desktop: Mode = style * 2 + VR
-    static const char* const t[] = {"Flatscreen", "VR", "Red/Blue Glasses", "VR + Red/Blue Glasses", "3D TV", "VR + 3D TV",
-                                    "Crossed eyes", "VR + Crossed eyes", "Above and below", "VR + Above and below",
-                                    "Cardboard", "VR + Cardboard"};
-    return t[v >= 0 && v < 12 ? v : 0];
+const char* tx_view3d(int v) {   // ((Triforce VR) the flat screen's 3D style (opts.flat3d; 3 and 4, Crossed eyes and Above and below, gone)
+    static const char* const t[] = {"Flatscreen", "Red/Blue Glasses", "3D TV", "Flatscreen", "Flatscreen", "Cardboard"};
+    return t[v >= 0 && v < 6 ? v : 0];
 }
 const char* tx_vr_camera(int v) { return v ? "Third person" : "First person"; }
 const char* tx_vr_cutscenes(int v) { return v ? "First person" : "Classic"; }
@@ -1654,7 +1653,54 @@ const char* tx_sprint(int v) { return v == 1 ? "Left stick click" : v == 2 ? "B"
 const char* tx_sprint_mode(int v) { return v ? "Hold" : "Toggle"; }
 const char* tx_sword_button(int v) { return v ? "B" : "Y"; }
 const char* tx_rstick_mode(int v) { return v ? "C Buttons" : "Camera"; }
+MENU_HINTS(hn_view3d, 0, "The plain picture: the standard way to play.",
+           "A 3D picture for movie theater style red and blue glasses.",
+           "A side-by-side picture for a 3D TV's side-by-side mode.", nullptr, nullptr,
+           "A side-by-side picture for Google Cardboard style viewers.")
+const char* hn_flat3d_screen(int v, int variant) {
+    if (variant > 0) return nullptr;
+    return v == 0 ? "Everything begins at the screen and goes farther into it."
+         : v == 2000 ? "Most things appear to come out of the screen as much as is realistically possible." : nullptr;
+}
+MENU_HINTS(hn_vr_mode, 0, "The game on a large screen floating in front of you, with its own camera.",
+           "The world surrounds you, the game's own camera behind Link, turned by your head.",
+           "The world surrounds you from Link's own eyes; he faces where you look while he stands.")
+MENU_HINTS(hn_vr_cutscenes, 0, "The game's own cutscene camera, turned by your head.", "From Link's eyes.")
+MENU_HINTS(hn_vr_screen_curve, 0, "A flat screen.",
+           "Curved around you, like a cinema's, so its edges stay as near as its middle.")
+MENU_HINTS(hn_vr_stereo, 0,
+           "The game draws one picture and each eye's is made from it and its depth at the game's full rate; edges beside "
+           "near things can smear.",
+           "Each eye is drawn in turn, true depth everywhere, with the game's time standing still for the second eye, so "
+           "both eyes see the same moment; the world moves at half the game's rate. The desktop window shows the left eye.",
+           "The frame is drawn twice, once for each eye, true depth everywhere at the game's full rate, for about twice the "
+           "GPU time. The desktop window shows the right eye.")
 const char* tx_item_overlay(int v) { return v == 1 ? "Radial Menu" : v == 2 ? "N64" : "Item Bar"; }
+// ((Triforce) the gameplay features' rows: what each choice does, shown under the row's own help for the choice now (MENU_HINTS)
+MENU_HINTS(hn_item_overlay, 0, "The game's default inventory bar, in the style of Breath of the Wild and Tears of the Kingdom.",
+           "Inspired by Twilight Princess, with separate menus on L and R: L for equipment, R for items (works with the DPad "
+           "Mode's Assignable modes and the R Stick Mode's C Buttons).",
+           "A cartoon recreation of the N64's Equipment and Select Item menus.")
+MENU_HINTS(hn_aim_view, 0, "NX2 style over-the-shoulder aiming.", "N64 style first person aiming.")
+MENU_HINTS(hn_right_handed, 0, "Link is left-handed, as in the game.",
+           "Link holds his sword (main hand) and what he uses in his right hand, and his shield (off hand) on his left arm: his "
+           "moves and stances are mirrored, his body is not.")
+MENU_HINTS(hn_ledge_jump, 0, "The game's own: only the Jump button jumps.",
+           "Running off a ledge jumps by itself, as on the N64; walking or rolling off still drops.")
+MENU_HINTS(hn_n64_shield, 0, "The game's default target/shield combo controls.",
+           "Shield is separated to ZR, mimicking the R-based shield mechanics of the N64 edition of the game.")
+MENU_HINTS(hn_shield_crouch, 0, "Link stays standing behind his shield, as in the NX2 version.",
+           "Link crouches behind his shield, as in the N64 version.")
+MENU_HINTS(hn_rstick_mode, 0, "The game's default right stick behavior.",
+           "The N64's C button scheme, trading free camera movement for extra item buttons within easy reach. First person and "
+           "item aiming use the left stick alone, as on the N64.")
+MENU_HINTS(hn_radial_dpad, 0, "The remake's own D-pad shortcuts.", "Disables the D-pad and hides its HUD.",
+           "Four assignable D-pad slots, which work with the alternative inventory overlays.",
+           "Used without the C Buttons, gives Navi's slot back on D-pad up, making the D-pad a non-destructive extension of the "
+           "N64's C buttons.")
+MENU_HINTS(hn_sword_button, 0, "The game's default.", "As on the N64, with a cooldown and a Put Away prompt.")
+MENU_HINTS(hn_ocarina_notes, 0, "The buttons the game's own Ocarina controls option sets.",
+           "The right stick's four directions and A, as on the N64's C buttons. Any controller, on the screen or in VR.")
 const char* tx_camera_follow(int v) {   // ((Triforce, 12-04) the Camera follows again row)
     static const char* const t[] = {"Off (R3 or ZL)", "After 1 s", "After 2 s", "After 3 s", "After 5 s"};
     return t[std::clamp(v, 0, 4)];
@@ -2424,14 +2470,11 @@ Row rows[] = {
      "Enter. Needs a restart.",
      nullptr, true},
     MENU_HEADING(TAB_DISPLAY, "3D Style"),
-    {TAB_DISPLAY, "Mode", &merged.view3d, 0, 11, 1, tx_view3d,
-     "How the game is shown. Flatscreen: the plain desktop window (the standard way to play). Red/Blue Glasses: a 3D "
-     "picture on a flat screen for movie theater style red and blue glasses. 3D TV: a side-by-side picture for a 3D TV's "
-     "side-by-side mode. Cardboard: a side-by-side picture for Google Cardboard style viewers, for a VR-like view. VR: play "
-     "in a VR headset (HMD), with the game on the desktop window too; the headset must be connected before the game starts, "
-     "and turning VR on or off applies after a restart. Supported cross-platform via SteamVR or ALVR, or Meta's runtime on "
-     "Windows and WiVRn on Linux.",
-     nullptr, true, true},
+    {TAB_DISPLAY, "Mode", &merged.view3d, 0, 5, 1, tx_view3d,
+     "How the game is shown on the desktop window. VR is on by itself when a VR server (SteamVR, ALVR, Meta's runtime, "
+     "Virtual Desktop, WiVRn or Monado) runs as the game starts; the window then shows this style made from the headset's "
+     "eyes.",
+     hn_view3d, false, true},
     {TAB_DISPLAY, "3D Settings", nullptr, 0, 0, 0, nullptr,   // ((Triforce VR) opens the 3D Settings page, the TAB_3DPAGE rows)
      "Flat Screen 3D: general non-VR 3D settings."},
     {TAB_DISPLAY, "VR Settings", nullptr, 0, 0, 0, nullptr,   // ((Triforce VR) opens the VR Settings page, the TAB_VRSET rows)
@@ -2442,8 +2485,7 @@ Row rows[] = {
      false, "flat3d_depth"},
     {TAB_3DPAGE, "Screen distance", &opts.flat3d_screen, 0, 2000, 10, tx_flat3d_screen,
      "[Experimental] The in-world distance where the depth begins: the line between 3D coming out of the screen and going "
-     "into it. Auto (Nearest): everything begins at the screen and goes farther into it. 2000 cm: most things appear to "
-     "come out of the screen as much as is realistically possible.", nullptr, false, true, -1, false,
+     "into it.", hn_flat3d_screen, false, true, -1, false,
      "flat3d_screen"},
     {TAB_DISPLAY, "Aspect ratio", &opts.ultrawide, 0, 4, 1, tx_shape,
      "The picture's shape. Wider shapes show more at the sides, narrower ones more above and below; a screen of "
@@ -2935,8 +2977,7 @@ Row rows[] = {
      "Toggle: press to start sprinting, press again or stop to end it. Hold: sprint while the button is held.",
      nullptr, false, true},
     {TAB_CONTROLS, "Sword button", &opts.sword_button, 0, 1, 1, tx_sword_button,
-     "The button that draws and swings the sword. Y: the game's default. B: as on the N64, with a cooldown and a Put Away "
-     "prompt.", nullptr, false, true},
+     "The button that draws and swings the sword.", hn_sword_button, false, true},
     // ((Triforce, 12-06) Hold to toggle opens the TAB_TOGGLES page, a row for each button)
     {TAB_CONTROLS, kTogglesRow, nullptr, 0, 0, 0, nullptr,   // (opens the TAB_TOGGLES page: kSubPages)
      "For any button you choose, one press holds it down and the next lets go: for when holding a button is hard."},
@@ -2986,8 +3027,7 @@ Row rows[] = {
     // ((Triforce) host/oot_pad.c ocarina_notes: taken at once. Chosen in the game's own options (Ocarina Controls' N64, host/
     // vr_game.c hos_oot_option_label), kept here)
     {TAB_HIDDEN, "Ocarina style", &opts.ocarina_stick, 0, 1, 1, tx_ocarina_notes,
-     "How the ocarina's notes are played: the buttons the game's own Ocarina controls option sets, or N64: the right "
-     "stick's four directions and A, as on the N64's C buttons. Any controller, on the screen or in VR.", nullptr, false, true},
+     "How the ocarina's notes are played.", hn_ocarina_notes, false, true},
     // (Triforce: host/prompts.c build_camera)
     {TAB_CONTROLS, "Camera speed", &opts.camera_speed, 25, 300, 5, tx_sens,
      "How fast the right stick turns the camera. Needs a restart.", nullptr, true, true},
@@ -3169,36 +3209,21 @@ Row rows[] = {
     // ((Triforce) the gameplay features: how Link plays (host/oot_*.c, gpu/vk/radial_menu.cpp)
     MENU_HEADING(TAB_GAMEPLAY, "Mechanics"),
     {TAB_GAMEPLAY, "Item menu overlay", &opts.radial_menus, 0, 2, 1, tx_item_overlay,   // ((Triforce) radial_menu.cpp, vk_xr.cpp)
-     "The quick inventory menu on L and R. Item Bar: the game's default inventory bar, in the style of Breath of the Wild "
-     "and Tears of the Kingdom. Radial Menu: inspired by Twilight Princess, with separate menus on L and R: L for "
-     "equipment, R for items (works with the DPad Mode's Assignable modes and the R Stick Mode's C Buttons). N64: a cartoon "
-     "recreation of the N64's Equipment and Select Item menus.",
-     nullptr, false, true},
+     "The quick inventory menu on L and R.", hn_item_overlay, false, true},
     {TAB_GAMEPLAY, "Projectile Aim Style", &opts.aim_view, 0, 1, 1, tx_aim_view,   // ((Triforce) host/oot_first_person.c aim_fp_camera)
-     "First person: N64 style first person aiming. Third person: NX2 style over-the-shoulder aiming.", nullptr, false, true,
-     -1, false, "aim_view"},
+     "How Link aims a ranged item with the C Buttons.", hn_aim_view, false, true, -1, false, "aim_view"},
     {TAB_GAMEPLAY, "Right handed Link", &opts.right_handed, 0, 1, 1, tx_onoff,
-     "Link holds his sword (main hand) and what he uses in his right hand, and his shield (off hand) on his left arm: his "
-     "moves and stances are mirrored, his body is not.", nullptr, false, true},
+     "Which hand Link holds his sword in.", hn_right_handed, false, true},
     {TAB_GAMEPLAY, "Ledge Jump", &opts.ledge_jump, 0, 1, 1, tx_ledge_jump,   // ((Triforce) host/oot_ledge_jump.c)
-     "Auto: running off a ledge jumps by itself, as on the N64; walking or rolling off still drops. Off: the game's own, "
-     "only the Jump button jumps.", nullptr, false, true},
+     "Whether running off a ledge jumps.", hn_ledge_jump, false, true},
     {TAB_GAMEPLAY, "N64 Shield", &opts.shield_button, 0, 1, 1, tx_onoff,   // ((Triforce) host/oot_shield_button.c)
-     "A dedicated shield button. Off: the game's default target/shield combo controls. On: Shield is separated to ZR, "
-     "mimicking the R-based shield mechanics of the N64 edition of the game.",
-     nullptr, false, true},
+     "A dedicated shield button.", hn_n64_shield, false, true},
     {TAB_GAMEPLAY, "Shield crouch", &opts.shield_crouch, 0, 1, 1, tx_onoff,
-     "Optional: Link crouches behind his shield as in the N64 version, or stays standing as in the NX2 version.", nullptr,
-     false, true},
+     "With N64 Shield on: how Link stands behind his shield.", hn_shield_crouch, false, true},
     {TAB_GAMEPLAY, "R Stick Mode", &opts.rstick_mode, 0, 1, 1, tx_rstick_mode,
-     "Camera: the game's default right stick behavior. C Buttons: the N64's C button scheme, trading free camera movement "
-     "for extra item buttons within easy reach. First person and item aiming use the left stick alone, as on the N64. Not "
-     "active in VR.", nullptr, false, true},
+     "What the right stick does. Not active in VR.", hn_rstick_mode, false, true},
     {TAB_GAMEPLAY, "DPad Mode", &opts.radial_dpad, 0, 3, 1, tx_radial_dpad,   // ((Triforce) radial_menu.cpp)
-     "Default: the remake's own D-pad shortcuts. Off: disables the D-pad and hides its HUD. Assignable: four assignable "
-     "D-pad slots, which work with the alternative inventory overlays. Assignable+Navi: used without the C Buttons, gives "
-     "Navi's slot back on D-pad up, making the D-pad a non-destructive extension of the N64's C buttons.",
-     nullptr, false, true, -1, false, "dpad"},
+     "What the D-pad does.", hn_radial_dpad, false, true, -1, false, "dpad"},
     // (Triforce, after NX2navi's Cheats tab: the cheats of the mods' cheat files, a row each once the host has named them)
     MENU_HEADING(TAB_GAMEPLAY, "Mod cheats"),   // (kModCheatHeading)
     MOD_CHEAT_ROWS8(0) MOD_CHEAT_ROWS8(8) MOD_CHEAT_ROWS8(16) MOD_CHEAT_ROWS8(24) MOD_CHEAT_ROWS8(32) MOD_CHEAT_ROWS8(40)
@@ -3239,21 +3264,17 @@ Row rows[] = {
     // (Triforce VR) VR through OpenXR (vk_xr.cpp; host/vr_game.c for the camera's rows)
     // ((Triforce VR) Display's VR Settings page (TAB_VRSET; vk_xr.cpp and host/vr_game.c read them through vk_xr_cfg)
     {TAB_VRSET, "VR mode", &merged.vr_mode, 0, 2, 1, tx_vr_mode,
-     "Theater: the game on a large screen floating in front of you, with its own camera. Immersive: the world surrounds you, "
-     "the game's own camera behind Link, turned by your head. Full Dive: the world surrounds you from Link's own eyes; he "
-     "faces where you look while he stands.", nullptr, false, true},
+     "How the game surrounds you in the headset.", hn_vr_mode, false, true},
     {TAB_VRSET, "Cutscenes", &opts.vr_cutscenes, 0, 1, 1, tx_vr_cutscenes,
-     "How cutscenes are seen. Classic: the game's own cutscene camera, turned by your head. First "
-     "person: from Link's eyes. Load zones, conversations, getting an item and showing one are always from Link's eyes.",
-     nullptr, false, true, -1, false, "vr_cutscenes"},
+     "How cutscenes are seen. Load zones, conversations, getting an item and showing one are always from Link's eyes.",
+     hn_vr_cutscenes, false, true, -1, false, "vr_cutscenes"},
     {TAB_VRSET, "HUD size", &opts.vr_hud_size, 40, 200, 5, tx_cm,
      "The width of the HUD's panel, a metre in front of you.", nullptr, false, true, -1, false, "vr_hud_size"},
     MENU_HEADING(TAB_VRSET, "Theater"),
     {TAB_VRSET, "Screen size", &opts.vr_screen_size, 45, 125, 5, tx_degrees,
      "How much of your view the floating screen fills, in degrees across: Theater mode, this menu and the title.", nullptr, false, true, -1, false, "vr_screen_size"},
     {TAB_VRSET, "Curved screen", &opts.vr_screen_curve, 0, 1, 1, tx_onoff,
-     "Curves the floating screen around you, like a cinema's, so its edges stay as near as its middle. Off: a flat "
-     "screen.", nullptr, false, true, -1, false, "vr_screen_curve"},
+     "The floating screen's shape.", hn_vr_screen_curve, false, true, -1, false, "vr_screen_curve"},
     MENU_HEADING(TAB_VRSET, "View"),
     {TAB_VRSET, "Render resolution", &opts.vr_resolution, 0, 7, 1, tx_vr_resolution,
      "The size the game draws at while VR is on, in every stereo mode: the game's native 2048x1152, or your headset's "
@@ -3263,11 +3284,7 @@ Row rows[] = {
     {TAB_HIDDEN, "VR output height", &opts.vr_output_height, 0, 20000, 1, nullptr, nullptr, nullptr, false, true, -1, false,
      "vr_output_height"},
     {TAB_VRSET, "Stereo Vision", &opts.vr_stereo, 0, 2, 1, tx_vr_stereo,
-     "Performant: the game draws one picture and each eye's is made from it and its depth at the game's full rate; "
-     "edges beside near things can smear. Balanced: each eye is drawn in turn, true depth everywhere, with the game's "
-     "time standing still for the second eye, so both eyes see the same moment; the world moves at half the game's "
-     "rate. Accurate: the frame is drawn twice, once for each eye, true depth everywhere at the game's full rate, for about twice "
-     "the GPU time. The desktop window shows the left eye in Balanced and the right eye in Accurate.", nullptr, false, true, -1, false, "vr_stereo"},
+     "How each eye's picture is made.", hn_vr_stereo, false, true, -1, false, "vr_stereo"},
     {TAB_VRSET, "Field of view", &opts.vr_view_scale, 50, 200, 5, tx_percent,
      "How much of the world the view takes in. The default, 100%, matches the headset's lenses exactly. Higher fits "
      "more of the world into your view, so everything looks smaller; lower zooms in. Away from 100%, the world seems "
@@ -3423,10 +3440,7 @@ Row rows[] = {
     // host read them, some before the menu (host/nn_vi.c renodx_hdr= and steady_frame_rate=). Their merged rows take the
     // restarts (restart_value_of) ----
     {TAB_HIDDEN, "HDR", &opts.hdr, 0, 2, 1, tx_hdr, nullptr},
-    // ((Triforce VR) the saved values that VR mode and 3D Style's Mode stand for)
-    {TAB_HIDDEN, "VR", &opts.vr, 0, 1, 1, tx_onoff,
-     "Shows the game in a VR headset through OpenXR (for example WiVRn on Linux, SteamVR or Meta's runtime on "
-     "Windows), with the headset connected before the game starts. Applies after a restart.", nullptr, false, true, -1, false, "vr"},
+    // ((Triforce VR) the saved values that VR mode stands for (VR itself: a VR server running at the start, vr_server.h)
     {TAB_HIDDEN, "VR view", &opts.vr_view, 0, 1, 1, tx_vr_view,
      "Immersive: the world surrounds you in play and in cutscenes, and the game's camera follows your head. Theater: "
      "the game on a large screen floating in front of you. This menu always shows on the screen.", nullptr, false, true, -1, false, "vr_view"},
@@ -3927,7 +3941,6 @@ bool takes_restart(const Row& r) { return r.value && (r.restart || r.value == &o
 int restart_slot_of(const Row& r);
 int restart_value_of(const Row& r) {
     if (r.value == &merged.hdr) return opts.hdr == 2 && opts.renodx ? 1 : 0;
-    if (r.value == &merged.view3d) return opts.vr;   // ((Triforce VR) VR on or off alone: the 3D styles apply at once)
     // ((Triforce) 12-02) Windows' DLSS needs a device feature asked for up front, so the state it starts with (DLSS or not, and its
     // multiplier) is what a restart is asked for; NGX needs none (vk_dlss.cpp dlss_device_extensions), so Linux never asks
     // (merged_rows.h fg_restart_value). The rule itself is plain, and tested
@@ -4191,7 +4204,7 @@ void merged_sync() {
     merged.latency = mr7::latency_row(latency_vendor(), opts.reflex, opts.antilag);
     merged.vr_mode = !opts.vr_view ? 0 : opts.vr_camera ? 1 : 2;   // (Theater; Immersive: third person; Full Dive: first)
     if (opts.flat3d == 3 || opts.flat3d == 4) opts.flat3d = 0;   // ((Triforce VR) Crossed eyes and Above and below are gone: off
-    merged.view3d = opts.flat3d * 2 + (opts.vr ? 1 : 0);
+    merged.view3d = opts.flat3d;
 }
 /// ...and a merged row's new value into the saved ones it stands for
 void merged_store(const int* v) {
@@ -4204,7 +4217,7 @@ void merged_store(const int* v) {
     if (v == &merged.pacing) mr7::pacing_set(merged.pacing, opts.pace, opts.steady_fps);
     if (v == &merged.latency) mr7::latency_set(merged.latency, latency_vendor(), opts.reflex, opts.antilag);
     if (v == &merged.vr_mode) opts.vr_view = merged.vr_mode > 0, opts.vr_camera = merged.vr_mode == 1;
-    if (v == &merged.view3d) opts.vr = merged.view3d & 1, opts.flat3d = merged.view3d >> 1;
+    if (v == &merged.view3d) opts.flat3d = merged.view3d;
 }
 /// ((Triforce, 12-05) The HDR row's Native + RenoDX only where it can show: a build with RenoDX's shaders, on a display that lists
 /// an HDR10 surface (dev.hdr10_listed). A player picked it on a display without HDR10 and, after the restart it asks for, had
@@ -4224,10 +4237,10 @@ int merged_step(const int* value, int v, int dir) {
         return mr7::step_in(list, n, v, dir);
     }
     int list[16], n = 0;
-    const int hi = value == &merged.vr_mode ? 2 : value == &merged.view3d ? 11 : value == &merged.hdr ? (hdr_renodx_offered() ? 3 : 2)
+    const int hi = value == &merged.vr_mode ? 2 : value == &merged.view3d ? 5 : value == &merged.hdr ? (hdr_renodx_offered() ? 3 : 2)
                  : value == &merged.pacing ? 3 : mr7::latency_hi(latency_vendor());
-    if (value == &merged.view3d) {   // ((Triforce VR) the flat screen's styles, then VR with each: no Crossed eyes, no Above and below
-        static const int order[] = {0, 2, 4, 10, 1, 3, 5, 11};
+    if (value == &merged.view3d) {   // ((Triforce VR) the flat screen's styles: no Crossed eyes, no Above and below
+        static const int order[] = {0, 1, 2, 5};
         for (const int k : order) list[n++] = k;
         return mr7::step_in(list, n, v, dir);
     }
@@ -4428,7 +4441,6 @@ struct VrKey {
     const char* choices;
 };
 const VrKey vr_keys[] = {
-    {"VR", &opts.vr, nullptr},
     {"VR_VIEW", &opts.vr_view, "screen|head"},
     {"VR_SCREEN_SIZE", &opts.vr_screen_size, nullptr},
     {"VR_SCREEN_CURVE", &opts.vr_screen_curve, nullptr},
@@ -4548,7 +4560,7 @@ bool vr_free(const int* v) {
 }
 /// a row the player cannot change while VR is on (shown, fixed)
 bool vr_row_locked(const int* value) {
-    if (!opts.vr || !value || vr_free(value)) return false;
+    if (!vr_server_running() || !value || vr_free(value)) return false;
     for (const Row& r : rows)
         if (r.value == value) return vr_tab(r.tab) && !r.heading;
     return false;
@@ -4566,7 +4578,7 @@ bool vr_held(const Row& r) {
 bool vr_save_due = false;   // (changed at the start, before the file may be written: saved at the first tick)
 void vr_settings_sync(bool write = true) {
     if (write && vr_save_due) vr_save_due = false, save();
-    const bool on = opts.vr != 0;
+    const bool on = vr_server_running() != 0;
     if (on == !vr_flat.empty()) return;
     static const Options defaults{};
     int n = 0;
@@ -10759,7 +10771,7 @@ void menu_first_start() {
 
 // ((Triforce VR) the VR tab's Render resolution over the applied one while VR is on: read once, at the start)
 static int resolution_in_effect() {
-    static const bool vr = opts.vr != 0;   // ((Triforce VR) the 3D at the whole frame, whose size the VR tab chose: read once, at the start)
+    static const bool vr = vr_server_running() != 0;   // ((Triforce VR) the 3D at the whole frame, whose size the VR tab chose: read once, at the start)
     return vr ? 1 : applied_resolution();
 }
 // ((Triforce, 11-26) the Render resolution and the Upscaler as applied (applied_resolution, applied_dlss): what the host takes
