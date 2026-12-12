@@ -105,6 +105,7 @@
 #include "present_mode.h"   // (the VSync row: what its choice comes to on this driver)
 #include "game_language.h"  // (the Game language row: what language.txt chooses and offers)
 #include "vk_xr.h"          // ((Triforce VR) vk_xr_cfg)
+#include "vr_server.h"       // ((Triforce VR) VR on by a VR server running at the start
 #include "vk_menu_i18n.h"   // ((Triforce) the menu's languages: the Menu language row, the texts looked up (vk_ui.h))
 #include "game_assets.h"    // ((Triforce) the radial menus' icons from the game's files)
 #include "radial_menu.h"     // ((Triforce) the radial menus: what each slot holds, which is open)
@@ -305,11 +306,9 @@ const char* tx_tenths(int v) {   // ((Triforce VR) tenths as a decimal: 10 is "1
     return b;
 }
 const char* tx_vr_mode(int v) { return v >= 2 ? "Full Dive" : v ? "Immersive" : "Theater"; }
-const char* tx_view3d(int v) {   // ((Triforce VR) each flat screen 3D style followed by VR with it on the desktop: Mode = style * 2 + VR
-    static const char* const t[] = {"Flatscreen", "VR", "Red/Blue Glasses", "VR + Red/Blue Glasses", "3D TV", "VR + 3D TV",
-                                    "Crossed eyes", "VR + Crossed eyes", "Above and below", "VR + Above and below",
-                                    "Cardboard", "VR + Cardboard"};
-    return t[v >= 0 && v < 12 ? v : 0];
+const char* tx_view3d(int v) {   // ((Triforce VR) the flat screen's 3D style (opts.flat3d; 3 and 4, Crossed eyes and Above and below, gone)
+    static const char* const t[] = {"Flatscreen", "Red/Blue Glasses", "3D TV", "Flatscreen", "Flatscreen", "Cardboard"};
+    return t[v >= 0 && v < 6 ? v : 0];
 }
 const char* tx_vr_camera(int v) { return v ? "Third person" : "First person"; }
 const char* tx_vr_cutscenes(int v) { return v ? "First person" : "Classic"; }
@@ -2403,14 +2402,13 @@ Row rows[] = {
      "Enter. Needs a restart.",
      nullptr, true},
     MENU_HEADING(TAB_DISPLAY, "3D Style"),
-    {TAB_DISPLAY, "Mode", &merged.view3d, 0, 11, 1, tx_view3d,
-     "How the game is shown. Flatscreen: the plain desktop window (the standard way to play). Red/Blue Glasses: a 3D "
-     "picture on a flat screen for movie theater style red and blue glasses. 3D TV: a side-by-side picture for a 3D TV's "
-     "side-by-side mode. Cardboard: a side-by-side picture for Google Cardboard style viewers, for a VR-like view. VR: play "
-     "in a VR headset (HMD), with the game on the desktop window too; the headset must be connected before the game starts, "
-     "and turning VR on or off applies after a restart. Supported cross-platform via SteamVR or ALVR, or Meta's runtime on "
-     "Windows and WiVRn on Linux.",
-     nullptr, true, true},
+    {TAB_DISPLAY, "Mode", &merged.view3d, 0, 5, 1, tx_view3d,
+     "How the game is shown on the desktop window. Flatscreen: the plain picture (the standard way to play). Red/Blue "
+     "Glasses: a 3D picture for movie theater style red and blue glasses. 3D TV: a side-by-side picture for a 3D TV's "
+     "side-by-side mode. Cardboard: a side-by-side picture for Google Cardboard style viewers. VR is on by itself when a VR "
+     "server (SteamVR, ALVR, Meta's runtime, Virtual Desktop, WiVRn or Monado) runs as the game starts; the window then shows "
+     "this style made from the headset's eyes.",
+     nullptr, false, true},
     {TAB_DISPLAY, "3D Settings", nullptr, 0, 0, 0, nullptr,   // ((Triforce VR) opens the 3D Settings page, the TAB_3DPAGE rows)
      "Flat Screen 3D: general non-VR 3D settings."},
     {TAB_DISPLAY, "VR Settings", nullptr, 0, 0, 0, nullptr,   // ((Triforce VR) opens the VR Settings page, the TAB_VRSET rows)
@@ -3376,10 +3374,7 @@ Row rows[] = {
     // host read them, some before the menu (host/nn_vi.c renodx_hdr= and steady_frame_rate=). Their merged rows take the
     // restarts (restart_value_of) ----
     {TAB_HIDDEN, "HDR", &opts.hdr, 0, 2, 1, tx_hdr, nullptr},
-    // ((Triforce VR) the saved values that VR mode and 3D Style's Mode stand for)
-    {TAB_HIDDEN, "VR", &opts.vr, 0, 1, 1, tx_onoff,
-     "Shows the game in a VR headset through OpenXR (for example WiVRn on Linux, SteamVR or Meta's runtime on "
-     "Windows), with the headset connected before the game starts. Applies after a restart.", nullptr, false, true, -1, false, "vr"},
+    // ((Triforce VR) the saved values that VR mode stands for (VR itself: a VR server running at the start, vr_server.h)
     {TAB_HIDDEN, "VR view", &opts.vr_view, 0, 1, 1, tx_vr_view,
      "Immersive: the world surrounds you in play and in cutscenes, and the game's camera follows your head. Theater: "
      "the game on a large screen floating in front of you. This menu always shows on the screen.", nullptr, false, true, -1, false, "vr_view"},
@@ -3873,7 +3868,6 @@ bool takes_restart(const Row& r) { return r.value && (r.restart || r.value == &o
 int restart_slot_of(const Row& r);
 int restart_value_of(const Row& r) {
     if (r.value == &merged.hdr) return opts.hdr == 2 && opts.renodx ? 1 : 0;
-    if (r.value == &merged.view3d) return opts.vr;   // ((Triforce VR) VR on or off alone: the 3D styles apply at once)
     // ((Triforce) 12-02) Windows' DLSS needs a device feature asked for up front, so the state it starts with (DLSS or not, and its
     // multiplier) is what a restart is asked for; NGX needs none (vk_dlss.cpp dlss_device_extensions), so Linux never asks
     // (merged_rows.h fg_restart_value). The rule itself is plain, and tested
@@ -4137,7 +4131,7 @@ void merged_sync() {
     merged.latency = mr7::latency_row(latency_vendor(), opts.reflex, opts.antilag);
     merged.vr_mode = !opts.vr_view ? 0 : opts.vr_camera ? 1 : 2;   // (Theater; Immersive: third person; Full Dive: first)
     if (opts.flat3d == 3 || opts.flat3d == 4) opts.flat3d = 0;   // ((Triforce VR) Crossed eyes and Above and below are gone: off
-    merged.view3d = opts.flat3d * 2 + (opts.vr ? 1 : 0);
+    merged.view3d = opts.flat3d;
 }
 /// ...and a merged row's new value into the saved ones it stands for
 void merged_store(const int* v) {
@@ -4150,7 +4144,7 @@ void merged_store(const int* v) {
     if (v == &merged.pacing) mr7::pacing_set(merged.pacing, opts.pace, opts.steady_fps);
     if (v == &merged.latency) mr7::latency_set(merged.latency, latency_vendor(), opts.reflex, opts.antilag);
     if (v == &merged.vr_mode) opts.vr_view = merged.vr_mode > 0, opts.vr_camera = merged.vr_mode == 1;
-    if (v == &merged.view3d) opts.vr = merged.view3d & 1, opts.flat3d = merged.view3d >> 1;
+    if (v == &merged.view3d) opts.flat3d = merged.view3d;
 }
 /// ((Triforce, 12-05) The HDR row's Native + RenoDX only where it can show: a build with RenoDX's shaders, on a display that lists
 /// an HDR10 surface (dev.hdr10_listed). A player picked it on a display without HDR10 and, after the restart it asks for, had
@@ -4170,10 +4164,10 @@ int merged_step(const int* value, int v, int dir) {
         return mr7::step_in(list, n, v, dir);
     }
     int list[16], n = 0;
-    const int hi = value == &merged.vr_mode ? 2 : value == &merged.view3d ? 11 : value == &merged.hdr ? (hdr_renodx_offered() ? 3 : 2)
+    const int hi = value == &merged.vr_mode ? 2 : value == &merged.view3d ? 5 : value == &merged.hdr ? (hdr_renodx_offered() ? 3 : 2)
                  : value == &merged.pacing ? 3 : mr7::latency_hi(latency_vendor());
-    if (value == &merged.view3d) {   // ((Triforce VR) the flat screen's styles, then VR with each: no Crossed eyes, no Above and below
-        static const int order[] = {0, 2, 4, 10, 1, 3, 5, 11};
+    if (value == &merged.view3d) {   // ((Triforce VR) the flat screen's styles: no Crossed eyes, no Above and below
+        static const int order[] = {0, 1, 2, 5};
         for (const int k : order) list[n++] = k;
         return mr7::step_in(list, n, v, dir);
     }
@@ -4374,7 +4368,6 @@ struct VrKey {
     const char* choices;
 };
 const VrKey vr_keys[] = {
-    {"VR", &opts.vr, nullptr},
     {"VR_VIEW", &opts.vr_view, "screen|head"},
     {"VR_SCREEN_SIZE", &opts.vr_screen_size, nullptr},
     {"VR_SCREEN_CURVE", &opts.vr_screen_curve, nullptr},
@@ -4494,7 +4487,7 @@ bool vr_free(const int* v) {
 }
 /// a row the player cannot change while VR is on (shown, fixed)
 bool vr_row_locked(const int* value) {
-    if (!opts.vr || !value || vr_free(value)) return false;
+    if (!vr_server_running() || !value || vr_free(value)) return false;
     for (const Row& r : rows)
         if (r.value == value) return vr_tab(r.tab) && !r.heading;
     return false;
@@ -4512,7 +4505,7 @@ bool vr_held(const Row& r) {
 bool vr_save_due = false;   // (changed at the start, before the file may be written: saved at the first tick)
 void vr_settings_sync(bool write = true) {
     if (write && vr_save_due) vr_save_due = false, save();
-    const bool on = opts.vr != 0;
+    const bool on = vr_server_running() != 0;
     if (on == !vr_flat.empty()) return;
     static const Options defaults{};
     int n = 0;
@@ -10633,7 +10626,7 @@ void menu_first_start() {
 
 // ((Triforce VR) the VR tab's Render resolution over the applied one while VR is on: read once, at the start)
 static int resolution_in_effect() {
-    static const bool vr = opts.vr != 0;   // ((Triforce VR) the 3D at the whole frame, whose size the VR tab chose: read once, at the start)
+    static const bool vr = vr_server_running() != 0;   // ((Triforce VR) the 3D at the whole frame, whose size the VR tab chose: read once, at the start)
     return vr ? 1 : applied_resolution();
 }
 // ((Triforce, 11-26) the Render resolution and the Upscaler as applied (applied_resolution, applied_dlss): what the host takes

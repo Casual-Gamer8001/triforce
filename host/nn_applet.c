@@ -2,6 +2,7 @@
    The answers describe a docked console in English (HOS_LANGUAGE / language.txt: another language) with one user,
    "Player". */
 #include "hos.h"
+#include "../gpu/vk/vr_server.h"   /* ((Triforce VR) VR on by a VR server running at the start */
 #include "hos_paths.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -224,7 +225,7 @@ static int output_mode(void) {
         /* ((Triforce VR) with VR on, the frame the VR tab's Render resolution asks for (vr_output_height, 16:9 at that height:
            gpu/vk/vk_menu.cpp), as the sizes a picture can have take it; the game's own 2048 x 1152 for its Game's native (0) or
            before a headset has told it; not over HOS_OUTPUT_RES */
-        if (ini_option("vr", 1) && !getenv("HOS_OUTPUT_RES")) {
+        if (vr_server_running() && !getenv("HOS_OUTPUT_RES")) {   /* (VR: a VR server running at the start, vr_server.h) */
             const long vh = ini_option("vr_resolution", 0) > 0 ? ini_option("vr_output_height", 0) : 0;
             unsigned uw = 0, uh = 0;
             if (vh > 0 && output_size_used((vh * 16 / 9) & ~1L, vh, &uw, &uh)) {
