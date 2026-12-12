@@ -749,7 +749,7 @@ def check_source():
     # (12-11: a boss's hatchlings as each player's set: ours walked and listed as a set's enemy of ours under our count's key, unless
     # one of our copies of the others'; the others' made by the name their key holds, kept while their maker's lives)
     check("if (session && bosses && in_dungeon && (mk = npb_set_minion(name)) >= 0 && !set_copy_actor(a)) {" in frame and
-          "placed = !h || h == ~0ULL ? minion_ours(a, mk) : 0;" in frame and
+          "placed = !h || h == ~0ULL ? minion_ours(a, mk, &fresh, &from_hatch) : 0;" in frame and
           "npm_walk_seen(&sync, npm_set_key(placed, (uint8_t)self), a, name, &r, now);" in frame and
           "(n_minions && (!h || h == ~0ULL) && minion_is(a, key))" in mobs and
           "else if (!name && bosses) name = npb_set_minion_name(npb_minion_of(w[j].placed));" in mobs and
@@ -757,6 +757,20 @@ def check_source():
           "n_minions = 0, minions_ours = 0, minion_count = ((uint64_t)(now / 1000000) & 0xffffffffULL) << 8;" in frame and
           "if (req && (ld32(req) & 0xffff) == 3 && ld64(req + 8) == a) return 1;" in mobs,
           "netplay_mobs.c: a boss's hatchlings are not each player's set as tested")
+    # (and each player in the fight has a set: our boss's hatchlings said (NP_EV_MINION_HATCH), never one we made on another's; the
+    # others' made here as ours when our Link is near, kept by the walk as ours)
+    proto = (HOST / "netplay_proto.h").read_text(encoding="utf-8")
+    net = (HOST / "netplay.c").read_text(encoding="utf-8")
+    check("NP_EV_MINION_HATCH = 16," in proto and "_Static_assert(sizeof(NpHatch) == 16" in proto, "netplay_proto.h: no hatch event")
+    check("if (fresh && !from_hatch && minion_boss_ours(name)) {" in frame and "hos_netplay_hatch_out(session, scene, variant, &e);" in frame and
+          "*fresh = 1, *from_hatch = m->from_hatch = hatch_made_is(a);" in mobs and
+          "npb_d2(e[j].pos, at) <= NPB_SUMMONED * NPB_SUMMONED" in mobs and
+          "create_ask(c, hatch_blocks + SET_BLOCK * (uint64_t)slot, name, e[j].pos)" in mobs and
+          "set_copies_step(c, now, probe), hatch_step(c, session, scene, now, probe);" in frame,
+          "netplay_mobs.c: our boss's hatchlings are not said, or the others' not made here as ours, as tested")
+    check("(p[1] | p[2] << 8) == NP_EV_MINION_HATCH" in net and "h.scene && h.scene == objs_in_scene && h.variant == objs_in_variant" in net and
+          "m[0] = (uint8_t)NP_EV_MINION_HATCH" in net and "hatch_out_r = hatch_out_w, hatch_in_r = hatch_in_w;" in net and
+          "hatch_in_r = hatch_in_w;" in net, "netplay.c: the hatch event is not sent and taken as the verbs are")
     check(frame.index("if (bosses) made_walked(), minions_walked();") < frame.index("if (session) npm_walk_end(&sync, now);"),
           "netplay_mobs.c: the parts' keys are aged after the rules' walk ends")
     check("m->key = npb_spawn_key(scene, f->name, made_order[k].next++)" in mobs and "n_made = n_made_order = 0" in frame,
