@@ -595,15 +595,24 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
         ReleaseSRWLockShared(&lock);
         r.sync = (uint16_t)(r.sync & ~(NP_RULE_FRIENDLY_FIRE | NP_RULE_SCALING));   /* (the Settings rows: gpu/vk/vk_menu.cpp) */
         if (rx_option(HOS_OPT_NP_FRIENDLY_FIRE, hos_ini_option("np_friendly_fire", 0)) == 1) r.sync |= NP_RULE_FRIENDLY_FIRE;
-        r.sync |= (uint16_t)((rx_option(HOS_OPT_NP_SCALING, hos_ini_option("np_scaling", 0)) & 3) << NP_RULE_SCALING_SHIFT);
+        {   /* (the old 2-bit rule: Enemy HP's setting rounded, at most 3) */
+            const int hp = (rx_option(HOS_OPT_NP_SCALING, hos_ini_option("np_enemy_hp_scale", 0)) + 50) / 100;
+            r.sync |= (uint16_t)((hp < 3 ? hp : 3) << NP_RULE_SCALING_SHIFT);
+        }
         memcpy(create, conn.join, NP_NAME), memcpy(create + NP_NAME, conn.verifier, 32), memcpy(create + NP_NAME + 32, &r, sizeof r);
         {   /* (the lobby's play we make it with, said by us once in it) */
-            static const struct { unsigned id; const char *key; } rows[6] = {{HOS_OPT_NP_SCALING, "np_scaling"},
-                {HOS_OPT_NP_ENEMY_DAMAGE, "np_enemy_damage"}, {HOS_OPT_NP_ENEMY_SPEED, "np_enemy_speed"}, {HOS_OPT_NP_BOSS_HP, "np_boss_hp"},
-                {HOS_OPT_NP_BOSS_DAMAGE, "np_boss_damage"}, {HOS_OPT_NP_BOSS_SPEED, "np_boss_speed"}};
+            static const struct { unsigned id; const char *key; } rows[6] = {{HOS_OPT_NP_SCALING, "np_enemy_hp_scale"},
+                {HOS_OPT_NP_ENEMY_DAMAGE, "np_enemy_damage_scale"}, {HOS_OPT_NP_ENEMY_SPEED, "np_enemy_speed_scale"},
+                {HOS_OPT_NP_BOSS_HP, "np_boss_hp_scale"}, {HOS_OPT_NP_BOSS_DAMAGE, "np_boss_damage_scale"}, {HOS_OPT_NP_BOSS_SPEED, "np_boss_speed_scale"}};
             NpLobbyPlay mine;
-            memset(&mine, 0, sizeof mine), mine.version = 2;   /* (tenths: the rows' Default, 1x, 2x, 3x are 0, 10, 20, 30) */
-            for (int k = 0; k < 6; k++) mine.scaling[k] = (uint8_t)(10 * (rx_option(rows[k].id, hos_ini_option(rows[k].key, 0)) & 3));
+            memset(&mine, 0, sizeof mine), mine.version = 3;   /* (the sliders' hundredths (0 to 1000 by 5) sent in twentieths) */
+            for (int k = 0; k < 6; k++) {
+                const int v = rx_option(rows[k].id, hos_ini_option(rows[k].key, 0));
+                mine.scaling[k] = (uint8_t)(v <= 0 ? 0 : v >= 1000 ? NP_PLAY_STEPS_MOST : (v + 2) / 5);
+            }
+            const int me = rx_option(HOS_OPT_NP_ENEMY_SCALE_MODE, hos_ini_option("np_enemy_scale_mode", NP_PLAY_MODE_ADD_PER_PLAYER)),
+                      mb = rx_option(HOS_OPT_NP_BOSS_SCALE_MODE, hos_ini_option("np_boss_scale_mode", NP_PLAY_MODE_ADD_PER_PLAYER));
+            mine.modes = (uint8_t)((me >= 0 && me <= 2 ? me : 1) | (mb >= 0 && mb <= 2 ? mb : 1) << 2);
             AcquireSRWLockExclusive(&save_lock), play_now = mine, play_making = 1, ReleaseSRWLockExclusive(&save_lock);
         }
         set_status(HOS_NETPLAY_CONNECTING, "Making lobby '%.*s'...", NP_NAME, (const char *)conn.join);
@@ -638,20 +647,30 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
             memcpy(&lp, p + 3, sizeof lp);
             int changed = 0;
             AcquireSRWLockExclusive(&save_lock);
-            if ((lp.version == 1 || lp.version == 2) && !play_maker) {   /* (kept in tenths: a 12-11 build's whole settings times 10) */
-                for (int k = 0; k < 6; k++)
-                    lp.scaling[k] = (uint8_t)(lp.version == 1 ? (lp.scaling[k] <= 3 ? 10 * lp.scaling[k] : 0) : lp.scaling[k] <= NP_PLAY_TENTHS_MOST ? lp.scaling[k] : 0);
-                lp.version = 2;
-                changed = !play_have || memcmp(play_now.scaling, lp.scaling, sizeof lp.scaling);
+            const int known = lp.version >= 1 && lp.version <= 3;
+            if (known && !play_maker) {   /* (kept as version 3: twentieths and modes; an older build's rows as its rule had them) */
+                for (int k = 0; k < 6; k++) {
+                    const unsigned v = lp.scaling[k];
+                    lp.scaling[k] = (uint8_t)(lp.version == 1 ? (v <= 3 ? 20 * v : 0) : lp.version == 2 ? (v <= 100 ? 2 * v : 0) : v <= NP_PLAY_STEPS_MOST ? v : 0);
+                }
+                const unsigned me = lp.modes & 3u, mb = (lp.modes >> 2) & 3u;
+                lp.modes = (uint8_t)(lp.version == 1 ? NP_PLAY_MODE_ADD_PER_PLAYER | NP_PLAY_MODE_ADD_PER_PLAYER << 2   /* (its 1x: 100% x P) */
+                                   : lp.version == 2 ? NP_PLAY_MODE_TIMES_PLAYER | NP_PLAY_MODE_TIMES_PLAYER << 2
+                                   : (me <= 2 ? me : 1) | (mb <= 2 ? mb : 1) << 2);
+                lp.version = 3;
+                changed = !play_have || memcmp(&play_now, &lp, sizeof lp);
                 play_now = lp, play_have = 1;
             }
-            if (lp.version == 1 || lp.version == 2) play_heard_at = hos_now_ns();
+            if (known) play_heard_at = hos_now_ns();
             ReleaseSRWLockExclusive(&save_lock);
-            if (changed)
-                hos_log("netplay: the lobby's scaling (player %u's): enemy HP %u.%u, damage %u.%u, speed %u.%u; boss HP %u.%u, damage %u.%u, "
-                        "speed %u.%u (each 100%% + that x 100%% a player in the map; 0: the game's own)", (unsigned)p[0], lp.scaling[0] / 10u,
-                        lp.scaling[0] % 10u, lp.scaling[1] / 10u, lp.scaling[1] % 10u, lp.scaling[2] / 10u, lp.scaling[2] % 10u, lp.scaling[3] / 10u,
-                        lp.scaling[3] % 10u, lp.scaling[4] / 10u, lp.scaling[4] % 10u, lp.scaling[5] / 10u, lp.scaling[5] % 10u);
+            if (changed) {
+                static const char *const mode[3] = {"Static", "Add Per Player", "Times Player"};
+                hos_log("netplay: the lobby's scaling (player %u's): enemy HP %u.%02u, damage %u.%02u, speed %u.%02u (%s); boss HP %u.%02u, "
+                        "damage %u.%02u, speed %u.%02u (%s); 0: the game's own", (unsigned)p[0], lp.scaling[0] / 20u, lp.scaling[0] % 20u * 5u,
+                        lp.scaling[1] / 20u, lp.scaling[1] % 20u * 5u, lp.scaling[2] / 20u, lp.scaling[2] % 20u * 5u, mode[lp.modes & 3u],
+                        lp.scaling[3] / 20u, lp.scaling[3] % 20u * 5u, lp.scaling[4] / 20u, lp.scaling[4] % 20u * 5u, lp.scaling[5] / 20u,
+                        lp.scaling[5] % 20u * 5u, mode[(lp.modes >> 2) & 3u]);
+            }
         } else if (n == 3 + sizeof(NpFlagEvent) && (p[1] | p[2] << 8) == NP_EV_FLAG) {   /* (another's one-off, in our scene) */
             AcquireSRWLockExclusive(&save_lock);
             if (flags_in_w - flags_in_r < FLAG_RING) memcpy(&flags_in[flags_in_w++ % FLAG_RING], p + 3, sizeof(NpFlagEvent));
@@ -1490,11 +1509,12 @@ size_t hos_netplay_spawns_in(int session, uint32_t scene, uint8_t *sender, uint8
     ReleaseSRWLockExclusive(&objs_lock);
     return n;
 }
-/* the lobby's play now (1; 0 none yet: the game's own everywhere): its six scaling rows, NP_PLAY_* (host/netplay_mobs.c) */
-int hos_netplay_lobby_play(uint8_t out[6]) {
+/* the lobby's play now (1; 0 none yet: the game's own everywhere): its six scaling rows, NP_PLAY_*, in twentieths, and the enemy
+   and boss rows' modes (NpLobbyPlay.modes) (host/netplay_mobs.c) */
+int hos_netplay_lobby_play(uint8_t out[6], uint8_t *modes) {
     AcquireSRWLockShared(&save_lock);
     const int have = play_have && InterlockedCompareExchange(&state, 0, 0) == HOS_NETPLAY_IN_LOBBY;
-    if (have) memcpy(out, play_now.scaling, 6);
+    if (have) memcpy(out, play_now.scaling, 6), *modes = play_now.modes;
     ReleaseSRWLockShared(&save_lock);
     return have;
 }

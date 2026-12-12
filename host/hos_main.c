@@ -782,7 +782,7 @@ void hos_oot_enemy_speed_set(const uint64_t *controllers, const uint32_t *percen
     uint32_t count = 0;
     __atomic_store_n(&enemy_speed_n, 0, __ATOMIC_RELEASE);   /* (none read while the list is written) */
     for (size_t i = 0; i < n && count < ENEMY_SPEED_MOST; i++)
-        if (controllers[i] && percent[i] > 100)
+        if (controllers[i] && percent[i] != 100 && percent[i] >= 5)
             __atomic_store_n(&enemy_speed_pct[count], percent[i], __ATOMIC_RELAXED),
             __atomic_store_n(&enemy_speed_ctl[count], controllers[i], __ATOMIC_RELAXED), count++;
     __atomic_store_n(&enemy_speed_n, count, __ATOMIC_RELEASE);
@@ -808,7 +808,7 @@ void hos_oot_cct_speed(Ctx *c, uint64_t controller, int per_second) {
             float speed;
             memcpy(&speed, &c->vreg[0][0], sizeof speed);
             const float scaled = speed * (pct / 100.0f);
-            if (pct > 100 && fabsf(scaled) * (per_second ? 1.0f : 60.0f) <= 30.0f) {
+            if (pct != 100 && fabsf(scaled) * (per_second ? 1.0f : 60.0f) <= 30.0f) {
                 memcpy(&c->vreg[0][0], &scaled, sizeof scaled);
                 __atomic_fetch_add(&enemy_speed_scaled, 1, __ATOMIC_RELAXED);
             }

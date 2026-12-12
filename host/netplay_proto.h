@@ -152,14 +152,17 @@ typedef struct {
 _Static_assert(sizeof(NpHatch) == 16, "NpHatch is sent as it is: no padding");
 #define NP_HATCH_EVENT_MOST 16   /* (an event's entries at most) */
 typedef struct {
-    uint8_t version;     /* (2: scaling in tenths of a setting; 1, a build of 12-11's: whole settings 0 to 3) */
-    uint8_t pad;
-    uint8_t scaling[6];  /* (NP_PLAY_*, in tenths of a setting (the rows' 1x is 10): each row's multiplier is 100% + setting x 100% x the
-                            players in the map (Amber's 12-12 rule; 0 the game's own whatever the players: a decimal slider can come later)) */
+    uint8_t version;     /* (3: scaling in twentieths, modes; 2 (12-12, #58): tenths, every row Times Player; 1 (12-11): whole
+                            settings 0 to 3 (x the players), taken as Add Per Player) */
+    uint8_t modes;       /* (NP_PLAY_MODE_*: the enemy rows' in bits 0-1, the boss rows' in bits 2-3; 0 in version 1 and 2) */
+    uint8_t scaling[6];  /* (NP_PLAY_*, in twentieths of a setting (the sliders' 0.00 to 10.00 by 0.05: 0 to 200); 0 the game's own) */
 } NpLobbyPlay;
 _Static_assert(sizeof(NpLobbyPlay) == 8, "NpLobbyPlay is sent as it is: no padding");
 enum { NP_PLAY_ENEMY_HP = 0, NP_PLAY_ENEMY_DAMAGE, NP_PLAY_ENEMY_SPEED, NP_PLAY_BOSS_HP, NP_PLAY_BOSS_DAMAGE, NP_PLAY_BOSS_SPEED };
-#define NP_PLAY_TENTHS_MOST 100   /* (a setting past 10.0 taken as a mistake: the game's own) */
+/* (Amber's 12-12 Enemy Scale and Boss Scale rows: how a row's setting v becomes its multiplier with P players in the map; v = 0 is
+   the game's own in every mode) Static: 100% + v x 100%; Add Per Player: 100% + v x 100% x (P - 1); Times Player: 100% + v x 100% x P */
+enum { NP_PLAY_MODE_STATIC = 0, NP_PLAY_MODE_ADD_PER_PLAYER = 1, NP_PLAY_MODE_TIMES_PLAYER = 2 };
+#define NP_PLAY_STEPS_MOST 200   /* (a setting past 10.00 taken as a mistake: the game's own) */
 typedef struct {
     uint64_t key;      /* (the boss's: its NpObj key, kind 0) */
     uint32_t seq;      /* (the sender's verbs of it, counted from 1 for each run of it it owns) */

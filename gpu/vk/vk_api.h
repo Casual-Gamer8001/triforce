@@ -424,10 +424,12 @@ enum { HOS_OPT_FOV = 200, HOS_OPT_TEXT_SIZE, HOS_OPT_CAMERA_CENTERING, HOS_OPT_D
    which upstream's HOS_OPT_CAMERA_FOLLOW took, so the row read the camera's */
 enum { HOS_OPT_OCARINA_STICK = 470 };
 /* ((Triforce) NetPlay's Settings rows, the lobby we make (host/netplay.c NP_CREATE, NP_EV_LOBBY_PLAY): HOS_OPT_NP_FRIENDLY_FIRE 0 Off,
-   1 On; HOS_OPT_NP_SCALING (the Enemy HP row) and the five after it (enemy damage and speed; boss HP, damage and speed): 0
-   Default (the game's own), 1 to 3 that many times the players in the map */
+   1 On; HOS_OPT_NP_SCALING (the Enemy HP row) and the five after it (enemy damage and speed; boss HP, damage and speed): a setting in
+   hundredths, 0 (Default, the game's own) to 1000 by 5; HOS_OPT_NP_ENEMY_SCALE_MODE and HOS_OPT_NP_BOSS_SCALE_MODE (the Enemy and
+   Boss Scale rows): 0 Static, 1 Add Per Player, 2 Times Player (netplay_proto.h NP_PLAY_MODE_*) */
 enum { HOS_OPT_NP_FRIENDLY_FIRE = 480, HOS_OPT_NP_SCALING = 481, HOS_OPT_NP_ENEMY_DAMAGE = 482, HOS_OPT_NP_ENEMY_SPEED = 483,
-       HOS_OPT_NP_BOSS_HP = 484, HOS_OPT_NP_BOSS_DAMAGE = 485, HOS_OPT_NP_BOSS_SPEED = 486 };
+       HOS_OPT_NP_BOSS_HP = 484, HOS_OPT_NP_BOSS_DAMAGE = 485, HOS_OPT_NP_BOSS_SPEED = 486,
+       HOS_OPT_NP_ENEMY_SCALE_MODE = 487, HOS_OPT_NP_BOSS_SCALE_MODE = 488 };
 /* ((Triforce) 11-24) A bug capture's settings changed from the defaults (host/bug_capture.c, capture.txt; 286 to 289 the bug
    capture's). HOS_OPT_BUG_SETTINGS, option_set 1: the menu writes down its rows that are not at their defaults, as it shows
    them, "Name: value (default: value)" a line each, or one line that says none is; option: the next byte of that text,

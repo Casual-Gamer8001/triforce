@@ -218,16 +218,18 @@ static int kept_has(uint64_t life) {
    published lately scales nothing ---- */
 #define SCALE_MOST 96
 #define SCALE_PCT_MOST 4000   /* (a multiplier past 40x taken as a mistake: not scaled) */
+#define SCALE_PCT_LEAST 5     /* (and one under 5%) */
 static uint64_t scale_key[SCALE_MOST];      /* (its component | 1 when multiplied; 0 none) */
-static uint32_t scale_pct[SCALE_MOST];      /* (its multiplier: a percent, over 100) */
+static uint32_t scale_pct[SCALE_MOST];      /* (its multiplier: a percent, not 100) */
 static int32_t scale_carry[SCALE_MOST];
 static uint32_t scale_at, scale_n, scale_steps, scale_cut, scale_raised;
 
-/* the game's thread: the components scaled now (n of them; each one's percent, over 100 (110 to 4000); mul 1: multiplied, 0: divided) */
+/* the game's thread: the components scaled now (n of them; each one's percent, 5 to 4000 but 100 (under 100: an enemy's damage raised,
+   our Link's cut); mul 1: multiplied, 0: divided) */
 void hos_netplay_mobs_scale_set(const uint64_t *lives, const uint32_t *pct, const uint8_t *mul, size_t n) {
     uint32_t count = 0;
     for (size_t j = 0; j < n && count < SCALE_MOST; j++) {
-        if (!lives[j] || (lives[j] & 7) || pct[j] <= 100 || pct[j] > SCALE_PCT_MOST) continue;
+        if (!lives[j] || (lives[j] & 7) || pct[j] == 100 || pct[j] < SCALE_PCT_LEAST || pct[j] > SCALE_PCT_MOST) continue;
         const uint64_t want = lives[j] | (mul[j] ? 1ULL : 0);
         if (__atomic_load_n(&scale_key[count], __ATOMIC_RELAXED) != want) {   /* (another's slot now: its carry starts at 0) */
             __atomic_store_n(&scale_key[count], 0, __ATOMIC_RELEASE);
@@ -251,7 +253,7 @@ static int32_t scale_step(uint64_t life, int32_t sum) {
         const uint64_t k = __atomic_load_n(&scale_key[i], __ATOMIC_ACQUIRE);
         if (!k || (k & ~7ULL) != life) continue;
         const int64_t p = (int64_t)__atomic_load_n(&scale_pct[i], __ATOMIC_RELAXED);
-        if (p <= 100) return sum;
+        if (p == 100 || p < SCALE_PCT_LEAST) return sum;
         __atomic_fetch_add(&scale_steps, 1, __ATOMIC_RELAXED);
         const int64_t carry = __atomic_load_n(&scale_carry[i], __ATOMIC_RELAXED);
         if (k & 1ULL) {   /* (our Link: more, the hundredths kept) */

@@ -375,7 +375,14 @@ const char* tx_cm_signed(int v) { return tx_unit(v, "%+d cm"); }
 const char* tx_cm_s(int v) { return tx_unit(v, "%d cm/s"); }
 // ((Triforce) the Dpad row: Off none, Assignable its four directions your own, Assignable+Navi up kept Navi's with three)
 const char* tx_ledge_jump(int v) { return v ? "Auto" : "Off"; }
-const char* tx_np_scaling(int v) { return v == 1 ? "1x Player" : v == 2 ? "2x Player" : v == 3 ? "3x Player" : "Default"; }
+// ((Triforce, 12-12) NetPlay's scaling sliders: a setting in hundredths, shown as 1.50; and the Enemy and Boss Scale rows' modes)
+const char* tx_np_scale(int v) {
+    static char b[16];
+    if (v <= 0) return "Default";
+    snprintf(b, sizeof b, "%d.%02d", v / 100, v % 100);
+    return b;
+}
+const char* tx_np_scale_mode(int v) { return v == 0 ? "Static" : v == 2 ? "Times Player" : "Add Per Player"; }
 const char* tx_aim_view(int v) { return v ? "First person" : "Third person"; }
 const char* tx_radial_dpad(int v) { return v == 1 ? "Off" : v == 2 ? "Assignable" : v == 3 ? "Assignable+Navi" : "Default"; }
 const char* tx_dlssg(int v) { return v == 1 ? "2x" : v == 2 ? "3x" : v == 3 ? "4x" : "Off"; }
@@ -3318,26 +3325,32 @@ Row rows[] = {
     {TAB_NETPLAY, "Friendly Fire", &opts.np_friendly_fire, 0, 1, 1, tx_onoff,
      "On: players' attacks hurt each other. The lobby's maker's choice, kept for the lobby's life.", nullptr, false, true, -1, false,
      "np_friendly_fire"},
-    {TAB_NETPLAY, "Enemy HP", &opts.np_scaling, 0, 3, 1, tx_np_scaling,
-     "How much life enemies have with more players in their map: the game's own, or one, two or three times as much for each "
-     "player there (2 players at 1x: twice). The lobby's maker's choice, kept for the lobby's life.", nullptr, false, true, -1,
-     false, "np_scaling"},
-    {TAB_NETPLAY, "Enemy Damage", &opts.np_enemy_damage, 0, 3, 1, tx_np_scaling,
-     "How much damage enemies deal with more players in their map: the game's own, or one, two or three times as much for each "
-     "player there. The lobby's maker's choice, kept for the lobby's life.", nullptr, false, true, -1, false, "np_enemy_damage"},
-    {TAB_NETPLAY, "Enemy Speed", &opts.np_enemy_speed, 0, 3, 1, tx_np_scaling,
-     "How fast enemies move with more players in their map: the game's own, or one, two or three times as fast for each player "
-     "there. The lobby's maker's choice, kept for the lobby's life.", nullptr, false, true, -1, false, "np_enemy_speed"},
-    {TAB_NETPLAY, "Boss HP", &opts.np_boss_hp, 0, 3, 1, tx_np_scaling,
-     "The same for a boss's life (the dungeon bosses and mini-bosses). The lobby's maker's choice, kept for the lobby's life.",
-     nullptr, false, true, -1, false, "np_boss_hp"},
-    {TAB_NETPLAY, "Boss Damage", &opts.np_boss_damage, 0, 3, 1, tx_np_scaling,
+    {TAB_NETPLAY, "Enemy HP", &opts.np_scaling, 0, 1000, 5, tx_np_scale,
+     "How much more life enemies have, by the Enemy Scale row's way with the players in their map (0.00: the game's own). "
+     "The lobby's maker's choice, kept for the lobby's life.", nullptr, false, true, -1, false, "np_enemy_hp_scale"},
+    {TAB_NETPLAY, "Enemy Damage", &opts.np_enemy_damage, 0, 1000, 5, tx_np_scale,
+     "How much more damage enemies deal, the same way (0.00: the game's own). The lobby's maker's choice, kept for the lobby's "
+     "life.", nullptr, false, true, -1, false, "np_enemy_damage_scale"},
+    {TAB_NETPLAY, "Enemy Speed", &opts.np_enemy_speed, 0, 1000, 5, tx_np_scale,
+     "How much faster enemies move and attack, the same way (0.00: the game's own). The lobby's maker's choice, kept for the "
+     "lobby's life.", nullptr, false, true, -1, false, "np_enemy_speed_scale"},
+    {TAB_NETPLAY, "Enemy Scale", &opts.np_enemy_scale_mode, 0, 2, 1, tx_np_scale_mode,
+     "How the three enemy rows count the players in the map (P) for a row set to v: Static, 100% + v x 100% whatever the "
+     "players; Add Per Player, 100% + v x 100% for each player after the first (alone: the game's own); Times Player, 100% + "
+     "v x 100% for every player. 0.00 is the game's own in every one. The lobby's maker's choice, kept for the lobby's life.",
+     nullptr, false, true, -1, false, "np_enemy_scale_mode"},
+    {TAB_NETPLAY, "Boss HP", &opts.np_boss_hp, 0, 1000, 5, tx_np_scale,
+     "The same for a boss's life (the dungeon bosses and mini-bosses), by the Boss Scale row's way. The lobby's maker's choice, "
+     "kept for the lobby's life.", nullptr, false, true, -1, false, "np_boss_hp_scale"},
+    {TAB_NETPLAY, "Boss Damage", &opts.np_boss_damage, 0, 1000, 5, tx_np_scale,
      "The same for the damage a boss deals. The lobby's maker's choice, kept for the lobby's life.", nullptr, false, true, -1,
-     false, "np_boss_damage"},
-    {TAB_NETPLAY, "Boss Speed", &opts.np_boss_speed, 0, 3, 1, tx_np_scaling,
-     "The same for how fast a boss moves. The lobby's maker's choice, kept for the lobby's life.", nullptr, false, true, -1,
-     false, "np_boss_speed"},
-    MENU_HEADING(TAB_NETPLAY, "Connection"),
+     false, "np_boss_damage_scale"},
+    {TAB_NETPLAY, "Boss Speed", &opts.np_boss_speed, 0, 1000, 5, tx_np_scale,
+     "The same for how fast a boss moves and attacks. The lobby's maker's choice, kept for the lobby's life.", nullptr, false,
+     true, -1, false, "np_boss_speed_scale"},
+    {TAB_NETPLAY, "Boss Scale", &opts.np_boss_scale_mode, 0, 2, 1, tx_np_scale_mode,
+     "How the three boss rows count the players in the map, as the Enemy Scale row does for the enemy rows. The lobby's maker's "
+     "choice, kept for the lobby's life.", nullptr, false, true, -1, false, "np_boss_scale_mode"},    MENU_HEADING(TAB_NETPLAY, "Connection"),
     {TAB_NETPLAY, kNetStatus, nullptr, 0, 0, 0, nullptr, ""},
     {TAB_NETPLAY, kNetTeleport, nullptr, 0, 0, 0, nullptr,
      "Goes to the player chosen: beside them in your map, or into theirs (your age's) and then beside them. Not during a "

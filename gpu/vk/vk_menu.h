@@ -268,12 +268,15 @@ struct Options {
     int sprint_button = 0;   // (Triforce) the sprint button: 0 off, 1 the left stick's click, 2 B (host/oot_sprint.h)
     int right_handed = 0;    // (Triforce) Link right-handed: his animation mirrored, what he holds in the other hand (host/vr_body.c)
     int np_friendly_fire = 0;   // (Triforce) NetPlay's Settings: the lobby we make (host/netplay.c NP_CREATE): 0 Off, 1 On
-    int np_scaling = 0;         // (Triforce) Enemy HP: 0 Default (the game's own), 1 to 3 that many times the players in the map
+    int np_scaling = 0;         // (Triforce) Enemy HP: a setting in hundredths, 0 to 1000 by 5 (0 Default, the game's own); its multiplier
+                                // by the Enemy Scale row's mode and the players in the map (host/netplay_mobs.c row_pct)
     int np_enemy_damage = 0;    // (Triforce) the same for the damage enemies deal, their speed, and a boss's HP, damage and speed
     int np_enemy_speed = 0;
     int np_boss_hp = 0;
     int np_boss_damage = 0;
     int np_boss_speed = 0;
+    int np_enemy_scale_mode = 1;   // (Triforce) Enemy Scale: 0 Static, 1 Add Per Player, 2 Times Player (NP_PLAY_MODE_*)
+    int np_boss_scale_mode = 1;    // (Triforce) Boss Scale: the same for the boss rows
     int ledge_jump = 1;      // (Triforce) 0 Off (the game's own), 1 Auto: running off a ledge jumps (host/oot_ledge_jump.c)
     int sprint_mode = 0;     // 0 toggle (a press starts it, the next ends it), 1 hold
     int sword_button = 0;    // (Triforce) the sword's button: 0 Y, the game's; 1 B (host/oot_sword_button.c)

@@ -1,5 +1,5 @@
 """NetPlay's lobby scaling (Amber's 12-11 rows): the NetPlay tab's six rows (enemy HP, damage and speed; boss HP, damage and
-speed: Default, or 100% + the setting x 100% x the players in the map, Amber's 12-12 rule, the settings in tenths), said by the lobby's maker as NP_EV_LOBBY_PLAY and applied in the
+speed: sliders 0.00 to 10.00 by 0.05, and the Enemy and Boss Scale rows: Static, Add Per Player, Times Player, Amber's 12-12 rule), said by the lobby's maker as NP_EV_LOBBY_PLAY and applied in the
 Life step's hook S (host/netplay.c the network, host/netplay_mobs.c the game's thread, host/netplay_mobs_hooks.c the hook,
 gpu/vk the rows; no game).
 
@@ -98,6 +98,13 @@ int main(void) {
     uint32_t big[1] = {4001};
     hos_netplay_mobs_scale_set(fr, big, fm, 1);   /* (past 40x: taken as a mistake) */
     CHECK(hos_netplay_mobs_life_step(enemy, 10, 3) == 3);
+    /* (under 100%: an enemy's damage raised, our Link's cut; under 5% taken as a mistake) */
+    uint32_t half[2] = {50, 50};
+    hos_netplay_mobs_scale_set(fr, half, fm, 2);
+    CHECK(hos_netplay_mobs_life_step(enemy, 10, 3) == 6 && hos_netplay_mobs_life_step(link, 12, 3) == 1 && hos_netplay_mobs_life_step(link, 12, 1) == 1);
+    uint32_t tiny[1] = {4};
+    hos_netplay_mobs_scale_set(fr, tiny, fm, 1);
+    CHECK(hos_netplay_mobs_life_step(enemy, 10, 3) == 3);
     printf("SCALING %d\n", failures);
     return failures ? 1 : 0;
 }
@@ -132,7 +139,8 @@ def sources():
     net = (HOST / "netplay.c").read_text(encoding="utf-8")
     create = net[net.index("case NP_CREATE_ASK:"):]
     create = create[:create.index("return send_frame(conn.fd, NP_CREATE, create, sizeof create);")]
-    for key in ("np_scaling", "np_enemy_damage", "np_enemy_speed", "np_boss_hp", "np_boss_damage", "np_boss_speed"):
+    for key in ("np_enemy_hp_scale", "np_enemy_damage_scale", "np_enemy_speed_scale", "np_boss_hp_scale", "np_boss_damage_scale",
+                "np_boss_speed_scale", "np_enemy_scale_mode", "np_boss_scale_mode"):
         check('"%s"' % key in create, "netplay.c: the lobby is made without its %s row" % key)
     check("play_making = 1" in create, "netplay.c: making a lobby does not make us its play's maker")
     joined = net[net.index("case NP_JOINED: {"):]
@@ -140,8 +148,9 @@ def sources():
     check("play_maker = play_making, play_making = 0, play_have = play_maker" in joined, "netplay.c: a join keeps another lobby's play")
     recv = net[net.index("(p[1] | p[2] << 8) == NP_EV_LOBBY_PLAY"):]
     recv = recv[:recv.index("} else if")]
-    check("!play_maker" in recv and "(lp.version == 1 || lp.version == 2) && !play_maker" in recv and "10 * lp.scaling[k]" in recv and
-          "lp.scaling[k] <= NP_PLAY_TENTHS_MOST" in recv and "mine.version = 2;" in create and "10 * (rx_option(rows[k].id" in create,
+    check("!play_maker" in recv and "const int known = lp.version >= 1 && lp.version <= 3;" in recv and "v <= NP_PLAY_STEPS_MOST ? v : 0" in recv and
+          "lp.version == 1 ? (v <= 3 ? 20 * v : 0) : lp.version == 2 ? (v <= 100 ? 2 * v : 0)" in recv and "mine.version = 3;" in create and
+          "(v + 2) / 5" in create and "mine.modes = (uint8_t)(" in create,
           "netplay.c: the maker takes another's play, or one unchecked")
     say = net[net.index("(the lobby's play: said by its maker every 3 s"):]
     say = say[:say.index("if (alive && my_id && scene_sent && now >= next_objs)")]
@@ -166,21 +175,31 @@ def sources():
           cct.index("hos_move_stick_held"), "hos_main.c: an enemy's forward speed not scaled by its row, or past 30 m/s")
     check("hos_oot_enemy_speed_set(ctls, pcts, (size_t)nc);" in frame + mobs and "static uint64_t cct_of(uint64_t actor) {" in mobs and
           "ld64(p) == CCT_VTABLE" in mobs, "netplay_mobs.c: the enemies we run are not sped up through their controllers")
-    check("static uint32_t row_pct(uint8_t tenths, int players) { return 100u + 10u * tenths * (uint32_t)players; }" in mobs,
-          "netplay_mobs.c: a row's multiplier is not 100% + its setting x 100% x the players in the map")
-    check("rates_frame(sped, sped_keys, sped_by, ns);" in frame + mobs and "sp > 100 && !event" in mobs and
+    rp = mobs[mobs.index("static uint32_t row_pct(uint8_t steps, unsigned mode, int players) {"):]
+    rp = rp[:rp.index("\n}\n")]
+    check("100u + (mode == NP_PLAY_MODE_STATIC ? v : mode == NP_PLAY_MODE_TIMES_PLAYER ? v * p : v * (p - 1u))" in rp and "v = 5u * steps" in rp,
+          "netplay_mobs.c: a row's multiplier is not Amber's Static / Add Per Player / Times Player")
+    check("NP_PLAY_MODE_STATIC = 0, NP_PLAY_MODE_ADD_PER_PLAYER = 1, NP_PLAY_MODE_TIMES_PLAYER = 2" in proto, "netplay_proto.h: the modes")
+    check("rates_frame(sped, sped_keys, sped_by, ns);" in frame + mobs and "sp != 100 && !event" in mobs and
           "if (cur == rates[j].wrote) base = rates[j].base;" in mobs and "memcpy(GP(rates[j].slot + 0xd4), &rates[j].base, 4);" in mobs,
           "netplay_mobs.c: the enemies we run do not play their animations faster by their speed row, or keep it in our events")
     menu = (VK / "vk_menu.cpp").read_text(encoding="utf-8")
-    for name, key in (("Enemy HP", "np_scaling"), ("Enemy Damage", "np_enemy_damage"), ("Enemy Speed", "np_enemy_speed"),
-                      ("Boss HP", "np_boss_hp"), ("Boss Damage", "np_boss_damage"), ("Boss Speed", "np_boss_speed")):
-        check('{TAB_NETPLAY, "%s", &opts.%s' % (name, key) in menu and '"%s"}' % key in menu, "vk_menu.cpp: no %s row" % name)
+    for name, field, key in (("Enemy HP", "np_scaling", "np_enemy_hp_scale"), ("Enemy Damage", "np_enemy_damage", "np_enemy_damage_scale"),
+                             ("Enemy Speed", "np_enemy_speed", "np_enemy_speed_scale"), ("Boss HP", "np_boss_hp", "np_boss_hp_scale"),
+                             ("Boss Damage", "np_boss_damage", "np_boss_damage_scale"), ("Boss Speed", "np_boss_speed", "np_boss_speed_scale")):
+        check('{TAB_NETPLAY, "%s", &opts.%s, 0, 1000, 5, tx_np_scale,' % (name, field) in menu and '"%s"}' % key in menu, "vk_menu.cpp: no %s slider" % name)
+    for name, field in (("Enemy Scale", "np_enemy_scale_mode"), ("Boss Scale", "np_boss_scale_mode")):
+        check('{TAB_NETPLAY, "%s", &opts.%s, 0, 2, 1, tx_np_scale_mode,' % (name, field) in menu and '"%s"}' % field in menu, "vk_menu.cpp: no %s row" % name)
+    check(menu.index('"Enemy Speed", &opts') < menu.index('"Enemy Scale", &opts') < menu.index('"Boss HP", &opts') < menu.index('"Boss Scale", &opts'),
+          "vk_menu.cpp: the rows not in Amber's order")
     api = (VK / "vk_api.h").read_text(encoding="utf-8")
-    check("HOS_OPT_NP_ENEMY_DAMAGE = 482" in api and "HOS_OPT_NP_BOSS_SPEED = 486" in api, "vk_api.h: the rows' options")
+    check("HOS_OPT_NP_ENEMY_DAMAGE = 482" in api and "HOS_OPT_NP_BOSS_SPEED = 486" in api and "HOS_OPT_NP_ENEMY_SCALE_MODE = 487" in api and
+          "HOS_OPT_NP_BOSS_SCALE_MODE = 488" in api, "vk_api.h: the rows' options")
     replay = (VK / "vk_replay.cpp").read_text(encoding="utf-8")
     for opt, field in (("HOS_OPT_NP_ENEMY_DAMAGE", "np_enemy_damage"), ("HOS_OPT_NP_ENEMY_SPEED", "np_enemy_speed"),
                        ("HOS_OPT_NP_BOSS_HP", "np_boss_hp"), ("HOS_OPT_NP_BOSS_DAMAGE", "np_boss_damage"),
-                       ("HOS_OPT_NP_BOSS_SPEED", "np_boss_speed")):
+                       ("HOS_OPT_NP_BOSS_SPEED", "np_boss_speed"), ("HOS_OPT_NP_ENEMY_SCALE_MODE", "np_enemy_scale_mode"),
+                       ("HOS_OPT_NP_BOSS_SCALE_MODE", "np_boss_scale_mode")):
         check("if (id == %s) return opts.%s;" % (opt, field) in replay, "vk_replay.cpp: %s not given" % opt)
 
 
