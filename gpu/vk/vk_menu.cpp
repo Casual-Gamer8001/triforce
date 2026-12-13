@@ -9875,15 +9875,63 @@ static void n64_swap_prompt(ui::Ctx& c, const N64Geom& g) {
 }
 /// a cell's icon and its other variant small in its corner; a swap turns the two about each other, half a circle, the one
 /// coming in growing and the one going out shrinking (clockwise to a later variant)
+/// (Triforce) An icon as the N64 pages draw it (and the D-Pad's and the C buttons' with the N64 item menu): sized, mirrored,
+/// turned (degrees clockwise), stretched and moved (of its size) by its name. kx: across, as the HUD's squeeze
+struct N64Look {
+    float k = 1, deg = 0, sx = 1, sy = 1, ox = 0, oy = 0;
+    bool mirror = false;
+};
+static N64Look n64_look(const char* tx) {
+    N64Look l;
+    if (!strcmp(tx, "Armor_GlassTruth") || !strncmp(tx, "Armor_Child_Mask_", 17)) l.k *= 4.0f / 3.0f;   // (drawn smaller than the others')
+    if (!strncmp(tx, "Item_Bottle", 11)) l.k *= 0.9f;
+    if (!strncmp(tx, "Armor_Child_Mask_", 17)) l.k *= 0.81f;
+    static const struct { const char* tex; bool mirror; float deg, sx, sy, ox, oy; } kTurn[] = {
+        {"Weapon_Range_Bow", true, 0, 1, 1, 0.1f, -0.1f},     {"Weapon_Range_SlingShot", true, 40, 1, 0.9f, 0, 0},
+        {"Item_Hammer", true, 80, 1, 1, -0.1f, 0},                {"Item_Arrow_Fire", false, -90, 1.25f, 1.25f, 0, 0},
+        {"Item_Arrow_Ice", false, -90, 1.25f, 1.25f, 0, 0},       {"Item_Arrow_Light", false, -90, 1.25f, 1.25f, 0, 0},
+        {"Item_DekuNut", true, -10, 0.9f, 0.9f, 0, 0},                  {"Item_Bomb", false, 40, 1, 1, 0, 0.05f},
+        {"Item_Boomerang", false, -45, 1, 1, 0, 0},               {"Item_Ocarina_Time", true, -15, 1.1f, 1.1f, 0, 0},
+        {"Item_Ocarina_Fairy", true, -15, 1.1f, 1.1f, 0, 0},      {"Item_DekuStick", false, 15, 1.3f, 1, 0, 0},
+        {"Item_DinFire", false, 35, 1.1f, 1.1f, 0, 0},            {"Item_FaroreWind", false, 35, 1.1f, 1.1f, 0, 0},
+        {"Item_NayruLove", false, 35, 1.1f, 1.1f, 0, 0},          {"Item_Hookshot", false, 0, 0.9f, 0.9f, 0, 0},
+        {"Item_Longshot", false, 0, 0.9f, 0.9f, 0, 0},            {"Armor_GlassTruth", false, 35, 1.1f, 1.1f, 0, 0},
+        {"Item_MagicBean", false, 0, 0.9f, 0.9f, 0, 0},
+        {"Armor_Adult_Normal", false, 0, 0.9f, 1, 0, 0},          {"Armor_Adult_Goron", false, 0, 0.9f, 1, 0, 0},
+        {"Armor_Adult_Zora", false, 0, 0.9f, 1, 0, 0},           {"Item_ScrubBusinessSeed", false, 0, 0.9f, 0.9f, 0, 0},
+    };
+    for (const auto& t : kTurn)
+        if (!strcmp(tx, t.tex)) l.mirror = t.mirror, l.deg = t.deg, l.sx = t.sx, l.sy = t.sy, l.ox = t.ox, l.oy = t.oy;
+    // (the gear: the Kokiri Sword and the Stone of Agony two thirds, the Master Sword and the Deku Shield 7/8; the swords turned
+    // 25, the Master and Biggoron swords 35% wider (Biggoron's 20% taller, the Master's 10%), the Kokiri Sword a little lower; the
+    // shields turned 45)
+    const bool sword = !strncmp(tx, "Weapon_Sword_", 13), kokiri = !strcmp(tx, "Weapon_Sword_Kokiri");
+    if (kokiri || !strcmp(tx, "Item_AgonyStone")) l.k *= 2.0f / 3.0f;
+    if (!strcmp(tx, "Weapon_Sword_Master") || !strcmp(tx, "Weapon_Shield_Deku")) l.k *= 7.0f / 8.0f;
+    if (sword) l.deg = 25;
+    if (sword && !kokiri) l.sx = 1.35f, l.sy = strcmp(tx, "Weapon_Sword_Master") ? 1.2f : 1.1f;
+    if (kokiri) l.oy = 0.05f;
+    if (!strncmp(tx, "Weapon_Shield_", 14)) l.deg = 45;
+    return l;
+}
+static void n64_image(ImDrawList* d, const RadialMenuTex& tex, ImVec2 q, float sz, float kx = 1) {
+    ImTextureData* t = wheel_icon(tex);
+    if (!t) return;
+    const N64Look l = n64_look(tex.tex);
+    q.x += l.ox * sz * kx, q.y += l.oy * sz;
+    const float a = l.deg * 3.14159265f / 180.0f, h = l.k * sz * 0.5f, cs = std::cos(a) * h, sn = std::sin(a) * h;
+    const auto corner = [&](float x, float y) {
+        x *= l.sx, y *= l.sy;
+        return ImVec2(q.x + (x * cs - y * sn) * kx, q.y + x * sn + y * cs);
+    };
+    const float u0 = l.mirror ? 1.0f : 0.0f, u1 = 1.0f - u0;
+    d->AddImageQuad(t->GetTexRef(), corner(-1, -1), corner(1, -1), corner(1, 1), corner(-1, 1), ImVec2(u0, 0), ImVec2(u1, 0),
+                    ImVec2(u1, 1), ImVec2(u0, 1));
+}
 static void n64_icons(ui::Ctx& c, const RadialMenuSlot& s, ImVec2 p, float icon, int slot) {
     const ImVec2 mp(p.x + icon * 0.40f, p.y + icon * 0.36f);
     const float ms = icon * 0.42f;
-    const auto img = [&](const RadialMenuTex& tex, ImVec2 q, float sz) {
-        // (the Lens of Truth's and the masks' icons drawn smaller than the others': a third larger here)
-        if (!strcmp(tex.tex, "Armor_GlassTruth") || !strncmp(tex.tex, "Armor_Child_Mask_", 17)) sz *= 4.0f / 3.0f;
-        if (!strncmp(tex.tex, "Item_Bottle", 11) || !strncmp(tex.tex, "Armor_Child_Mask_", 17)) sz *= 0.9f;   // (the bottles' and the masks': 90%)
-        if (ImTextureData* t = wheel_icon(tex)) c.d->AddImage(t->GetTexRef(), ImVec2(q.x - sz * 0.5f, q.y - sz * 0.5f), ImVec2(q.x + sz * 0.5f, q.y + sz * 0.5f));
-    };
+    const auto img = [&](const RadialMenuTex& tex, ImVec2 q, float sz) { n64_image(c.d, tex, q, sz); };
     float t;
     uint64_t id;
     int cw = 0;
@@ -9950,9 +9998,7 @@ static void draw_n64_gear(ui::Ctx& c, const N64Geom& g, int picked) {
         if (worn)
             d->AddRect(ImVec2(p.x - frame, p.y - frame), ImVec2(p.x + frame, p.y + frame),
                        ui::rgba(245, 245, 245, 255), 0, 0, 2.5f * u);
-        // (the Kokiri Sword's and the Stone of Agony's icons: two thirds)
-        const float h = (!strcmp(s.main.tex, "Weapon_Sword_Kokiri") || !strcmp(s.main.tex, "Item_AgonyStone") ? 2.0f / 3.0f : 1.0f) * icon * 0.5f;
-        if (ImTextureData* t = wheel_icon(s.main)) d->AddImage(t->GetTexRef(), ImVec2(p.x - h, p.y - h), ImVec2(p.x + h, p.y + h));
+        n64_image(d, s.main, p, icon);
     }
     if (picked == 99) {   // ((Triforce) on its ZR tab: where it goes, in yellow
         n64_cursor(c, ImVec2(g.B.x + 5 * u, g.mid.y), 32 * u, 32 * u, u);
@@ -10105,6 +10151,7 @@ void draw_radial_dpad_at(ui::Ctx& c, const HudMap& m, float x, float y, float mx
     float fly_x, fly_y, fly_t;
     if (!radial_menu_dpad_fly(&fly_dir, &fly_kind, &fly_slot, &fly_layout, &fly_x, &fly_y, &fly_t) || (fly_slot < 0 && !fly_layout)) fly_dir = -1;
     const bool navi = radial_menu_dpad_mode() == 1;   // (up Navi's: the game's own D-pad right)
+    const bool n64 = opts.radial_menus == 2;   // (the N64 item menu: its icons' look, the counts at the bottom left)
     RadialMenuTex tex;
     int count, max;
     for (int d = 0; d < 4; d++) {
@@ -10127,8 +10174,9 @@ void draw_radial_dpad_at(ui::Ctx& c, const HudMap& m, float x, float y, float mx
             const float e = 1 - (1 - fly_t) * (1 - fly_t) * (1 - fly_t);
             at = ImVec2(from.x + (p.x - from.x) * e, from.y + (p.y - from.y) * e), sz = from_size + (size - from_size) * e;
         }
-        if (ImTextureData* t = wheel_icon(tex)) m.image(c.d, t->GetTexRef(), at, sz);
-        if (d != fly_dir) wheel_count(c, count, max, m.off(p, size * 0.5f, size * 0.5f), size * 0.36f, 1);
+        if (n64) n64_image(c.d, tex, at, sz, m.kx);
+        else if (ImTextureData* t = wheel_icon(tex)) m.image(c.d, t->GetTexRef(), at, sz);
+        if (d != fly_dir) wheel_count(c, count, max, m.off(p, (n64 ? -0.5f : 0.5f) * size, size * 0.5f), size * 0.36f, n64 ? 2 : 1);
     }
 }
 /// page: 0 the HUD's place (moved with its side by the HUD position's Screen edges); the pause menu's Equipment page 1 (its
@@ -10162,6 +10210,7 @@ void draw_c_buttons(ui::Ctx& c, int page = 0) {
     const float x = page == 1 ? 640 - 375.5f : page == 2 ? 640 + 571.5f : page == 3 ? 640 - 160.5f : opts.shield_button == 1 ? 1280 - 96.0f : 1280 - 98.5f;
     const float y = page == 1 ? 153.5f : page == 2 ? 168.5f : page == 3 ? 99.5f : opts.shield_button == 1 ? 95.0f : 222.5f;
     const ImU32 ink = ui::rgba(240, 240, 235), shade = ui::rgba(40, 40, 40, 160), edge = ui::rgba(0, 0, 0, 170);
+    const bool n64 = opts.radial_menus == 2;   // (the N64 item menu: its icons' look, the counts at the bottom left)
     int fly_dir = -1, fly_kind, fly_slot, fly_layout;
     float fly_x, fly_y, fly_t;
     if (!radial_menu_dpad_fly(&fly_dir, &fly_kind, &fly_slot, &fly_layout, &fly_x, &fly_y, &fly_t) || (fly_slot < 0 && !fly_layout)) fly_dir = -1;
@@ -10182,8 +10231,9 @@ void draw_c_buttons(ui::Ctx& c, int page = 0) {
                 const float e = 1 - (1 - fly_t) * (1 - fly_t) * (1 - fly_t);
                 at = ImVec2(from.x + (p.x - from.x) * e, from.y + (p.y - from.y) * e), sz = from_size + (size - from_size) * e;
             }
-            if (ImTextureData* t = wheel_icon(tex)) m.image(c.d, t->GetTexRef(), at, sz);
-            if (dir != fly_dir) wheel_count(c, count, max, m.off(p, -size * 0.5f, size * 0.5f), size * 0.36f, 2);
+            if (n64) n64_image(c.d, tex, at, sz, m.kx);
+            else if (ImTextureData* t = wheel_icon(tex)) m.image(c.d, t->GetTexRef(), at, sz);
+            if (dir != fly_dir) wheel_count(c, count, max, m.off(p, (n64 ? -0.5f : 0.5f) * size, size * 0.5f), size * 0.36f, n64 ? 2 : 1);
             continue;
         }
         // (none on it: the arrow in the ring's middle, pointing its way)
