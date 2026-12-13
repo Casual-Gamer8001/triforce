@@ -15149,7 +15149,7 @@ struct GrabImg {
 constexpr int kBackSlots = 4;
 struct PauseGrab {
     std::mutex mu;
-    GrabImg figure, back[kBackSlots];
+    GrabImg figure, collect, back[kBackSlots];   // (collect: the Collection page's, for Quest Status)
     int back_next = 0, back_kept = -1;   // (the slot the next play frame goes to; the one kept as the backdrop, -1 none)
     bool failed = false;
 } pause_grab;
@@ -15218,6 +15218,7 @@ void pause_grab_pass(VkCommandBuffer cmd, Texture* pic, uint32_t level) {
     const int page = radial_menu_menu_page_raw();
     std::lock_guard lk(pause_grab.mu);
     if (page == 1) return grab_blit(cmd, pause_grab.figure, pic, "the Equipment page's figure");
+    if (page == 3) return grab_blit(cmd, pause_grab.collect, pic, "the Collection page's picture");
 }
 /// ((Triforce) At a present, before the overlays: the window's image (TRANSFER_DST_OPTIMAL, left so), in play with the N64 menu
 /// row, kept among the last frames for the pause menu's backdrop (pause_back_view)
@@ -15262,6 +15263,14 @@ void pause_back_record(VkCommandBuffer cmd, VkImage image, VkFormat format, uint
 bool pause_grab_view(VkImageView* view, uint32_t* w, uint32_t* h, bool srgb_target) {
     std::lock_guard lk(pause_grab.mu);
     const GrabImg& g = pause_grab.figure;
+    if (!g.view || grab_now_ns() - g.at > 200000000LL) return false;
+    *view = srgb_target ? g.view : g.unorm, *w = g.w, *h = g.h;
+    return true;
+}
+/// ((Triforce) The game's Collection page's picture before its UI, copied within the last 200 ms (Quest Status's medallions)
+bool pause_collect_view(VkImageView* view, uint32_t* w, uint32_t* h, bool srgb_target) {
+    std::lock_guard lk(pause_grab.mu);
+    const GrabImg& g = pause_grab.collect;
     if (!g.view || grab_now_ns() - g.at > 200000000LL) return false;
     *view = srgb_target ? g.view : g.unorm, *w = g.w, *h = g.h;
     return true;

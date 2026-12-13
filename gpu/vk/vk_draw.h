@@ -218,6 +218,7 @@ struct Texture;
 void pause_grab_pass(VkCommandBuffer cmd, Texture* tex, uint32_t level);   // (a pass's target, ended: vk_draw.cpp)
 /// ((Triforce) The N64 menu's backdrop over the pause menu: the last play frame before Start; false none
 bool pause_back_view(VkImageView* view, uint32_t* w, uint32_t* h, bool srgb_target = false);
+bool pause_collect_view(VkImageView* view, uint32_t* w, uint32_t* h, bool srgb_target = false);   // ((Triforce) the Collection page's picture
 void pause_back_record(VkCommandBuffer cmd, VkImage image, VkFormat format, uint32_t w, uint32_t h);   // (a present's window image)
 /// (Triforce) Once a present, on its thread: the fast-linked pipelines whole builds have replaced are destroyed once no draw
 /// recorded with one can still be on its way (gpl_rules.h). Nothing without the fast pipeline link

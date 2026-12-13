@@ -69,6 +69,11 @@ int radial_menu_n64_can_swap(int cell);                    // 1 when its swap wo
 int radial_menu_n64_swap_button(void);                     // the shoulders that swap while it is open: 3, L and R both; 0 shut
 int radial_menu_n64_gear(int cell, RadialMenuSlot *out, int *worn);   // the Equipment page's cell: 1 owned, and whether it is worn
 int radial_menu_n64_upgrade(int i, RadialMenuTex *out);
+// ((Triforce) the N64 menu's Quest Status page: its cells (0 the Stone of Agony, 1 the Gerudo's Card, 2 the Gold Skulltulas' box, 3
+// the heart pieces, 4-9 the songs' first row, 10-15 the warp songs, 16-21 the medallions, 22-24 the stones), each's middle and size
+// in the page's units (660 x 420 from its top left, the art template's third); 1 shown (owned), with its icon, name and count
+enum { RADIAL_MENU_N64_QUEST = 25 };
+int radial_menu_n64_quest(int i, RadialMenuSlot *out, float rect[4], int *on);
 const char *radial_menu_n64_upgrade_label(int i);   // ((Triforce) the shown upgrade's name, NULL none   // its upgrades' column (0 the seeds' or arrows' bag, 1 the bombs', 2 strength, 3 the scale): 1 shown
 int radial_menu_on_zr(const char *value);                  // 1 when the value is the item on ZR now (PlayerStatus.AssignableItem, Link's age's)
 int radial_menu_used(int *kind, int *slot);   // a slot used at a radial menu's close (taken once): 1 with it

@@ -9507,6 +9507,7 @@ void wheel_decode() {
     wheel_worker.store(false, std::memory_order_release);
 }
 
+static int wheel_waiting = 0;   // ((Triforce) the icons asked for and not yet decoded (n64_ready counts them)
 /// An icon's texture, nullptr until it is there (or when the files do not have it)
 ImTextureData* wheel_icon(const RadialMenuTex& ic) {
     if (!ic.file[0] || !ic.tex[0]) return nullptr;
@@ -9514,7 +9515,7 @@ ImTextureData* wheel_icon(const RadialMenuTex& ic) {
     for (WheelIcon& w : wheel_icons)
         if (w.file == ic.file && w.tex == ic.tex && w.gray == (ic.gray != 0)) found = &w;
     if (!found) {
-        if (wheel_icons.size() >= 96) return nullptr;
+        if (wheel_icons.size() >= 256) return nullptr;
         std::lock_guard lk(wheel_icons_mu);
         WheelIcon& w = wheel_icons.emplace_back();
         w.file = ic.file, w.tex = ic.tex, w.gray = ic.gray != 0;
@@ -9522,6 +9523,7 @@ ImTextureData* wheel_icon(const RadialMenuTex& ic) {
     }
     const int st = found->state.load(std::memory_order_acquire);
     if (st == 0) {
+        wheel_waiting++;
         bool idle = false;
         if (wheel_worker.compare_exchange_strong(idle, true)) std::thread(wheel_decode).detach();
         return nullptr;
@@ -9853,6 +9855,7 @@ static void n64_box(ImDrawList* d, ImTextureData* tex, ImVec2 mid, float u, floa
 }
 static bool n64_front = true;   // ((Triforce) the page being drawn is the one the N64 menu's box turns to: its tab, its figure
 static bool n64_defer = false, n64_turning = false;
+static bool n64_bare = false;   // ((Triforce) the pages' painted frames alone, while their icons are still being read (n64_ready)
 static std::string n64_label;
 static ImU32 n64_label_ink = 0;
 static bool n64_swap_show = false;
@@ -9868,7 +9871,7 @@ static void n64_frame(ui::Ctx& c, const N64Geom& g, int art_index, const char* t
     if (art) grid_image(d, art->GetTexRef(), A, B, ImVec2(0, 0), ImVec2(1, 1), 16, 10);
     ImFont* strong = c.f.strong ? c.f.strong : c.f.body;
     if (strong) ui::text_mid_centre(c, strong, 34 * u, mid.x, A.y + 30 * u, ui::rgba(10, 10, 16, 255), title);
-    if (!n64_front || n64_turning) return;   // ((Triforce) the tabs by the page in front alone, at rest, each on an edge it shares with the next page
+    if (n64_bare || !n64_front || n64_turning) return;   // ((Triforce) the tabs by the page in front alone, at rest, each on an edge it shares with the next page
     const bool hands = radial_menu_hands();
     for (int side = 0; side < 2; side++) {   // (ZL on the left edge, ZR on the right: over both pages, as they meet on the box)
         const char* icon = side ? (hands ? "\xEF\x9B\x83" : ui::kIconZR) : (hands ? "\xEF\x9B\x82" : ui::kIconZL);
@@ -10071,6 +10074,7 @@ static void draw_n64_gear(ui::Ctx& c, const N64Geom& g, int picked) {
     ImDrawList* d = c.d;
     n64_tab_hover = picked == 98 ? 0 : picked == 99 ? 1 : -1;
     n64_frame(c, g, 0, "EQUIPMENT", ui::rgba(150, 200, 150, 255));
+    if (n64_bare) return;
     {   // ((Triforce) the figure: the game's own Equipment page's, as it drew it under ours (vk_draw.cpp pause_grab_view), in the
         // black field left of the gear
         VkImageView v;
@@ -10196,19 +10200,64 @@ static void n64_hint_box(ui::Ctx& c, const N64Geom& g, int kind) {
 /// ((Triforce) Quest Status's page and the Map's: their frames and tabs (their contents to come)
 static void draw_n64_quest(ui::Ctx& c, int picked) {
     const N64Geom g = n64_geom(c);
+    const float u = g.u;
     n64_tab_hover = picked == 98 ? 0 : picked == 99 ? 1 : -1;
     n64_frame(c, g, 4, "QUEST STATUS", ui::rgba(0xb9, 0xb1, 0x89, 255));
+    if (n64_bare) return;
+    // ((Triforce) its cells as the N64's page has them (radial_menu.cpp kN64Quest: the page's units from its top left); the warp
+    // songs' symbols in their notes' colours as the N64's, the others white
+    static const ImU32 warp[6] = {ui::rgba(110, 210, 110, 255), ui::rgba(235, 95, 70, 255), ui::rgba(95, 140, 245, 255),
+                                  ui::rgba(245, 160, 60, 255),  ui::rgba(190, 110, 225, 255), ui::rgba(235, 215, 90, 255)};
+    const auto P = [&](float x, float y) { return ImVec2(g.A.x + x * u, g.A.y + y * u); };
     RadialMenuSlot s;
-    int worn;
-    const float icon = g.icon, fr = 0.85f * std::min(icon * 0.56f, std::min(g.cw, g.ch) * 0.49f);
-    if (radial_menu_n64_gear(RADIAL_MENU_N64_GEAR, &s, &worn)) {   // ((Triforce) the Stone of Agony in the middle, for now: switched with A
-        if (worn) c.d->AddRect(ImVec2(g.mid.x - fr, g.mid.y - fr), ImVec2(g.mid.x + fr, g.mid.y + fr), ui::rgba(200, 200, 200, 255), 0, 0, 5.0f * g.u);
-        n64_image(c.d, s.main, g.mid, picked == 0 ? icon * 1.15f : icon, 1, true, true);
-        if (picked == 0) {
-            n64_cursor(c, g.mid, fr, fr, g.u, ui::rgba(80, 140, 255, 255), true);
-            n64_name(c, g, s.label, true);
-            if (n64_defer && n64_front) n64_hint = 1;
+    float r[4];
+    int on;
+    for (int i = 0; i < RADIAL_MENU_N64_QUEST; i++) {
+        if (!radial_menu_n64_quest(i, &s, r, &on)) continue;
+        const ImVec2 m = P(r[0], r[1]);
+        const bool still = i >= 16;   // (the medallions and the stones: neither larger under the cursor nor shadowed)
+        const float k = i == picked && !still ? 1.15f : 1.0f;
+        if (i == 0 && on) {   // (the Stone of Agony switched on: the light gray frame under it)
+            const float fr = r[2] * 0.5f * u;
+            c.d->AddRect(ImVec2(m.x - fr, m.y - fr), ImVec2(m.x + fr, m.y + fr), ui::rgba(200, 200, 200, 255), 0, 0, 5.0f * u);
         }
+        if (i == 2) {   // (the Gold Skulltulas: the token at the box's left, the count beside it, red at 100)
+            const float is = r[3] * 0.9f * u * k;
+            n64_image(c.d, s.main, ImVec2(m.x - r[2] * 0.5f * u + r[3] * 0.55f * u, m.y), is, 1, true, true);
+            ImFont* font = c.f.strong ? c.f.strong : c.f.body;
+            if (font) {
+                char t[16];
+                snprintf(t, sizeof t, "%d", s.count);
+                const float px = 34 * u;
+                const ImVec2 ts = ui::size_of(font, px, t);
+                const ImVec2 at(m.x + r[2] * 0.5f * u - ts.x - 10 * u, m.y - ts.y * 0.5f);
+                c.d->AddText(font, px, ImVec2(at.x + 2 * u, at.y + 2 * u), ui::rgba(0, 0, 0, 200), t);
+                c.d->AddText(font, px, at, s.count >= 100 ? ui::rgba(230, 60, 50, 255) : ui::rgba(250, 250, 250, 255), t);
+            }
+        } else if (i == 3) {   // (the heart pieces: the empty heart, its quarters over it)
+            const float hs = std::min(r[2], r[3]) * u * k;
+            if (ImTextureData* t = wheel_icon(s.mini[0])) c.d->AddImage(t->GetTexRef(), ImVec2(m.x - hs * 0.5f, m.y - hs * 0.5f), ImVec2(m.x + hs * 0.5f, m.y + hs * 0.5f));
+            if (s.count > 0)
+                if (ImTextureData* t = wheel_icon(s.main)) c.d->AddImage(t->GetTexRef(), ImVec2(m.x - hs * 0.5f, m.y - hs * 0.5f), ImVec2(m.x + hs * 0.5f, m.y + hs * 0.5f));
+        } else {
+            const float is = std::min(r[2], r[3]) * u * k;
+            if (i >= 4 && i <= 15) {   // (the songs: their symbols, the shadow too)
+                if (ImTextureData* t = wheel_icon(s.main)) {
+                    const ImU32 col = i >= 10 ? warp[i - 10] : ui::rgba(250, 250, 250, 255);
+                    const float o = 0.05f * is;
+                    c.d->AddImage(t->GetTexRef(), ImVec2(m.x - is * 0.5f + o, m.y - is * 0.5f + o), ImVec2(m.x + is * 0.5f + o, m.y + is * 0.5f + o), ImVec2(0, 0), ImVec2(1, 1), ui::rgba(0, 0, 0, 255));
+                    c.d->AddImage(t->GetTexRef(), ImVec2(m.x - is * 0.5f, m.y - is * 0.5f), ImVec2(m.x + is * 0.5f, m.y + is * 0.5f), ImVec2(0, 0), ImVec2(1, 1), col);
+                }
+            } else n64_image(c.d, s.main, m, is, 1, true, !still);
+        }
+    }
+    if (picked >= 0 && picked < RADIAL_MENU_N64_QUEST && radial_menu_n64_quest(picked, &s, r, &on)) {
+        // (the cursor round the cell: the Gold Skulltulas' its whole box)
+        const ImVec2 m = P(r[0], r[1]);
+        const float hx = (picked == 2 ? r[2] : std::min(r[2], r[3])) * 0.5f * u, hy = (picked == 2 ? r[3] : std::min(r[2], r[3])) * 0.5f * u;
+        n64_cursor(c, m, hx, hy, u, ui::rgba(80, 140, 255, 255), true);
+        n64_name(c, g, s.label, true);
+        if (picked == 0 && n64_defer && n64_front) n64_hint = 1;
     }
     n64_tab_cursor(c, g, picked, "To Map", "To Equipment", true);
 }
@@ -10216,7 +10265,33 @@ static void draw_n64_map(ui::Ctx& c, int picked) {
     const N64Geom g = n64_geom(c);
     n64_tab_hover = picked == 98 ? 0 : picked == 99 ? 1 : -1;
     n64_frame(c, g, 5, "MAP", ui::rgba(0xb7, 0x71, 0x73, 255));
+    if (n64_bare) return;
     n64_tab_cursor(c, g, picked, "To Select Item", "To Quest Status", false);
+}
+/// ((Triforce) the N64 menu at an open: true once every page's icons are read (all four drawn unseen until then); its frames
+/// show meanwhile (n64_bare)
+static bool n64_ready(ui::Ctx& c) {
+    static bool ready = false;
+    static int64_t seen = 0;
+    const int64_t now = prof_now();
+    if (!seen || now - seen > 200000000LL) ready = false;
+    seen = now;
+    if (ready) return true;
+    static ImDrawList* scratch = nullptr;
+    if (!scratch) scratch = IM_NEW(ImDrawList)(ImGui::GetDrawListSharedData());
+    scratch->_ResetForNewFrame();
+    scratch->PushTexture(ImGui::GetIO().Fonts->TexRef);
+    scratch->PushClipRectFullScreen();
+    ui::Ctx w = c;
+    w.d = scratch;
+    wheel_waiting = 0;
+    n64_front = false, n64_defer = true;
+    draw_n64_items(w, -1);
+    draw_n64_gear(w, n64_geom(w, true), -1);
+    draw_n64_quest(w, -1);
+    draw_n64_map(w, -1);
+    n64_front = true, n64_defer = false, n64_tab_hover = -1;
+    return ready = wheel_waiting == 0;
 }
 /// ((Triforce) the N64 menu: its four pages on the box's walls, Select Item in front, Equipment on its left, Quest Status behind,
 /// the Map on its right; ZL and ZR turn the box a quarter (0.35 s, eased). The page in front and those either side of it show,
@@ -10293,6 +10368,7 @@ void draw_n64_items(ui::Ctx& c, int picked) {
     ImDrawList* d = c.d;
     n64_tab_hover = picked == 98 ? 0 : picked == 99 ? 1 : -1;
     n64_frame(c, g, 1, "SELECT ITEM", ui::rgba(150, 184, 222, 255));
+    if (n64_bare) return;
     const float cw = g.cw, ch = g.ch, icon = g.icon;
     const auto centre = [&](int col, int row) { return g.centre(col, row); };
     int fly_dir, fly_kind = 0, fly_slot = -1, fly_layout;
@@ -14138,7 +14214,11 @@ void draw_overlays(uint32_t w, uint32_t h, const Showing& s, ImDrawList* under) 
                 }
             }
             if (s.wheel == RADIAL_MENU_N64) {   // ((Triforce) the N64 item menu, once its pictures are read
-                if (n64_art_ready()) draw_n64_box(rc, s.wheel_slot);
+                if (n64_art_ready()) {
+                    n64_bare = !n64_ready(rc);
+                    draw_n64_box(rc, s.wheel_slot);
+                    n64_bare = false;
+                }
             }
             else if (s.wheel) draw_radial_menu(rc, s.wheel, s.wheel_slot);
             if (dpad) draw_radial_dpad(rc, true);   // (the D-pad drawn over the HUD's: crisp over the blur of a radial menu)

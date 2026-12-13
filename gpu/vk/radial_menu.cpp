@@ -930,6 +930,81 @@ static int n64_upgrade(int i, RadialMenuTex *out, const char **label) {
     return 1;
 }
 int radial_menu_n64_upgrade(int i, RadialMenuTex *out) { return n64_upgrade(i, out, nullptr); }
+
+// ((Triforce) Quest Status, laid out as the N64's (its page's places scaled to ours): kind 0 an item got (IsGet), 1 the Stone of
+// Agony, 2 the Gold Skulltulas (their count, shown from one), 3 the heart pieces (always); tex: a texture of the game's Common UI
+// archive in place of the item's icon (the file select's medallions and stones, the songbook's symbols)
+namespace {
+struct N64Quest {
+    const char *name, *label, *tex;
+    float x, y, w, h;
+    int kind;
+};
+const N64Quest kN64QuestCells[RADIAL_MENU_N64_QUEST] = {
+    {"Item_AgonyStone", "Stone of Agony", nullptr, 57, 83, 56, 56, 1},
+    {"Item_Token_Gerudo", "Gerudo's Card", nullptr, 122, 83, 56, 56, 0},
+    {"Item_Token_Gold", "Gold Skulltula Token", nullptr, 89, 150, 127, 52, 2},
+    {"Obj_Heart_Piece", "Piece of Heart", "CollectHeartBase_00", 246, 109, 110, 100, 3},
+    {"Item_Melody_ZeldaLullaby", "Zelda's Lullaby", "OcarinaMelodyIcon_00", 53, 230, 44, 52, 0},
+    {"Item_Melody_EponaSong", "Epona's Song", "OcarinaMelodyIcon_01", 103, 230, 44, 52, 0},
+    {"Item_Melody_SariaSong", "Saria's Song", "OcarinaMelodyIcon_02", 154, 230, 44, 52, 0},
+    {"Item_Melody_SunSong", "Sun's Song", "OcarinaMelodyIcon_03", 204, 230, 44, 52, 0},
+    {"Item_Melody_TimeSong", "Song of Time", "OcarinaMelodyIcon_04", 255, 230, 44, 52, 0},
+    {"Item_Melody_StormSong", "Song of Storms", "OcarinaMelodyIcon_05", 305, 230, 44, 52, 0},
+    {"Item_Melody_ForestMinuet", "Minuet of Forest", "OcarinaMelodyIcon_07", 53, 290, 44, 52, 0},
+    {"Item_Melody_FireBolero", "Bolero of Fire", "OcarinaMelodyIcon_08", 103, 290, 44, 52, 0},
+    {"Item_Melody_WaterSerenade", "Serenade of Water", "OcarinaMelodyIcon_09", 154, 290, 44, 52, 0},
+    {"Item_Melody_SpiritRequiem", "Requiem of Spirit", "OcarinaMelodyIcon_10", 204, 290, 44, 52, 0},
+    {"Item_Melody_ShadowNocturne", "Nocturne of Shadow", "OcarinaMelodyIcon_11", 255, 290, 44, 52, 0},
+    {"Item_Melody_LightPrelude", "Prelude of Light", "OcarinaMelodyIcon_12", 305, 290, 44, 52, 0},
+    {"Item_Medal_Light", "Light Medallion", "DataFileImportantIcon_03", 490, 84, 60, 60, 0},
+    {"Item_Medal_Forest", "Forest Medallion", "DataFileImportantIcon_04", 568, 129, 60, 60, 0},
+    {"Item_Medal_Fire", "Fire Medallion", "DataFileImportantIcon_05", 568, 219, 60, 60, 0},
+    {"Item_Medal_Water", "Water Medallion", "DataFileImportantIcon_06", 490, 264, 60, 60, 0},
+    {"Item_Medal_Spirit", "Spirit Medallion", "DataFileImportantIcon_07", 412, 219, 60, 60, 0},
+    {"Item_Medal_Shadow", "Shadow Medallion", "DataFileImportantIcon_08", 412, 129, 60, 60, 0},
+    {"Item_Stone_Forest", "Kokiri's Emerald", "DataFileImportantIcon_00", 428, 360, 56, 56, 0},
+    {"Item_Stone_Fire", "Goron's Ruby", "DataFileImportantIcon_01", 490, 360, 56, 56, 0},
+    {"Item_Stone_Water", "Zora's Sapphire", "DataFileImportantIcon_02", 552, 360, 56, 56, 0},
+};
+void common_tex(RadialMenuTex *out, const char *tex) {
+    snprintf(out->file, sizeof out->file, "UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2.bntx.zs");
+    snprintf(out->tex, sizeof out->tex, "%s", tex);
+    out->gray = 0;
+}
+}   // namespace
+int radial_menu_n64_quest(int i, RadialMenuSlot *out, float rect[4], int *on) {
+    memset(out, 0, sizeof *out);
+    out->mini_selected = -1, out->count = out->max = -1;
+    *on = 0;
+    if (i < 0 || i >= RADIAL_MENU_N64_QUEST) return 0;
+    const N64Quest &q = kN64QuestCells[i];
+    rect[0] = q.x, rect[1] = q.y, rect[2] = q.w, rect[3] = q.h;
+    char key[96];
+    if (q.kind == 0 || q.kind == 1) {
+        snprintf(key, sizeof key, "IsGet.%s", q.name);
+        if (!flag(key)) return 0;
+        if (q.kind == 1) *on = agony_on();
+    } else if (q.kind == 2) {
+        int32_t n = 0;
+        snprintf(key, sizeof key, "PouchData.%s.StockNum", q.name);
+        if (!dbg_int_get(key, &n) || n <= 0) return 0;
+        out->count = n, out->max = 100;
+    } else {   // (the heart pieces toward the next container: the empty heart, its quarters over it)
+        int32_t n = 0;
+        snprintf(key, sizeof key, "PouchData.%s.StockNum", q.name);
+        out->count = dbg_int_get(key, &n) ? n % 4 : 0;
+        common_tex(&out->mini[0], "CollectHeartBase_00"), out->minis = 1;
+    }
+    if (q.tex && q.kind != 3) common_tex(&out->main, q.tex);
+    else if (q.kind == 3) {
+        static const char *const quarters[4] = {"CollectHeartBase_00", "CollectHeartPiece_01", "CollectHeartPiece_02", "CollectHeartPiece_03"};
+        common_tex(&out->main, quarters[out->count]);
+    } else icon_file(&out->main, q.name);
+    out->now = out->main;
+    out->label = item_name_text(q.name, q.label);
+    return 1;
+}
 const char *radial_menu_n64_upgrade_label(int i) {
     RadialMenuTex t;
     const char *label;
@@ -1124,7 +1199,7 @@ int radial_menu_pad(uint64_t *buttons, int32_t left[2], int32_t right[2], int wa
         int &cur = cur_of(page);
         const int cols = gear ? RADIAL_MENU_N64_GEAR_COLS : RADIAL_MENU_N64_COLS, rows = RADIAL_MENU_N64_ROWS;
         const auto value_of = [&](int cell) {
-            if (quest) return cell == 0 ? n64_gear_equip(kN64Agony) : nullptr;   // (Quest Status: the Stone of Agony, switched)
+            if (quest) return cell == 0 ? n64_gear_equip(kN64Agony) : nullptr;   // (Quest Status: its Stone of Agony, switched)
             return cell < 0 || !cells ? nullptr : gear ? n64_gear_equip(cell) : n64_equip(cell);
         };
         const int used_slot = quest ? 100 + kN64Agony : gear ? 100 + cur : cur;
@@ -1208,13 +1283,37 @@ int radial_menu_pad(uint64_t *buttons, int32_t left[2], int32_t right[2], int wa
                 cur = up_near(cur / cols), radial_menu_nav_sound(3);
             } else if (gear && cur == -1 && dir == 1 && up_near(0) >= 0) {   // (from the left tab: the upgrades first)
                 cur = up_near(0), radial_menu_nav_sound(3);
-            } else if (quest && cur == 0 && (dir == 1 || dir == 3)) {   // (on the Stone of Agony: left and right its tabs)
-                cur = dir == 3 ? -1 : -2, radial_menu_nav_sound(3);
+            } else if (quest && !(cur == -1 && dir == 3) && !(cur == -2 && dir == 1)) {
+                // ((Triforce) Quest Status: the nearest shown cell the stick's way, a step aside costing twice one ahead; its tabs at
+                // the page's edges, its other tab when none)
+                const auto at = [&](int c, float *x, float *y) {
+                    if (c < 0) return *x = c == -1 ? 0.0f : 660.0f, *y = 210.0f, true;
+                    RadialMenuSlot q;
+                    float r[4];
+                    int on;
+                    if (!radial_menu_n64_quest(c, &q, r, &on)) return false;
+                    return *x = r[0], *y = r[1], true;
+                };
+                float px = 0, py = 0, wx, wy;
+                at(cur, &px, &py);
+                // (down from the Spirit or Fire Medallion: the Water Medallion, not the stones below it)
+                if (dir == 2 && (cur == 18 || cur == 20) && at(19, &wx, &wy)) cur = 19, radial_menu_nav_sound(3);
+                else {
+                const float dx = dir == 1 ? 1.0f : dir == 3 ? -1.0f : 0.0f, dy = dir == 2 ? 1.0f : dir == 0 ? -1.0f : 0.0f;
+                int best = 0;
+                float cost = 1e9f;
+                for (int c = -2; c < RADIAL_MENU_N64_QUEST; c++) {
+                    float x, y;
+                    if (c == cur || !at(c, &x, &y)) continue;
+                    const float ahead = (x - px) * dx + (y - py) * dy, aside = std::fabs((x - px) * dy - (y - py) * dx);
+                    if (ahead <= 1.0f) continue;
+                    if (ahead + 2 * aside < cost) cost = ahead + 2 * aside, best = c;
+                }
+                if (cost < 1e9f) cur = best, radial_menu_nav_sound(3);
+                }
             } else if (cur < 0 && ((cur == -1 && dir == 1) || (cur == -2 && dir == 3))) {
                 const bool from_left = cur == -1;
-                int wearable;
-                if (quest && n64_gear_owned(kN64Agony, &wearable)) cur = 0, radial_menu_nav_sound(3);
-                else if (!cells) cur = from_left ? -2 : -1, radial_menu_nav_sound(3);
+                if (!cells) cur = from_left ? -2 : -1, radial_menu_nav_sound(3);
                 for (int r = 0; cells && r < rows && cur < 0; r++)
                     for (int k = 0; k < cols && cur < 0; k++) {
                         const int cell = r * cols + (from_left ? k : cols - 1 - k);
