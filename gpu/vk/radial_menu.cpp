@@ -1052,6 +1052,8 @@ struct Menus {
     bool n64_shut_wait = false;   // ((Triforce) shut over the pause menu: not again until the pause menu has gone
     uint64_t n64_tap_next = 0;    // (the next L or R tap that turns the game's page to ours)
     int n64_tab[2] = {-1, -1};    // (Quest Status's and the Map's cursors: -1 the left tab, -2 the right)
+    bool n64_back = false;        // ((Triforce) flipped to the game's System page by B: kept while its Options screen is over the pause menu
+    int64_t n64_back_start = 0;   // (Start's press it was flipped under: a new one opens the front again)
 };
 Menus &menus() {
     static Menus w;
@@ -1063,6 +1065,12 @@ std::atomic<int> g_n64_pause{0};   // ((Triforce) the N64 menu open over the gam
 std::atomic<int> g_n64_closing{0};   // (shut over it, the pause menu not gone yet)
 std::atomic<int> g_menu_page{-1};   // (the game's pause menu's page: radial_menu_menu_page)
 std::atomic<int64_t> g_start_ns{0};   // (radial_menu_start_ns)
+std::atomic<int> g_menu_system{0};   // ((Triforce) the game's pause menu on its System page
+std::atomic<int64_t> g_n64_back_ns{0};   // (radial_menu_n64_back_ns)
+constexpr int64_t kN64FlipNs = 450000000;
+static int64_t steady_ns() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 
 // the last put's flight to its direction (radial_menu_dpad_fly): from the item radial menu's slot, or from a point of the
 // pause menu's layout
@@ -1163,13 +1171,14 @@ int radial_menu_pad(uint64_t *buttons, int32_t left[2], int32_t right[2], int wa
             g_start_ns.store(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
         if (!pause) {
             if (w.n64_open) w.closed_at = now;
-            w.n64_open = 0, w.n64_shut_wait = false;
+            w.n64_open = 0, w.n64_shut_wait = false;   // (n64_back kept: the Options screen over the pause menu, chosen on its back)
             g_n64_pause.store(0), g_n64_closing.store(0);
             goto radial;   // (in play: L and R the Item menu overlay row's)
         }
         w.pad.reset();   // (a radial menu open as the pause menu came: shut)
         const auto shut = [&]() {   // (the game's pause menu closed with it: its Start, this read alone)
             w.n64_open = 0, w.closed_at = now, w.n64_shut_wait = true;
+            w.n64_back = false, g_n64_back_ns.store(0);
             g_n64_pause.store(0), g_n64_closing.store(1);
             radial_menu_nav_sound(8);
             *buttons = 1ull << kPlus;
@@ -1180,7 +1189,21 @@ int radial_menu_pad(uint64_t *buttons, int32_t left[2], int32_t right[2], int wa
             if (w.n64_shut_wait) return 0;
             w.n64_open = 1, w.n64_dir = -1, w.n64_tap_next = now + 150000000ull;
             g_n64_pause.store(1);
+            if (w.n64_back && g_start_ns.load() == w.n64_back_start) {   // (back from the Options: on the back still, unflipped)
+                *buttons = 0;
+                left[0] = left[1] = right[0] = right[1] = 0;
+                return 1;
+            }
+            w.n64_back = false, g_n64_back_ns.store(0);
             radial_menu_nav_sound(7);
+            *buttons = 0;
+            left[0] = left[1] = right[0] = right[1] = 0;
+            return 1;
+        }
+        if (b_press && !w.n64_back) {   // ((Triforce) B: the box flips over to its back, the game's System page (Save, Load, the Options...)
+            w.n64_back = true, w.n64_back_start = g_start_ns.load(), w.n64_tap_next = now;
+            g_n64_back_ns.store(steady_ns());
+            radial_menu_nav_sound(6);
             *buttons = 0;
             left[0] = left[1] = right[0] = right[1] = 0;
             return 1;
@@ -1188,6 +1211,19 @@ int radial_menu_pad(uint64_t *buttons, int32_t left[2], int32_t right[2], int wa
         if (b_press || st_press) {
             shut();
             return 0;
+        }
+        if (w.n64_back) {   // (the game's page stepped on to System; there, flipped, the game's own input but B, Start and the shoulders)
+            const bool sys = g_menu_system.load() != 0;
+            const int raw = g_menu_page.load();
+            uint64_t tap = 0;
+            if (!sys && raw > 0 && now >= w.n64_tap_next) tap = 1ull << kR, w.n64_tap_next = now + 200000000ull;
+            if (!sys || steady_ns() - g_n64_back_ns.load() < kN64FlipNs) {
+                *buttons = tap;
+                left[0] = left[1] = right[0] = right[1] = 0;
+                return 1;
+            }
+            *buttons &= ~(1ull << 1 | 1ull << kL | 1ull << kR | 1ull << kZL | 1ull << kZR | 1ull << kPlus);
+            return 1;
         }
         // (the pages about the box, as the N64's: Select Item 0, Equipment 1 on its left, Quest Status 2, the Map 3, and round; ZL
         // turns to the page on the left, ZR to the right. A page's cursor: its cell (Select Item's six by four, Equipment's three
@@ -1555,7 +1591,9 @@ int radial_menu_hud_play(void) {
     return now - play_since >= 500000000ull;
 }
 
-void radial_menu_menu_page(int page) { g_menu_page.store(page); }
+void radial_menu_menu_page(int page) { g_menu_system.store(page == 4), g_menu_page.store(page == 4 ? -1 : page); }
+int64_t radial_menu_n64_back_ns(void) { return g_n64_back_ns.load(); }
+int radial_menu_n64_back_grab(void) { return g_n64_back_ns.load() && g_menu_system.load() && g_n64_pause.load(); }
 int radial_menu_menu_page_now(void) { return radial_menu_dpad_mode() || menu_rstick_c() ? g_menu_page.load() : -1; }
 int radial_menu_menu_page_raw(void) { return g_menu_page.load(); }
 int radial_menu_n64_over_pause(void) { return g_n64_pause.load(); }

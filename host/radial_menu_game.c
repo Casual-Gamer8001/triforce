@@ -547,8 +547,9 @@ void hos_radial_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
     {
         int page = __atomic_load_n(&menu_page, __ATOMIC_ACQUIRE);
         if (!paused) __atomic_store_n(&menu_page, -1, __ATOMIC_RELEASE), page = -1;
-        if (page != 0 && page != 1 && page != 2) page = -1;
-        w->menu_page(page == 0 ? 3 : page);
+        if (page < 0 || page > 3) page = -1;
+        w->menu_page(page == 0 ? 3 : page == 3 ? 4 : page);   /* ((Triforce) System 4: the N64 menu's back */
+        if (page == 3) page = -1;
         /* ((Triforce) the N64 menu over the pause menu: the D-pad and the right stick are its own, its cursor's item put */
         if (w->n64_over_pause && w->n64_over_pause()) page = -1;
         if (page >= 0 && mode) {

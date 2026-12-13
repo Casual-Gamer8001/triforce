@@ -119,6 +119,8 @@ int radial_menu_menu_page_now(void);
 int radial_menu_menu_page_raw(void);
 int radial_menu_n64_over_pause(void);
 int radial_menu_n64_backdrop(void);   // ((Triforce) open over the pause menu, or shut and the pause menu still closing: the backdrop drawn
+int64_t radial_menu_n64_back_ns(void);   // ((Triforce) when B flipped the N64 menu to its back, the game's System page (steady ns), 0 none
+int radial_menu_n64_back_grab(void);   // ((Triforce) flipped, the game on its System page: the window's frames kept for the back (vk_draw.cpp)
 int64_t radial_menu_start_ns(void);   // ((Triforce) when Start was last pressed with the N64 menu row (steady ns), 0 never   // ((Triforce) the N64 menu is open over the game's pause menu (its backdrop drawn under it)   // (the pause menu's page whatever the D-pad's mode: Equipment 1, Items 2, Collection 3; -1 none)
 // 1 when the item is one of the radial menu's slots' or a gear's (put there); from_layout: (x, y) is where it was put from,
 // in the pause menu's layout (its units: 3840 x 2160, from the middle, y up), and it flies from there to its direction

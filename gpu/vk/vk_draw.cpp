@@ -15150,6 +15150,7 @@ constexpr int kBackSlots = 4;
 struct PauseGrab {
     std::mutex mu;
     GrabImg figure, collect, back[kBackSlots];   // (collect: the Collection page's, for Quest Status)
+    GrabImg sys;   // ((Triforce) the game's System page as the window shows it, for the N64 menu's back
     int back_next = 0, back_kept = -1;   // (the slot the next play frame goes to; the one kept as the backdrop, -1 none)
     bool failed = false;
 } pause_grab;
@@ -15223,13 +15224,17 @@ void pause_grab_pass(VkCommandBuffer cmd, Texture* pic, uint32_t level) {
 /// ((Triforce) At a present, before the overlays: the window's image (TRANSFER_DST_OPTIMAL, left so), in play with the N64 menu
 /// row, kept among the last frames for the pause menu's backdrop (pause_back_view)
 void pause_back_record(VkCommandBuffer cmd, VkImage image, VkFormat format, uint32_t w, uint32_t h) {
-    if (!cmd || !image || !w || !h || dev.hdr || radial_menu_menu_page_raw() >= 0 || radial_menu_n64_over_pause()) return;
+    if (!cmd || !image || !w || !h || dev.hdr) return;
+    const bool sys = radial_menu_n64_back_grab() != 0;
+    if (!sys && (radial_menu_menu_page_raw() >= 0 || radial_menu_n64_over_pause())) return;
     std::lock_guard lk(pause_grab.mu);
     if (!menu_n64_menu()) return void(pause_grab.back_kept = -1);
-    const int64_t start = radial_menu_start_ns();
-    if (start && grab_now_ns() - start < 1500000000LL) return;   // (Start just pressed: the frames before it kept for its pause)
-    pause_grab.back_kept = -1;   // (in play again: a pause to come keeps its own)
-    GrabImg& g = pause_grab.back[pause_grab.back_next];
+    if (!sys) {
+        const int64_t start = radial_menu_start_ns();
+        if (start && grab_now_ns() - start < 1500000000LL) return;   // (Start just pressed: the frames before it kept for its pause)
+        pause_grab.back_kept = -1;   // (in play again: a pause to come keeps its own)
+    }
+    GrabImg& g = sys ? pause_grab.sys : pause_grab.back[pause_grab.back_next];
     const bool srgb = format == VK_FORMAT_B8G8R8A8_SRGB || format == VK_FORMAT_R8G8B8A8_SRGB || format == VK_FORMAT_A8B8G8R8_SRGB_PACK32;
     if (g.image && (g.w != w || g.h != h)) return;   // (another window size: none kept)
     if (!g.image) {
@@ -15237,9 +15242,9 @@ void pause_back_record(VkCommandBuffer cmd, VkImage image, VkFormat format, uint
             pause_grab.failed = true;
             return logf("vk: pause grab: no backdrop image of %ux%u", w, h);
         }
-        logf("vk: pause grab: the N64 menu's backdrop frames, %ux%u (the window's format %d)", w, h, (int)format);
+        logf("vk: pause grab: the N64 menu's %s, %ux%u (the window's format %d)", sys ? "back (the System page)" : "backdrop frames", w, h, (int)format);
     }
-    pause_grab.back_next = (pause_grab.back_next + 1) % kBackSlots;
+    if (!sys) pause_grab.back_next = (pause_grab.back_next + 1) % kBackSlots;
     VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
     b.srcStageMask = b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
     b.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT, b.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
@@ -15273,6 +15278,14 @@ bool pause_collect_view(VkImageView* view, uint32_t* w, uint32_t* h, bool srgb_t
     const GrabImg& g = pause_grab.collect;
     if (!g.view || grab_now_ns() - g.at > 200000000LL) return false;
     *view = srgb_target ? g.view : g.unorm, *w = g.w, *h = g.h;
+    return true;
+}
+/// ((Triforce) The game's System page as the window showed it, within the last 200 ms (the N64 menu's back)
+bool pause_sys_view(VkImageView* view, uint32_t* w, uint32_t* h) {
+    std::lock_guard lk(pause_grab.mu);
+    const GrabImg& g = pause_grab.sys;
+    if (!g.view || grab_now_ns() - g.at > 200000000LL) return false;
+    *view = g.view, *w = g.w, *h = g.h;
     return true;
 }
 /// ((Triforce) The N64 menu's backdrop over the pause menu: the last play frame before Start (kept until play resumes)

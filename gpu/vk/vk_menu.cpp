@@ -9480,21 +9480,31 @@ std::atomic<bool> wheel_worker{false};
 std::mutex wheel_icons_mu;   // (the worker's walk and the render thread's adds)
 
 void wheel_decode() {
+    // ((Triforce) the last file's archive kept, and its icons taken first: one unpacking for all of a file's)
+    std::string open_file;
+    mkwvk::game_tex::Bntx archive;
+    bool archive_ok = false;
     for (;;) {
         WheelIcon* todo = nullptr;
         {
             std::lock_guard lk(wheel_icons_mu);
             for (WheelIcon& ic : wheel_icons)
-                if (ic.state.load(std::memory_order_acquire) == 0) {
-                    todo = &ic;
-                    break;
-                }
+                if (ic.state.load(std::memory_order_acquire) == 0 && (!todo || (ic.file == open_file && todo->file != open_file))) todo = &ic;
         }
         if (!todo) break;
-        size_t n = 0;
-        uint8_t* bntx = game_asset_load(todo->file.c_str(), &n);
-        const int ok = bntx && game_asset_texture(bntx, n, todo->tex.c_str(), &todo->rgba, &todo->w, &todo->h);
-        free(bntx);
+        if (todo->file != open_file) {
+            open_file = todo->file;
+            size_t n = 0;
+            uint8_t* bntx = game_asset_load(todo->file.c_str(), &n);
+            archive = mkwvk::game_tex::Bntx();
+            archive_ok = bntx && archive.parse(std::vector<unsigned char>(bntx, bntx + n));
+            free(bntx);
+        }
+        int ok = 0;
+        const mkwvk::game_tex::Bntx::Entry* e = archive_ok ? archive.find(todo->tex.c_str()) : nullptr;
+        mkwvk::game_tex::Image im;
+        if (e && archive.decode(*e, im) && (todo->rgba = (uint8_t*)malloc(im.rgba.size())))
+            memcpy(todo->rgba, im.rgba.data(), im.rgba.size()), todo->w = im.w, todo->h = im.h, ok = 1;
         if (ok && todo->gray)   // (its light alone, a little dimmed; its alpha kept)
             for (size_t i = 0, px = (size_t)todo->w * todo->h; i < px; i++) {
                 uint8_t* q = todo->rgba + 4 * i;
@@ -9855,6 +9865,10 @@ static void n64_box(ImDrawList* d, ImTextureData* tex, ImVec2 mid, float u, floa
 }
 static bool n64_front = true;   // ((Triforce) the page being drawn is the one the N64 menu's box turns to: its tab, its figure
 static bool n64_defer = false, n64_turning = false;
+static bool n64_flipping = false;   // ((Triforce) B's flip to the back under way or done: no tabs, no name box
+static float n64_flip_angle = 0;   // (the page in front's turn about its level middle: past 90 its back, the game's System page)
+static void n64_flip(ImDrawList* d, int vtx0, float angle, ImVec2 mid, float s);
+static void n64_back_page(ui::Ctx& c, const struct N64Geom& g);
 static bool n64_bare = false;   // ((Triforce) the pages' painted frames alone, while their icons are still being read (n64_ready)
 static std::string n64_label;
 static ImU32 n64_label_ink = 0;
@@ -9871,7 +9885,7 @@ static void n64_frame(ui::Ctx& c, const N64Geom& g, int art_index, const char* t
     if (art) grid_image(d, art->GetTexRef(), A, B, ImVec2(0, 0), ImVec2(1, 1), 16, 10);
     ImFont* strong = c.f.strong ? c.f.strong : c.f.body;
     if (strong) ui::text_mid_centre(c, strong, 34 * u, mid.x, A.y + 30 * u, ui::rgba(10, 10, 16, 255), title);
-    if (n64_bare || !n64_front || n64_turning) return;   // ((Triforce) the tabs by the page in front alone, at rest, each on an edge it shares with the next page
+    if (n64_bare || n64_flipping || !n64_front || n64_turning) return;   // ((Triforce) the tabs by the page in front alone, at rest, each on an edge it shares with the next page
     const bool hands = radial_menu_hands();
     for (int side = 0; side < 2; side++) {   // (ZL on the left edge, ZR on the right: over both pages, as they meet on the box)
         const char* icon = side ? (hands ? "\xEF\x9B\x83" : ui::kIconZR) : (hands ? "\xEF\x9B\x82" : ui::kIconZL);
@@ -10342,7 +10356,19 @@ static void draw_n64_box(ui::Ctx& c, int picked) {
         const bool front = p == page;
         n64_front = front;
         const int vtx0 = c.d->VtxBuffer.Size, idx0 = c.d->IdxBuffer.Size, at = front ? local : -1;
-        if (p == 0) draw_n64_items(c, at);
+        if (front && n64_flipping) {   // ((Triforce) B's flip: the page in front alone turns over, to the back
+            const float fs = (g.B.y - g.A.y) * 0.5f;
+            if (n64_flip_angle < 90.0f) {
+                if (p == 0) draw_n64_items(c, at);
+                else if (p == 1) draw_n64_gear(c, n64_geom(c, true), at);
+                else if (p == 2) draw_n64_quest(c, at);
+                else draw_n64_map(c, at);
+                n64_flip(c.d, vtx0, n64_flip_angle, g.mid, fs);
+            } else {
+                n64_back_page(c, g);
+                if (n64_flip_angle < 180.0f) n64_flip(c.d, vtx0, n64_flip_angle - 180.0f, g.mid, fs);
+            }
+        } else if (p == 0) draw_n64_items(c, at);
         else if (p == 1) draw_n64_gear(c, n64_geom(c, true), at);
         else if (p == 2) draw_n64_quest(c, at);
         else draw_n64_map(c, at);
@@ -10350,6 +10376,7 @@ static void draw_n64_box(ui::Ctx& c, int picked) {
     }
     n64_front = true, n64_defer = false, n64_tab_hover = -1;
     // (the name box, flat where it is, whatever turns: the page in front's name in it, none while the box turns)
+    if (n64_flipping) return void(n64_turning = false);
     {   // (a new name shows for 2 s first, then its hint for 2 s, and so on)
         static std::string was;
         static int64_t since = 0;
@@ -10360,6 +10387,40 @@ static void draw_n64_box(ui::Ctx& c, int picked) {
     }
     if (n64_swap_show && !n64_turning) n64_swap_prompt(c, g);
     n64_turning = false;
+}
+/// ((Triforce) the vertices from vtx0 turned by angle degrees about the box's level middle line, as seen from in front: past 0 the
+/// top goes away (B's flip backward), below 0 it comes near (the back coming round)
+static void n64_flip(ImDrawList* d, int vtx0, float angle, ImVec2 mid, float s) {
+    const float a = angle * 3.14159265f / 180.0f, back = 3.0f, f = s * back, sa = std::sin(a), ca = std::cos(a);
+    for (int i = vtx0; i < d->VtxBuffer.Size; i++) {
+        ImDrawVert& v = d->VtxBuffer[i];
+        const float x = (v.pos.x - mid.x) / s, y = (v.pos.y - mid.y) / s, pz = std::max(back - y * sa, 0.05f);
+        v.pos = ImVec2(mid.x + f * x / pz, mid.y + f * y * ca / pz);
+    }
+}
+/// ((Triforce) the box's back: the game's System page as the window shows it, the box's shape cut from its middle
+static void n64_back_page(ui::Ctx& c, const N64Geom& g) {
+    c.d->AddRectFilled(g.A, g.B, ui::rgba(0, 0, 0, 255));
+    VkImageView v;
+    uint32_t w, h;
+    if (pause_sys_view(&v, &w, &h)) {
+        const float v0 = 0.20f, v1 = 0.95f;   // (the page's header and footer left out; the rest fitted whole, bars either side)
+        const float bw = g.B.x - g.A.x, bh = g.B.y - g.A.y, pic = (float)w / ((float)h * (v1 - v0));
+        const float pw = std::min(bw, bh * pic), ph = pw / pic, x0 = g.A.x + (bw - pw) * 0.5f, y0 = g.A.y + (bh - ph) * 0.5f;
+        grid_image(c.d, ImTextureRef((ImTextureID)ui::view_texture(v)), ImVec2(x0, y0), ImVec2(x0 + pw, y0 + ph), ImVec2(0, v0), ImVec2(1, v1), 16, 10);
+    }
+    c.d->AddRect(g.A, g.B, ui::rgba(10, 10, 16, 255), 0, 0, 4.0f * g.u);
+}
+/// ((Triforce) the N64 menu: its box, or B's flip of it to its back (0.45 s, eased: the page in front turning away top first
+/// to edge on, then the back coming round), and the back
+static void draw_n64_menu(ui::Ctx& c, int picked) {
+    const int64_t at = radial_menu_n64_back_ns();
+    if (!at) return draw_n64_box(c, picked);
+    const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    const float t = std::clamp((float)(now - at) / 450000000.0f, 0.0f, 1.0f), e = t * t * (3 - 2 * t), angle = 180.0f * e;
+    n64_flipping = true, n64_flip_angle = angle;
+    draw_n64_box(c, picked);
+    n64_flipping = false;
 }
 void draw_n64_items(ui::Ctx& c, int picked) {
     if (picked >= 100) return draw_n64_gear(c, n64_geom(c, true), picked - 100);   // ((Triforce) the Equipment page's)
@@ -14216,7 +14277,7 @@ void draw_overlays(uint32_t w, uint32_t h, const Showing& s, ImDrawList* under) 
             if (s.wheel == RADIAL_MENU_N64) {   // ((Triforce) the N64 item menu, once its pictures are read
                 if (n64_art_ready()) {
                     n64_bare = !n64_ready(rc);
-                    draw_n64_box(rc, s.wheel_slot);
+                    draw_n64_menu(rc, s.wheel_slot);
                     n64_bare = false;
                 }
             }
