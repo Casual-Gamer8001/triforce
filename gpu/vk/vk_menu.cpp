@@ -10411,10 +10411,35 @@ static void n64_back_page(ui::Ctx& c, const N64Geom& g) {
     }
     c.d->AddRect(g.A, g.B, ui::rgba(10, 10, 16, 255), 0, 0, 4.0f * g.u);
 }
+/// ((Triforce) the N64 menu's guides above the box, flat: (+) Return, (B) Save, (A) Decide; on the back B returns too
+static void n64_prompts(ui::Ctx& c, bool back) {
+    ImFont* strong = c.f.strong ? c.f.strong : c.f.body;
+    if (!strong || !c.f.glyph) return;
+    const N64Geom g = n64_geom(c);
+    const float u = g.u, px = 28 * u, gpx = 38 * u, gap = 6 * u, space = 40 * u;
+    const float cy = g.A.y > 90 * u ? g.A.y - 45 * u : 30 * u;
+    static const char* const kPlus = "\xEE\x81\x8B";
+    const char* const glyphs[3] = {kPlus, ui::kIconB, ui::kIconA};
+    const char* const words[3] = {"Return", back ? "Return" : "Save", "Decide"};
+    const int first = back ? 1 : 0;
+    float total = 0;
+    for (int i = first; i < 3; i++)
+        total += ui::size_of(c.f.glyph, gpx, glyphs[i]).x + gap + ui::size_of(strong, px, words[i]).x + (i < 2 ? space : 0);
+    float x = g.mid.x - total * 0.5f;
+    for (int i = first; i < 3; i++) {
+        const ImVec2 gs = ui::size_of(c.f.glyph, gpx, glyphs[i]), ts = ui::size_of(strong, px, words[i]);
+        c.d->AddText(c.f.glyph, gpx, ImVec2(x, cy - gs.y * 0.5f), ui::rgba(250, 250, 250, 255), glyphs[i]);
+        x += gs.x + gap;
+        c.d->AddText(strong, px, ImVec2(x + 2 * u, cy - ts.y * 0.5f + 2 * u), ui::rgba(0, 0, 0, 200), words[i]);
+        c.d->AddText(strong, px, ImVec2(x, cy - ts.y * 0.5f), ui::rgba(250, 250, 250, 255), words[i]);
+        x += ts.x + space;
+    }
+}
 /// ((Triforce) the N64 menu: its box, or B's flip of it to its back (0.45 s, eased: the page in front turning away top first
 /// to edge on, then the back coming round), and the back
 static void draw_n64_menu(ui::Ctx& c, int picked) {
     const int64_t at = radial_menu_n64_back_ns();
+    if (!n64_bare) n64_prompts(c, at != 0);
     if (!at) return draw_n64_box(c, picked);
     const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
     const float t = std::clamp((float)(now - at) / 450000000.0f, 0.0f, 1.0f), e = t * t * (3 - 2 * t), angle = 180.0f * e;
