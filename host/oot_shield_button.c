@@ -354,12 +354,10 @@ int hos_oot_shield_camera(Ctx *c) {
     return 1;
 }
 
-/* the shield alone's aim, where its stick points (the right stick; the left with the R Stick Mode's C buttons, Link standing, the
-   left stick his no more): its reach scaled by how far it is pushed, back to the middle when let go, each axis on its own,
-   eased at most twice the game's 150 degrees a second and set as the game's own (component 109's world direction, from the pad
-   read and after the game's own copy of it, f_8073a4a0: hos_oot_shield_aim). The camera turned by that stick, given the game as
-   its right stick, as the game's own turns it. With the C buttons the player's own right stick is theirs
-   (hos_shield_right_stick) */
+/* the shield alone's aim: the game's own, from its right stick (the right stick; the left with the R Stick Mode's C buttons,
+   Link standing, the left stick his no more). Let go, the stick is given the game toward the middle from where the game has
+   the shield (component 109's world direction, his rotation by rows), so the game's own aim, and his head with it, eases back.
+   With the C buttons the player's own right stick is theirs (hos_shield_right_stick) */
 static int32_t g_own_right[2];
 static volatile int g_own_right_set;
 int hos_shield_right_stick(int32_t out[2]) {
@@ -367,56 +365,27 @@ int hos_shield_right_stick(int32_t out[2]) {
     out[0] = g_own_right[0], out[1] = g_own_right[1];
     return 1;
 }
-static double g_aim_side, g_aim_up;   /* (degrees, right and up: the shield alone's aim as made here) */
-static volatile int g_aim_on;
-static void aim_write(uint64_t c109, uint64_t actor) {   /* (the aim into component 109's world direction, his rotation by rows) */
-    if (!readable(c109 + 0x430, 12) || !readable(actor + 0x328, 36)) return;
-    float *w = (float *)GP(c109 + 0x430);
-    if (!isfinite(w[0]) || !isfinite(w[1]) || !isfinite(w[2])) return;   /* (the shield down) */
-    const float *r = (const float *)GP(actor + 0x328);
-    const double s = g_aim_side / 57.29578, u = g_aim_up / 57.29578;
-    const double l[3] = {sin(s) * cos(u), sin(u), cos(s) * cos(u)};   /* (the game's direction's x is to his right) */
-    for (int i = 0; i < 3; i++) w[i] = (float)(r[i * 3] * l[0] + r[i * 3 + 1] * l[1] + r[i * 3 + 2] * l[2]);
-}
 static void shield_aim(int32_t stick[4], const int32_t from[2]) {
-    static uint64_t at;
-    const uint64_t now = (uint64_t)hos_now_ns();
-    const double dt = at && now - at < 100000000ull ? (now - at) / 1e9 : 0.0;
-    at = now;
-    const int32_t cam[2] = {from[0], from[1]};
-    stick[2] = cam[0], stick[3] = cam[1];   /* (the camera: the stick as the game's right, its own way) */
+    stick[2] = from[0], stick[3] = from[1];
+    const double sx = from[0] / 32767.0, sy = from[1] / 32767.0;
+    if (sx * sx + sy * sy >= 0.15 * 0.15) return;
     const uint64_t c109 = oot_link_component(109), actor = oot_link_actor();
-    if (!c109 || !readable(c109 + 0x430, 12) || !readable(actor + 0x328, 36)) { g_aim_on = 0; return; }
-    const float *w = (const float *)GP(c109 + 0x430);
-    if (!isfinite(w[0]) || !isfinite(w[1]) || !isfinite(w[2])) { g_aim_on = 0; return; }   /* (the shield down) */
-    if (!g_aim_on) {   /* (from where the game has it: the middle at a fresh raise) */
-        const float *r = (const float *)GP(actor + 0x328);
-        double l[3];
-        for (int j = 0; j < 3; j++) l[j] = r[j] * w[0] + r[3 + j] * w[1] + r[6 + j] * w[2];
-        g_aim_side = fmax(-50.0, fmin(50.0, atan2(l[0], l[2]) * 57.29578));
-        g_aim_up = fmax(-60.0, fmin(40.0, asin(fmax(-1.0, fmin(1.0, l[1]))) * 57.29578));
+    if (!c109 || !readable(c109 + 0x430, 12) || !readable(actor + 0x328, 36)) return;
+    const float *w = (const float *)GP(c109 + 0x430), *r = (const float *)GP(actor + 0x328);
+    if (!isfinite(w[0]) || !isfinite(w[1]) || !isfinite(w[2])) return;   /* (the shield down) */
+    double l[3];
+    for (int j = 0; j < 3; j++) l[j] = r[j] * w[0] + r[3 + j] * w[1] + r[6 + j] * w[2];
+    const double side = atan2(l[0], l[2]) * 57.29578, up = asin(fmax(-1.0, fmin(1.0, l[1]))) * 57.29578;
+    const double m = sqrt(side * side + up * up);
+    if (m > 3.0) {
+        const double push = fmin(1.0, fmax(0.56, m / 15.0)) / m;
+        stick[2] = (int32_t)lround(side * push * 32767.0), stick[3] = (int32_t)lround(fmax(-1.0, fmin(1.0, -up * push * 2.0)) * 32767.0);
     }
-    double sx = from[0] / 32767.0, sy = from[1] / 32767.0;
-    if (sx * sx + sy * sy < 0.15 * 0.15) sx = sy = 0;
-    const double want_side = sx * 50.0, want_up = sy > 0 ? sy * 40.0 : sy * 60.0;
-    const double k = 1.0 - exp(-12.0 * dt), most = 300.0 * dt;
-    g_aim_side += fmax(-most, fmin(most, (want_side - g_aim_side) * k)), g_aim_up += fmax(-most, fmin(most, (want_up - g_aim_up) * k));
-    g_aim_on = 1;
-    aim_write(c109, actor);
 }
-/* f_8073a4a0, the game's copy of the shield's aim into component 109 (its object [x0 +0x28], component 109 at its +0xfe0): run,
-   then the shield alone's aim set again over it */
+/* f_8073a4a0, the game's copy of the shield's aim into component 109: the game's own */
 int hos_oot_shield_aim(Ctx *c) {
-    static __thread int inside;
-    if (inside || !g_aim_on) return 0;
-    const A64Fn fn = a64_lookup(0x8073a4a0ULL);
-    if (!fn) return 0;
-    const uint64_t obj = ld64(c->x[0] + 0x28);
-    inside = 1;
-    fn(c);
-    inside = 0;
-    if (obj && ld64(obj + 0x18) == oot_link_actor()) aim_write(ld64(obj + 0xfe0), ld64(obj + 0x18));
-    return 1;
+    (void)c;
+    return 0;
 }
 
 /* The controller as the game is about to read it (host/nn_hid.c npad_states), before the radial menus' */
@@ -487,7 +456,7 @@ void hos_oot_shield_pad(uint64_t *buttons, int32_t stick[4]) {
     const int vr_own = vr_session_on();
     if (vr_own || !setting()) {   /* (in a VR session Full Gesture's split: vr_pad_read) */
         if (!vr_session_on()) oot_zl_split(0), oot_lock_button(0);
-        zr_kept = 0, last = now, g_own_right_set = 0, g_aim_on = 0;
+        zr_kept = 0, last = now, g_own_right_set = 0;
         g_guard_alone = g_lock_alone = g_crouch = g_stab_hold = 0;
         g_roll_until = 0;
         shield_clip(0);
@@ -512,7 +481,7 @@ void hos_oot_shield_pad(uint64_t *buttons, int32_t stick[4]) {
     if (guard) {   /* (the shield's stick: the left with the C buttons, else the right) */
         const int32_t right[2] = {g_own_right[0], g_own_right[1]};
         shield_aim(stick, hos_rstick_c() ? left : right);
-    } else g_aim_on = 0;
+    }
     {   /* (not in the game's own CrouchGuard, nor while the standing roll rolls him) */
         const uint64_t c107 = guard ? oot_link_c107() : 0;
         const char *st = c107 && readable(c107 + 0x244, 12) ? (const char *)GP(c107 + 0x244) : NULL;
