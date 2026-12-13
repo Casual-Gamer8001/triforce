@@ -16,6 +16,9 @@ enum { RADIAL_MENU_N64 = 3, RADIAL_MENU_N64_COLS = 6, RADIAL_MENU_N64_ROWS = 4, 
 enum { RADIAL_MENU_N64_GEAR_COLS = 3, RADIAL_MENU_N64_GEAR = 12 };
 // ((Triforce VR) with want: the hand controllers play now, not a gamepad (their grips' icons for ZL and ZR: radial_menu_hands)
 enum { RADIAL_MENU_HANDS = 0x100 };
+// ((Triforce) radial_menu_pad's want: the game's pause menu is in front (host/oot_menu.c hos_oot_pause_front): the N64 item
+// menu opens over it
+enum { RADIAL_MENU_PAUSE = 0x200 };
 
 // A texture of the game's files: its BNTX archive in the RomFS and its name in it; gray: drawn without colour (a gear Link's
 // age cannot wear, as the game's Equipment page shows it)
@@ -59,12 +62,14 @@ int radial_menu_child(void);                            // Link is a child now (
 int radial_menu_pad(uint64_t *buttons, int32_t left[2], int32_t right[2], int want);
 int radial_menu_hands(void);                  // ((Triforce VR) the last pad read's RADIAL_MENU_HANDS: the grips' icons, not ZL and ZR
 int menu_radial_menus(void);                  // the Item menu overlay row is Radial Menu (vk_menu.cpp)
-int menu_item_overlay(void);                  // the Item menu overlay row: 0 the game's item bar, 1 Radial Menu, 2 N64 (vk_menu.cpp)
+int menu_item_overlay(void);                  // the Item menu overlay row: 0 the game's item bar, 1 Radial Menu (vk_menu.cpp)
+int menu_n64_menu(void);                      // ((Triforce) the Menu 1998 row: the N64 menu on Start (vk_menu.cpp)
 int radial_menu_n64_cell(int cell, RadialMenuSlot *out);   // the N64 item menu's cell: 1 when it holds something owned, and what it shows
 int radial_menu_n64_can_swap(int cell);                    // 1 when its swap would step the cell to another owned variant
 int radial_menu_n64_swap_button(void);                     // the shoulders that swap while it is open: 3, L and R both; 0 shut
 int radial_menu_n64_gear(int cell, RadialMenuSlot *out, int *worn);   // the Equipment page's cell: 1 owned, and whether it is worn
-int radial_menu_n64_upgrade(int i, RadialMenuTex *out);   // its upgrades' column (0 the seeds' or arrows' bag, 1 the bombs', 2 strength, 3 the scale): 1 shown
+int radial_menu_n64_upgrade(int i, RadialMenuTex *out);
+const char *radial_menu_n64_upgrade_label(int i);   // ((Triforce) the shown upgrade's name, NULL none   // its upgrades' column (0 the seeds' or arrows' bag, 1 the bombs', 2 strength, 3 the scale): 1 shown
 int radial_menu_on_zr(const char *value);                  // 1 when the value is the item on ZR now (PlayerStatus.AssignableItem, Link's age's)
 int radial_menu_used(int *kind, int *slot);   // a slot used at a radial menu's close (taken once): 1 with it
 int radial_menu_open(int *slot);              // the radial menu open now (RADIAL_MENU_GEAR, RADIAL_MENU_ITEMS; 0 none) and its slot picked
@@ -106,6 +111,10 @@ void radial_menu_hud_moves_now(float out[4]);
 // items show (vk_menu.cpp), and a D-pad press puts the item the cursor is on (its item name, the game's: "Item_DekuStick")
 void radial_menu_menu_page(int page);
 int radial_menu_menu_page_now(void);
+int radial_menu_menu_page_raw(void);
+int radial_menu_n64_over_pause(void);
+int radial_menu_n64_backdrop(void);   // ((Triforce) open over the pause menu, or shut and the pause menu still closing: the backdrop drawn
+int64_t radial_menu_start_ns(void);   // ((Triforce) when Start was last pressed with the N64 menu row (steady ns), 0 never   // ((Triforce) the N64 menu is open over the game's pause menu (its backdrop drawn under it)   // (the pause menu's page whatever the D-pad's mode: Equipment 1, Items 2, Collection 3; -1 none)
 // 1 when the item is one of the radial menu's slots' or a gear's (put there); from_layout: (x, y) is where it was put from,
 // in the pause menu's layout (its units: 3840 x 2160, from the middle, y up), and it flies from there to its direction
 int radial_menu_dpad_put_item(int dir, const char *item, int from_layout, float x, float y);

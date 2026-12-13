@@ -805,6 +805,8 @@ struct MkwVkRadialMenu {
     /* told at each pad read: the guest memory the game is read from, the heap's range and the program image's (host/hos_mem.c:
        always readable), and whether Link's update runs (hos_main.c hos_oot_player_seen_ns: in the last quarter second) */
     void (*game_state)(uint64_t heap_lo, uint64_t heap_hi, uint64_t image_lo, uint64_t image_hi, int link_updating);
+    /* ((Triforce) the N64 menu is open over the game's pause menu: the pause pages' D-pad and C button puts are its own */
+    int (*n64_over_pause)(void);
 };
 
 /* the DLL's one export: null when Vulkan is not usable (the executable then falls back to WebGPU) */

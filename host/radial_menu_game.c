@@ -549,6 +549,8 @@ void hos_radial_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
         if (!paused) __atomic_store_n(&menu_page, -1, __ATOMIC_RELEASE), page = -1;
         if (page != 0 && page != 1 && page != 2) page = -1;
         w->menu_page(page == 0 ? 3 : page);
+        /* ((Triforce) the N64 menu over the pause menu: the D-pad and the right stick are its own, its cursor's item put */
+        if (w->n64_over_pause && w->n64_over_pause()) page = -1;
         if (page >= 0 && mode) {
             static const int bits[4] = {13, 14, 15, 12};
             for (int d = 0; d < 4; d++)
@@ -743,7 +745,8 @@ void hos_radial_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
     if (game_dpad_bit >= 0 && !open && !paused && game_dpad_reads < 8) *buttons |= 1ull << game_dpad_bit, game_dpad_reads++;
     if (game_dpad_reads >= 8) game_dpad_bit = -1, game_dpad_reads = 0;
     int vr_prompts_scheme(void);   /* ((Triforce VR) vr_game.c: the hand controllers play now, not a gamepad */
-    menu_up = w->pad(buttons, stick, stick + 2, (open ? last_kind : 0) | (vr_prompts_scheme() ? 0x100 : 0));   /* (radial_menu.h RADIAL_MENU_HANDS) */
+    int hos_oot_pause_front(void);   /* (host/oot_menu.c: the game's pause menu in front) */
+    menu_up = w->pad(buttons, stick, stick + 2, (open ? last_kind : 0) | (vr_prompts_scheme() ? 0x100 : 0) | (hos_oot_pause_front() ? 0x200 : 0));   /* (radial_menu.h RADIAL_MENU_HANDS, RADIAL_MENU_PAUSE) */
     /* a radial menu's slot used at its close, 12 reads on (once the game's sequence has closed the bar): the gear's worn, the
        items' used */
     static int pending_kind, pending_slot = -1, pending_wait;

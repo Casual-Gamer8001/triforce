@@ -73,6 +73,7 @@ inline void guard_radial_menu(MkwVkRadialMenu& t) {
     MKWVK_GUARD_RADIAL(save_slot);
     MKWVK_GUARD_RADIAL(hud_moves);
     MKWVK_GUARD_RADIAL(game_state);
+    MKWVK_GUARD_RADIAL(n64_over_pause);
 #undef MKWVK_GUARD_RADIAL
 }
 

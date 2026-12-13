@@ -50,6 +50,7 @@
 #include "fallback_overlap.h"   // ((Triforce) RX_VK_FALLBACK_OVERLAP: the mesh fallback's draws in batches, their slices)
 
 #include "vk_paths.h"
+#include "radial_menu.h"   // ((Triforce) the pause menu's page: pause_grab_note)
 #include "page_table_census.h"   // ((Triforce) RX_VK_GP_TABLE's cover: page_table_cover_wanted)
 #include "compute_gate.h"   // ((Triforce) the driver's compute compiles, as many at once as the memory holds)
 #include "cpu_count.h"   // ((Triforce, 11-22, OS-49) the threads to size by: HOS_SIM_CPU
@@ -10617,6 +10618,8 @@ void end_pass(VkCommandBuffer cmd) {
                  (unsigned long long)ps.first_prog, (unsigned long long)ps.prog);
         gprof_end(cmd, label, ps.draws);
     }
+    // ((Triforce) the pass that composes the 3D into the game's picture, before a pause page's UI: the Equipment page's figure)
+    if (ps.n && ps.color[0] && ps.tex[0] && ps.prog == 0xbecef27180cc822fULL) pause_grab_pass(cmd, ps.tex[0], ps.level[0]);
     if (dump_on())
         for (int i = 0; i < ps.n; i++)
             if (ps.color[i] && ps.tex[i]) {
@@ -15131,6 +15134,158 @@ void reshade_picture(VkCommandBuffer cmd, Texture* out, uint32_t level) {
 }
 /// ((Triforce) The gameplay upscale's picture, written, before the HUD: the ReShade preset on it, then frame generation's copy of
 /// it (framegen_hudless_note), which so sees the picture the player sees)
+namespace {
+// ((Triforce) The N64 menu's pictures from the game's (pause_grab_view, pause_back_view): the 3D composed into the game's picture
+// before its HUD or a pause page's UI (the pass of program 0xbecef27180cc822f), blitted into sRGB 8 bits as the window shows it.
+// The Equipment page's figure, each frame that page shows; and in play, with the N64 menu row, the last frames, one kept as the
+// pause menu's backdrop: the newest made before Start was pressed (radial_menu_start_ns), the game then drawing its own scene
+struct GrabImg {
+    VkImage image = VK_NULL_HANDLE;
+    VmaAllocation alloc = nullptr;
+    VkImageView view = VK_NULL_HANDLE, unorm = VK_NULL_HANDLE;   // (read as linear, or as the encoded bytes)
+    uint32_t w = 0, h = 0;
+    int64_t at = 0;   // (steady ns of its last copy)
+};
+constexpr int kBackSlots = 4;
+struct PauseGrab {
+    std::mutex mu;
+    GrabImg figure, back[kBackSlots];
+    int back_next = 0, back_kept = -1;   // (the slot the next play frame goes to; the one kept as the backdrop, -1 none)
+    bool failed = false;
+} pause_grab;
+int64_t grab_now_ns() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+bool grab_make(VkCommandBuffer cmd, GrabImg& g, uint32_t w, uint32_t h, VkFormat format = VK_FORMAT_R8G8B8A8_SRGB) {
+    VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+    ci.flags = VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+    ci.imageType = VK_IMAGE_TYPE_2D;
+    ci.format = format;
+    ci.extent = {w, h, 1};
+    ci.mipLevels = ci.arrayLayers = 1;
+    ci.samples = VK_SAMPLE_COUNT_1_BIT;
+    ci.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ci.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    if (!create_image(ci, g.image, g.alloc)) return g.image = VK_NULL_HANDLE, false;
+    VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    vi.image = g.image, vi.viewType = VK_IMAGE_VIEW_TYPE_2D, vi.format = ci.format;
+    vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    VkImageViewCreateInfo ui = vi;
+    ui.format = format == VK_FORMAT_R8G8B8A8_SRGB ? VK_FORMAT_R8G8B8A8_UNORM : format;
+    if (vkCreateImageView(dev.device, &vi, nullptr, &g.view) != VK_SUCCESS ||
+        vkCreateImageView(dev.device, &ui, nullptr, &g.unorm) != VK_SUCCESS) {
+        if (g.view) vkDestroyImageView(dev.device, g.view, nullptr);
+        destroy_image(g.image, g.alloc);
+        g.image = VK_NULL_HANDLE, g.view = VK_NULL_HANDLE;
+        return false;
+    }
+    VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+    b.srcStageMask = VK_PIPELINE_STAGE_2_NONE, b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    b.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_SHADER_READ_BIT;
+    b.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, b.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.image = g.image, b.subresourceRange = vi.subresourceRange;
+    VkDependencyInfo d{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    d.imageMemoryBarrierCount = 1, d.pImageMemoryBarriers = &b;
+    vkCmdPipelineBarrier2(cmd, &d);
+    g.w = w, g.h = h;
+    return true;
+}
+// (the picture blitted into g, made at the picture's size the first time; another size later: none)
+void grab_blit(VkCommandBuffer cmd, GrabImg& g, Texture* pic, const char* what) {
+    if (pause_grab.failed || (g.image && (g.w != pic->width || g.h != pic->height))) return;
+    if (!g.image) {
+        if (!grab_make(cmd, g, pic->width, pic->height)) {
+            pause_grab.failed = true;
+            return logf("vk: pause grab: no image of %ux%u for %s", pic->width, pic->height, what);
+        }
+        logf("vk: pause grab: %s, %ux%u (the picture's format %d)", what, pic->width, pic->height, (int)pic->format);
+    }
+    full_barrier(cmd);
+    VkImageBlit c{};
+    c.srcSubresource = c.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    c.srcOffsets[1] = c.dstOffsets[1] = {(int32_t)g.w, (int32_t)g.h, 1};
+    vkCmdBlitImage(cmd, pic->image, VK_IMAGE_LAYOUT_GENERAL, g.image, VK_IMAGE_LAYOUT_GENERAL, 1, &c, VK_FILTER_NEAREST);
+    full_barrier(cmd);
+    g.at = grab_now_ns();
+}
+}   // namespace
+void pause_grab_pass(VkCommandBuffer cmd, Texture* pic, uint32_t level) {
+    if (!cmd || !pic || level || !pic->image || pic->samples != VK_SAMPLE_COUNT_1_BIT || pic->levels != 1 || pic->layers != 1 ||
+        pic->type != VK_IMAGE_TYPE_2D)
+        return;
+    const int page = radial_menu_menu_page_raw();
+    std::lock_guard lk(pause_grab.mu);
+    if (page == 1) return grab_blit(cmd, pause_grab.figure, pic, "the Equipment page's figure");
+}
+/// ((Triforce) At a present, before the overlays: the window's image (TRANSFER_DST_OPTIMAL, left so), in play with the N64 menu
+/// row, kept among the last frames for the pause menu's backdrop (pause_back_view)
+void pause_back_record(VkCommandBuffer cmd, VkImage image, VkFormat format, uint32_t w, uint32_t h) {
+    if (!cmd || !image || !w || !h || dev.hdr || radial_menu_menu_page_raw() >= 0 || radial_menu_n64_over_pause()) return;
+    std::lock_guard lk(pause_grab.mu);
+    if (!menu_n64_menu()) return void(pause_grab.back_kept = -1);
+    const int64_t start = radial_menu_start_ns();
+    if (start && grab_now_ns() - start < 1500000000LL) return;   // (Start just pressed: the frames before it kept for its pause)
+    pause_grab.back_kept = -1;   // (in play again: a pause to come keeps its own)
+    GrabImg& g = pause_grab.back[pause_grab.back_next];
+    const bool srgb = format == VK_FORMAT_B8G8R8A8_SRGB || format == VK_FORMAT_R8G8B8A8_SRGB || format == VK_FORMAT_A8B8G8R8_SRGB_PACK32;
+    if (g.image && (g.w != w || g.h != h)) return;   // (another window size: none kept)
+    if (!g.image) {
+        if (pause_grab.failed || !grab_make(cmd, g, w, h, srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM)) {
+            pause_grab.failed = true;
+            return logf("vk: pause grab: no backdrop image of %ux%u", w, h);
+        }
+        logf("vk: pause grab: the N64 menu's backdrop frames, %ux%u (the window's format %d)", w, h, (int)format);
+    }
+    pause_grab.back_next = (pause_grab.back_next + 1) % kBackSlots;
+    VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+    b.srcStageMask = b.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    b.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT, b.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+    b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.image = image, b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    VkDependencyInfo d{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+    d.imageMemoryBarrierCount = 1, d.pImageMemoryBarriers = &b;
+    full_barrier(cmd);
+    vkCmdPipelineBarrier2(cmd, &d);
+    VkImageBlit c{};
+    c.srcSubresource = c.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    c.srcOffsets[1] = c.dstOffsets[1] = {(int32_t)w, (int32_t)h, 1};
+    vkCmdBlitImage(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g.image, VK_IMAGE_LAYOUT_GENERAL, 1, &c, VK_FILTER_NEAREST);
+    b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    vkCmdPipelineBarrier2(cmd, &d);
+    full_barrier(cmd);
+    g.at = grab_now_ns();
+}
+/// ((Triforce) The game's Equipment page's picture before its UI, copied within the last 200 ms: its view (GENERAL) and size
+bool pause_grab_view(VkImageView* view, uint32_t* w, uint32_t* h, bool srgb_target) {
+    std::lock_guard lk(pause_grab.mu);
+    const GrabImg& g = pause_grab.figure;
+    if (!g.view || grab_now_ns() - g.at > 200000000LL) return false;
+    *view = srgb_target ? g.view : g.unorm, *w = g.w, *h = g.h;
+    return true;
+}
+/// ((Triforce) The N64 menu's backdrop over the pause menu: the last play frame before Start (kept until play resumes)
+bool pause_back_view(VkImageView* view, uint32_t* w, uint32_t* h, bool srgb_target) {
+    std::lock_guard lk(pause_grab.mu);
+    if (pause_grab.back_kept < 0) {
+        const int64_t start = radial_menu_start_ns();
+        int best = -1;
+        for (int i = 0; i < kBackSlots; i++) {
+            const GrabImg& g = pause_grab.back[i];
+            if (!g.view || !g.at || (start && g.at >= start)) continue;
+            if (best < 0 || g.at > pause_grab.back[best].at) best = i;
+        }
+        if (best < 0) return false;
+        pause_grab.back_kept = best;
+        if (pause_grab.back_next == best) pause_grab.back_next = (best + 1) % kBackSlots;
+    }
+    const GrabImg& g = pause_grab.back[pause_grab.back_kept];
+    (void)srgb_target;   // (the window's own encoding: one view either way)
+    *view = g.view, *w = g.w, *h = g.h;
+    return true;
+}
 void picture_before_hud(VkCommandBuffer cmd, Texture* out, uint32_t level) {
     reshade_picture(cmd, out, level);
     framegen_hudless_note(cmd, out, level);

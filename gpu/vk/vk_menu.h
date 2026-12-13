@@ -331,7 +331,8 @@ struct Options {
     // ((Triforce) 11-24) the Graphics tab's ReShade preset (reshade/fx_builtin.h): 0 Off, the default; 1 Warm, 2 Cool, 3 User (its
     // file named in the game folder's reshade/selected.txt), 4.. the others. Saved as reshade_preset
     int reshade = 0;
-    int radial_menus = 0;        // (Triforce) the Item menu overlay row: 0 the game's Item Bar, 1 Radial Menu (radial_menu.cpp), 2 VR Item Bar (vk_xr.cpp)
+    int radial_menus = 0;        // (Triforce) the Item menu overlay row: 0 the game's Item Bar, 1 Radial Menu (radial_menu.cpp)
+    int menu_1998 = 0;           // (Triforce) the Menu 1998 row: Start opens the N64 menu over the game's pause menu (radial_menu.cpp)
     int radial_dpad = 0;         // (Triforce) the Dpad row: 0 Default (the game's own), 1 Off, 2 Assignable (four slots), 3 Assignable+Navi
 };
 extern Options opts;

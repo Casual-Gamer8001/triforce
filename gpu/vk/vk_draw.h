@@ -211,6 +211,14 @@ void ub_thread_off();
 void menu_debug_rows(int descriptor_reuse, int sampler_cache);
 /// The pipeline cache to disk (force: whatever was built since the last save; else only after a few new ones)
 void pipeline_cache_save(bool force);
+/// ((Triforce) The game's pause menu's Equipment page: its picture before the page's UI, copied within the last 200 ms (view in
+/// GENERAL, its size); false none (vk_draw.cpp pause_grab_note)
+bool pause_grab_view(VkImageView* view, uint32_t* w, uint32_t* h, bool srgb_target = false);   // (srgb_target: the overlay draws into sRGB)
+struct Texture;
+void pause_grab_pass(VkCommandBuffer cmd, Texture* tex, uint32_t level);   // (a pass's target, ended: vk_draw.cpp)
+/// ((Triforce) The N64 menu's backdrop over the pause menu: the last play frame before Start; false none
+bool pause_back_view(VkImageView* view, uint32_t* w, uint32_t* h, bool srgb_target = false);
+void pause_back_record(VkCommandBuffer cmd, VkImage image, VkFormat format, uint32_t w, uint32_t h);   // (a present's window image)
 /// (Triforce) Once a present, on its thread: the fast-linked pipelines whole builds have replaced are destroyed once no draw
 /// recorded with one can still be on its way (gpl_rules.h). Nothing without the fast pipeline link
 void gpl_retire_run();

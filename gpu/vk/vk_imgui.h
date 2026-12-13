@@ -85,6 +85,8 @@ extern uint64_t extra_set_at;
 /// w x h, the window's rect (x, y, sw, sh) stretched over it: VR's HUD panel (gpu/vk/vk_xr.cpp overlay_onto_hud)
 void record_onto(VkCommandBuffer cmd, VkImage image, VkImageView view, uint32_t w, uint32_t h, float x, float y, float sw, float sh);
 bool extra_drawn();
+/// ((Triforce) An image of the renderer's own (view, in GENERAL) as a texture the overlays draw: one descriptor set a view, kept
+uint64_t view_texture(VkImageView view);   // (an ImTextureID)
 /// The glyphs (printable ASCII) of every font at these pixel sizes, baked a few sizes a frame from the next begin on: the
 /// menu's sizes, before it is first opened (no hitch then). Replaces the sizes asked for before; these stay marked used on
 /// every frame drawn, so ImGui does not let them go before the menu opens

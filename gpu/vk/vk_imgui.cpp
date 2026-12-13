@@ -1123,4 +1123,12 @@ void record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h) {
     record_to(cmd, has ? dev.swap_images[index] : VK_NULL_HANDLE, has ? dev.swap_views[index] : VK_NULL_HANDLE, w, h);
 }
 
+uint64_t view_texture(VkImageView view) {
+    static std::mutex mu;
+    static std::map<VkImageView, VkDescriptorSet> sets;
+    std::lock_guard lk(mu);
+    auto it = sets.find(view);
+    if (it == sets.end()) it = sets.emplace(view, ImGui_ImplVulkan_AddTexture(view, VK_IMAGE_LAYOUT_GENERAL)).first;
+    return (uint64_t)it->second;
+}
 } // namespace mkwvk::ui
