@@ -159,9 +159,10 @@ void hos_oot_agony_place(Ctx *c) {
     if (g_navi_node && readable(g_navi_node + 0x6c, 8)) {
         /* (the C buttons' up over the ZR item's place with the Shield button ZR; under the ZR item otherwise, the C buttons there
            127.5 lower and 2.5 further left at 720p: 3 of the layout's units to a pixel) */
-        /* (the Assignable+Navi D-pad's up: from its right, about 35 left and 45 up at 720p) */
+        /* (the Assignable+Navi D-pad's up: from its right, about 35 left and 9 up at 720p, the renderer's D-pad 36 under the game's) */
         const int zr = setting(), cbtn = hos_rstick_c(), up = !cbtn && hos_dpad_navi();
-        float dx = cbtn ? (zr ? 3165.0f : 3157.5f) : up ? -106.0f : 0.0f, dy = cbtn ? (zr ? 354.0f : -28.5f) : up ? 136.0f : 0.0f;
+        /* (at the C buttons, 1 left and 7.2 up of 720p's pixels more: their middle, 1% of the screen higher) */
+        float dx = cbtn ? (zr ? 3162.0f : 3154.5f) : up ? -106.0f : 0.0f, dy = cbtn ? (zr ? 375.6f : -6.9f) : up ? 28.0f : 0.0f;
         if (cbtn) {   /* (her own move as the plan has it, her D-pad's when she is not noted) */
             float nx, ny;
             if (!hos_wide_ui_moved(g_navi_node, &nx, &ny)) nx = side[0], ny = side[1];

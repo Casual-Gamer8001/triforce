@@ -15152,6 +15152,10 @@ struct PauseGrab {
     GrabImg figure, collect, back[kBackSlots];   // (collect: the Collection page's, for Quest Status)
     GrabImg sys;   // ((Triforce) the game's System page as the window shows it, for the N64 menu's back
     int back_next = 0, back_kept = -1;   // (the slot the next play frame goes to; the one kept as the backdrop, -1 none)
+    GrabImg blur[3];                     // ((Triforce) the kept backdrop halved three times, linearly: drawn stretched, it is blurred
+    int blur_slot = -1;
+    int64_t blur_of = 0;                 // (the kept slot and its copy's time the blur was made of)
+    VkFormat back_fmt = VK_FORMAT_UNDEFINED;
     bool failed = false;
 } pause_grab;
 int64_t grab_now_ns() {
@@ -15166,7 +15170,7 @@ bool grab_make(VkCommandBuffer cmd, GrabImg& g, uint32_t w, uint32_t h, VkFormat
     ci.mipLevels = ci.arrayLayers = 1;
     ci.samples = VK_SAMPLE_COUNT_1_BIT;
     ci.tiling = VK_IMAGE_TILING_OPTIMAL;
-    ci.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    ci.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     if (!create_image(ci, g.image, g.alloc)) return g.image = VK_NULL_HANDLE, false;
     VkImageViewCreateInfo vi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
@@ -15223,8 +15227,55 @@ void pause_grab_pass(VkCommandBuffer cmd, Texture* pic, uint32_t level) {
 }
 /// ((Triforce) At a present, before the overlays: the window's image (TRANSFER_DST_OPTIMAL, left so), in play with the N64 menu
 /// row, kept among the last frames for the pause menu's backdrop (pause_back_view)
+// (the backdrop kept: the newest play frame before Start, -1 none; under pause_grab.mu)
+int back_pick() {
+    if (pause_grab.back_kept < 0) {
+        const int64_t start = radial_menu_start_ns();
+        int best = -1;
+        for (int i = 0; i < kBackSlots; i++) {
+            const GrabImg& g = pause_grab.back[i];
+            if (!g.view || !g.at || (start && g.at >= start)) continue;
+            if (best < 0 || g.at > pause_grab.back[best].at) best = i;
+        }
+        if (best < 0) return -1;
+        pause_grab.back_kept = best;
+        if (pause_grab.back_next == best) pause_grab.back_next = (best + 1) % kBackSlots;
+    }
+    return pause_grab.back_kept;
+}
+// ((Triforce) the kept backdrop's blur, made once for it: three linear halvings (under pause_grab.mu)
+void back_blur(VkCommandBuffer cmd) {
+    const int k = back_pick();
+    if (k < 0 || pause_grab.failed) return;
+    const GrabImg& src = pause_grab.back[k];
+    if (pause_grab.blur_slot == k && pause_grab.blur_of == src.at) return;
+    for (int i = 0; i < 3; i++) {
+        GrabImg& b = pause_grab.blur[i];
+        const uint32_t bw = std::max(1u, src.w >> (i + 1)), bh = std::max(1u, src.h >> (i + 1));
+        if (b.image && (b.w != bw || b.h != bh)) return;
+        if (!b.image && !grab_make(cmd, b, bw, bh, pause_grab.back_fmt)) {
+            pause_grab.failed = true;
+            return logf("vk: pause grab: no backdrop blur image of %ux%u", bw, bh);
+        }
+    }
+    full_barrier(cmd);
+    for (int i = 0; i < 3; i++) {
+        const GrabImg& a = i ? pause_grab.blur[i - 1] : src;
+        const GrabImg& b = pause_grab.blur[i];
+        VkImageBlit c{};
+        c.srcSubresource = c.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        c.srcOffsets[1] = {(int32_t)a.w, (int32_t)a.h, 1}, c.dstOffsets[1] = {(int32_t)b.w, (int32_t)b.h, 1};
+        vkCmdBlitImage(cmd, a.image, VK_IMAGE_LAYOUT_GENERAL, b.image, VK_IMAGE_LAYOUT_GENERAL, 1, &c, VK_FILTER_LINEAR);
+        full_barrier(cmd);
+    }
+    pause_grab.blur_slot = k, pause_grab.blur_of = src.at;
+}
 void pause_back_record(VkCommandBuffer cmd, VkImage image, VkFormat format, uint32_t w, uint32_t h) {
     if (!cmd || !image || !w || !h || dev.hdr) return;
+    if (menu_n64_menu() && radial_menu_n64_backdrop()) {   // (the backdrop showing: its blur, before the overlays drawn with it)
+        std::lock_guard lk(pause_grab.mu);
+        back_blur(cmd);
+    }
     const bool sys = radial_menu_n64_back_grab() != 0;
     if (!sys && (radial_menu_menu_page_raw() >= 0 || radial_menu_n64_over_pause())) return;
     std::lock_guard lk(pause_grab.mu);
@@ -15243,6 +15294,7 @@ void pause_back_record(VkCommandBuffer cmd, VkImage image, VkFormat format, uint
             return logf("vk: pause grab: no backdrop image of %ux%u", w, h);
         }
         logf("vk: pause grab: the N64 menu's %s, %ux%u (the window's format %d)", sys ? "back (the System page)" : "backdrop frames", w, h, (int)format);
+        if (!sys) pause_grab.back_fmt = srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
     }
     if (!sys) pause_grab.back_next = (pause_grab.back_next + 1) % kBackSlots;
     VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
@@ -15291,21 +15343,13 @@ bool pause_sys_view(VkImageView* view, uint32_t* w, uint32_t* h) {
 /// ((Triforce) The N64 menu's backdrop over the pause menu: the last play frame before Start (kept until play resumes)
 bool pause_back_view(VkImageView* view, uint32_t* w, uint32_t* h, bool srgb_target) {
     std::lock_guard lk(pause_grab.mu);
-    if (pause_grab.back_kept < 0) {
-        const int64_t start = radial_menu_start_ns();
-        int best = -1;
-        for (int i = 0; i < kBackSlots; i++) {
-            const GrabImg& g = pause_grab.back[i];
-            if (!g.view || !g.at || (start && g.at >= start)) continue;
-            if (best < 0 || g.at > pause_grab.back[best].at) best = i;
-        }
-        if (best < 0) return false;
-        pause_grab.back_kept = best;
-        if (pause_grab.back_next == best) pause_grab.back_next = (best + 1) % kBackSlots;
-    }
-    const GrabImg& g = pause_grab.back[pause_grab.back_kept];
+    const int k = back_pick();
+    if (k < 0) return false;
+    const GrabImg& g = pause_grab.back[k];
     (void)srgb_target;   // (the window's own encoding: one view either way)
-    *view = g.view, *w = g.w, *h = g.h;
+    const GrabImg& b = pause_grab.blur[2];   // (its blur when made of it, this frame's commands making it before the overlays)
+    const bool blurred = pause_grab.blur_slot == k && pause_grab.blur_of == g.at && b.view;
+    *view = blurred ? b.view : g.view, *w = blurred ? b.w : g.w, *h = blurred ? b.h : g.h;
     return true;
 }
 void picture_before_hud(VkCommandBuffer cmd, Texture* out, uint32_t level) {

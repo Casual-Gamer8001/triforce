@@ -74,6 +74,8 @@ int radial_menu_n64_upgrade(int i, RadialMenuTex *out);
 // in the page's units (660 x 420 from its top left, the art template's third); 1 shown (owned), with its icon, name and count
 enum { RADIAL_MENU_N64_QUEST = 25 };
 int radial_menu_n64_quest(int i, RadialMenuSlot *out, float rect[4], int *on);
+int radial_menu_n64_quest_ghost(int i, RadialMenuTex *out);
+void radial_menu_n64_staff(RadialMenuTex *out);
 const char *radial_menu_n64_upgrade_label(int i);   // ((Triforce) the shown upgrade's name, NULL none   // its upgrades' column (0 the seeds' or arrows' bag, 1 the bombs', 2 strength, 3 the scale): 1 shown
 int radial_menu_on_zr(const char *value);                  // 1 when the value is the item on ZR now (PlayerStatus.AssignableItem, Link's age's)
 int radial_menu_used(int *kind, int *slot);   // a slot used at a radial menu's close (taken once): 1 with it
@@ -119,6 +121,8 @@ int radial_menu_menu_page_now(void);
 int radial_menu_menu_page_raw(void);
 int radial_menu_n64_over_pause(void);
 int radial_menu_n64_backdrop(void);   // ((Triforce) open over the pause menu, or shut and the pause menu still closing: the backdrop drawn
+enum { RADIAL_MENU_N64_FADE_MS = 600 };   // ((Triforce) the N64 menu's fade and its side pages' slide, in and out
+int64_t radial_menu_n64_fade_out_ns(void);   // ((Triforce) when Start or B began its fade out (steady ns), 0 none
 int64_t radial_menu_n64_back_ns(void);   // ((Triforce) when B flipped the N64 menu to its back, the game's System page (steady ns), 0 none
 int radial_menu_n64_back_grab(void);   // ((Triforce) flipped, the game on its System page: the window's frames kept for the back (vk_draw.cpp)
 int64_t radial_menu_start_ns(void);   // ((Triforce) when Start was last pressed with the N64 menu row (steady ns), 0 never   // ((Triforce) the N64 menu is open over the game's pause menu (its backdrop drawn under it)   // (the pause menu's page whatever the D-pad's mode: Equipment 1, Items 2, Collection 3; -1 none)

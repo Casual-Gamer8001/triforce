@@ -156,7 +156,9 @@ def main():
         check("const HudMap m = hud_map(c);" in body and "if (!page) radial_menu_hud_moves_now(moved);" in body,
               name + " is not placed by hud_map with the HUD's sides' moves")
         check("c.w - " not in body and "c.h / 720" not in body, name + " still takes the window's edges and height")
-    check("m.at(x + dx[d] * 40, y + dy[d] * 40, moved[2], moved[3])" in cb, "the C buttons do not move with the ZR item's side")
+    cba = block(menu, "void draw_c_buttons_at(ui::Ctx& c, const HudMap& m, float x, float y, float mx, float my) {")
+    check("draw_c_buttons_at(c, m, x, y, moved[2], moved[3]);" in cb and "m.at(x + dx[d] * 40, y + dy[d] * 40, mx, my)" in cba,
+          "the C buttons do not move with the ZR item's side")
     check("draw_radial_dpad_at(c, m, x, y, moved[0], moved[1], glyph);" in dp, "the D-pad's items do not move with the D-pad's side")
     check("m.at(x + dx[d] * 40, y + dy[d] * 40, mx, my)" in at and "m.canvas(fly_x, fly_y)" in at and "c.w * 0.5f" not in at,
           "the D-pad's items or a put's flight are not placed by hud_map")

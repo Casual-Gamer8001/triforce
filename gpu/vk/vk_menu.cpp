@@ -9571,12 +9571,13 @@ void wheel_count(ui::Ctx& c, int n, int max, ImVec2 at, float size, int corner, 
     c.d->AddText(font, size, p, col, text);
 }
 /// a slot's icon centred on p, size wide, and the adult's arrows in a row along its bottom (the one in use framed)
-static void n64_image(ImDrawList* d, const RadialMenuTex& tex, ImVec2 q, float sz, float kx = 1, bool moved = true, bool shadow = false);
+static void n64_image(ImDrawList* d, const RadialMenuTex& tex, ImVec2 q, float sz, float kx = 1, bool moved = true, bool shadow = false,
+                      ImU32 tint = IM_COL32_WHITE, ImU32 shade = IM_COL32_BLACK);
 /// ((Triforce) a radial menu's icon centred on p: with Menu 1998, in its look (n64_image)
 static void wheel_image(ImDrawList* d, const RadialMenuTex& tex, ImVec2 p, float size) {
     if (opts.menu_1998) {   // (the ocarinas mirrored sit left of the slot's middle: a tenth to the right)
         if (!strncmp(tex.tex, "Item_Ocarina_", 13)) p.x += size * 0.1f;
-        return n64_image(d, tex, p, size, 1, false);
+        return n64_image(d, tex, p, size, 1, false, true);
     }
     if (ImTextureData* t = wheel_icon(tex)) d->AddImage(t->GetTexRef(), ImVec2(p.x - size * 0.5f, p.y - size * 0.5f), ImVec2(p.x + size * 0.5f, p.y + size * 0.5f));
 }
@@ -9995,7 +9996,7 @@ static N64Look n64_look(const char* tx) {
     if (!strncmp(tx, "Weapon_Shield_", 14)) l.deg = 45;
     return l;
 }
-static void n64_image(ImDrawList* d, const RadialMenuTex& tex, ImVec2 q, float sz, float kx, bool moved, bool shadow) {
+static void n64_image(ImDrawList* d, const RadialMenuTex& tex, ImVec2 q, float sz, float kx, bool moved, bool shadow, ImU32 tint, ImU32 shade) {
     if (!strcmp(tex.tex, "Armor_Kokiri_Boot_N64")) {   // ((Triforce) the Kokiri Boots, no icon of the game's: the Hover Boots' top half
         // over the Iron Boots' bottom half
         RadialMenuTex top{}, bottom{};
@@ -10030,10 +10031,10 @@ static void n64_image(ImDrawList* d, const RadialMenuTex& tex, ImVec2 q, float s
         const ImVec2 o(0.05f * sz * kx, 0.05f * sz);
         const auto sc = [&](float x, float y) { const ImVec2 v = corner(x, y); return ImVec2(v.x + o.x, v.y + o.y); };
         d->AddImageQuad(t->GetTexRef(), sc(-1, -1), sc(1, -1), sc(1, 1), sc(-1, 1), ImVec2(u0, 0), ImVec2(u1, 0), ImVec2(u1, 1),
-                        ImVec2(u0, 1), ui::rgba(0, 0, 0, 255));
+                        ImVec2(u0, 1), shade);
     }
     d->AddImageQuad(t->GetTexRef(), corner(-1, -1), corner(1, -1), corner(1, 1), corner(-1, 1), ImVec2(u0, 0), ImVec2(u1, 0),
-                    ImVec2(u1, 1), ImVec2(u0, 1));
+                    ImVec2(u1, 1), ImVec2(u0, 1), tint);
 }
 static void n64_icons(ui::Ctx& c, const RadialMenuSlot& s, ImVec2 p, float icon, int slot) {
     const ImVec2 mp(p.x + icon * 0.40f, p.y + icon * 0.36f);
@@ -10226,8 +10227,33 @@ static void draw_n64_quest(ui::Ctx& c, int picked) {
     RadialMenuSlot s;
     float r[4];
     int on;
+    {   // ((Triforce) the staff under the songs: the game's, its frame cut off, dark gray with its shadow
+        RadialMenuTex st;
+        radial_menu_n64_staff(&st);
+        if (ImTextureData* t = wheel_icon(st)) {
+            const ImVec2 a = P(30.3f, 322.0f), b = P(327.7f, 401.7f), uv0(178.0f / 1253, 145.0f / 533), uv1(1074.0f / 1253, 406.0f / 533);
+            const float o = 0.01f * (b.y - a.y);
+            c.d->AddImage(t->GetTexRef(), ImVec2(a.x + o, a.y + o), ImVec2(b.x + o, b.y + o), uv0, uv1, ui::rgba(0, 0, 0, 255));
+            c.d->AddImage(t->GetTexRef(), a, b, uv0, uv1, ui::rgba(28, 28, 28, 255));
+        }
+    }
     for (int i = 0; i < RADIAL_MENU_N64_QUEST; i++) {
-        if (!radial_menu_n64_quest(i, &s, r, &on)) continue;
+        if (!radial_menu_n64_quest(i, &s, r, &on)) {
+            // ((Triforce) a song or medallion not got: its silhouette and shadow faint (the songs' symbol 60%, the rest 40%); the songs dark gray, the medallions
+            // gray in Overlay over the stone (on a stone this dark, twice the stone's colour times the gray)
+            RadialMenuTex gt;
+            if (!radial_menu_n64_quest_ghost(i, &gt)) continue;
+            radial_menu_n64_quest(i, &s, r, &on);
+            const ImVec2 m = P(r[0], r[1]);
+            const float is = std::min(r[2], r[3]) * u;
+            if (i >= 16) n64_image(c.d, gt, m, is, 1, true, true, ui::rgba(222, 212, 150, 102), ui::rgba(0, 0, 0, 102));
+            else if (ImTextureData* t = wheel_icon(gt)) {
+                const float o = 0.05f * is;
+                c.d->AddImage(t->GetTexRef(), ImVec2(m.x - is * 0.5f + o, m.y - is * 0.5f + o), ImVec2(m.x + is * 0.5f + o, m.y + is * 0.5f + o), ImVec2(0, 0), ImVec2(1, 1), ui::rgba(0, 0, 0, 102));
+                c.d->AddImage(t->GetTexRef(), ImVec2(m.x - is * 0.5f, m.y - is * 0.5f), ImVec2(m.x + is * 0.5f, m.y + is * 0.5f), ImVec2(0, 0), ImVec2(1, 1), ui::rgba(28, 28, 28, 153));
+            }
+            continue;
+        }
         const ImVec2 m = P(r[0], r[1]);
         const bool still = i >= 16;   // (the medallions and the stones: neither larger under the cursor nor shadowed)
         const float k = i == picked && !still ? 1.15f : 1.0f;
@@ -10248,11 +10274,15 @@ static void draw_n64_quest(ui::Ctx& c, int picked) {
                 c.d->AddText(font, px, ImVec2(at.x + 2 * u, at.y + 2 * u), ui::rgba(0, 0, 0, 200), t);
                 c.d->AddText(font, px, at, s.count >= 100 ? ui::rgba(230, 60, 50, 255) : ui::rgba(250, 250, 250, 255), t);
             }
-        } else if (i == 3) {   // (the heart pieces: the empty heart, its quarters over it)
+        } else if (i == 3) {   // (the heart pieces: the lit heart's quarters got, top left, bottom left, bottom right; none at 0 (the frame's)
             const float hs = std::min(r[2], r[3]) * u * k;
-            if (ImTextureData* t = wheel_icon(s.mini[0])) c.d->AddImage(t->GetTexRef(), ImVec2(m.x - hs * 0.5f, m.y - hs * 0.5f), ImVec2(m.x + hs * 0.5f, m.y + hs * 0.5f));
-            if (s.count > 0)
-                if (ImTextureData* t = wheel_icon(s.main)) c.d->AddImage(t->GetTexRef(), ImVec2(m.x - hs * 0.5f, m.y - hs * 0.5f), ImVec2(m.x + hs * 0.5f, m.y + hs * 0.5f));
+            if (ImTextureData* t = wheel_icon(s.main)) {
+                const float su = 149.0f / 300, sv = 133.0f / 267, x0 = m.x - hs * 0.5f, y0 = m.y - hs * 0.5f, xm = x0 + su * hs, ym = y0 + sv * hs;
+                const ImVec2 q[3][4] = {{ImVec2(x0, y0), ImVec2(xm, ym), ImVec2(0, 0), ImVec2(su, sv)},
+                                        {ImVec2(x0, ym), ImVec2(xm, y0 + hs), ImVec2(0, sv), ImVec2(su, 1)},
+                                        {ImVec2(xm, ym), ImVec2(x0 + hs, y0 + hs), ImVec2(su, sv), ImVec2(1, 1)}};
+                for (int k3 = 0; k3 < s.count && k3 < 3; k3++) c.d->AddImage(t->GetTexRef(), q[k3][0], q[k3][1], q[k3][2], q[k3][3]);
+            }
         } else {
             const float is = std::min(r[2], r[3]) * u * k;
             if (i >= 4 && i <= 15) {   // (the songs: their symbols, the shadow too)
@@ -10310,6 +10340,7 @@ static bool n64_ready(ui::Ctx& c) {
 /// ((Triforce) the N64 menu: its four pages on the box's walls, Select Item in front, Equipment on its left, Quest Status behind,
 /// the Map on its right; ZL and ZR turn the box a quarter (0.35 s, eased). The page in front and those either side of it show,
 /// in front alone flat; the pages turned away have no cursor, no tabs and no figure. picked: the page times 100 and its cursor
+static float n64_show = 1.0f;   // ((Triforce) its fade in or out, eased: the side pages off the screen at 0 (draw_n64_menu)
 static void draw_n64_box(ui::Ctx& c, int picked) {
     const int page = std::clamp(picked / 100, 0, 3), local = picked % 100;
     static float from = 0, to = 0, view = 0;
@@ -10373,6 +10404,13 @@ static void draw_n64_box(ui::Ctx& c, int picked) {
         else if (p == 2) draw_n64_quest(c, at);
         else draw_n64_map(c, at);
         if (alpha != 0.0f) n64_wall(c.d, vtx0, idx0, alpha, g.mid, s);
+        if (!front && n64_show < 1.0f && c.d->VtxBuffer.Size > vtx0) {   // ((Triforce) a side page slid out to its side, off the screen
+            float mx = 0;
+            for (int i = vtx0; i < c.d->VtxBuffer.Size; i++) mx += c.d->VtxBuffer[i].pos.x;
+            mx /= (float)(c.d->VtxBuffer.Size - vtx0);
+            const float dx = (mx < g.mid.x ? -1.0f : 1.0f) * (1.0f - n64_show) * c.w * 0.6f;
+            for (int i = vtx0; i < c.d->VtxBuffer.Size; i++) c.d->VtxBuffer[i].pos.x += dx;
+        }
     }
     n64_front = true, n64_defer = false, n64_tab_hover = -1;
     // (the name box, flat where it is, whatever turns: the page in front's name in it, none while the box turns)
@@ -10412,20 +10450,31 @@ static void n64_back_page(ui::Ctx& c, const N64Geom& g) {
     c.d->AddRect(g.A, g.B, ui::rgba(10, 10, 16, 255), 0, 0, 4.0f * g.u);
 }
 /// ((Triforce) the N64 menu's guides above the box, flat: (+) Return, (B) Save, (A) Decide; on the back B returns too
-static void n64_prompts(ui::Ctx& c, bool back) {
+/// (its row's left and right ends and middle height: back, the back's two)
+static bool n64_prompt_span(ui::Ctx& c, bool back, float* x0, float* x1, float* cy) {
     ImFont* strong = c.f.strong ? c.f.strong : c.f.body;
-    if (!strong || !c.f.glyph) return;
+    if (!strong || !c.f.glyph) return false;
     const N64Geom g = n64_geom(c);
     const float u = g.u, px = 28 * u, gpx = 38 * u, gap = 6 * u, space = 40 * u;
-    const float cy = g.A.y > 90 * u ? g.A.y - 45 * u : 30 * u;
+    static const char* const kPlus = "\xEE\x81\x8B";
+    const char* const glyphs[3] = {kPlus, ui::kIconB, ui::kIconA};
+    const char* const words[3] = {"Return", back ? "Return" : "Save", "Decide"};
+    float total = 0;
+    for (int i = back ? 1 : 0; i < 3; i++)
+        total += ui::size_of(c.f.glyph, gpx, glyphs[i]).x + gap + ui::size_of(strong, px, words[i]).x + (i < 2 ? space : 0);
+    *x0 = g.mid.x - total * 0.5f, *x1 = g.mid.x + total * 0.5f, *cy = g.A.y > 90 * u ? g.A.y - 45 * u : 30 * u;
+    return true;
+}
+static void n64_prompts(ui::Ctx& c, bool back) {
+    ImFont* strong = c.f.strong ? c.f.strong : c.f.body;
+    float x, x1, cy;
+    if (!n64_prompt_span(c, back, &x, &x1, &cy)) return;
+    const N64Geom g = n64_geom(c);
+    const float u = g.u, px = 28 * u, gpx = 38 * u, gap = 6 * u, space = 40 * u;
     static const char* const kPlus = "\xEE\x81\x8B";
     const char* const glyphs[3] = {kPlus, ui::kIconB, ui::kIconA};
     const char* const words[3] = {"Return", back ? "Return" : "Save", "Decide"};
     const int first = back ? 1 : 0;
-    float total = 0;
-    for (int i = first; i < 3; i++)
-        total += ui::size_of(c.f.glyph, gpx, glyphs[i]).x + gap + ui::size_of(strong, px, words[i]).x + (i < 2 ? space : 0);
-    float x = g.mid.x - total * 0.5f;
     for (int i = first; i < 3; i++) {
         const ImVec2 gs = ui::size_of(c.f.glyph, gpx, glyphs[i]), ts = ui::size_of(strong, px, words[i]);
         c.d->AddText(c.f.glyph, gpx, ImVec2(x, cy - gs.y * 0.5f), ui::rgba(250, 250, 250, 255), glyphs[i]);
@@ -10439,13 +10488,34 @@ static void n64_prompts(ui::Ctx& c, bool back) {
 /// to edge on, then the back coming round), and the back
 static void draw_n64_menu(ui::Ctx& c, int picked) {
     const int64_t at = radial_menu_n64_back_ns();
-    if (!n64_bare) n64_prompts(c, at != 0);
-    if (!at) return draw_n64_box(c, picked);
     const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-    const float t = std::clamp((float)(now - at) / 450000000.0f, 0.0f, 1.0f), e = t * t * (3 - 2 * t), angle = 180.0f * e;
-    n64_flipping = true, n64_flip_angle = angle;
-    draw_n64_box(c, picked);
-    n64_flipping = false;
+    // ((Triforce) as the N64's: in from nothing once its icons are read, the side pages sliding in to the box; out again the
+    // same way from Start or B (radial_menu_n64_fade_out_ns), the game's pause held meanwhile)
+    static int64_t open_at = 0, seen = 0;
+    if (!seen || now - seen > 200000000LL) open_at = 0;
+    seen = now;
+    if (!n64_bare && !open_at) open_at = now;
+    const float span = RADIAL_MENU_N64_FADE_MS * 1e6f;
+    const int64_t out_at = radial_menu_n64_fade_out_ns();
+    const auto ease = [](float t) { t = std::clamp(t, 0.0f, 1.0f); return t * t * (3 - 2 * t); };
+    const float in = open_at ? ease((float)(now - open_at) / span) : 0.0f, out = out_at ? ease((float)(now - out_at) / span) : 0.0f;
+    n64_show = std::min(in, 1.0f - out);
+    if (!n64_bare) n64_prompts(c, at != 0);
+    const int vtx0 = c.d->VtxBuffer.Size;
+    if (!at) draw_n64_box(c, picked);
+    else {
+        const float t = std::clamp((float)(now - at) / 450000000.0f, 0.0f, 1.0f), e = t * t * (3 - 2 * t), angle = 180.0f * e;
+        n64_flipping = true, n64_flip_angle = angle;
+        draw_n64_box(c, picked);
+        n64_flipping = false;
+    }
+    if (n64_show < 1.0f)   // (the pages and the name box faded)
+        for (int i = vtx0; i < c.d->VtxBuffer.Size; i++) {
+            ImU32& col = c.d->VtxBuffer[i].col;
+            const ImU32 a = (ImU32)((float)(col >> IM_COL32_A_SHIFT & 0xff) * n64_show + 0.5f);
+            col = (col & ~IM_COL32_A_MASK) | a << IM_COL32_A_SHIFT;
+        }
+    n64_show = 1.0f;
 }
 void draw_n64_items(ui::Ctx& c, int picked) {
     if (picked >= 100) return draw_n64_gear(c, n64_geom(c, true), picked - 100);   // ((Triforce) the Equipment page's)
@@ -10604,7 +10674,7 @@ void draw_radial_dpad_at(ui::Ctx& c, const HudMap& m, float x, float y, float mx
             const float e = 1 - (1 - fly_t) * (1 - fly_t) * (1 - fly_t);
             at = ImVec2(from.x + (p.x - from.x) * e, from.y + (p.y - from.y) * e), sz = from_size + (size - from_size) * e;
         }
-        if (n64) n64_image(c.d, tex, at, sz, m.kx, false);
+        if (n64) n64_image(c.d, tex, at, sz, m.kx, false, true);
         else if (ImTextureData* t = wheel_icon(tex)) m.image(c.d, t->GetTexRef(), at, sz);
         if (d != fly_dir) wheel_count(c, count, max, m.off(p, (n64 ? -0.5f : 0.5f) * size, size * 0.5f), size * 0.36f, n64 ? 2 : 1);
     }
@@ -10617,7 +10687,7 @@ void draw_radial_dpad(ui::Ctx& c, bool glyph, int page = 0) {
     float moved[4] = {0, 0, 0, 0};
     if (!page) radial_menu_hud_moves_now(moved);
     const float x = page == 1 ? 640 - 522.5f : page == 3 ? 640 - 577.5f : page == 2 ? 640 + 160.0f : 96.0f;
-    const float y = page == 1 ? 173.5f : page == 3 ? 198.5f : page == 2 ? 145.0f : 164.0f;
+    const float y = page == 1 ? 173.5f : page == 3 ? 198.5f : page == 2 ? 145.0f : 200.0f;   // (the HUD's: 5% of the screen under the game's 164)
     draw_radial_dpad_at(c, m, x, y, moved[0], moved[1], glyph);
 }
 
@@ -10630,15 +10700,20 @@ void draw_radial_dpad(ui::Ctx& c, bool glyph, int page = 0) {
 /// ZR item showing) the HUD's are under it, 98.5 from the right and 222.5 down. C-up is the game's own Navi, moved there
 /// (host/oot_shield_button.c hos_oot_agony_place). ((Triforce) All where the game draws its HUD and pause menu (hud_map), the
 /// HUD's moved with the ZR item's side)
+void draw_c_buttons_at(ui::Ctx& c, const HudMap& m, float x, float y, float mx, float my);
 void draw_c_buttons(ui::Ctx& c, int page = 0) {
-    static const float dx[3] = {-1, 1, 0}, dy[3] = {0, 0, 1};
     const HudMap m = hud_map(c);
-    const float u = m.u, r = 18 * u, th = std::max(1.5f, 2.4f * u), size = 40 * u;
     float moved[4] = {0, 0, 0, 0};
     if (!page) radial_menu_hud_moves_now(moved);
     // ((Triforce) the HUD's under the ZR item with the Shield button None, a gap between)
     const float x = page == 1 ? 640 - 375.5f : page == 2 ? 640 + 571.5f : page == 3 ? 640 - 160.5f : opts.shield_button == 1 ? 1280 - 96.0f : 1280 - 98.5f;
     const float y = page == 1 ? 153.5f : page == 2 ? 168.5f : page == 3 ? 99.5f : opts.shield_button == 1 ? 95.0f : 222.5f;
+    draw_c_buttons_at(c, m, x, y, moved[2], moved[3]);
+}
+/// (the C buttons with their left and right's middle at x, y of the 1280 x 720 HUD, moved by mx, my of the canvas's units)
+void draw_c_buttons_at(ui::Ctx& c, const HudMap& m, float x, float y, float mx, float my) {
+    static const float dx[3] = {-1, 1, 0}, dy[3] = {0, 0, 1};
+    const float u = m.u, r = 18 * u, th = std::max(1.5f, 2.4f * u), size = 40 * u;
     const ImU32 ink = ui::rgba(240, 240, 235), shade = ui::rgba(40, 40, 40, 160), edge = ui::rgba(0, 0, 0, 170);
     const bool n64 = opts.menu_1998 != 0;   // (Menu 1998: its icons' look, the counts at the bottom left)
     int fly_dir = -1, fly_kind, fly_slot, fly_layout;
@@ -10647,7 +10722,7 @@ void draw_c_buttons(ui::Ctx& c, int page = 0) {
     RadialMenuTex tex;
     int count, max;
     for (int d = 0; d < 3; d++) {
-        const ImVec2 p = m.at(x + dx[d] * 40, y + dy[d] * 40, moved[2], moved[3]);
+        const ImVec2 p = m.at(x + dx[d] * 40, y + dy[d] * 40, mx, my);
         m.disc(c.d, p, r, shade, 32);
         m.ring(c.d, p, r + th * 0.5f, edge, 32, th * 1.8f);
         m.ring(c.d, p, r, ink, 32, th);
@@ -10661,7 +10736,7 @@ void draw_c_buttons(ui::Ctx& c, int page = 0) {
                 const float e = 1 - (1 - fly_t) * (1 - fly_t) * (1 - fly_t);
                 at = ImVec2(from.x + (p.x - from.x) * e, from.y + (p.y - from.y) * e), sz = from_size + (size - from_size) * e;
             }
-            if (n64) n64_image(c.d, tex, at, sz, m.kx, false);
+            if (n64) n64_image(c.d, tex, at, sz, m.kx, false, true);
             else if (ImTextureData* t = wheel_icon(tex)) m.image(c.d, t->GetTexRef(), at, sz);
             if (dir != fly_dir) wheel_count(c, count, max, m.off(p, (n64 ? -0.5f : 0.5f) * size, size * 0.5f), size * 0.36f, n64 ? 2 : 1);
             continue;
@@ -10673,6 +10748,32 @@ void draw_c_buttons(ui::Ctx& c, int page = 0) {
         c.d->AddTriangleFilled(m.off(tip, dx[d] * th, dy[d] * th), m.off(b1, nx * th - dx[d] * th, ny * th - dy[d] * th),
                                m.off(b2, -nx * th - dx[d] * th, -ny * th - dy[d] * th), edge);
         c.d->AddTriangleFilled(tip, b1, b2, ink);
+    }
+}
+
+/// ((Triforce) a window point in the 1280 x 720 HUD's (hud_map's at, undone)
+static ImVec2 hud_point(const HudMap& m, ImVec2 p) {
+    const ImVec2 o = m.at(640, 360), ax = m.at(740, 360), ay = m.at(640, 460);
+    const float a = (ax.x - o.x) / 100, b = (ay.x - o.x) / 100, cc = (ax.y - o.y) / 100, d = (ay.y - o.y) / 100, det = a * d - b * cc;
+    if (std::fabs(det) < 1e-6f) return ImVec2(640, 360);
+    const float px = p.x - o.x, py = p.y - o.y;
+    return ImVec2(640 + (d * px - b * py) / det, 360 + (a * py - cc * px) / det);
+}
+/// ((Triforce) the N64 menu's D-pad left of its guides and C buttons right of them (the front's row, the flip moving neither),
+/// both together above the box, through the HUD's own mapping (hud_map) as the C buttons' places
+static void n64_prompt_hud(ui::Ctx& c, bool dpad, bool cbtn) {
+    float x0, x1, cy;
+    if (!(dpad || cbtn) || !n64_prompt_span(c, false, &x0, &x1, &cy)) return;
+    const HudMap m = hud_map(c);
+    const N64Geom g = n64_geom(c);
+    const float half = 60 * m.u * m.kx, gap = 14 * g.u, mid = g.A.y - 66 * g.u;
+    if (dpad) {
+        const ImVec2 h = hud_point(m, ImVec2(x0 - gap - half, mid));
+        draw_radial_dpad_at(c, m, h.x, h.y, 0, 0, true);
+    }
+    if (cbtn) {
+        const ImVec2 h = hud_point(m, ImVec2(x1 + gap + half, mid - 20 * m.u));
+        draw_c_buttons_at(c, m, h.x, h.y, 0, 0);
     }
 }
 
@@ -14294,9 +14395,15 @@ void draw_overlays(uint32_t w, uint32_t h, const Showing& s, ImDrawList* under) 
                 const VkFormat df = ui::draw_format();
                 const bool srgb = df == VK_FORMAT_B8G8R8A8_SRGB || df == VK_FORMAT_R8G8B8A8_SRGB || df == VK_FORMAT_A8B8G8R8_SRGB_PACK32;
                 if (pause_back_view(&v, &bw, &bh, srgb)) {
-                    const float k = std::min(rc.w / bw, rc.h / bh), pw = bw * k, ph = bh * k;
-                    rc.d->AddImage(ImTextureRef((ImTextureID)ui::view_texture(v)), ImVec2((rc.w - pw) * 0.5f, (rc.h - ph) * 0.5f),
-                                   ImVec2((rc.w + pw) * 0.5f, (rc.h + ph) * 0.5f));
+                    // (blurred: an eighth of the frame stretched, four times half its pixel apart, evenly)
+                    const float k = std::min(rc.w / bw, rc.h / bh), pw = bw * k, ph = bh * k, o = k * 0.5f;
+                    static const float tap[4][2] = {{-1, -1}, {1, 1}, {1, -1}, {-1, 1}};
+                    static const int alpha[4] = {255, 128, 85, 64};
+                    for (int t = 0; t < 4; t++)
+                        rc.d->AddImage(ImTextureRef((ImTextureID)ui::view_texture(v)),
+                                       ImVec2((rc.w - pw) * 0.5f + tap[t][0] * o, (rc.h - ph) * 0.5f + tap[t][1] * o),
+                                       ImVec2((rc.w + pw) * 0.5f + tap[t][0] * o, (rc.h + ph) * 0.5f + tap[t][1] * o), ImVec2(0, 0),
+                                       ImVec2(1, 1), ui::rgba(255, 255, 255, alpha[t]));
                 }
             }
             if (s.wheel == RADIAL_MENU_N64) {   // ((Triforce) the N64 item menu, once its pictures are read
@@ -14307,12 +14414,16 @@ void draw_overlays(uint32_t w, uint32_t h, const Showing& s, ImDrawList* under) 
                 }
             }
             else if (s.wheel) draw_radial_menu(rc, s.wheel, s.wheel_slot);
-            if (dpad) draw_radial_dpad(rc, true);   // (the D-pad drawn over the HUD's: crisp over the blur of a radial menu)
-            else if (page) {
-                if (radial_menu_dpad_mode()) draw_radial_dpad(rc, true, s.pause_page);
-                if (menu_rstick_c()) draw_c_buttons(rc, s.pause_page);
+            if (s.wheel == RADIAL_MENU_N64) {   // ((Triforce) the N64 menu's: beside its guides
+                if (n64_art_ready()) n64_prompt_hud(rc, dpad, menu_rstick_c() != 0);
+            } else {
+                if (dpad) draw_radial_dpad(rc, true);   // (the D-pad drawn over the HUD's: crisp over the blur of a radial menu)
+                else if (page) {
+                    if (radial_menu_dpad_mode()) draw_radial_dpad(rc, true, s.pause_page);
+                    if (menu_rstick_c()) draw_c_buttons(rc, s.pause_page);
+                }
+                if (s.cbtn || (s.wheel && menu_rstick_c())) draw_c_buttons(rc);   // ((Triforce) the item menus' flights to C, the radials' too)
             }
-            if (s.cbtn || (s.wheel && menu_rstick_c())) draw_c_buttons(rc);   // ((Triforce) the item menus' flights to C, the radials' too)
             ui::extra_list = list;
             ui::extra_set_at = (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
         }
