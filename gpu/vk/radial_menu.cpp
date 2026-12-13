@@ -1407,8 +1407,9 @@ int radial_menu_pad(uint64_t *buttons, int32_t left[2], int32_t right[2], int wa
         // Status the Collection's; the Map's none, the game's left as it is)
         uint64_t tap = 0;
         {
-            const int raw = g_menu_page.load(), at = raw == 3 ? 0 : raw, p = w.n64_page, goal = p == 0 ? 2 : p == 1 ? 1 : p == 2 ? 0 : -1;
-            if (goal >= 0 && raw > 0 && at != goal && now >= w.n64_tap_next) tap = 1ull << (goal < at ? kL : kR), w.n64_tap_next = now + 200000000ull;
+            const bool sys = g_menu_system.load() != 0;   // ((Triforce) left on System (B's flip, an earlier pause): its L taps back
+            const int raw = g_menu_page.load(), at = sys ? 3 : raw == 3 ? 0 : raw, p = w.n64_page, goal = p == 0 ? 2 : p == 1 ? 1 : p == 2 ? 0 : -1;
+            if (goal >= 0 && (raw > 0 || sys) && at != goal && now >= w.n64_tap_next) tap = 1ull << (goal < at ? kL : kR), w.n64_tap_next = now + 200000000ull;
         }
         *buttons = tap;
         left[0] = left[1] = right[0] = right[1] = 0;
