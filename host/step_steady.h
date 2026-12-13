@@ -16,7 +16,8 @@
        Past half a step of it the step repays a 64th of the excess a frame, 10% of the step at most, so the game still
        follows the clock and a hitch is paid back over the next second or so rather than in five frames. More than a
        quarter second owed either way is dropped: the game runs slower than the clock, as it does for a longer frame.
-   The step stays within the caller's bounds, and what the bounds took or gave is owed too. */
+   The step stays within the caller's bounds, and what the bounds took or gave is owed too: an interval past hi up to 4
+   frames, so a hitch over a short hi is repaid in steps no longer than hi rather than dropped. */
 #pragma once
 #include <math.h>
 
@@ -24,6 +25,7 @@
 #define STEP_STEADY_SNAP 0.03        /* (a base this near the paced period is the period) */
 #define STEP_STEADY_REPAY_MAX 0.10   /* (of the step: the most a frame repays) */
 #define STEP_STEADY_OWED_MAX 0.25    /* (seconds owed either way at most) */
+#define STEP_STEADY_HITCH_MAX (4.0 / 60.0)   /* (an interval past hi is owed up to this, repaid within hi) */
 
 typedef struct {
     double ring[STEP_STEADY_WINDOW];
@@ -37,6 +39,7 @@ static inline void step_steady_reset(StepSteady *s) { s->count = s->next = 0, s-
 /* The step for a display interval dt (seconds, over 0): period, the period the frames are paced by (0: none known); lo and
    hi, the step's bounds */
 static inline double step_steady(StepSteady *s, double dt, double period, double lo, double hi) {
+    const double shown = dt < STEP_STEADY_HITCH_MAX ? dt : STEP_STEADY_HITCH_MAX;
     if (dt > hi) dt = hi;
     s->ring[s->next++ % STEP_STEADY_WINDOW] = dt;
     if (s->count < STEP_STEADY_WINDOW) s->count++;
@@ -57,7 +60,7 @@ static inline double step_steady(StepSteady *s, double dt, double period, double
     double step = base + repay;
     if (step < lo) step = lo;
     if (step > hi) step = hi;
-    s->owed += dt - step;
+    s->owed += shown - step;
     if (s->owed > STEP_STEADY_OWED_MAX) s->owed = STEP_STEADY_OWED_MAX;
     if (s->owed < -STEP_STEADY_OWED_MAX) s->owed = -STEP_STEADY_OWED_MAX;
     return step;

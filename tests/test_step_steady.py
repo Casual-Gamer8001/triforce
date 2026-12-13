@@ -134,6 +134,17 @@ int main(void) {
         }
         CHECK(fabs(game - wall) <= 0.05);   /* (a base snapped to the period that the frames miss by 2% owes up to some 30 ms) */
     }
+    {   /* a 100 ms hitch at 60 under a 2-frame bound: no step past it, the cut time owed (up to 4 frames) and repaid */
+        const double p = 1.0 / 60, hi2 = 2.0 / 60;
+        step_steady_reset(&s);
+        double wall = 0, game = 0;
+        for (int i = 0; i < 600; i++) {
+            const double dt = i == 300 ? 0.1 : p, step = step_steady(&s, dt, p, 1.0 / 240, hi2);
+            CHECK(step <= hi2 + 1e-12);
+            wall += dt < 4.0 / 60 ? dt : 4.0 / 60, game += step;
+        }
+        CHECK(fabs(wall - game) < 0.6 * p);   /* (half a step stays owed, as everywhere) */
+    }
     puts("ok");
     return 0;
 }
@@ -163,7 +174,7 @@ def check_source():
     check("if (dt <= 0 || dt > 0.25) { count = next = 0; carry = 0; step_steady_reset(&steady); return; }" in step,
           "the steady step does not start afresh where the average does")
     # ((Triforce) the timed path's floor: a 240th, or 1 / the cap above 240 (Uncapped: a 1000th), host/nn_vi.c shortest)
-    check("secs_avg = step_steady(&steady, dt, (double)pace_period_ns / 1e9, timed ? shortest : 1.0 / top, 4.0 / 60.0);" in step
+    check("secs_avg = step_steady(&steady, dt, (double)pace_period_ns / 1e9, timed ? shortest : 1.0 / top, step_most() / 60.0);" in step
           and "const double shortest = 1.0 / (pace > 240 ? pace : 240);" in step,
           "the steady step is not taken from this interval and the paced period within each path's bounds")
     check(step.index("const int top = timed ? 60 : pace;") < step.index("secs_avg = step_steady("),   # ((Triforce, 11-22, PRESENT-30) pace_fps())
