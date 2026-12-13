@@ -139,9 +139,12 @@ def sources():
     net = (HOST / "netplay.c").read_text(encoding="utf-8")
     create = net[net.index("case NP_CREATE_ASK:"):]
     create = create[:create.index("return send_frame(conn.fd, NP_CREATE, create, sizeof create);")]
+    make = net[net.index("static NpLobbyPlay make_play(void) {"):]
+    make = make[:make.index("\n}\n")]
+    check("make_play()" in create, "netplay.c: the lobby is not made with the Settings rows' play")
     for key in ("np_enemy_hp_scale", "np_enemy_damage_scale", "np_enemy_speed_scale", "np_boss_hp_scale", "np_boss_damage_scale",
-                "np_boss_speed_scale", "np_enemy_scale_mode", "np_boss_scale_mode"):
-        check('"%s"' % key in create, "netplay.c: the lobby is made without its %s row" % key)
+                "np_boss_speed_scale", "np_enemy_scale_mode", "np_boss_scale_mode", "np_friendly_fire"):
+        check('"%s"' % key in make, "netplay.c: the lobby's play is made without its %s row" % key)
     check("play_making = 1" in create, "netplay.c: making a lobby does not make us its play's maker")
     joined = net[net.index("case NP_JOINED: {"):]
     joined = joined[:joined.index("return 1;")]
@@ -149,13 +152,17 @@ def sources():
     recv = net[net.index("(p[1] | p[2] << 8) == NP_EV_LOBBY_PLAY"):]
     recv = recv[:recv.index("} else if")]
     check("!play_maker" in recv and "const int known = lp.version >= 1 && lp.version <= 3;" in recv and "v <= NP_PLAY_STEPS_MOST ? v : 0" in recv and
-          "lp.version == 1 ? (v <= 3 ? 20 * v : 0) : lp.version == 2 ? (v <= 100 ? 2 * v : 0)" in recv and "mine.version = 3;" in create and
-          "(v + 2) / 5" in create and "mine.modes = (uint8_t)(" in create,
+          "lp.version == 1 ? (v <= 3 ? 20 * v : 0) : lp.version == 2 ? (v <= 100 ? 2 * v : 0)" in recv and "mine.version = 3;" in make and
+          "(v + 2) / 5" in make and "mine.modes = (uint8_t)(" in make,
           "netplay.c: the maker takes another's play, or one unchecked")
     say = net[net.index("(the lobby's play: said by its maker every 3 s"):]
     say = say[:say.index("if (alive && my_id && scene_sent && now >= next_objs)")]
-    check("now - play_said_at >= 3000000000LL" in say and "6000000000LL + 500000000LL * (int64_t)my_id" in say and
+    check("now - play_said_at >= (moved ? 0 : 3000000000LL)" in say and "6000000000LL + 500000000LL * (int64_t)my_id" in say and
           "(play_maker || now - play_heard_at >= quiet)" in say, "netplay.c: the play is not said every 3 s by its maker, or by one holder")
+    check("look && play_maker && play_have && memcmp(&rows_now, &play_now, sizeof rows_now)" in say and "if (play_maker) lp.modes |= NP_PLAY_FROM_HOST;" in say,
+          "netplay.c: the host's changed rows not said at once, or not marked as the host's")
+    check("(lp.modes & NP_PLAY_FROM_HOST)) play_host = p[0];" in recv and "(lp.modes & NP_PLAY_FRIENDLY_FIRE)" in recv,
+          "netplay.c: the host not learned from its play, or Friendly Fire dropped")
 
     mobs = (HOST / "netplay_mobs.c").read_text(encoding="utf-8")
     frame = mobs[mobs.index("static void scaling_frame(int event, int64_t now, int probe) {"):]

@@ -475,7 +475,7 @@ static void typed_text_paste(HWND w) {
     CloseClipboard();
 }
 static void typed_text(HWND w, WPARAM wp) {
-    if (!menu_open || !rx_option(HOS_OPT_TEXT_WANTED, 0)) return;
+    if (!(menu_open || game_menu_open) || !rx_option(HOS_OPT_TEXT_WANTED, 0)) return;   /* (the Insert menu's, or our tabs in the game's Options) */
     if (wp == 0x16) { typed_text_paste(w); return; }   /* (Ctrl+V) */
     if (wp == 8 || wp == 127) { rx_option_set(HOS_OPT_TEXT_CHAR, (int)wp); return; }
     if (wp < 0x20) return;   /* (Enter, Esc, Tab and the other control keys) */

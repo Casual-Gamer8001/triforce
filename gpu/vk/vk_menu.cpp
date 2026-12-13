@@ -1329,8 +1329,10 @@ void n64_act(int action) {
 bool dlss5_fixed(const int* value);   // ((Triforce) DLSS 5's rows, below
 /// A row with nothing else to choose here: shown without its arrows, Left and Right leave it (and the saved value) alone
 bool vr_row_locked(const int* value);   // ((Triforce VR) below
+int net_play_value(const int* value, int* shown);   // ((Triforce) NetPlay: another's lobby settings, below
 bool row_fixed(const int* value) {
     if (vr_row_locked(value)) return true;
+    if (int v; net_play_value(value, &v)) return true;   // ((Triforce) the lobby's host's, while in another's lobby
     if (value == &opts.vr_resolution && vr_rec_steam) return true;   // ((Triforce VR) SteamVR's own size)
     // ((Triforce) the Ultrawide row while the Output resolution's own shape or HOS_ASPECT is the picture's; the Custom rows
     // while HOS_OUTPUT_SIZE is Custom's size)
@@ -6152,6 +6154,26 @@ int net_tp_pick(int id, int way, std::string* name) {
     if (name) *name = got ? t : "";
     return got;
 }
+/// ((Triforce) a NetPlay Settings row's value as the lobby's host set it, while we are in a lobby we are not the host of (1; 0
+/// ours: not in a lobby, or its host). Asked of the host ten times a second at most
+int net_play_value(const int* value, int* shown) {
+    static int64_t asked_at = 0;
+    static int have = -1;
+    static unsigned char p[8];
+    const int64_t now = prof_now();
+    if (now - asked_at > 100000000LL) {
+        asked_at = now;
+        have = net_usable() ? host->netplay(HOS_NETPLAY_PLAY, 0, reinterpret_cast<char*>(p), (int)sizeof p) : -1;
+    }
+    if (have != 1) return 0;
+    const int* const scaled[6] = {&opts.np_scaling, &opts.np_enemy_damage, &opts.np_enemy_speed, &opts.np_boss_hp, &opts.np_boss_damage, &opts.np_boss_speed};
+    for (int k = 0; k < 6; k++)
+        if (value == scaled[k]) return *shown = p[k] * 5, 1;   // (twentieths: the sliders' hundredths)
+    if (value == &opts.np_enemy_scale_mode) return *shown = p[6] & 3, 1;
+    if (value == &opts.np_boss_scale_mode) return *shown = p[6] >> 2 & 3, 1;
+    if (value == &opts.np_friendly_fire) return *shown = p[7] ? 1 : 0, 1;
+    return 0;
+}
 size_t net_cap(int field) { return field == HOS_NETPLAY_ADDRESS ? 127 : field == HOS_NETPLAY_PORT ? 5 : field == HOS_NETPLAY_PASSWORD ? 63 : 31; }
 /// ((Triforce) the Status row's seed: its state (HOS_NETPLAY_SEED_*) and its line, from the host
 int net_seed(std::string* line) {
@@ -6233,7 +6255,8 @@ float row_value_cell(ui::Ctx& c, const Row& r, ImVec2 va, ImVec2 vb, bool select
             bool right = !fixed && (!output_row || output_step(1, false)) && (!stops_at_ends(r) || *r.value < r.hi);
             if (r.value == &opts.show_fps)   // ((Triforce) the FPS counter's levels stop at Off and Full: fps_levels.h step
                 left = fps_levels::step(*r.value, -1) != *r.value, right = fps_levels::step(*r.value, 1) != *r.value;
-            choice_cell(c, va, vb, r.text(*r.value), selected, left, right, fixed);
+            int lobby_v;   // ((Triforce) in another's lobby: its host's settings shown in our NetPlay rows
+            choice_cell(c, va, vb, r.text(net_play_value(r.value, &lobby_v) ? lobby_v : *r.value), selected, left, right, fixed);
         }
     }
     *t0_out = t0, *t1_out = t1;

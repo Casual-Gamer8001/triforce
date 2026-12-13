@@ -617,7 +617,9 @@ typedef struct MkwVkHost {
     void (*ui_world)(int on);
 } MkwVkHost;
 enum { HOS_NETPLAY_GET, HOS_NETPLAY_SET, HOS_NETPLAY_CONNECT, HOS_NETPLAY_DISCONNECT, HOS_NETPLAY_STATUS, HOS_NETPLAY_SEED,
-       HOS_NETPLAY_SEED_GET, HOS_NETPLAY_TP_PICK, HOS_NETPLAY_TP_GO, HOS_NETPLAY_TP_LINE };
+       HOS_NETPLAY_SEED_GET, HOS_NETPLAY_TP_PICK, HOS_NETPLAY_TP_GO, HOS_NETPLAY_TP_LINE,
+       HOS_NETPLAY_PLAY };   /* ((Triforce) the lobby's settings: -1 none (not in a lobby), 0 ours (we are its host), 1 another's: text gets
+                                 8 bytes, the six scaling rows in twentieths, the modes, Friendly Fire) */
 /* ((Triforce) the Teleport to row: _TP_PICK field = player | (way + 1) << 8 (way -1, 0, 1), answers the player that way (0 none)
    and their name into text; _TP_GO field = the player: teleport there (host/netplay_tp.c); _TP_LINE: what it came to */
 enum { HOS_NETPLAY_ADDRESS, HOS_NETPLAY_PORT, HOS_NETPLAY_LOBBY, HOS_NETPLAY_PASSWORD, HOS_NETPLAY_NAME, HOS_NETPLAY_FIELDS };

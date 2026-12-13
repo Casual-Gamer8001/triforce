@@ -57,7 +57,15 @@ static int64_t sampling;
 
 int rx_option(int id, int otherwise);
 /* (the Insert menu takes the keyboard while it is open) */
-static int key(int vk) { return !rx_option(1, 0) && (GetAsyncKeyState(vk) & 0x8000) != 0; }
+/* ((Triforce) a key that types a character: while the menu takes text (a NetPlay field in the game's Options), the field's, not a
+   control's; the arrows, Enter, Esc and Tab stay the menu's */
+static int typing_key(int vk) {
+    return (vk >= '0' && vk <= '9') || (vk >= 'A' && vk <= 'Z') || vk == VK_SPACE || vk == VK_BACK || (vk >= VK_NUMPAD0 && vk <= VK_DIVIDE) ||
+           (vk >= VK_OEM_1 && vk <= VK_OEM_3) || (vk >= VK_OEM_4 && vk <= 0xDF) || vk == 0xE2;   /* (0xDF VK_OEM_8, 0xE2 VK_OEM_102) */
+}
+static int key(int vk) {
+    return !rx_option(1, 0) && !(typing_key(vk) && rx_option(HOS_OPT_TEXT_WANTED, 0)) && (GetAsyncKeyState(vk) & 0x8000) != 0;
+}
 
 int hos_mouse_take(int32_t *dx, int32_t *dy);   /* display.c */
 

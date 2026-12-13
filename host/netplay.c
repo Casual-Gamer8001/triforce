@@ -274,7 +274,7 @@ static unsigned hatch_in_r, hatch_in_w;
    3 s by its maker, and by a player holding it once nothing was heard for 6 s (and half a second more each player id, so one
    speaks), so a player who joins after its maker left has it too. Under save_lock */
 static NpLobbyPlay play_now;
-static int play_have, play_making, play_maker;
+static int play_have, play_making, play_maker, play_host;   /* (play_host: the player id that said it as the lobby's host, 0 none known) */
 static int64_t play_heard_at, play_said_at;
 
 static void set_status(int st, const char *fmt, ...) {
@@ -434,7 +434,7 @@ static const char *where_of(const char *map, int known, char *out, size_t cap) {
 static void lobby_line(void) {
     char text[sizeof status], where[96];
     AcquireSRWLockShared(&save_lock);
-    const int rando = rules_have && rules_now.type == NP_LOBBY_RANDOMIZER;
+    const int rando = rules_have && rules_now.type == NP_LOBBY_RANDOMIZER, host = play_maker ? my_id : play_host;
     ReleaseSRWLockShared(&save_lock);
     char seed[NP_NAME + 1] = "";
     if (rando && !hos_np_rando_lobby_seed(seed, sizeof seed)) snprintf(seed, sizeof seed, "none yet");
@@ -442,10 +442,11 @@ static void lobby_line(void) {
     if (ping_ms >= 0) k += snprintf(text + k, sizeof text - (size_t)k, " (%d ms)", ping_ms);
     k += rando ? snprintf(text + k, sizeof text - (size_t)k, " : Randomizer Seed %s", seed) : snprintf(text + k, sizeof text - (size_t)k, " : Vanilla");
     for (int i = 1; i <= NP_MAX_PLAYERS && k < (int)sizeof text - 1; i++) {
-        if (i == my_id) k += snprintf(text + k, sizeof text - (size_t)k, "\n%s->%s", my_name, where_of(my_map, 1, where, sizeof where));
+        const char *const host_mark = i == host ? " (host)" : "";
+        if (i == my_id) k += snprintf(text + k, sizeof text - (size_t)k, "\n%s%s->%s", my_name, host_mark, where_of(my_map, 1, where, sizeof where));
         else if (peers[i].in)
-            k += snprintf(text + k, sizeof text - (size_t)k, "\n%s->%s%s", peers[i].name, where_of(peers[i].map, peers[i].where_known, where, sizeof where),
-                          peers[i].where_event ? " (cutscene)" : "");
+            k += snprintf(text + k, sizeof text - (size_t)k, "\n%s%s->%s%s", peers[i].name, host_mark,
+                          where_of(peers[i].map, peers[i].where_known, where, sizeof where), peers[i].where_event ? " (cutscene)" : "");
     }
     set_status(HOS_NETPLAY_IN_LOBBY, "%s", text);
 }
@@ -459,6 +460,24 @@ static size_t objs_head(uint8_t *m, unsigned kind, uint32_t scene, uint8_t varia
     return 2 + sizeof h + count * np_obj_entry(kind);
 }
 
+/* the lobby's play from the NetPlay tab's Settings rows as they are now (the sliders' hundredths (0 to 1000 by 5) in twentieths) */
+static NpLobbyPlay make_play(void) {
+    static const struct { unsigned id; const char *key; } rows[6] = {{HOS_OPT_NP_SCALING, "np_enemy_hp_scale"},
+        {HOS_OPT_NP_ENEMY_DAMAGE, "np_enemy_damage_scale"}, {HOS_OPT_NP_ENEMY_SPEED, "np_enemy_speed_scale"},
+        {HOS_OPT_NP_BOSS_HP, "np_boss_hp_scale"}, {HOS_OPT_NP_BOSS_DAMAGE, "np_boss_damage_scale"}, {HOS_OPT_NP_BOSS_SPEED, "np_boss_speed_scale"}};
+    NpLobbyPlay mine;
+    memset(&mine, 0, sizeof mine), mine.version = 3;
+    for (int k = 0; k < 6; k++) {
+        const int v = rx_option(rows[k].id, hos_ini_option(rows[k].key, 0));
+        mine.scaling[k] = (uint8_t)(v <= 0 ? 0 : v >= 1000 ? NP_PLAY_STEPS_MOST : (v + 2) / 5);
+    }
+    const int me = rx_option(HOS_OPT_NP_ENEMY_SCALE_MODE, hos_ini_option("np_enemy_scale_mode", NP_PLAY_MODE_ADD_PER_PLAYER)),
+              mb = rx_option(HOS_OPT_NP_BOSS_SCALE_MODE, hos_ini_option("np_boss_scale_mode", NP_PLAY_MODE_ADD_PER_PLAYER));
+    mine.modes = (uint8_t)((me >= 0 && me <= 2 ? me : 1) | (mb >= 0 && mb <= 2 ? mb : 1) << 2);
+    if (rx_option(HOS_OPT_NP_FRIENDLY_FIRE, hos_ini_option("np_friendly_fire", 0)) == 1) mine.modes |= NP_PLAY_FRIENDLY_FIRE;
+    return mine;
+}
+
 static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the connection ends */
     switch (type) {
     case NP_WELCOME: return 1;
@@ -467,7 +486,7 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
         AcquireSRWLockExclusive(&peers_lock), memset(peers, 0, sizeof peers), ReleaseSRWLockExclusive(&peers_lock);
         AcquireSRWLockExclusive(&save_lock), save_out_n = save_in_n = 0, save_session++, save_lost = 0;
         save_ask = save_seeded = save_state = rules_have = 0;
-        play_maker = play_making, play_making = 0, play_have = play_maker, play_heard_at = play_said_at = 0;   /* (ours when we made it) */
+        play_maker = play_making, play_making = 0, play_have = play_maker, play_heard_at = play_said_at = 0, play_host = 0;   /* (ours when we made it) */
         flags_out_r = flags_out_w, flags_in_r = flags_in_w;
         const int joined = save_session;
         ReleaseSRWLockExclusive(&save_lock);
@@ -512,6 +531,9 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
         if (n == 1 && p[0] && p[0] <= NP_MAX_PLAYERS && peers[p[0]].in) {
             hos_log("netplay: %s left (%u poses had come)", peers[p[0]].name, peers[p[0]].poses);
             peers[p[0]].in = 0;
+            AcquireSRWLockExclusive(&save_lock);
+            if (play_host == p[0]) play_host = 0;   /* (the host gone: none named, its settings kept by those holding them) */
+            ReleaseSRWLockExclusive(&save_lock);
             lobby_line();
         }
         return 1;
@@ -601,18 +623,7 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
         }
         memcpy(create, conn.join, NP_NAME), memcpy(create + NP_NAME, conn.verifier, 32), memcpy(create + NP_NAME + 32, &r, sizeof r);
         {   /* (the lobby's play we make it with, said by us once in it) */
-            static const struct { unsigned id; const char *key; } rows[6] = {{HOS_OPT_NP_SCALING, "np_enemy_hp_scale"},
-                {HOS_OPT_NP_ENEMY_DAMAGE, "np_enemy_damage_scale"}, {HOS_OPT_NP_ENEMY_SPEED, "np_enemy_speed_scale"},
-                {HOS_OPT_NP_BOSS_HP, "np_boss_hp_scale"}, {HOS_OPT_NP_BOSS_DAMAGE, "np_boss_damage_scale"}, {HOS_OPT_NP_BOSS_SPEED, "np_boss_speed_scale"}};
-            NpLobbyPlay mine;
-            memset(&mine, 0, sizeof mine), mine.version = 3;   /* (the sliders' hundredths (0 to 1000 by 5) sent in twentieths) */
-            for (int k = 0; k < 6; k++) {
-                const int v = rx_option(rows[k].id, hos_ini_option(rows[k].key, 0));
-                mine.scaling[k] = (uint8_t)(v <= 0 ? 0 : v >= 1000 ? NP_PLAY_STEPS_MOST : (v + 2) / 5);
-            }
-            const int me = rx_option(HOS_OPT_NP_ENEMY_SCALE_MODE, hos_ini_option("np_enemy_scale_mode", NP_PLAY_MODE_ADD_PER_PLAYER)),
-                      mb = rx_option(HOS_OPT_NP_BOSS_SCALE_MODE, hos_ini_option("np_boss_scale_mode", NP_PLAY_MODE_ADD_PER_PLAYER));
-            mine.modes = (uint8_t)((me >= 0 && me <= 2 ? me : 1) | (mb >= 0 && mb <= 2 ? mb : 1) << 2);
+            const NpLobbyPlay mine = make_play();
             AcquireSRWLockExclusive(&save_lock), play_now = mine, play_making = 1, ReleaseSRWLockExclusive(&save_lock);
         }
         set_status(HOS_NETPLAY_CONNECTING, "Making lobby '%.*s'...", NP_NAME, (const char *)conn.join);
@@ -648,6 +659,9 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
             int changed = 0;
             AcquireSRWLockExclusive(&save_lock);
             const int known = lp.version >= 1 && lp.version <= 3;
+            const int host_was = play_host;
+            if (known && lp.version == 3 && (lp.modes & NP_PLAY_FROM_HOST)) play_host = p[0];
+            const int host_new = play_host != host_was;
             if (known && !play_maker) {   /* (kept as version 3: twentieths and modes; an older build's rows as its rule had them) */
                 for (int k = 0; k < 6; k++) {
                     const unsigned v = lp.scaling[k];
@@ -656,13 +670,14 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
                 const unsigned me = lp.modes & 3u, mb = (lp.modes >> 2) & 3u;
                 lp.modes = (uint8_t)(lp.version == 1 ? NP_PLAY_MODE_ADD_PER_PLAYER | NP_PLAY_MODE_ADD_PER_PLAYER << 2   /* (its 1x: 100% x P) */
                                    : lp.version == 2 ? NP_PLAY_MODE_TIMES_PLAYER | NP_PLAY_MODE_TIMES_PLAYER << 2
-                                   : (me <= 2 ? me : 1) | (mb <= 2 ? mb : 1) << 2);
+                                   : (me <= 2 ? me : 1) | (mb <= 2 ? mb : 1) << 2 | (lp.modes & NP_PLAY_FRIENDLY_FIRE));
                 lp.version = 3;
                 changed = !play_have || memcmp(&play_now, &lp, sizeof lp);
                 play_now = lp, play_have = 1;
             }
             if (known) play_heard_at = hos_now_ns();
             ReleaseSRWLockExclusive(&save_lock);
+            if (host_new) lobby_line();
             if (changed) {
                 static const char *const mode[3] = {"Static", "Add Per Player", "Times Player"};
                 hos_log("netplay: the lobby's scaling (player %u's): enemy HP %u.%02u, damage %u.%02u, speed %u.%02u (%s); boss HP %u.%02u, "
@@ -1047,12 +1062,21 @@ static DWORD WINAPI net_main(void *arg) {
             }
         }
         if (alive && my_id) {   /* (the lobby's play: said by its maker every 3 s; by one holding it after 6 s of nothing heard) */
+            static int64_t looked_at;   /* (the host's rows looked at four times a second: a change said at once, live) */
+            const int look = now - looked_at >= 250000000LL;
+            const NpLobbyPlay rows_now = look ? make_play() : play_now;
+            if (look) looked_at = now;
             AcquireSRWLockExclusive(&save_lock);
+            int moved = 0;
+            if (look && play_maker && play_have && memcmp(&rows_now, &play_now, sizeof rows_now)) play_now = rows_now, play_said_at = 0, moved = 1;
             const int64_t quiet = 6000000000LL + 500000000LL * (int64_t)my_id;
-            const int say_it = play_have && now - play_said_at >= 3000000000LL && (play_maker || now - play_heard_at >= quiet);
-            const NpLobbyPlay lp = play_now;
+            const int say_it = play_have && now - play_said_at >= (moved ? 0 : 3000000000LL) && (play_maker || now - play_heard_at >= quiet);
+            NpLobbyPlay lp = play_now;
+            if (play_maker) lp.modes |= NP_PLAY_FROM_HOST;
             if (say_it) play_said_at = now, play_heard_at = play_maker ? play_heard_at : now;
             ReleaseSRWLockExclusive(&save_lock);
+            if (moved)
+                hos_log("netplay: the lobby's settings changed by us, its host: said to the others now");
             if (say_it) {
                 uint8_t m[2 + sizeof lp] = {(uint8_t)NP_EV_LOBBY_PLAY, (uint8_t)(NP_EV_LOBBY_PLAY >> 8)};
                 memcpy(m + 2, &lp, sizeof lp);
@@ -1769,6 +1793,15 @@ int hos_netplay(int op, int field, char *text, int capacity) {
     case HOS_NETPLAY_TP_LINE:
         if (text && capacity > 0) AcquireSRWLockShared(&lock), snprintf(text, (size_t)capacity, "%s", tp_line), ReleaseSRWLockShared(&lock);
         break;
+    case HOS_NETPLAY_PLAY: {   /* (the lobby's settings for the NetPlay tab: ours as its host, or another's shown in our rows) */
+        AcquireSRWLockShared(&save_lock);
+        const int in = InterlockedCompareExchange(&state, 0, 0) == HOS_NETPLAY_IN_LOBBY;
+        const int r = !in || (!play_maker && !play_have) ? -1 : play_maker ? 0 : 1;
+        if (r == 1 && text && capacity >= 8)
+            memcpy(text, play_now.scaling, 6), text[6] = (char)(play_now.modes & 15), text[7] = (char)((play_now.modes & NP_PLAY_FRIENDLY_FIRE) != 0);
+        ReleaseSRWLockShared(&save_lock);
+        return r;
+    }
     default: break;
     }
     return (int)InterlockedCompareExchange(&state, 0, 0);
