@@ -9537,14 +9537,15 @@ ImTextureData* wheel_icon(const RadialMenuTex& ic) {
 
 /// a count, size high, centred on c or (corner) with its bottom right at c, outlined so it reads over any icon: green full
 /// (max known), yellow at a quarter of the max or less, red none, white otherwise
-void wheel_count(ui::Ctx& c, int n, int max, ImVec2 at, float size, bool corner) {
+/// corner: 0 centred on at, 1 its bottom right at at, 2 its bottom left
+void wheel_count(ui::Ctx& c, int n, int max, ImVec2 at, float size, int corner) {
     if (n < 0) return;
     ImFont* font = c.f.strong ? c.f.strong : c.f.body;
     if (!font) return;
     char text[16];
     snprintf(text, sizeof text, "%d", n);
     const ImVec2 ts = ui::size_of(font, size, text);
-    const ImVec2 p = corner ? ImVec2(at.x - ts.x, at.y - ts.y + size * 0.1f) : ImVec2(at.x - ts.x * 0.5f, at.y - ts.y * 0.5f);
+    const ImVec2 p = corner ? ImVec2(corner == 2 ? at.x : at.x - ts.x, at.y - ts.y + size * 0.1f) : ImVec2(at.x - ts.x * 0.5f, at.y - ts.y * 0.5f);
     const float o = std::max(1.0f, size * 0.07f);
     for (int dx = -1; dx <= 1; dx++)
         for (int dy = -1; dy <= 1; dy++)
@@ -9563,7 +9564,7 @@ void wheel_slot_icon(ui::Ctx& c, const RadialMenuSlot& s, ImVec2 p, float size) 
     const float y = p.y + h - m * 0.75f;
     for (int i = 0; i < s.minis; i++, x += m + gap) {
         if (ImTextureData* t = wheel_icon(s.mini[i])) c.d->AddImage(t->GetTexRef(), ImVec2(x, y), ImVec2(x + m, y + m));
-        wheel_count(c, s.mini_count[i], s.mini_max[i], ImVec2(x + m, y + m), m * 0.36f, true);
+        wheel_count(c, s.mini_count[i], s.mini_max[i], ImVec2(x, y + m), m * 0.36f, 2);
         if (i == s.mini_selected) c.d->AddRect(ImVec2(x - 1, y - 1), ImVec2(x + m + 1, y + m + 1), ui::rgba(255, 255, 255), 0, 0, 2.0f);
     }
 }
@@ -9642,13 +9643,13 @@ void draw_radial_menu(ui::Ctx& c, int kind, int picked) {
                 }
             } else {
                 wheel_slot_icon(c, s, spot, icon);
-                wheel_count(c, s.count, s.max, at(ai, 0.5f * (r + ring - icon * 0.5f)), icon * 0.28f, false);
+                wheel_count(c, s.count, s.max, at(ai, 0.5f * (r + ring - icon * 0.5f)), icon * 0.28f, 0);
                 if (minis_out)
                     for (int k = 0; k < s.minis; k++) {
                         const ImVec2 p = at(ai + (k - 0.5f * (s.minis - 1)) * spread, out);
                         if (ImTextureData* t = wheel_icon(s.mini[k]))
                             c.d->AddImage(t->GetTexRef(), ImVec2(p.x - m * 0.5f, p.y - m * 0.5f), ImVec2(p.x + m * 0.5f, p.y + m * 0.5f));
-                        wheel_count(c, s.mini_count[k], s.mini_max[k], ImVec2(p.x + m * 0.5f, p.y + m * 0.5f), m * 0.36f, true);
+                        wheel_count(c, s.mini_count[k], s.mini_max[k], ImVec2(p.x - m * 0.5f, p.y + m * 0.5f), m * 0.36f, 2);
                     }
             }
             if (i == picked) {
@@ -9949,8 +9950,9 @@ static void draw_n64_gear(ui::Ctx& c, const N64Geom& g, int picked) {
         if (worn)
             d->AddRect(ImVec2(p.x - frame, p.y - frame), ImVec2(p.x + frame, p.y + frame),
                        ui::rgba(245, 245, 245, 255), 0, 0, 2.5f * u);
-        if (ImTextureData* t = wheel_icon(s.main))
-            d->AddImage(t->GetTexRef(), ImVec2(p.x - icon * 0.5f, p.y - icon * 0.5f), ImVec2(p.x + icon * 0.5f, p.y + icon * 0.5f));
+        // (the Kokiri Sword's and the Stone of Agony's icons: two thirds)
+        const float h = (!strcmp(s.main.tex, "Weapon_Sword_Kokiri") || !strcmp(s.main.tex, "Item_AgonyStone") ? 2.0f / 3.0f : 1.0f) * icon * 0.5f;
+        if (ImTextureData* t = wheel_icon(s.main)) d->AddImage(t->GetTexRef(), ImVec2(p.x - h, p.y - h), ImVec2(p.x + h, p.y + h));
     }
     if (picked == 99) {   // ((Triforce) on its ZR tab: where it goes, in yellow
         n64_cursor(c, ImVec2(g.B.x + 5 * u, g.mid.y), 32 * u, 32 * u, u);
@@ -10007,7 +10009,7 @@ void draw_n64_items(ui::Ctx& c, int picked) {
                        ui::rgba(245, 245, 245, 255), 0, 0, 2.5f * u);
         }
         n64_icons(c, s, p, icon, cell);
-        wheel_count(c, s.count, s.max, ImVec2(p.x + icon * 0.5f, p.y + icon * 0.5f), icon * 0.28f, true);
+        wheel_count(c, s.count, s.max, ImVec2(p.x - icon * 0.5f, p.y + icon * 0.5f), icon * 0.28f, 2);
     }
     if (picked == 99) {   // ((Triforce) on its ZL tab: where it goes, in yellow
         n64_cursor(c, ImVec2(g.A.x - 5 * u, g.mid.y), 32 * u, 32 * u, u);
@@ -10126,7 +10128,7 @@ void draw_radial_dpad_at(ui::Ctx& c, const HudMap& m, float x, float y, float mx
             at = ImVec2(from.x + (p.x - from.x) * e, from.y + (p.y - from.y) * e), sz = from_size + (size - from_size) * e;
         }
         if (ImTextureData* t = wheel_icon(tex)) m.image(c.d, t->GetTexRef(), at, sz);
-        if (d != fly_dir) wheel_count(c, count, max, m.off(p, size * 0.5f, size * 0.5f), size * 0.36f, true);
+        if (d != fly_dir) wheel_count(c, count, max, m.off(p, size * 0.5f, size * 0.5f), size * 0.36f, 1);
     }
 }
 /// page: 0 the HUD's place (moved with its side by the HUD position's Screen edges); the pause menu's Equipment page 1 (its
@@ -10181,7 +10183,7 @@ void draw_c_buttons(ui::Ctx& c, int page = 0) {
                 at = ImVec2(from.x + (p.x - from.x) * e, from.y + (p.y - from.y) * e), sz = from_size + (size - from_size) * e;
             }
             if (ImTextureData* t = wheel_icon(tex)) m.image(c.d, t->GetTexRef(), at, sz);
-            if (dir != fly_dir) wheel_count(c, count, max, m.off(p, size * 0.5f, size * 0.5f), size * 0.36f, true);
+            if (dir != fly_dir) wheel_count(c, count, max, m.off(p, -size * 0.5f, size * 0.5f), size * 0.36f, 2);
             continue;
         }
         // (none on it: the arrow in the ring's middle, pointing its way)
