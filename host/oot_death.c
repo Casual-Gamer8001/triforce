@@ -12,8 +12,10 @@
 
 #include "hos.h"
 #include "oot_game.h"
+#include "../gpu/vk/oot_game_data.h"
 
 int hos_netplay_objs_self(void);   /* host/netplay.c: our id in a lobby, 0 none */
+int hos_netplay_lobby_revival(int *bleedout, int *recharge, int *heal);
 
 #define GAME_OVER "Delayed_GameOver"
 
@@ -22,8 +24,22 @@ static volatile int g_down, g_release;   /* (Link down, a game over held; Respaw
    hos_oot_free_view). Its input from the pad: the left stick its move (ahead the way the camera looks, up or down with it),
    the right the camera's turn */
 static volatile int g_fairy;
+static volatile int g_revive;   /* (a revive asked for: host/hos_main.c gives a fairy in a bottle, then lets the game over run) */
+static volatile int g_bled;     /* (bled out while Respawn was locked: a fairy forced; its game over once the lock lifts) */
+int hos_oot_bleed_ms(void);
+static int respawn_locked(void);
 static volatile int32_t g_fairy_in[5];   /* (left x, y, right x, y; up -1 to 1 and X: bit 1) */
-static volatile int64_t g_release_at, g_asked_at;
+static volatile int64_t g_release_at, g_asked_at, g_down_at, g_fairy_at;
+/* the lobby's revival rows now: the bleedout's seconds (-1 none), a fairy's recharge seconds */
+static int bleedout_s(void) {
+    int b = -1, r = 30, h = 12;
+    return hos_netplay_lobby_revival(&b, &r, &h) ? b : -1;
+}
+static int recharge_s(void) {
+    int b = -1, r = 30, h = 12;
+    hos_netplay_lobby_revival(&b, &r, &h);
+    return r > 0 ? r : 30;
+}
 
 static int probe(void) {
     static int on = -1;
@@ -46,6 +62,7 @@ static void probe_cmds(void) {
     while (fgets(line, sizeof line, f)) {
         line[strcspn(line, "\r\n")] = 0;
         if (!strncmp(line, "event ", 6)) snprintf(probe_event, sizeof probe_event, "%s", line + 6), probe_event_n++;
+        else if (!strcmp(line, "revive")) g_revive = 1, hos_log("death probe: a revive asked for");
         else if (!strncmp(line, "life ", 5)) {
             const int32_t life = (int32_t)atoi(line + 5);
             const uint64_t lc = oot_link_component(0x2b8 / 8), v = lc ? oot_game_ptr(lc + 0x1c10) : 0;
@@ -88,15 +105,46 @@ int hos_oot_death_request(const char *name) {
         return 0;
     }
     if (!hos_netplay_objs_self()) return 0;
-    if (!g_down) hos_log("netplay death: Link down in the lobby, the game over held until Respawn");
+    const int bleed = bleedout_s();
+    if (bleed == 0) return 0;   /* (Bleedout Timer 0: the game's own game over at once) */
+    if (!g_down) hos_log("netplay death: Link down in the lobby, the game over held until Respawn (bleedout %d s)", bleed), g_down_at = hos_now_ns();
     g_down = 1;
     return 1;
 }
 
-int hos_oot_death_down(void) { return g_fairy ? 2 : g_down; }
+/* a Fairy in one of their bottles (the game over then revives instead: Respawn reads Revive) */
+static int has_fairy(void) {
+    const OotDataMem m = oot_data_host_mem();
+    const uint32_t h_fairy = oot_data_hash("Fairy");
+    char key[96];
+    for (int i = 0; i < 5; i++) {
+        int valid = 0;
+        uint32_t item = 0;
+        snprintf(key, sizeof key, "PlayerStatus.AssignableItem.BottleInfo.Bottle%c.IsValid", 'A' + i);
+        if (!oot_data_flag(&m, key, &valid) || !valid) continue;
+        snprintf(key, sizeof key, "PlayerStatus.AssignableItem.BottleInfo.Bottle%c.BottleItem", 'A' + i);
+        if (oot_data_enum(&m, key, &item) && item == h_fairy) return 1;
+    }
+    return 0;
+}
+/* Respawn locked: no Fairy of our own, in a boss's room with another player still standing there (they come to revive us, or we
+   wait as a fairy). The Bleedout Timer still ends it */
+int hos_netplay_boss_here(void), hos_netplay_other_standing(void);
+static int respawn_locked(void) { return !has_fairy() && hos_netplay_boss_here() && hos_netplay_other_standing(); }
+/* 0 alive, 1 down, 2 a fairy; and 4 a Fairy in a bottle (A revives), 8 Respawn locked */
+int hos_oot_death_down(void) { return !g_down ? 0 : (g_fairy ? 2 : 1) | (has_fairy() ? 4 : 0) | (respawn_locked() ? 8 : 0); }
 
 /* each pad read: the probe's lines; down: A (a fresh press, kept from the game) is Respawn; the lobby left is too; his life
    back or Link gone ends it */
+/* down: the bleedout's milliseconds left (0 bled out), -1 none (no timer, or not down) */
+int hos_oot_bleed_ms(void) {
+    if (!g_down || g_release || g_bled) return -1;
+    const int b = bleedout_s();
+    if (b < 0) return -1;
+    const int64_t left = (int64_t)b * 1000 - (hos_now_ns() - g_down_at) / 1000000;
+    return left > 0 ? (int)left : 0;
+}
+
 void hos_oot_death_frame(uint64_t *buttons, int32_t stick[4]) {
     if (probe()) {
         probe_cmds();
@@ -114,16 +162,22 @@ void hos_oot_death_frame(uint64_t *buttons, int32_t stick[4]) {
     const int a = buttons && (*buttons & 1);
     if (g_down && !g_release) {
         if (!oot_link_actor() || link_life() > 0) {
-            g_down = 0, g_fairy = 0;
+            g_down = 0, g_fairy = 0, g_bled = 0;
             hos_log("netplay death: Link up again (%s)", oot_link_actor() ? "his life back" : "gone");
-        } else if ((a && !a_was) || !hos_netplay_objs_self()) {
-            g_release = 1, g_release_at = hos_now_ns(), g_asked_at = 0, g_fairy = 0;
-            hos_log("netplay death: %s", hos_netplay_objs_self() ? "Respawn pressed" : "the lobby left: the game over goes on");
+        } else if (hos_oot_bleed_ms() == 0 && respawn_locked()) {   /* (bled out with others standing by a boss: a fairy, no revive) */
+            g_bled = 1;
+            if (!g_fairy) g_fairy = 1, g_fairy_at = hos_now_ns();
+            hos_log("netplay death: bled out in a boss's room with others standing: a fairy now, the game over once they are not");
+        } else if ((a && !a_was && !respawn_locked()) || !hos_netplay_objs_self() || hos_oot_bleed_ms() == 0 || (g_bled && !respawn_locked())) {
+            const int bled = hos_oot_bleed_ms() == 0 || g_bled;
+            g_release = 1, g_release_at = hos_now_ns(), g_asked_at = 0, g_fairy = 0, g_bled = 0;
+            hos_log("netplay death: %s", bled ? "bled out: the game over goes on" : hos_netplay_objs_self() ? "Respawn pressed"
+                                                                                : "the lobby left: the game over goes on");
         }
     }
     static int b_was;
     const int b = buttons && (*buttons >> 1 & 1);
-    if (g_down && !g_release && !g_fairy && b && !b_was) g_fairy = 1, hos_log("netplay death: Rebirth, a fairy");
+    if (g_down && !g_release && !g_fairy && b && !b_was) g_fairy = 1, g_fairy_at = hos_now_ns(), hos_log("netplay death: Rebirth, a fairy");
     a_was = a, b_was = b;
     if (g_fairy && buttons && stick) {   /* (the fairy's: none of it the game's) */
         const uint64_t bt = *buttons;
@@ -132,9 +186,55 @@ void hos_oot_death_frame(uint64_t *buttons, int32_t stick[4]) {
         g_fairy_in[4] = up;
         stick[0] = stick[1] = stick[2] = stick[3] = 0;
         *buttons = 0;
-    } else if (g_down && buttons) *buttons &= ~3ull;
+    } else if (g_down && buttons) *buttons &= ~(3ull | 1ull << 10 | 1ull << 11);   /* (A, B ours; Start and the map none while down) */
 }
 
+/* ((Triforce) a revive (another player's, or the probe's): host/hos_main.c, Link's update, takes it (1 once, while down), gives
+   Link a fairy in a bottle, and lets the held game over run (hos_oot_death_revive_go): the game's own fairy revive then plays
+   (its game over finds the fairy), and the bottle is taken back after */
+void hos_oot_death_revive(void) { g_revive = 1; }
+int hos_oot_death_revive_take(void) {
+    if (!g_revive) return 0;
+    g_revive = 0;
+    return g_down && !g_release;
+}
+void hos_oot_death_revive_go(void) {
+    g_release = 1, g_release_at = hos_now_ns(), g_asked_at = 0, g_fairy = 0;
+    hos_log("netplay death: revived: the game over lets the fairy in the bottle revive us");
+}
+int hos_oot_link_life(void) { return link_life(); }
+
+/* the revive's bottles (the game keeps them in its game data, not the pouch: PlayerStatus.AssignableItem.BottleInfo.Bottle<A-E>
+   .IsValid, a bool, and .BottleItem, an enum of Empty, Fairy, BlueFire...): all five as they are (keys and values), and the one
+   to set to a Fairy for the revive (the first empty bottle, then a filled one but the Letter or a Fairy, then a slot with no
+   bottle at all). All five are put back after, so a Fairy of their own is never spent on another's revive. 1 read, 0 not */
+int hos_oot_bottle_plan(uint32_t item_key[5], uint32_t valid_key[5], int valid[5], uint32_t item[5], int *borrow, uint32_t *fairy) {
+    const OotDataMem m = oot_data_host_mem();
+    const uint32_t h_fairy = oot_data_hash("Fairy"), h_empty = oot_data_hash("Empty"), h_letter = oot_data_hash("Letter");
+    int best = -1, rank = 9;
+    char key[96];
+    for (int i = 0; i < 5; i++) {
+        snprintf(key, sizeof key, "PlayerStatus.AssignableItem.BottleInfo.Bottle%c.IsValid", 'A' + i);
+        valid_key[i] = oot_data_hash(key);
+        if (!oot_data_flag(&m, key, &valid[i])) return 0;
+        snprintf(key, sizeof key, "PlayerStatus.AssignableItem.BottleInfo.Bottle%c.BottleItem", 'A' + i);
+        item_key[i] = oot_data_hash(key);
+        if (!oot_data_enum(&m, key, &item[i])) return 0;
+        const int r = !valid[i] ? 3 : item[i] == h_empty ? 1 : item[i] == h_letter || item[i] == h_fairy ? 9 : 2;
+        if (r < rank) rank = r, best = i;
+    }
+    *borrow = best, *fairy = h_fairy;
+    hos_log("netplay death: the revive borrows bottle %c%s", best >= 0 ? 'A' + best : '-', best < 0 ? " (none free: a Fairy of theirs)" : "");
+    return 1;
+}
+/* the fairy's touch spent (host/netplay.c): its charge from nothing again */
+void hos_oot_fairy_spent(void) { g_fairy_at = hos_now_ns(); }
+/* the fairy's charge, 0 to 255: whole after the lobby's Fairy Recharge Time */
+int hos_oot_fairy_charge(void) {
+    if (!g_fairy) return 0;
+    const double k = (double)(hos_now_ns() - g_fairy_at) / (recharge_s() * 1e9);
+    return k >= 1 ? 255 : k <= 0 ? 0 : (int)(k * 255);
+}
 /* 0 alive, 1 down, 2 a fairy (the renderer's prompt and glow) */
 int hos_oot_death_state(void) { return g_fairy ? 2 : g_down ? 1 : 0; }
 /* host/hos_main.c: the fairy's input (1 while it flies): sticks -1 to 1, up -1 to 1, fast */

@@ -1321,6 +1321,8 @@ static uint32_t row_pct(uint8_t steps, unsigned mode, int players) {
     const uint32_t pct = 100u + (mode == NP_PLAY_MODE_STATIC ? v : mode == NP_PLAY_MODE_TIMES_PLAYER ? v * p : v * (p - 1u));
     return pct > 4000u ? 4000u : pct;
 }
+static int boss_here;
+static int64_t boss_here_at;
 static void scaling_frame(int event, int64_t now, int probe) {
     static uint64_t lives[SCALED_MOST], ctls[SCALED_MOST], sped[SCALED_MOST], sped_keys[SCALED_MOST];
     static uint8_t mul[SCALED_MOST];
@@ -1329,6 +1331,12 @@ static void scaling_frame(int event, int64_t now, int probe) {
     uint8_t s[6], md[6] = {0};
     int n = 0, nc = 0, ns = 0, players = 1, boss_awake = 0;
     const int have = hos_netplay_lobby_play(s, md);   /* (each row's own mode, NP_PLAY_* order) */
+    {   /* ((Triforce) a living boss in our map: host/oot_death.c's boss room) */
+        int boss = 0;
+        for (int i = 0; i < sync.n && !boss; i++)
+            boss = sync.o[i].boss == NPB_ROOT && sync.o[i].actor && !sync.o[i].dead_at && !sync.o[i].away_until;
+        __atomic_store_n(&boss_here, boss, __ATOMIC_RELAXED), __atomic_store_n(&boss_here_at, now, __ATOMIC_RELAXED);
+    }
     if (have) {
         players = 1 + __builtin_popcount(hos_netplay_audience());   /* (the others in our map, as the server tells: and us) */
         const uint32_t hp_enemy = row_pct(s[NP_PLAY_ENEMY_HP], md[NP_PLAY_ENEMY_HP], players),
@@ -1377,6 +1385,8 @@ static void scaling_frame(int event, int64_t now, int probe) {
         else hos_log("netplay: scaling: none heard from the lobby (the game's own)");
     }
 }
+/* ((Triforce) a living boss in our map, as the scaling frame saw it in the last second (host/oot_death.c) */
+int hos_netplay_boss_here(void) { return __atomic_load_n(&boss_here, __ATOMIC_RELAXED) && hos_now_ns() - __atomic_load_n(&boss_here_at, __ATOMIC_RELAXED) < 1000000000LL; }
 void hos_netplay_mobs_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsigned variant) {    static int checked, share, probe, hold_mode = 0;
     if (!checked) {
         checked = 1;

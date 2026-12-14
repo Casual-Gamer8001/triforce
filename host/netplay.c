@@ -152,7 +152,7 @@ typedef struct {
     int where_known, where_event;   /* (where_event: an event plays for them, NP_WHERE_EVENT) */
     float fairy[3];   /* ((Triforce) their fairy (NP_EV_FAIRY), when it last came; on 0 none */
     int fairy_on, fairy_charge;
-    int64_t fairy_at;
+    int64_t fairy_at, down_at;   /* (down_at: when they last said they are down, NP_FAIRY_DOWN: no fairy heals them) */
 } Peer;
 static Peer peers[NP_MAX_PLAYERS + 1];
 static SRWLOCK peers_lock = SRWLOCK_INIT;   /* (the poses, read by the game's thread: hos_netplay_peer_pose) */
@@ -528,7 +528,7 @@ static NpLobbyPlay make_play(void) {
         {HOS_OPT_NP_ENEMY_DAMAGE, "np_enemy_damage_scale"}, {HOS_OPT_NP_ENEMY_SPEED, "np_enemy_speed_scale"},
         {HOS_OPT_NP_BOSS_HP, "np_boss_hp_scale"}, {HOS_OPT_NP_BOSS_DAMAGE, "np_boss_damage_scale"}, {HOS_OPT_NP_BOSS_SPEED, "np_boss_speed_scale"}};
     NpLobbyPlay mine;
-    memset(&mine, 0, sizeof mine), mine.version = 4;
+    memset(&mine, 0, sizeof mine), mine.version = 5;
     for (int k = 0; k < 6; k++) {
         const int v = rx_option(rows[k].id, hos_ini_option(rows[k].key, 0));
         mine.scaling[k] = (uint8_t)(v <= 0 ? 0 : v >= 1000 ? NP_PLAY_STEPS_MOST : (v + 2) / 5);
@@ -542,6 +542,14 @@ static NpLobbyPlay make_play(void) {
         np_set_row_mode(&mine, k, (unsigned)(m >= 0 && m <= 2 ? m : NP_PLAY_MODE_ADD_PER_PLAYER));
     }
     mine.modes = (uint8_t)(np_row_mode(&mine, 0) | np_row_mode(&mine, 3) << 2);   /* (a version 3 reader's two) */
+    {   /* (the Revival Settings page's) */
+        const int b = rx_option(HOS_OPT_NP_BLEEDOUT, hos_ini_option("np_bleedout", NP_BLEEDOUT_NONE)),
+                  r = rx_option(HOS_OPT_NP_FAIRY_RECHARGE, hos_ini_option("np_fairy_recharge", NP_FAIRY_RECHARGE_DEFAULT)),
+                  h = rx_option(HOS_OPT_NP_FAIRY_HEAL, hos_ini_option("np_fairy_heal", NP_FAIRY_HEAL_DEFAULT));
+        mine.bleedout = (int16_t)(b < -1 ? -1 : b > 2000 ? 2000 : b);
+        mine.fairy_recharge = (uint16_t)(r < 5 ? 5 : r > 600 ? 600 : r);
+        mine.fairy_heal = (uint8_t)(h < 1 ? 1 : h > 80 ? 80 : h);
+    }
     if (rx_option(HOS_OPT_NP_FRIENDLY_FIRE, hos_ini_option("np_friendly_fire", 0)) == 1) mine.modes |= NP_PLAY_FRIENDLY_FIRE;
     return mine;
 }
@@ -729,28 +737,32 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
         if (n == 4) audience = (uint32_t)(p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24), lobby_line();
         return 1;
     case NP_EVENT:
-        if ((n == 3 + sizeof(NpLobbyPlay) || n == 3 + NP_LOBBY_PLAY_V3) && (p[1] | p[2] << 8) == NP_EV_LOBBY_PLAY) {   /* (the lobby's play: its maker's, or kept by another) */
+        if ((n == 3 + sizeof(NpLobbyPlay) || n == 3 + NP_LOBBY_PLAY_V4 || n == 3 + NP_LOBBY_PLAY_V3) && (p[1] | p[2] << 8) == NP_EV_LOBBY_PLAY) {   /* (the lobby's play: its maker's, or kept by another) */
             NpLobbyPlay lp;
             memset(&lp, 0, sizeof lp), memcpy(&lp, p + 3, n - 3);
             int changed = 0;
             AcquireSRWLockExclusive(&save_lock);
-            const int known = n == 3 + sizeof lp ? lp.version == 4 : lp.version >= 1 && lp.version <= 3;
+            const int known = n == 3 + sizeof lp ? lp.version == 5 : n == 3 + NP_LOBBY_PLAY_V4 ? lp.version == 4 : lp.version >= 1 && lp.version <= 3;
             const int host_was = play_host;
             if (known && lp.version >= 3 && (lp.modes & NP_PLAY_FROM_HOST)) play_host = p[0];
             const int host_new = play_host != host_was;
-            if (known && !play_maker) {   /* (kept as version 4: twentieths, a mode a row; an older build's rows as its rule had them) */
+            if (known && !play_maker) {   /* (kept as version 5: twentieths, a mode a row, the revival rows; an older build's as its rule had them) */
                 for (int k = 0; k < 6; k++) {
                     const unsigned v = lp.scaling[k];
                     lp.scaling[k] = (uint8_t)(lp.version == 1 ? (v <= 3 ? 20 * v : 0) : lp.version == 2 ? (v <= 100 ? 2 * v : 0) : v <= NP_PLAY_STEPS_MOST ? v : 0);
                 }
                 const unsigned me = lp.modes & 3u, mb = (lp.modes >> 2) & 3u;
                 for (int k = 0; k < 6; k++) {
-                    const unsigned m = lp.version == 4 ? np_row_mode(&lp, k) : lp.version == 3 ? (k < 3 ? me : mb)
+                    const unsigned m = lp.version >= 4 ? np_row_mode(&lp, k) : lp.version == 3 ? (k < 3 ? me : mb)
                                      : lp.version == 2 ? NP_PLAY_MODE_TIMES_PLAYER : NP_PLAY_MODE_ADD_PER_PLAYER;   /* (version 1's 1x: 100% x P) */
                     np_set_row_mode(&lp, k, m <= 2 ? m : NP_PLAY_MODE_ADD_PER_PLAYER);
                 }
                 lp.modes &= NP_PLAY_FRIENDLY_FIRE;
-                lp.version = 4;
+                if (lp.version < 5) lp.bleedout = NP_BLEEDOUT_NONE, lp.fairy_recharge = NP_FAIRY_RECHARGE_DEFAULT, lp.fairy_heal = NP_FAIRY_HEAL_DEFAULT;
+                lp.bleedout = lp.bleedout < -1 ? -1 : lp.bleedout > 2000 ? 2000 : lp.bleedout;
+                lp.fairy_recharge = lp.fairy_recharge < 5 ? 5 : lp.fairy_recharge > 600 ? 600 : lp.fairy_recharge;
+                lp.fairy_heal = lp.fairy_heal < 1 ? 1 : lp.fairy_heal > 80 ? 80 : lp.fairy_heal;
+                lp.version = 5;
                 changed = !play_have || memcmp(&play_now, &lp, sizeof lp);
                 play_now = lp, play_have = 1;
             }
@@ -767,13 +779,27 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
                                   lp.scaling[r] % 20u * 5u, mode[np_row_mode(&lp, r)]);
                 hos_log("%s; 0: the game's own", line);
             }
+        } else if (n == 3 + sizeof(NpFairyHeal) && (p[1] | p[2] << 8) == NP_EV_FAIRY_HEAL && p[0] && p[0] <= NP_MAX_PLAYERS) {   /* (a fairy's heal) */
+            NpFairyHeal fh;
+            memcpy(&fh, p + 3, sizeof fh);
+            int hos_oot_death_state(void);
+            if (fh.target == my_id && fh.quarters && !hos_oot_death_state()) {   /* (the game's own recovery hearts on our Link; a fairy heals, never revives: not while we are down) */
+                void hos_netplay_give_hearts(int n);
+                const int hearts = (fh.quarters + 2) / 4 > 0 ? (fh.quarters + 2) / 4 : 1;
+                hos_netplay_give_hearts(hearts);
+                hos_log("netplay: %s's fairy heals us: %d recovery heart(s)", peers[p[0]].name, hearts);
+                say_notice("%s's fairy healed you (+%d heart%s).", peers[p[0]].name, hearts, hearts == 1 ? "" : "s");
+            }
         } else if (n == 3 + sizeof(NpFairy) && (p[1] | p[2] << 8) == NP_EV_FAIRY && p[0] && p[0] <= NP_MAX_PLAYERS) {   /* (a player's fairy) */
             NpFairy f;
             memcpy(&f, p + 3, sizeof f);
             AcquireSRWLockExclusive(&peers_lock);
             Peer *e = &peers[p[0]];
-            if (f.on && !e->fairy_on) hos_log("netplay: %s is a fairy", e->name);
-            memcpy(e->fairy, f.pos, sizeof e->fairy), e->fairy_on = f.on, e->fairy_charge = f.charge, e->fairy_at = hos_now_ns();
+            if (!f.on && (f.spare[0] & NP_FAIRY_DOWN)) e->down_at = hos_now_ns();   /* (down, not a fairy) */
+            else {
+                if (f.on && !e->fairy_on) hos_log("netplay: %s is a fairy", e->name);
+                memcpy(e->fairy, f.pos, sizeof e->fairy), e->fairy_on = f.on, e->fairy_charge = f.charge, e->fairy_at = hos_now_ns(), e->down_at = 0;
+            }
             ReleaseSRWLockExclusive(&peers_lock);
         } else if (n == 3 + NP_NAME && (p[1] | p[2] << 8) == NP_EV_NAME && p[0] && p[0] <= NP_MAX_PLAYERS) {   /* (a player's new name) */
             char nm[NP_NAME + 1];
@@ -940,6 +966,7 @@ static NpSock dial(const char *host, const char *port) {
     return fd;
 }
 
+int hos_netplay_lobby_revival(int *bleedout, int *recharge, int *heal);
 static DWORD WINAPI net_main(void *arg) {
     (void)arg;
     char host[128], port[8], lobby[NP_NAME + 1], pass[PASSWORD_CAP], name[NP_NAME + 1];
@@ -1174,6 +1201,41 @@ static DWORD WINAPI net_main(void *arg) {
             NpFairy f;
             memset(&f, 0, sizeof f);
             const int on = hos_oot_fairy_pos(f.pos);
+            int hos_oot_fairy_charge(void);
+            f.charge = (uint8_t)hos_oot_fairy_charge();
+            if (alive && my_id && on && f.charge == 255) {   /* (whole: a touch of a standing player heals them) */
+                int b = -1, r = 30, h = 12;
+                hos_netplay_lobby_revival(&b, &r, &h);
+                int target = 0;
+                char who[NP_NAME + 1] = "";
+                AcquireSRWLockShared(&peers_lock);
+                for (int i = 1; i <= NP_MAX_PLAYERS && !target; i++) {
+                    const Peer *e = &peers[i];
+                    if (!e->in || e->fairy_on || !(audience >> i & 1) || now - e->pose_at > 1000000000LL || now - e->down_at < 1500000000LL) continue;
+                    const float dx = f.pos[0] - e->pos[0], dy = f.pos[1] - (e->pos[1] + 0.9f), dz = f.pos[2] - e->pos[2];
+                    if (dx * dx + dy * dy + dz * dz < 1.2f * 1.2f) target = i, memcpy(who, e->name, sizeof who);
+                }
+                ReleaseSRWLockShared(&peers_lock);
+                if (target) {
+                    void hos_oot_fairy_spent(void);
+                    const NpFairyHeal fh = {(uint8_t)target, (uint8_t)h, {0, 0}};
+                    uint8_t m[2 + sizeof fh] = {(uint8_t)NP_EV_FAIRY_HEAL, (uint8_t)(NP_EV_FAIRY_HEAL >> 8)};
+                    memcpy(m + 2, &fh, sizeof fh);
+                    alive = send_frame(conn.fd, NP_EVENT, m, sizeof m);
+                    hos_oot_fairy_spent(), f.charge = 0;
+                    hos_log("netplay: our fairy healed %s (%d quarter hearts)", who, h);
+                    say_notice("Your fairy healed %s.", who);
+                }
+            }
+            int hos_oot_death_state(void);
+            static int64_t down_said;   /* (down, not a fairy: said twice a second, so no fairy spends its charge on us) */
+            if (alive && my_id && !on && hos_oot_death_state() == 1 && now - down_said >= 500000000LL) {
+                NpFairy d;
+                memset(&d, 0, sizeof d), d.spare[0] = NP_FAIRY_DOWN;
+                uint8_t m[2 + sizeof d] = {(uint8_t)NP_EV_FAIRY, (uint8_t)(NP_EV_FAIRY >> 8)};
+                memcpy(m + 2, &d, sizeof d);
+                alive = send_frame(conn.fd, NP_EVENT, m, sizeof m), down_said = now;
+            }
             if (alive && my_id && ((on && now - fairy_said >= 66000000LL) || (!on && fairy_was))) {
                 f.on = (uint8_t)on;
                 uint8_t m[2 + sizeof f] = {(uint8_t)NP_EV_FAIRY, (uint8_t)(NP_EV_FAIRY >> 8)};
@@ -1736,6 +1798,31 @@ size_t hos_netplay_spawns_in(int session, uint32_t scene, uint8_t *sender, uint8
 }
 /* the lobby's play now (1; 0 none yet: the game's own everywhere): its six scaling rows, NP_PLAY_*, in twentieths, and the enemy
    each row's mode (NP_PLAY_MODE_*) (host/netplay_mobs.c) */
+/* ((Triforce) another player standing in our map (not down, not a fairy): host/oot_death.c's boss room lock */
+int hos_netplay_other_standing(void) {
+    if (InterlockedCompareExchange(&state, 0, 0) != HOS_NETPLAY_IN_LOBBY) return 0;
+    const int64_t t = hos_now_ns();
+    int any = 0;
+    AcquireSRWLockShared(&peers_lock);
+    for (int i = 1; i <= NP_MAX_PLAYERS && !any; i++) {
+        const Peer *e = &peers[i];
+        any = e->in && (audience >> i & 1) && !(e->fairy_on && t - e->fairy_at < 1000000000LL) && t - e->down_at >= 1500000000LL &&
+              t - e->pose_at < 1000000000LL;
+    }
+    ReleaseSRWLockShared(&peers_lock);
+    return any;
+}
+/* ((Triforce) the lobby's revival rows (host/oot_death.c): its host's, or ours as we would make it; 0 in no lobby */
+int hos_netplay_lobby_revival(int *bleedout, int *recharge, int *heal) {
+    if (InterlockedCompareExchange(&state, 0, 0) != HOS_NETPLAY_IN_LOBBY) return 0;
+    AcquireSRWLockShared(&save_lock);
+    const int have = play_have;
+    const NpLobbyPlay lp = play_now;
+    ReleaseSRWLockShared(&save_lock);
+    const NpLobbyPlay mine = have ? lp : make_play();
+    *bleedout = mine.bleedout, *recharge = mine.fairy_recharge, *heal = mine.fairy_heal;
+    return 1;
+}
 int hos_netplay_lobby_play(uint8_t out[6], uint8_t modes[6]) {
     AcquireSRWLockShared(&save_lock);
     const int have = play_have && InterlockedCompareExchange(&state, 0, 0) == HOS_NETPLAY_IN_LOBBY;
@@ -1981,22 +2068,32 @@ int hos_netplay(int op, int field, char *text, int capacity) {
         if (text && capacity > 0) AcquireSRWLockShared(&lock), snprintf(text, (size_t)capacity, "%s", InterlockedCompareExchange(&hosting, 0, 0) ? my_code : ""), ReleaseSRWLockShared(&lock);
         return InterlockedCompareExchange(&hosting, 0, 0) != 0;
     case HOS_NETPLAY_HOSTING: return InterlockedCompareExchange(&hosting, 0, 0) != 0;
-    case HOS_NETPLAY_FAIRIES: {   /* (the others' fairies in our map, on the picture: 16 bytes each, x y size as floats, hue) */
+    case HOS_NETPLAY_CHARGE: {
+        int hos_oot_fairy_charge(void);
+        return hos_oot_fairy_charge();
+    }
+    case HOS_NETPLAY_FAIRIES: {   /* (the others' fairies in our map, on the picture: 20 bytes each, x y size hue charge as floats) */
         int hos_play_project(const float p[3], float out[3]);
         int count = 0;
         if (!text || InterlockedCompareExchange(&state, 0, 0) != HOS_NETPLAY_IN_LOBBY) return 0;
         const int64_t t = hos_now_ns();
         AcquireSRWLockShared(&peers_lock);
-        for (int i = 1; i <= NP_MAX_PLAYERS && (count + 1) * 16 <= capacity; i++) {
+        for (int i = 1; i <= NP_MAX_PLAYERS && (count + 1) * 20 <= capacity; i++) {
             const Peer *e = &peers[i];
             float sp[3];
             if (!e->in || !e->fairy_on || t - e->fairy_at > 1000000000LL || !(audience >> i & 1) || !hos_play_project(e->fairy, sp)) continue;
             const float size = fminf(2.0f, 3.0f / fmaxf(sp[2], 0.5f)), hue = (float)i / NP_MAX_PLAYERS;
-            memcpy(text + count * 16, sp, 8), memcpy(text + count * 16 + 8, &size, 4), memcpy(text + count * 16 + 12, &hue, 4);
+            const float charge = e->fairy_charge / 255.0f;
+            memcpy(text + count * 20, sp, 8), memcpy(text + count * 20 + 8, &size, 4), memcpy(text + count * 20 + 12, &hue, 4);
+            memcpy(text + count * 20 + 16, &charge, 4);
             count++;
         }
         ReleaseSRWLockShared(&peers_lock);
         return count;
+    }
+    case HOS_NETPLAY_BLEED: {
+        int hos_oot_bleed_ms(void);
+        return hos_oot_bleed_ms();
     }
     case HOS_NETPLAY_DOWN: {
         int hos_oot_death_down(void);
@@ -2032,9 +2129,10 @@ int hos_netplay(int op, int field, char *text, int capacity) {
         AcquireSRWLockShared(&save_lock);
         const int in = InterlockedCompareExchange(&state, 0, 0) == HOS_NETPLAY_IN_LOBBY;
         const int r = !in || (!play_maker && !play_have) ? -1 : play_maker ? 0 : 1;
-        if (r == 1 && text && capacity >= 13)
+        if (r == 1 && text && capacity >= 18)
             memcpy(text, play_now.scaling, 6), text[12] = (char)((play_now.modes & NP_PLAY_FRIENDLY_FIRE) != 0);
             for (int k = 0; k < 6; k++) text[6 + k] = (char)np_row_mode(&play_now, k);
+            memcpy(text + 13, &play_now.bleedout, 2), memcpy(text + 15, &play_now.fairy_recharge, 2), text[17] = (char)play_now.fairy_heal;
         ReleaseSRWLockShared(&save_lock);
         return r;
     }

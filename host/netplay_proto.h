@@ -149,12 +149,21 @@ enum {
     /* a fallen player's fairy (host/oot_death.c, Rebirth): NpFairy, 15 a second while it flies, one with on 0 when it ends (a
        Respawn). Relayed to the whole lobby; shown by those in its scene. Its player sends no poses meanwhile */
     NP_EV_FAIRY = 18,
+    NP_EV_FAIRY_HEAL = 19,   /* (NpFairyHeal) */
 };
 typedef struct {
     float pos[3];
-    uint8_t on, charge, spare[2];   /* (charge: 0 to 255, its healing's to come) */
+    uint8_t on, charge, spare[2];   /* (charge: 0 to 255, whole: a touch heals; spare[0] NP_FAIRY_DOWN with on 0: its player is
+                                       down, no fairy, said twice a second: fairies heal the standing alone) */
 } NpFairy;
+#define NP_FAIRY_DOWN 1
 _Static_assert(sizeof(NpFairy) == 16, "NpFairy is sent as it is: no padding");
+/* a whole fairy's heal of the player it touched (NP_EV_FAIRY_HEAL): relayed to the whole lobby, taken by target alone (not
+   while they are down or a fairy) */
+typedef struct {
+    uint8_t target, quarters, spare[2];   /* (quarters: of a heart, the lobby's Fairy Heal Amount) */
+} NpFairyHeal;
+_Static_assert(sizeof(NpFairyHeal) == 4, "NpFairyHeal is sent as it is: no padding");
 typedef struct {
     uint8_t minion;    /* (its index in host/netplay_bosses.h npb_set_minion_name) */
     uint8_t pad[3];
@@ -163,16 +172,24 @@ typedef struct {
 _Static_assert(sizeof(NpHatch) == 16, "NpHatch is sent as it is: no padding");
 #define NP_HATCH_EVENT_MOST 16   /* (an event's entries at most) */
 typedef struct {
-    uint8_t version;     /* (4: a mode for each row, row_modes; 3: scaling in twentieths, modes (8 bytes, no row_modes); 2 (12-12,
+    uint8_t version;     /* (5: the revival rows too (bleedout, fairy_recharge, fairy_heal: 16 bytes); 4: a mode for each row, row_modes (10 bytes); 3: scaling in twentieths, modes (8 bytes, no row_modes); 2 (12-12,
                             #58): tenths, every row Times Player; 1 (12-11): whole settings 0 to 3 (x the players), taken as Add
                             Per Player) */
     uint8_t modes;       /* (NP_PLAY_MODE_*: the enemy rows' in bits 0-1, the boss rows' in bits 2-3; 0 in version 1 and 2; and
                             NP_PLAY_FROM_HOST, NP_PLAY_FRIENDLY_FIRE: a build before reads bits 0-3 alone) */
     uint8_t scaling[6];  /* (NP_PLAY_*, in twentieths of a setting (the sliders' 0.00 to 10.00 by 0.05: 0 to 200); 0 the game's own) */
     uint8_t row_modes[2];   /* (version 4: each row's NP_PLAY_MODE_*, 2 bits a row from bit 0 of the first, NP_PLAY_* order) */
+    int16_t bleedout;       /* (version 5: the seconds a fallen player stays down before their game over; -1 no end, 0 at once) */
+    uint16_t fairy_recharge;   /* (the seconds a fairy takes to charge whole) */
+    uint8_t fairy_heal;     /* (what a whole charge heals, in quarter hearts) */
+    uint8_t spare;
 } NpLobbyPlay;
-_Static_assert(sizeof(NpLobbyPlay) == 10, "NpLobbyPlay is sent as it is: no padding");
-#define NP_LOBBY_PLAY_V3 8   /* (versions 1 to 3: the first 8 bytes alone) */
+_Static_assert(sizeof(NpLobbyPlay) == 16, "NpLobbyPlay is sent as it is: no padding");
+#define NP_LOBBY_PLAY_V3 8    /* (versions 1 to 3: the first 8 bytes alone) */
+#define NP_LOBBY_PLAY_V4 10   /* (version 4: the first 10) */
+#define NP_BLEEDOUT_NONE (-1)
+#define NP_FAIRY_RECHARGE_DEFAULT 30
+#define NP_FAIRY_HEAL_DEFAULT 12
 static inline unsigned np_row_mode(const NpLobbyPlay *p, int row) { return (unsigned)((p->row_modes[0] | p->row_modes[1] << 8) >> (2 * row)) & 3u; }
 static inline void np_set_row_mode(NpLobbyPlay *p, int row, unsigned mode) {
     unsigned m = (unsigned)(p->row_modes[0] | p->row_modes[1] << 8);

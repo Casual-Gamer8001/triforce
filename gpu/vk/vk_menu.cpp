@@ -198,7 +198,8 @@ enum MenuTab {
     TAB_DLSS5 = TAB_RT + 1,           // ((Triforce) Graphics' DLSS 5 settings: the DLSS 5 model's tuning rows, dlss5_shown)
     TAB_NP_ENEMY = TAB_DLSS5 + 1,     // ((Triforce) NetPlay's Enemy Settings and Boss Settings: each scaling row and its Scale row
     TAB_NP_BOSS = TAB_NP_ENEMY + 1,
-    TAB_HIDDEN = TAB_NP_BOSS + 1    // ((Triforce, options_version 7) saved values a merged row stands for: never shown, merged_rows.h)
+    TAB_NP_REVIVE = TAB_NP_BOSS + 1,  // ((Triforce) NetPlay's Revival Settings: the bleedout and the fairy's rows
+    TAB_HIDDEN = TAB_NP_REVIVE + 1    // ((Triforce, options_version 7) saved values a merged row stands for: never shown, merged_rows.h)
 };
 /// (a slot for every tab and page that shows rows: tab_selected, and the rows' scrolling, scroll_at and its kin)
 constexpr int kTabSlots = TAB_HIDDEN;
@@ -242,7 +243,8 @@ constexpr char kTogglesRow[] = "Hold to toggle";
 constexpr char kRtRow[] = "Ray tracing settings";   // ((Triforce, 12-08))
 constexpr char kDlss5Row[] = "DLSS 5 settings";
 constexpr char kNpEnemyRow[] = "Enemy Settings";   // ((Triforce) NetPlay's two pages
-constexpr char kNpBossRow[] = "Boss Settings";   // ((Triforce) the Graphics tab's row that opens the DLSS 5 page)
+constexpr char kNpBossRow[] = "Boss Settings";
+constexpr char kNpReviveRow[] = "Revival Settings";   // ((Triforce) the Graphics tab's row that opens the DLSS 5 page)
 struct SubPage {
     MenuTab page, tab;
     const char* row;     // (the row that opens it, on tab)
@@ -260,6 +262,7 @@ constexpr SubPage kSubPages[] = {
     {TAB_DLSS5, TAB_GRAPHICS, kDlss5Row, kDlss5Row},
     {TAB_NP_ENEMY, TAB_NETPLAY, kNpEnemyRow, kNpEnemyRow},
     {TAB_NP_BOSS, TAB_NETPLAY, kNpBossRow, kNpBossRow},
+    {TAB_NP_REVIVE, TAB_NETPLAY, kNpReviveRow, kNpReviveRow},
     {TAB_VRPAGE, TAB_CONTROLS, "VR Controls", "VR Controls"},   // ((Triforce VR) its rows: the hand controllers'
     {TAB_3DPAGE, TAB_DISPLAY, "3D Settings", "3D Settings"},    // ((Triforce VR) Display's 3D Style: flat screen 3D's
     {TAB_VRSET, TAB_DISPLAY, "VR Settings", "VR Settings"},     // ((Triforce VR) Display's 3D Style: the headset's view
@@ -411,6 +414,25 @@ const char* hn_np_enemy_spd(int v, int variant) { return np_scale_hint(v, varian
 const char* hn_np_boss_dmg(int v, int variant) { return np_scale_hint(v, variant, opts.np_boss_dmg_mode); }
 const char* hn_np_boss_spd(int v, int variant) { return np_scale_hint(v, variant, opts.np_boss_speed_mode); }
 const char* tx_np_server_type(int v) { return v ? "Self Host" : "Global"; }
+const char* tx_np_bleedout(int v) {
+    static char b[24];
+    if (v < 0) return "No timer";
+    if (!v) return "Instant";
+    if (v < 60) snprintf(b, sizeof b, "%d s", v);
+    else snprintf(b, sizeof b, "%d:%02d", v / 60, v % 60);
+    return b;
+}
+const char* tx_np_seconds(int v) {
+    static char b[24];
+    snprintf(b, sizeof b, "%d s", v);
+    return b;
+}
+const char* tx_np_hearts(int v) {   // (quarter hearts)
+    static char b[24];
+    if (v % 4) snprintf(b, sizeof b, "%d.%02d hearts", v / 4, v % 4 * 25);
+    else snprintf(b, sizeof b, v == 4 ? "%d heart" : "%d hearts", v / 4);
+    return b;
+}
 const char* tx_aim_view(int v) { return v ? "First person" : "Third person"; }
 const char* tx_radial_dpad(int v) { return v == 1 ? "Off" : v == 2 ? "Assignable" : v == 3 ? "Assignable+Navi" : "Default"; }
 const char* tx_dlssg(int v) { return v == 1 ? "2x" : v == 2 ? "3x" : v == 3 ? "4x" : "Off"; }
@@ -3407,6 +3429,17 @@ Row rows[] = {
      "np_boss_speed_scale"},
     {TAB_NP_BOSS, "Speed Scale", &opts.np_boss_speed_mode, 0, 2, 1, tx_np_scale_mode,
      "How Speed Modifier counts the players in the map. The host's choice: in another's session, theirs shows here.", hn_np_scale_mode, false, true, -1, false, "np_boss_speed_mode"},
+    {TAB_NETPLAY, kNpReviveRow, nullptr, 0, 0, 0, nullptr, "What happens when a player falls: how long they stay down, and their fairy."},
+    {TAB_NP_REVIVE, "Bleedout Timer", &opts.np_bleedout, -1, 2000, 1, tx_np_bleedout,
+     "How long a fallen player stays down before their game over comes anyway. No timer: as long as they like. Instant: the "
+     "game's own game over at once. The host's choice: in another's session, theirs shows here.", nullptr, false, true, -1, false,
+     "np_bleedout"},
+    {TAB_NP_REVIVE, "Fairy Recharge Time", &opts.np_fairy_recharge, 5, 600, 5, tx_np_seconds,
+     "How long a fallen player's fairy takes to charge whole, to heal another player. The host's choice: in another's session, "
+     "theirs shows here.", nullptr, false, true, -1, false, "np_fairy_recharge"},
+    {TAB_NP_REVIVE, "Fairy Heal Amount", &opts.np_fairy_heal, 1, 80, 1, tx_np_hearts,
+     "How much a whole charge heals the player the fairy touches. The host's choice: in another's session, theirs shows here.",
+     nullptr, false, true, -1, false, "np_fairy_heal"},
     MENU_HEADING(TAB_NETPLAY, "Status"),
     {TAB_NETPLAY, kNetStatus, nullptr, 0, 0, 0, nullptr, ""},
     {TAB_NETPLAY, kNetTeleport, nullptr, 0, 0, 0, nullptr,
@@ -5574,8 +5607,8 @@ int scrolled_to[kTabSlots];
     for (int& s : scrolled_to) s = -1;
     return true;
 }();
-static_assert(kTabSlots == 24, "a slot for each tab ((Triforce) NetPlay's too), the Motion page, ((Triforce VR)) the three VR pages, the Controls page, the Remembered page, the Simulated turf page and "
-                               "the pages of kSubPages after it ((Triforce, 12-08) the Ray tracing page, the DLSS 5 page, then NetPlay's Enemy and Boss Settings)");
+static_assert(kTabSlots == 25, "a slot for each tab ((Triforce) NetPlay's too), the Motion page, ((Triforce VR)) the three VR pages, the Controls page, the Remembered page, the Simulated turf page and "
+                               "the pages of kSubPages after it ((Triforce, 12-08) the Ray tracing page, the DLSS 5 page, then NetPlay's Enemy, Boss and Revival Settings)");
 float scroll_want[kTabSlots];   // (where scroll_at is going: the wheel moves it, a new selection too)
 // ((Triforce) the page slider: the scroll bar beside a list (scroll_bar), taken by the mouse. The owner: "I want you to make
 // that accessible for mouse. So when a player clicks that, it should be able to move up or down. How a normal touch slider
@@ -6206,7 +6239,7 @@ int net_tp_pick(int id, int way, std::string* name) {
 int net_play_value(const int* value, int* shown) {
     static int64_t asked_at = 0;
     static int have = -1;
-    static unsigned char p[13];
+    static unsigned char p[18];
     const int64_t now = prof_now();
     if (now - asked_at > 100000000LL) {
         asked_at = now;
@@ -6221,6 +6254,17 @@ int net_play_value(const int* value, int* shown) {
     for (int k = 0; k < 6; k++)
         if (value == modes[k]) return *shown = p[6 + k] & 3, 1;
     if (value == &opts.np_friendly_fire) return *shown = p[12] ? 1 : 0, 1;
+    if (value == &opts.np_bleedout) {
+        int16_t b;
+        memcpy(&b, p + 13, 2);
+        return *shown = b, 1;
+    }
+    if (value == &opts.np_fairy_recharge) {
+        uint16_t r;
+        memcpy(&r, p + 15, 2);
+        return *shown = r, 1;
+    }
+    if (value == &opts.np_fairy_heal) return *shown = p[17], 1;
     return 0;
 }
 size_t net_cap(int field) { return field == HOS_NETPLAY_ADDRESS ? 127 : field == HOS_NETPLAY_PORT ? 5 : field == HOS_NETPLAY_PASSWORD ? 63 : 31; }
@@ -8942,29 +8986,61 @@ void draw_net_note(ui::Ctx& c) {
 
 // ((Triforce) NetPlay's death (host/oot_death.c): Link down, "(A) Respawn (B) Rebirth" at the bottom middle; reborn, the fairy
 // glowing where the camera looks (the screen's middle), its colour going round, and "(A) Respawn" alone
-/// (a fairy's glow at m, size times its own, its colour going round from hue)
-void draw_fairy_glow(ui::Ctx& c, ImVec2 m, float size, float hue) {
-    const float u = c.h / 720.0f * size, t = std::fmod((float)(prof_now() % 6000000000LL) / 6e9f + hue, 1.0f);
-    const float pulse = 0.85f + 0.15f * std::sin(prof_now() / 1e9f * 6.0f + hue * 6.28f);
-    float r, g, b;
-    ImGui::ColorConvertHSVtoRGB(t, 0.55f, 1.0f, r, g, b);
-    for (int i = 6; i >= 1; i--) {
-        const float k = i / 6.0f;
-        c.d->AddCircleFilled(m, 34 * u * k * pulse, ImGui::ColorConvertFloat4ToU32(ImVec4(r, g, b, 0.10f + 0.12f * (1 - k))), 32);
+/// (a fairy's glow at m, size times its own: soft (many faint rings), its colour by its charge: cyan and faint at nothing,
+/// then lime, orange, and rose when whole (a touch heals). hue: kept for the call's shape)
+void draw_fairy_glow(ui::Ctx& c, ImVec2 m, float size, float hue, float charge) {
+    (void)hue;
+    static const float stops[4][3] = {{0.20f, 0.95f, 1.00f}, {0.60f, 1.00f, 0.25f}, {1.00f, 0.60f, 0.15f}, {1.00f, 0.35f, 0.55f}};
+    const float q = std::clamp(charge, 0.0f, 1.0f) * 3.0f;
+    const int i0 = std::min(2, (int)q);
+    const float f = q - (float)i0;
+    const float r = stops[i0][0] + (stops[i0 + 1][0] - stops[i0][0]) * f, g = stops[i0][1] + (stops[i0 + 1][1] - stops[i0][1]) * f,
+                b = stops[i0][2] + (stops[i0 + 1][2] - stops[i0][2]) * f;
+    const float u = c.h / 720.0f * size, pulse = 0.9f + 0.1f * std::sin(prof_now() / 1e9f * 5.0f);
+    const float strength = 0.45f + 0.55f * std::clamp(charge, 0.0f, 1.0f), reach = 42.0f + 16.0f * charge;
+    for (int i = 16; i >= 1; i--) {   // (soft: each ring faint, the middle where they pile up brightest)
+        const float k = i / 16.0f;
+        c.d->AddCircleFilled(m, reach * u * k * pulse, ImGui::ColorConvertFloat4ToU32(ImVec4(r, g, b, 0.065f * strength * (1.5f - k))), 40);
     }
-    c.d->AddCircleFilled(m, 7 * u * pulse, ui::rgba(255, 255, 255, 240), 24);
+    const ImVec4 core(0.75f + 0.25f * r, 0.75f + 0.25f * g, 0.75f + 0.25f * b, 0.55f + 0.4f * strength);
+    for (int i = 3; i >= 1; i--)   // (its middle: a thin soft rim)
+        c.d->AddCircleFilled(m, (13.0f + 0.6f * i) * u * pulse, ImGui::ColorConvertFloat4ToU32(ImVec4(core.x, core.y, core.z, core.w * 0.35f)), 32);
+    c.d->AddCircleFilled(m, 13.0f * u * pulse, ImGui::ColorConvertFloat4ToU32(core), 32);
 }
 /// ((Triforce) the others' fairies in our map, where they are on the picture (host->netplay HOS_NETPLAY_FAIRIES)
-int net_fairies(float out[16 * 4]) {
-    return net_usable() ? host->netplay(HOS_NETPLAY_FAIRIES, 0, reinterpret_cast<char*>(out), 16 * 16) : 0;
+int net_fairies(float out[16 * 5]) {
+    return net_usable() ? host->netplay(HOS_NETPLAY_FAIRIES, 0, reinterpret_cast<char*>(out), 16 * 20) : 0;
 }
-void draw_net_respawn(ui::Ctx& c, int state) {
+void draw_net_respawn(ui::Ctx& c, int state_bits, int bleed_ms) {
+    const int state = state_bits & 3, revives = (state_bits & 4) != 0;   // ((Triforce) a Fairy in a bottle: A revives, rose
+    const bool locked = (state_bits & 8) != 0;   // ((Triforce) a boss's room, another standing: Respawn locked, dimmed
     ImFont* strong = c.f.strong ? c.f.strong : c.f.body;
     if (!strong || !c.f.glyph) return;
     const float u = c.h / 720.0f, px = 30 * u, gpx = 40 * u, gap = 8 * u, space = 48 * u;
-    if (state == 2) draw_fairy_glow(c, ImVec2(c.w * 0.5f, c.h * 0.5f), 1.0f, 0.0f);
+    if (bleed_ms >= 0) {   // ((Triforce) the Bleedout Timer's time left: a banner down from the top, as the NetPlay notice's
+        static int64_t shown_at = 0, seen = 0;
+        const int64_t now = prof_now();
+        if (!seen || now - seen > 300000000LL) shown_at = now;
+        seen = now;
+        const float k = std::min(1.0f, (float)(now - shown_at) / 350e6f), in = 1 - (1 - k) * (1 - k), s2 = c.s, pad = 22 * s2;
+        const int sec = (bleed_ms + 999) / 1000;
+        char t[32];
+        if (sec >= 60) snprintf(t, sizeof t, "%dm %02ds", sec / 60, sec % 60);
+        else snprintf(t, sizeof t, "%ds", sec);
+        const float tpx = 15 * s2, vpx = 30 * s2;
+        const ImVec2 vs = ui::size_of(strong, vpx, t), hs = ui::size_of(strong, tpx, "Bleeding Out:");
+        const float w = std::max(std::max(vs.x, hs.x) + 2 * pad, 260 * s2), h = hs.y + vs.y + 2 * pad + 8 * s2;
+        const ImVec2 a0((c.w - w) * 0.5f, -h + (h + 34 * s2) * in), b0(a0.x + w, a0.y + h);
+        ui::plate(c, a0, b0, true);
+        c.d->AddRect(a0, b0, ui::alpha(ui::kGoldHi, 0.9f), 0, 0, std::max(1.5f, 1.6f * s2));
+        c.d->AddText(strong, tpx, ImVec2(a0.x + (w - hs.x) * 0.5f, a0.y + pad), ui::kGoldHi, "Bleeding Out:");
+        c.d->AddText(strong, vpx, ImVec2(a0.x + (w - vs.x) * 0.5f, a0.y + pad + hs.y + 8 * s2),
+                     sec <= 10 ? ui::rgba(255, 90, 80, 255) : ui::kInkBright, t);
+    }
+    if (state == 2)
+        draw_fairy_glow(c, ImVec2(c.w * 0.5f, c.h * 0.5f), 1.0f, 0.0f, net_usable() ? host->netplay(HOS_NETPLAY_CHARGE, 0, nullptr, 0) / 255.0f : 1.0f);
     const char* const glyph[2] = {ui::kIconA, ui::kIconB};
-    const char* const word[2] = {"Respawn", "Rebirth"};
+    const char* const word[2] = {revives ? "Revive" : "Respawn", "Rebirth"};
     const int n = state == 1 ? 2 : 1;
     float w = 0;
     for (int i = 0; i < n; i++) w += ui::size_of(c.f.glyph, gpx, glyph[i]).x + gap + ui::size_of(strong, px, word[i]).x + (i ? space : 0);
@@ -8973,11 +9049,19 @@ void draw_net_respawn(ui::Ctx& c, int state) {
     for (int i = 0; i < n; i++) {
         const ImVec2 gs = ui::size_of(c.f.glyph, gpx, glyph[i]), ts = ui::size_of(strong, px, word[i]);
         c.d->AddText(c.f.glyph, gpx, ImVec2(x + 2 * u, cy - gs.y * 0.5f + 2 * u), ui::rgba(0, 0, 0, 200), glyph[i]);
-        c.d->AddText(c.f.glyph, gpx, ImVec2(x, cy - gs.y * 0.5f), ui::rgba(250, 250, 250, 255), glyph[i]);
+        c.d->AddText(c.f.glyph, gpx, ImVec2(x, cy - gs.y * 0.5f), i == 0 && locked ? ui::rgba(250, 250, 250, 90) : ui::rgba(250, 250, 250, 255), glyph[i]);
         x += gs.x + gap;
         c.d->AddText(strong, px, ImVec2(x + 2 * u, cy - ts.y * 0.5f + 2 * u), ui::rgba(0, 0, 0, 200), word[i]);
-        c.d->AddText(strong, px, ImVec2(x, cy - ts.y * 0.5f), ui::rgba(250, 250, 250, 255), word[i]);
+        c.d->AddText(strong, px, ImVec2(x, cy - ts.y * 0.5f), i == 0 && revives ? ui::rgba(255, 90, 140, 255) : i == 0 && locked ? ui::rgba(250, 250, 250, 90)
+                                                                                                         : ui::rgba(250, 250, 250, 255), word[i]);
         x += ts.x + space;
+    }
+    if (locked) {   // (why: under the row)
+        const char* why = "Wait for a revive";
+        const float wpx = 20 * u;
+        const ImVec2 ws = ui::size_of(strong, wpx, why);
+        c.d->AddText(strong, wpx, ImVec2((c.w - ws.x) * 0.5f + 2 * u, cy + 26 * u + 2 * u), ui::rgba(0, 0, 0, 200), why);
+        c.d->AddText(strong, wpx, ImVec2((c.w - ws.x) * 0.5f, cy + 26 * u), ui::rgba(255, 200, 120, 255), why);
     }
 }
 
@@ -12369,7 +12453,7 @@ static void bridge_fill(int i, MkwVkSetting* out) {
     static const char* const tabs[] = {"display", "graphics", "performance", "audio", "controls", "gameplay", "system", "netplay", "debug",
                                        "motion", "controls", "display", "display",   // ((Triforce VR) VR Controls, 3D Settings, VR Settings
                                        "controls", "graphics", "graphics", "display", "display", "audio", "controls", "graphics", "graphics",
-                                       "netplay", "netplay", "hidden"};   // ((Triforce) NetPlay's Enemy and Boss Settings
+                                       "netplay", "netplay", "netplay", "hidden"};   // ((Triforce) NetPlay's Enemy, Boss and Revival Settings
     static_assert(sizeof tabs / sizeof tabs[0] == TAB_HIDDEN + 1, "a name for each MenuTab");
     const Row& r = rows[i];
     *out = MkwVkSetting{};
@@ -14492,7 +14576,7 @@ struct Showing {
     bool backdrop = false;   // ((Triforce) the N64 menu's backdrop over the game's pause menu (radial_menu_n64_backdrop)
 };
 MkwVkBench overlay_bench;   // ((Triforce) benchmark mode: its panel over everything else)
-float net_fairy_at[16 * 4];   // ((Triforce) the others' fairies as showing_now read them
+float net_fairy_at[16 * 5];   // ((Triforce) the others' fairies as showing_now read them
 Showing showing_now() {
     Showing s;
     s.start = startup_on.load(std::memory_order_acquire);
@@ -14563,8 +14647,10 @@ void draw_overlays(uint32_t w, uint32_t h, const Showing& s, ImDrawList* under) 
     if (s.earned) draw_ach_notice(c);   // ((Triforce, 11-23) flat on top, as the notice
     else if (s.vr_tip) draw_vr_tip(c);
     else if (s.net_note) draw_net_note(c);
-    for (int i = 0; i < s.net_fairies; i++) draw_fairy_glow(c, ImVec2(net_fairy_at[i * 4] * c.w, net_fairy_at[i * 4 + 1] * c.h), net_fairy_at[i * 4 + 2], net_fairy_at[i * 4 + 3]);
-    if (s.net_down) draw_net_respawn(c, s.net_down);
+    for (int i = 0; i < s.net_fairies; i++)
+        draw_fairy_glow(c, ImVec2(net_fairy_at[i * 5] * c.w, net_fairy_at[i * 5 + 1] * c.h), net_fairy_at[i * 5 + 2], net_fairy_at[i * 5 + 3],
+                        net_fairy_at[i * 5 + 4]);
+    if (s.net_down) draw_net_respawn(c, s.net_down, net_usable() ? host->netplay(HOS_NETPLAY_BLEED, 0, nullptr, 0) : -1);
     {   // ((Triforce) the radial menus and the D-pad's items in a list of their own: over the window after the rest, and onto
         // VR's HUD panel (vk_imgui.h extra_list, vk_xr.cpp overlay_onto_hud))
         static ImDrawList* list = nullptr;

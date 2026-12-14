@@ -434,6 +434,9 @@ enum { HOS_OPT_NP_FRIENDLY_FIRE = 480, HOS_OPT_NP_SCALING = 481, HOS_OPT_NP_ENEM
    HOS_OPT_NP_BOSS_SCALE_MODE are the HP rows'; these the damage and speed rows', NP_PLAY_MODE_* */
 enum { HOS_OPT_NP_ENEMY_DMG_MODE = 489, HOS_OPT_NP_ENEMY_SPEED_MODE = 490, HOS_OPT_NP_BOSS_DMG_MODE = 491,
        HOS_OPT_NP_BOSS_SPEED_MODE = 492 };
+/* ((Triforce) the Revival Settings page: the bleedout's seconds (-1 none, 0 at once, to 2000), a fairy's recharge seconds (5 to
+   600), its heal in quarter hearts (1 to 80) */
+enum { HOS_OPT_NP_BLEEDOUT = 493, HOS_OPT_NP_FAIRY_RECHARGE = 494, HOS_OPT_NP_FAIRY_HEAL = 495 };
 /* ((Triforce) 11-24) A bug capture's settings changed from the defaults (host/bug_capture.c, capture.txt; 286 to 289 the bug
    capture's). HOS_OPT_BUG_SETTINGS, option_set 1: the menu writes down its rows that are not at their defaults, as it shows
    them, "Name: value (default: value)" a line each, or one line that says none is; option: the next byte of that text,
@@ -631,7 +634,9 @@ enum { HOS_NETPLAY_GET, HOS_NETPLAY_SET, HOS_NETPLAY_CONNECT, HOS_NETPLAY_DISCON
           code field's code */
        HOS_NETPLAY_CODE, HOS_NETPLAY_JOIN_CODE,
        HOS_NETPLAY_DOWN,
-       HOS_NETPLAY_FAIRIES };   /* ((Triforce) the others' fairies on the picture: 16 bytes each (x, y 0 to 1, size, hue), the count */   /* ((Triforce) 1 while our Link is down in a lobby, the game over held until Respawn (host/oot_death.c) */
+       HOS_NETPLAY_FAIRIES,   /* (20 bytes each now: and its charge, 0 to 1) */
+       HOS_NETPLAY_BLEED,
+       HOS_NETPLAY_CHARGE };   /* ((Triforce) our fairy's charge, 0 to 255 */   /* ((Triforce) down: the bleedout's milliseconds left, -1 none */   /* ((Triforce) the others' fairies on the picture: 16 bytes each (x, y 0 to 1, size, hue), the count */   /* ((Triforce) 1 while our Link is down in a lobby, the game over held until Respawn (host/oot_death.c) */
 /* ((Triforce) the Teleport to row: _TP_PICK field = player | (way + 1) << 8 (way -1, 0, 1), answers the player that way (0 none)
    and their name into text; _TP_GO field = the player: teleport there (host/netplay_tp.c); _TP_LINE: what it came to */
 enum { HOS_NETPLAY_ADDRESS, HOS_NETPLAY_PORT, HOS_NETPLAY_LOBBY, HOS_NETPLAY_PASSWORD, HOS_NETPLAY_NAME, HOS_NETPLAY_JOIN,

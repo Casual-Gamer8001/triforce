@@ -803,6 +803,32 @@ int hos_netplay_equip_skip(Ctx *c) {
     return name && ok(name, 10) && !memcmp(GP(name), "NetPuppet_", 10);
 }
 
+/* ((Triforce) a fairy's heal (host/netplay.c NP_EV_FAIRY_HEAL): that many of the game's recovery hearts (Obj_Heart) made on our
+   Link, one a frame, for the game to take as it takes any: its heal, its sound and the HUD's hearts filling */
+#define HEART_SLOTS 8
+static int hearts_wanted;
+static Slot heart_slot[HEART_SLOTS];
+void hos_netplay_give_hearts(int n) {
+    if (n > 0) __atomic_add_fetch(&hearts_wanted, n > 20 ? 20 : n, __ATOMIC_RELAXED);
+}
+static void hearts_frame(Ctx *c, const float link[3], const float rot[9]) {
+    for (int k = 0; k < HEART_SLOTS; k++) {
+        Slot *s = &heart_slot[k];
+        if (s->phase == ASKED) {
+            poll_asked(c, s, -1 - k);
+            if (s->phase == LIVE) s->phase = FREE, s->actor = 0;   /* (the game's now: taken, or gone in time) */
+            else if (s->phase == FAILED) s->phase = FREE;
+        }
+    }
+    if (__atomic_load_n(&hearts_wanted, __ATOMIC_RELAXED) <= 0) return;
+    for (int k = 0; k < HEART_SLOTS; k++)
+        if (heart_slot[k].phase == FREE) {
+            const float at[3] = {link[0], link[1] + 0.6f, link[2]};
+            if (ask(c, &heart_slot[k], -1 - k, "Obj_Heart", at, rot)) __atomic_sub_fetch(&hearts_wanted, 1, __ATOMIC_RELAXED);
+            return;
+        }
+}
+
 /* the frame's head (f_83b6e300), the game's thread, once a frame */
 void hos_netplay_frame(Ctx *c) {
     static int checked, hands_probe;
@@ -842,6 +868,7 @@ void hos_netplay_frame(Ctx *c) {
             if (!is_root && !said++) hos_log("netplay: the game's root heap is not where it was: its free memory not known");
         }
     }
+    hearts_frame(c, link, link_rot);
     hos_netplay_save_frame(c, event, map_since, scene_now, variant_now);
     hos_netplay_mobs_frame(c, event, map_since, scene_now, variant_now);
     hos_netplay_spawns_frame(c, event, map_since, scene_now, variant_now);

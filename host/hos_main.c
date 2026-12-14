@@ -2246,6 +2246,52 @@ static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components
         int hos_oot_death_probe_event(char out[80]);
         char ev[80];
         if (hos_oot_death_probe_event(ev)) oot_start_event(c, actor, 1, ev, says, sizeof says), hos_log("death probe: asked for %s: %s", ev, says);
+#if defined(_WIN32) || defined(__linux__)
+        {   /* (a revive: a Fairy in a bottle (theirs, or one of their slots set to it for the while), the game over let run (its
+               fairy revives him), the slot put back as it was once he is up) */
+            int hos_oot_death_revive_take(void), hos_oot_link_life(void);
+            int hos_oot_bottle_plan(uint32_t item_key[5], uint32_t valid_key[5], int valid[5], uint32_t item[5], int *borrow, uint32_t *fairy);
+            void hos_oot_death_revive_go(void), oot_link_state_at(char out[48], uint32_t at);
+            static int phase, valid[5], borrow, kept;
+            static uint32_t item_key[5], valid_key[5], item[5], fairy;
+            static int64_t at, up_at;
+            const uint64_t gdm = oot_singleton(c, OOT_GAMEDATA_SLOT);
+            const A64Fn enum_set = a64_lookup(0x80400980ULL);
+            if (!phase && hos_oot_death_revive_take()) {
+                kept = hos_oot_bottle_plan(item_key, valid_key, valid, item, &borrow, &fairy) && gdm && enum_set;
+                if (kept && borrow >= 0) {
+                    const Ctx saved = *c;
+                    c->x[31] = (c->x[31] - 0x100) & ~0xfULL;
+                    c->x[0] = gdm, c->x[1] = fairy, c->x[2] = item_key[borrow], c->x[3] = 0;
+                    enum_set(c);
+                    *c = saved;
+                    if (!valid[borrow]) oot_gd_set(c, gdm, valid_key[borrow], 1, 1);
+                    phase = 1, at = now;   /* (the game over let run a frame on, the bottle set) */
+                } else if (kept) phase = 1, at = now;   /* (every slot a Fairy or the Letter: theirs it is, put back after) */
+                else hos_log("netplay death: the revive's bottles could not be read: nothing changed");
+            } else if (phase == 1) {
+                phase = 2, up_at = 0, hos_oot_death_revive_go();
+            } else if (phase == 2) {
+                char st[48];
+                oot_link_state_at(st, 0x244);
+                const int up = hos_oot_link_life() > 0 && strncmp(st, "Dead", 4) && strncmp(st, "Evt", 3);
+                if (up && !up_at) up_at = now;
+                if (!up) up_at = 0;
+                if ((up_at && now - up_at > 1500000000LL) || now - at > 30000000000LL) {
+                    for (int i = 0; kept && i < 5; i++) {   /* (all five as they were before: their own Fairy kept, the borrowed one back) */
+                        const Ctx saved = *c;
+                        c->x[31] = (c->x[31] - 0x100) & ~0xfULL;
+                        c->x[0] = gdm, c->x[1] = item[i], c->x[2] = item_key[i], c->x[3] = 0;
+                        enum_set(c);
+                        *c = saved;
+                        oot_gd_set(c, gdm, valid_key[i], (uint32_t)valid[i], 1);
+                    }
+                    hos_log("netplay death: revive %s; the bottles put back as they were", up_at ? "done" : "timed out");
+                    phase = 0;
+                }
+            }
+        }
+#endif
     }
     oot_achievements_tick(c, now);   /* ((Triforce) host/achievements.c) */
     oot_save_card_tick(c, now);      /* ((Triforce) host/save_files.c: this save file's card) */

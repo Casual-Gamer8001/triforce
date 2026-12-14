@@ -281,6 +281,9 @@ struct Options {
     int np_enemy_speed_mode = 1;
     int np_boss_dmg_mode = 1;
     int np_boss_speed_mode = 1;
+    int np_bleedout = -1;          // (Triforce) Revival Settings: the bleedout's seconds (-1 none, 0 at once)
+    int np_fairy_recharge = 30;    // (Triforce) a fairy's whole charge, in seconds
+    int np_fairy_heal = 12;        // (Triforce) what it heals, in quarter hearts
     int np_server_type = 0;        // (Triforce) NetPlay's Server Type: 0 Global (a server's address), 1 Self Host (this PC, a code)
     int ledge_jump = 1;      // (Triforce) 0 Off (the game's own), 1 Auto: running off a ledge jumps (host/oot_ledge_jump.c)
     int sprint_mode = 0;     // 0 toggle (a press starts it, the next ends it), 1 hold

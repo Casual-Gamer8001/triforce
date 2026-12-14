@@ -4,7 +4,7 @@ Life step's hook S (host/netplay.c the network, host/netplay_mobs.c the game's t
 gpu/vk the rows; no game).
 
 - The protocol: NP_EV_LOBBY_PLAY is an event kind of its own (not an enemies' one: every server relays it to the lobby), its
-  entry NpLobbyPlay of 10 bytes (a version 3's 8 still read); NpRules stays 4 bytes (the servers check its size).
+  entry NpLobbyPlay of 16 bytes (a version 3's 8 and a 4's 10 still read); NpRules stays 4 bytes (the servers check its size).
 - The harness builds host/netplay_mobs_hooks.c and runs hook S: an enemy's sum divided by its percent with the rest carried
   to its next step in hundredths (1 + 1 at 200%: 0 then 1; 140%: 0, 1, 1, ...), our Link's multiplied the same way, a heal or
   nothing left alone, a component not listed or a table not published lately left alone, a slot taken by another component starts
@@ -129,8 +129,8 @@ def build_and_run(cc, tmp):
 
 def sources():
     proto = (HOST / "netplay_proto.h").read_text(encoding="utf-8")
-    check("NP_EV_LOBBY_PLAY = 15," in proto and '_Static_assert(sizeof(NpLobbyPlay) == 10' in proto and "#define NP_LOBBY_PLAY_V3 8" in proto,
-          "netplay_proto.h: NP_EV_LOBBY_PLAY is not 15, or NpLobbyPlay not 10 bytes (a version 3's 8)")
+    check("NP_EV_LOBBY_PLAY = 15," in proto and '_Static_assert(sizeof(NpLobbyPlay) == 16' in proto and "#define NP_LOBBY_PLAY_V3 8" in proto and "#define NP_LOBBY_PLAY_V4 10" in proto,
+          "netplay_proto.h: NP_EV_LOBBY_PLAY is not 15, or NpLobbyPlay not 16 bytes (a version 3's 8, a 4's 10)")
     check('_Static_assert(sizeof(NpRules)' not in proto or 'sizeof(NpRules) == 4' in proto, "netplay_proto.h: NpRules changed size")
     entry = proto[proto.index("static inline size_t np_obj_entry"):]
     entry = entry[:entry.index("\n}") + 2]
@@ -152,8 +152,8 @@ def sources():
     check("play_maker = play_making, play_making = 0, play_have = play_maker" in joined, "netplay.c: a join keeps another lobby's play")
     recv = net[net.index("(p[1] | p[2] << 8) == NP_EV_LOBBY_PLAY"):]
     recv = recv[:recv.index("} else if")]
-    check("!play_maker" in recv and "lp.version == 4 : lp.version >= 1 && lp.version <= 3;" in recv and "v <= NP_PLAY_STEPS_MOST ? v : 0" in recv and
-          "lp.version == 1 ? (v <= 3 ? 20 * v : 0) : lp.version == 2 ? (v <= 100 ? 2 * v : 0)" in recv and "mine.version = 4;" in make and
+    check("!play_maker" in recv and "lp.version == 5 : n == 3 + NP_LOBBY_PLAY_V4 ? lp.version == 4 : lp.version >= 1 && lp.version <= 3;" in recv and "v <= NP_PLAY_STEPS_MOST ? v : 0" in recv and
+          "lp.version == 1 ? (v <= 3 ? 20 * v : 0) : lp.version == 2 ? (v <= 100 ? 2 * v : 0)" in recv and "mine.version = 5;" in make and '"np_bleedout"' in make and '"np_fairy_recharge"' in make and '"np_fairy_heal"' in make and
           "(v + 2) / 5" in make and "np_set_row_mode(&mine, k," in make and "np_set_row_mode(&lp, k," in recv,
           "netplay.c: the maker takes another's play, or one unchecked")
     say = net[net.index("(the lobby's play: said by its maker every 3 s"):]
@@ -235,7 +235,7 @@ def main():
     if failures:
         print("%d FAILED" % len(failures))
         return 1
-    print("PASS: netplay scaling: the protocol (a kind of its own, 10 bytes, a scale mode a row, NpRules as it was), hook S (an enemy's damage divided "
+    print("PASS: netplay scaling: the protocol (a kind of its own, 16 bytes, a scale mode a row, NpRules as it was), hook S (an enemy's damage divided "
           "with its rest carried, our Link's multiplied, a heal, an unlisted or stale one, a slot's new carry), the network (made "
           "with the six rows, said every 3 s by the maker or one holder, a join forgets), the game's side and the six rows")
     return 0
