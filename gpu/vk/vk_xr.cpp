@@ -414,6 +414,59 @@ void split(std::string &s, std::vector<const char *> &out) {
 // ((Triforce VR) VR on by a VR server running as the game starts (vr_server.h), decided when the instance is made
 extern "C" int vk_xr_row_on(void) { return vr_server_running(); }
 
+#ifdef _WIN32
+namespace {
+/// ((Triforce VR) Windows: the runtimes of the VR servers running now, from those the system lists (HKLM
+/// SOFTWARE\\Khronos\\OpenXR\\1\\AvailableRuntimes: each a manifest's path), not only the one it calls active, in the order tried:
+/// Virtual Desktop's (VDXR), Meta's (Link), SteamVR's last (12-14: a streamer's own runtime first, no layer between; SteamVR
+/// the last step). Meta's service runs in the background: a runtime that finds no headset gives way to the next (init). Empty:
+/// none of them, or none listed (the loader's own choice)
+std::vector<std::pair<std::string, std::string>> windows_runtimes() {
+    std::vector<std::pair<std::string, std::string>> out;
+    /* (each kind's manifest known by what its path holds, lower case: SteamVR's steamxr_win64.json; Virtual Desktop's VDXR under
+       its Streamer's folder; Meta's oculus_openxr_64.json under Oculus) */
+    struct Kind { const wchar_t *exe; const char *name, *file, *file2; };
+    static const Kind kinds[] = {{L"VirtualDesktop.Streamer.exe", "Virtual Desktop (VDXR)", "virtualdesktop", "virtual desktop"},
+                                 {L"OVRServer_x64.exe", "Meta (Link)", "oculus", nullptr},
+                                 {L"vrserver.exe", "SteamVR", "steamxr", nullptr}};
+    bool runs[3] = {false, false, false};
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap != INVALID_HANDLE_VALUE) {
+        PROCESSENTRY32W pe;
+        pe.dwSize = sizeof pe;
+        for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe))
+            for (int k = 0; k < 3; k++) runs[k] |= _wcsicmp(pe.szExeFile, kinds[k].exe) == 0;
+        CloseHandle(snap);
+    }
+    std::vector<std::string> listed;
+    HKEY key;
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "SOFTWARE\\Khronos\\OpenXR\\1\\AvailableRuntimes", 0, KEY_READ, &key) == ERROR_SUCCESS) {
+        char name[1024];
+        for (DWORD i = 0;; i++) {
+            DWORD len = sizeof name, type = 0, data = 0, dlen = sizeof data;
+            if (RegEnumValueA(key, i, name, &len, NULL, &type, (BYTE *)&data, &dlen) != ERROR_SUCCESS) break;
+            if (type == REG_DWORD && data == 0) listed.push_back(name);   // (0: the runtime enabled)
+        }
+        RegCloseKey(key);
+    }
+    for (int k = 0; k < 3; k++) {
+        if (!runs[k]) continue;
+        bool found = false;
+        for (const std::string &m : listed) {
+            std::string low = m;
+            for (char &ch : low) ch = (char)std::tolower((unsigned char)ch);
+            const bool named = low.find(kinds[k].file) != std::string::npos || (kinds[k].file2 && low.find(kinds[k].file2) != std::string::npos);
+            if (!named || !plat_file_exists(m.c_str())) continue;
+            out.push_back({m, kinds[k].name}), found = true;
+            break;
+        }
+        if (!found) rt_log("vr: %s runs, its runtime not among the system's", kinds[k].name);
+    }
+    return out;
+}
+}   // namespace
+#endif
+
 #ifndef _WIN32
 namespace {
 /// ((Triforce VR) Linux: the VR server running now and its own runtime manifest, read through the process (/proc/<pid>/root, so
@@ -539,6 +592,25 @@ bool init() {
         }
     }
     if (!lib) lib = plat_lib_open("openxr_loader.dll");
+    // ((Triforce VR) the running servers' runtimes, not only the one the system calls active (windows_runtimes), each tried in
+    // turn: a Quest on Meta's Link or Virtual Desktop needs no SteamVR. XR_RUNTIME_JSON set: as named, alone
+    std::vector<std::pair<std::string, std::string>> runtimes;
+    size_t runtime_at = 0;
+    {
+        char named[8];
+        if (!plat_getenv("XR_RUNTIME_JSON", named, sizeof named)) runtimes = windows_runtimes();
+    }
+    const auto use_runtime = [&](size_t i) {
+        plat_setenv("XR_RUNTIME_JSON", runtimes[i].first.c_str());
+        SetEnvironmentVariableA("XR_RUNTIME_JSON", runtimes[i].first.c_str());   // (the loader reads the system's copy)
+        rt_log("vr: %s runs: its runtime %s", runtimes[i].second.c_str(), runtimes[i].first.c_str());
+    };
+    if (!runtimes.empty()) use_runtime(0);
+    const auto next_runtime = [&]() {   // (a runtime with no Vulkan or no headset: the next, while there is one)
+        if (runtime_at + 1 >= runtimes.size()) return false;
+        use_runtime(++runtime_at);
+        return true;
+    };
 #else
     // ((Triforce VR) The VR server running decides (running_runtime), never waited for: none, and the game starts on the
     // flat screen rather than wait on a runtime with no server (the loader's choice can hang there). Its own manifest is used,
@@ -554,6 +626,7 @@ bool init() {
         rt_log("vr: %s runs: its runtime %s", who.c_str(), manifest.empty() ? "as the system registers it" : manifest.c_str());
     }
     void *lib = plat_lib_open("libopenxr_loader.so.1");
+    const auto next_runtime = []() { return false; };   // (Linux: the running server's own, decided above)
 #endif
     if (lib) x.gipa = (PFN_xrGetInstanceProcAddr)plat_lib_sym(lib, "xrGetInstanceProcAddr");
     if (!x.gipa) {
@@ -568,6 +641,8 @@ bool init() {
         rt_log("vr: the OpenXR loader lacks xrCreateInstance: VR off");
         return false;
     }
+try_runtime:   // ((Triforce VR) Windows: again with the next running server's runtime (next_runtime)
+    x.cylinder = x.hand_ext = x.hand_src_ext = false;
     uint32_t n = 0;
     enumerate(nullptr, 0, &n, nullptr);
     std::vector<XrExtensionProperties> exts(n, {XR_TYPE_EXTENSION_PROPERTIES});
@@ -588,7 +663,9 @@ bool init() {
     x.hand_src_ext = x.hand_src_ext && x.hand_ext;
     if (!x.cylinder) rt_log("vr: the runtime has no %s: the screen stays flat", XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME);
     if (!vulkan) {
-        rt_log("vr: the OpenXR runtime has no %s (is its server running?): VR off", XR_KHR_VULKAN_ENABLE_EXTENSION_NAME);
+        const bool again = next_runtime();
+        rt_log("vr: the OpenXR runtime has no %s (is its server running?)%s", XR_KHR_VULKAN_ENABLE_EXTENSION_NAME, again ? ": the next one" : ": VR off");
+        if (again) goto try_runtime;
         return false;
     }
     std::vector<const char *> want = {XR_KHR_VULKAN_ENABLE_EXTENSION_NAME};
@@ -604,7 +681,10 @@ bool init() {
     ci.enabledExtensionNames = want.data();
     XrResult r = create(&ci, &x.instance);
     if (XR_FAILED(r)) {
-        rt_log("vr: xrCreateInstance failed (%d; is the runtime's server running and the headset connected?): VR off", (int)r);
+        const bool again = next_runtime();
+        rt_log("vr: xrCreateInstance failed (%d; is the runtime's server running and the headset connected?)%s", (int)r,
+               again ? ": the next one" : ": VR off");
+        if (again) goto try_runtime;
         return false;
     }
 #define XR_LOAD(f) x.gipa(x.instance, #f, (PFN_xrVoidFunction *)&x.f);
@@ -616,9 +696,11 @@ bool init() {
     sg.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
     r = x.xrGetSystem(x.instance, &sg, &x.system);
     if (XR_FAILED(r)) {
-        rt_log("vr: %s %u.%u.%u: no headset (%d): VR off", ip.runtimeName, XR_VERSION_MAJOR(ip.runtimeVersion),
-               XR_VERSION_MINOR(ip.runtimeVersion), XR_VERSION_PATCH(ip.runtimeVersion), (int)r);
         x.xrDestroyInstance(x.instance), x.instance = XR_NULL_HANDLE;
+        const bool again = next_runtime();   // (Meta's service running with no Quest on Link: the next one)
+        rt_log("vr: %s %u.%u.%u: no headset (%d)%s", ip.runtimeName, XR_VERSION_MAJOR(ip.runtimeVersion),
+               XR_VERSION_MINOR(ip.runtimeVersion), XR_VERSION_PATCH(ip.runtimeVersion), (int)r, again ? ": the next one" : ": VR off");
+        if (again) goto try_runtime;
         return false;
     }
     XrSystemProperties sp{XR_TYPE_SYSTEM_PROPERTIES};
