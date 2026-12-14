@@ -91,7 +91,7 @@ static int32_t link_life(void) {
 /* host/oot_opening.c: each event request (mode 0) and timeline start (mode 1), by name (the probe's) */
 void hos_oot_death_event(int mode, const char *name) {
     static char last[2][80];
-    if (!probe() || !name[0] || mode < 0 || mode > 1 || !strcmp(last[mode], name)) return;
+    if (!probe() || !name[0] || mode < 0 || mode > 1 || (!strcmp(last[mode], name) && !strstr(name, "GameOver"))) return;   /* (a game over's every time) */
     strncpy(last[mode], name, sizeof last[mode] - 1);
     hos_log("death probe: %s %s", mode ? "timeline" : "event request", name);
 }

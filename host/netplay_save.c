@@ -97,7 +97,7 @@ static uint8_t told[MAX_PAGES][PAGE];
 /* (what a mirror that gave up left of ours: never told to the lobby as progress, as long as it stays as it was) */
 static uint8_t held[MAX_PAGES][PAGE];
 static int32_t *elevel, *estep, *etold, *ehold;   /* (each quest's step: ours, -1 not known; the lobby's, -1 none; told; held, -1 none) */
-static int32_t *vlocal, *vlobby, *vlast, *vtarget, *vhold;   /* (each value: ours; the lobby's; ours as last told or set; being set to;
+static int32_t *vlocal, *vlobby, *vlast, *vtarget, *vhold, *vrefused;   /* (each value: ours; the lobby's; ours as last told or set; being set to;
                                                                  an Enum's held, INT32_MIN none) */
 static uint8_t *vread, *vhas, *vpend;   /* (ours read; the lobby's heard; a set not read back yet) */
 static int64_t *vpend_at;
@@ -228,7 +228,8 @@ static void load(void) {
     list.ename = take(4ULL * ne), list.en = take(4ULL * ne), list.efirst = take(4ULL * ne), list.evals = take(4ULL * nvals);
     list.eat = take(4ULL * ne), elevel = take(4ULL * ne), estep = take(4ULL * ne), etold = take(4ULL * ne), ehold = take(4ULL * ne);
     list.vname = take(4ULL * nv), list.vtype = take(nv), list.vcls = take(nv), list.vat = take(4ULL * nv);
-    vlocal = take(4ULL * nv), vlobby = take(4ULL * nv), vlast = take(4ULL * nv), vtarget = take(4ULL * nv), vhold = take(4ULL * nv);
+    vlocal = take(4ULL * nv), vlobby = take(4ULL * nv), vlast = take(4ULL * nv), vtarget = take(4ULL * nv), vhold = take(4ULL * nv), vrefused = take(4ULL * nv);
+    for (uint32_t i = 0; vrefused && i < nv; i++) vrefused[i] = INT32_MIN;
     vread = take(nv), vhas = take(nv), vpend = take(nv), vpend_at = take(8ULL * nv);
     vhandle = take(8ULL * nv), vhandle_at = take(8ULL * nv);
     if (!list.bools || !list.keys || !list.at || !list.cls || !list.once || !list.down || !list.start || !list.ename || !list.en ||
@@ -344,6 +345,7 @@ static int value_shared(uint32_t i) {
    contents as they are) */
 static int32_t value_target(uint32_t i) {
     if (list.vtype[i]) return vhas[i] ? vlobby[i] : vlocal[i];
+    if (list.vcls[i] == V_MOST) return vhas[i] && vlobby[i] > vlocal[i] ? vlobby[i] : vlocal[i];
     const int32_t v = vhas[i] ? vlobby[i] : 0;
     if (list.vcls[i] == V_OWNED || list.vcls[i] == V_TRADE || list.vcls[i] == V_MASK) return v > 0;
     return v > 0 ? v : 0;
@@ -380,7 +382,7 @@ static void heard(void) {
                 if (k >= 0 && in[at + 5] > estep[k]) estep[k] = in[at + 5];
             } else if (kind == NP_SV_COUNT || kind == NP_SV_SET) {
                 const int32_t i = named(list.vname, list.nv, (uint32_t)v);
-                if (i >= 0) vlobby[i] = (int32_t)x, vhas[i] = 1;
+                if (i >= 0 && !(kind == NP_SV_COUNT && list.vcls[i] == V_MOST)) vlobby[i] = (int32_t)x, vhas[i] = 1;
             } else {
                 const int64_t g = place(kind == NP_SV_KEY, v);
                 if (g >= 0 && (list.cls[g] == 3) == (kind == NP_SV_DOWN)) SET(lobby, (uint32_t)g);
@@ -422,8 +424,16 @@ static int tell_lobby(const uint8_t offer[MAX_PAGES][PAGE], int all) {
         if (!vread[i] || vpend[i] || !value_shared(i)) continue;
         const int enm = list.vtype[i] != 0;
         const int32_t d = vlocal[i] - vlast[i];
-        if (!enm && d < 0 && list.vcls[i] == V_MOST) {   /* (the game took it back: not the lobby's to lose) */
+        const int most = !enm && list.vcls[i] == V_MOST;   /* (the highest kept: told as set, only above the lobby's) */
+        if (most) {
             vlast[i] = vlocal[i];
+            if (vhas[i] && vlocal[i] <= vlobby[i]) continue;
+            if (n + 9 > sizeof out) {
+                if (!hos_netplay_save_out(session, out, n)) return 0;
+                n = 0;
+            }
+            out[n] = NP_SV_SET, memcpy(out + n + 1, &list.vname[i], 4), memcpy(out + n + 5, &vlocal[i], 4), n += 9;
+            vlobby[i] = vlocal[i], vhas[i] = 1;
             continue;
         }
         if (enm ? (vhas[i] && vlocal[i] == vlobby[i] && !all) || vlocal[i] == vhold[i] : !d) continue;
@@ -493,7 +503,7 @@ static int apply(Ctx *c, uint64_t gdm, int mirror, int64_t now) {
             continue;
         }
         const int32_t to = value_target(i);
-        if (to == vlocal[i]) continue;
+        if (to == vlocal[i] || to == vrefused[i]) continue;
         uint32_t *r = list.vtype[i] ? &re : &ri;
         if (!*r) {
             left++;
@@ -553,7 +563,10 @@ void hos_netplay_save_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsi
         if (!vread[i]) continue;
         const uint64_t e = list.vtype[i] ? eents + 0x38ULL * (uint32_t)list.vat[i] : ients + 0x28ULL * (uint32_t)list.vat[i];
         vlocal[i] = (int32_t)ld32(e + 0x1c);
-        if (vpend[i] && (vlocal[i] == vtarget[i] || now - vpend_at[i] > PENDING_MOST)) vpend[i] = 0, vlast[i] = vlocal[i];
+        if (vpend[i] && (vlocal[i] == vtarget[i] || now - vpend_at[i] > PENDING_MOST)) {   /* (one the game would not take: not again) */
+            if (vlocal[i] != vtarget[i]) vrefused[i] = vtarget[i], hos_log("netplay: value 0x%08x kept %d, the game refused %d", list.vname[i], vlocal[i], vtarget[i]);
+            vpend[i] = 0, vlast[i] = vlocal[i];
+        }
     }
     started = list.n_start > 0;   /* (past the intro: the down flags read) */
     for (uint32_t k = 0; k < list.n_start; k++) started &= BIT(local, list.start[k]);
@@ -600,7 +613,7 @@ void hos_netplay_save_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsi
         session = s, phase = P_IDLE;
         memset(told, 0, sizeof told), memset(lobby, 0, sizeof lobby);
         for (uint32_t k = 0; k < list.ne; k++) estep[k] = etold[k] = -1;
-        for (uint32_t i = 0; i < list.nv; i++) vlast[i] = vlobby[i] = 0, vhas[i] = vpend[i] = 0;
+        for (uint32_t i = 0; i < list.nv; i++) vlast[i] = vlobby[i] = 0, vhas[i] = vpend[i] = 0, vrefused[i] = INT32_MIN;
         holds_clear();
         memset(&rules, 0, sizeof rules);
     }
