@@ -1289,7 +1289,8 @@ int radial_menu_pad(uint64_t *buttons, int32_t left[2], int32_t right[2], int wa
         // or C-down)
         const bool cmode = menu_rstick_c() != 0;
         const float lx = left[0] / 32767.0f, ly = left[1] / 32767.0f, rx = right[0] / 32767.0f, ry = right[1] / 32767.0f;
-        if (cmode && cur >= 0 && cur < 20 && cells) {
+        const int puttable = gear ? 20 : RADIAL_MENU_N64_CELLS;   // ((Triforce) the Equipment page's upgrades (20 on) go nowhere; every item cell does
+        if (cmode && cur >= 0 && cur < puttable && cells) {
             const int flick = rx < -0.6f ? 4 : rx > 0.6f ? 5 : ry < -0.6f ? 6 : rx * rx + ry * ry < 0.16f ? -1 : w.n64_flick;
             if (flick >= 4 && flick != w.n64_flick) {
                 const char *value = value_of(cur);
@@ -1428,7 +1429,7 @@ int radial_menu_pad(uint64_t *buttons, int32_t left[2], int32_t right[2], int wa
         w.zl_was = zl, w.zr_was = zr;
         const uint64_t dpad = *buttons & (0xfull << 12), pressed = dpad & ~w.dpad_was;
         w.dpad_was = dpad;
-        for (int d = 0; d < 4 && !turned && cur >= 0 && cur < 20 && cells; d++) {
+        for (int d = 0; d < 4 && !turned && cur >= 0 && cur < puttable && cells; d++) {
             if (!(pressed >> kDpadBit[d] & 1)) continue;
             const char *value = value_of(cur);
             if (!key_of(value)) put_refused(RADIAL_MENU_N64, used_slot);
