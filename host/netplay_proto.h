@@ -154,6 +154,9 @@ enum {
        (those of a kind whose Modifier Logic is Set Individual). Said with NP_EV_LOBBY_PLAY, by its host alone; a build of another
        table (its version) reads none of it */
     NP_EV_LOBBY_TARGETS = 20,
+    /* a standing player's bottled fairy given to a fallen one (host/oot_death.c: the bottle used by their body): NpRevive.
+       Relayed to the whole lobby; its target, still down (not a fairy), is revived by it */
+    NP_EV_REVIVE = 21,
 };
 typedef struct {
     uint8_t version;   /* (NP_TARGETS_VERSION) */
@@ -181,6 +184,10 @@ typedef struct {
     uint8_t target, quarters, spare[2];   /* (quarters: of a heart, the lobby's Fairy Heal Amount) */
 } NpFairyHeal;
 _Static_assert(sizeof(NpFairyHeal) == 4, "NpFairyHeal is sent as it is: no padding");
+typedef struct {
+    uint8_t target, spare[3];
+} NpRevive;
+_Static_assert(sizeof(NpRevive) == 4, "NpRevive is sent as it is: no padding");
 typedef struct {
     uint8_t minion;    /* (its index in host/netplay_bosses.h npb_set_minion_name) */
     uint8_t pad[3];

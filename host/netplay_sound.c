@@ -73,7 +73,9 @@ uint64_t oot_game_ptr(uint64_t a);
 #define B_FOUND 0x40
 #define B_ASSET 0x48
 #define B_HANDLES 0x80
-#define B_SIZE (B_HANDLES + 8 * PLAYING_MOST)
+#define B_FX (B_HANDLES + 8 * PLAYING_MOST)   /* ((Triforce) each fallen player's swirl's handle) */
+#define B_HUM (B_FX + 16 * PLAYERS)   /* ((Triforce) each fallen player's beacon hum's handle) */
+#define B_SIZE (B_HUM + 8 * PLAYERS)
 static uint64_t block;
 /* (a read of a pointer the game holds: anywhere in the guest window, as the game reads it (its stacks, names and users lie in
    regions of their own as well as on its heap)) */
@@ -93,6 +95,11 @@ static uint8_t ld8(uint64_t a) { return ok(a, 1) ? *(const uint8_t *)GP(a) : 0; 
 static uint64_t sound_user(uint64_t actor) {
     const uint64_t comps = actor ? ld64(actor + 0x270) : 0, xlink = comps ? ld64(comps + 0x68) : 0;
     return xlink ? ld64(xlink + 0x78) : 0;
+}
+/* ((Triforce) an actor's effect (ELink) user ([[[actor + 0x270] + 0x68] + 0x70], its flag +0x18 0x1000), 0 none */
+static uint64_t effect_user(uint64_t actor) {
+    const uint64_t comps = actor ? ld64(actor + 0x270) : 0, xlink = comps ? ld64(comps + 0x68) : 0, u = xlink ? ld64(xlink + 0x70) : 0;
+    return u && ok(u, 0x60) && (*(const uint32_t *)GP(u + 0x18) & 0x1000) && ld64(u + 0x58) ? u : 0;
 }
 /* a user's resource's name into out ("Player_Child", "Ocarina"; empty unreadable) */
 static void user_name(uint64_t user, char *out, size_t cap) {
@@ -619,6 +626,57 @@ void hos_netplay_sound_frame(Ctx *c, int event, int64_t map, uint32_t scene, uns
     }
     for (int k = 0; k < PLAYING_MOST; k++)
         if (playing[k].at && now - playing[k].at >= LONGEST_NS) stop(c, k);
+    {   /* ((Triforce) a fallen player a fairy can revive (down, not a fairy): Farore's Wind's swirl (3.2 s) on their body, one
+           started every 1.6 s, so two always play, each over the other's middle */
+        int hos_netplay_peer_fallen(int id);
+        static uint64_t fx_user[PLAYERS];
+        static int64_t fx_at[PLAYERS][2], last_at[PLAYERS];
+        for (int id = 1; id < PLAYERS; id++) {
+            const uint64_t u = self && !oot_paused() && hos_netplay_peer_fallen(id) ? effect_user(hos_netplay_puppet_actor(id)) : 0;
+            if (fx_user[id] && u != fx_user[id]) {
+                for (int k = 0; k < 2; k++)
+                    if (fx_at[id][k]) call4(c, KILL_FN, block + B_FX + 16ULL * (uint64_t)id + 8ULL * (uint64_t)k, 0, 0, 0), fx_at[id][k] = 0;
+                fx_user[id] = 0;
+            }
+            if (!u || (fx_user[id] && now - last_at[id] < 1600000000LL)) continue;
+            const uint64_t asset = asset_of(c, u, "FaroreTrigger");
+            if (!asset) continue;
+            const int k = fx_at[id][0] <= fx_at[id][1] ? 0 : 1;   /* (the older: done by now) */
+            const uint64_t h = block + B_FX + 16ULL * (uint64_t)id + 8ULL * (uint64_t)k;
+            memset(GP(h), 0, 8), *(uint8_t *)GP(h) = 0xff, *(uint16_t *)GP(h + 2) = 0xffff;
+            *(uint64_t *)GP(block + B_ASSET) = asset;
+            __atomic_store_n(&replaying, 1, __ATOMIC_RELEASE);
+            call4(c, EMIT_FN, u, block + B_ASSET, h, 0);
+            __atomic_store_n(&replaying, 0, __ATOMIC_RELEASE);
+            if (!fx_user[id]) hos_log("netplay: player %d down: the revive swirl on their body", id);
+            fx_user[id] = u, fx_at[id][k] = now, last_at[id] = now;
+        }
+        uint64_t hos_netplay_hum_actor(int id);   /* (host/netplay_puppet.c: the beacon on the body: the warp point's hum, again as it ends) */
+        static uint64_t hum_user[PLAYERS];
+        static int64_t hum_at[PLAYERS];
+        for (int id = 1; id < PLAYERS; id++) {
+            const uint64_t h = block + B_HUM + 8ULL * (uint64_t)id;
+            const uint64_t u = self && !oot_paused() ? sound_user(hos_netplay_hum_actor(id)) : 0;
+            if (hum_user[id] && u != hum_user[id]) call4(c, KILL_FN, h, 0, 0, 0), hum_user[id] = 0;
+            if (!u || now - hum_at[id] < 500000000LL) continue;
+            char names[256];
+            playing_names(u, names, sizeof names);
+            if (hum_user[id] == u && strstr(names, "Farore_WarpMarker")) continue;
+            const uint64_t asset = asset_of(c, u, "Farore_WarpMarker");
+            if (!asset) {
+                if (first("missing", "Farore_WarpMarker")) hos_log("netplay: the beacon's sound user has no Farore_WarpMarker");
+                continue;
+            }
+            if (hum_user[id]) call4(c, KILL_FN, h, 0, 0, 0);
+            memset(GP(h), 0, 8), *(uint8_t *)GP(h) = 0xff, *(uint16_t *)GP(h + 2) = 0xffff;
+            *(uint64_t *)GP(block + B_ASSET) = asset;
+            __atomic_store_n(&replaying, 1, __ATOMIC_RELEASE);
+            call4(c, EMIT_FN, u, block + B_ASSET, h, 0);
+            __atomic_store_n(&replaying, 0, __ATOMIC_RELEASE);
+            if (!hum_user[id]) hos_log("netplay: player %d down: the beacon hums", id);
+            hum_user[id] = u, hum_at[id] = now;
+        }
+    }
     if (check_user && now >= check_at) {   /* (the probe's: what the user we played on plays a moment later) */
         char names[256];
         playing_names(check_user, names, sizeof names);

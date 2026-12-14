@@ -24,7 +24,7 @@ import sarc  # noqa: E402
 
 PUPPET = "NetPuppet_%s"
 KEEP = ("ModelInfoRef", "ModelBindRef", "BoneBindRef", "LODRef",
-        "LocalDepthShadowRef", "EquipmentUserRef", "SLinkRef", "SoundFootStepRef")
+        "LocalDepthShadowRef", "EquipmentUserRef", "SLinkRef", "SoundFootStepRef", "ELinkRef")
 DEFAULTS = {
     "ActorLogicNodeRef": "Work/Logic/NodeDefinition/Node/ActorLogicSimpleActor.aidefn",
     "PreActorSettingRef": "?ActorSystem/PreActorSetting/ActorOnly.game__actor__PreActorSetting.bgyml",
@@ -166,7 +166,7 @@ def table_rows(age, rows, name, kind):
         player = next((r for r in rows if r.get("__RowId") == "Player_" + age), None)
         if player is None:
             fail("ActorInfo has no Player_%s row" % age)
-        row = {k: v for k, v in player.items() if k not in ("ActorName", "ELinkUserName")}
+        row = {k: v for k, v in player.items() if k != "ActorName"}   # (Link's effect user kept: the revive swirl plays on a fallen body)
         row["__RowId"], row["CalcRadius"], row["CoreUsedLevel"] = name, byml.F32.of(100000.0), byml.Int(0)
     else:
         row = {"__RowId": name}
@@ -186,7 +186,10 @@ def pack(data):
 # them between frames), with its animations for the fuse's blink; a thrown boomerang (the game's own homed on and hit this
 # game's enemies)
 STAND_INS = (("Item_Bomb", "NetShot_Bomb", ("ASRef", "ASInfoRef", "AnimationRef")),
-             ("Weapon_Boomerang", "NetShot_Boomerang", ()))
+             ("Weapon_Boomerang", "NetShot_Boomerang", ()),
+             ("FaroreWindWarpPoint", "NetFx_ReviveHum", ("SLinkRef",), "sound"))
+# (NetFx_ReviveHum, host/netplay_sound.c: a fallen player's beacon, the Farore's Wind warp point's hum; no model, its sound user
+# alone)
 STAND_IN_KEEP = ("ModelInfoRef", "LODRef")
 STAND_IN_DROP_INFO = ("ActorName", "ELinkUserName", "SLinkUserName")
 
@@ -203,7 +206,7 @@ def actor_param_chain(files, actor):
     return out
 
 
-def stand_in(source, name, extra, src_files):
+def stand_in(source, name, extra, src_files, sound=False):
     """(the stand-in's pack files, its ActorParam chain's paths in the source pack)"""
     chain = actor_param_chain(src_files, source)
     if not chain:
@@ -211,7 +214,7 @@ def stand_in(source, name, extra, src_files):
     components = {}
     for _, params, _ in reversed(chain):   # (the child's win)
         components.update(params.get("Components", {}))
-    if "ModelInfoRef" not in components:
+    if "ModelInfoRef" not in components and not sound:
         fail("%s's ActorParam has no ModelInfoRef" % source)
     kept = {k: components[k] for k in STAND_IN_KEEP + tuple(extra) if k in components}
     kept.update(DEFAULTS)
@@ -227,7 +230,7 @@ def stand_in(source, name, extra, src_files):
     return files, [p for p, _, _ in chain]
 
 
-def stand_in_rows(tables, source, name):
+def stand_in_rows(tables, source, name, sound=False):
     """the stand-in's rows: ActorInfo the source's, less its name, effect and sound users, run and drawn at any distance, no core
     level (as the puppets'); GameActorInfo its id alone. 0: the source has no row"""
     if any(r.get("__RowId") == name for r in tables[ACTOR_INFO]):
@@ -235,7 +238,7 @@ def stand_in_rows(tables, source, name):
     src = next((r for r in tables[ACTOR_INFO] if r.get("__RowId") == source), None)
     if src is None:
         return 0
-    row = {k: v for k, v in src.items() if k not in STAND_IN_DROP_INFO}
+    row = {k: v for k, v in src.items() if k not in STAND_IN_DROP_INFO or (sound and k == "SLinkUserName")}
     row["__RowId"], row["CalcRadius"], row["CoreUsedLevel"] = name, byml.F32.of(100000.0), byml.Int(0)
     tables[ACTOR_INFO] = sorted(tables[ACTOR_INFO] + [row], key=lambda r: r["__RowId"].encode())
     tables[GAME_ACTOR_INFO] = sorted(tables[GAME_ACTOR_INFO] + [{"__RowId": name}], key=lambda r: r["__RowId"].encode())
@@ -276,18 +279,19 @@ def main():
             sizes[MODEL_INFO % slot_name] = mi
         print("puppet_pack: %s: %d files, %d slot actors" % (name, len(files), len(slot_actors(name))), flush=True)
     gear_rows(tables, size_t, sizes)
-    for source, name, extra in STAND_INS:   # (host/netplay_shots.c's stand-ins; a romfs without the source has none)
+    for source, name, extra, *kind in STAND_INS:   # (host/netplay_shots.c's stand-ins; a romfs without the source has none)
+        sound = kind == ["sound"]
         rel = "Pack/Actor/%s.pack.zs" % source
         try:
             src_files = sarc.files(unpack(None, rom, rel, b"pack.zsdic"))
         except Exception as e:   # (not in this romfs: the copies go without it)
             print("puppet_pack: %s: no %s here (%s): left out" % (name, rel, e), flush=True)
             continue
-        if not stand_in_rows(tables, source, name):
+        if not stand_in_rows(tables, source, name, sound):
             print("puppet_pack: %s: ActorInfo has no %s row: left out" % (name, source), flush=True)
             continue
         try:
-            files, chain = stand_in(source, name, extra, src_files)
+            files, chain = stand_in(source, name, extra, src_files, sound)
         except (Exception, SystemExit) as e:   # (the puppets are built still: the copies go without it)
             tables[ACTOR_INFO] = [r for r in tables[ACTOR_INFO] if r.get("__RowId") != name]
             tables[GAME_ACTOR_INFO] = [r for r in tables[GAME_ACTOR_INFO] if r.get("__RowId") != name]

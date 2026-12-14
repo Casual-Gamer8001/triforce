@@ -2257,6 +2257,20 @@ static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components
             static int64_t at, up_at;
             const uint64_t gdm = oot_singleton(c, OOT_GAMEDATA_SLOT);
             const A64Fn enum_set = a64_lookup(0x80400980ULL);
+            {   /* (our bottled fairy given to a fallen player by us: the bottle emptied, then it is sent) */
+                int hos_oot_fairy_give_take(uint32_t *item_key, uint32_t *empty);
+                void hos_oot_fairy_given(int to);
+                uint32_t gk = 0, ge = 0;
+                const int to = hos_oot_fairy_give_take(&gk, &ge);
+                if (to && gdm && enum_set) {
+                    const Ctx saved = *c;
+                    c->x[31] = (c->x[31] - 0x100) & ~0xfULL;
+                    c->x[0] = gdm, c->x[1] = ge, c->x[2] = gk, c->x[3] = 0;
+                    enum_set(c);
+                    *c = saved;
+                    hos_oot_fairy_given(to);
+                }
+            }
             if (!phase && hos_oot_death_revive_take()) {
                 kept = hos_oot_bottle_plan(item_key, valid_key, valid, item, &borrow, &fairy) && gdm && enum_set;
                 if (kept && borrow >= 0) {

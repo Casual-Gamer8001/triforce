@@ -91,13 +91,27 @@ static int32_t link_life(void) {
 /* host/oot_opening.c: each event request (mode 0) and timeline start (mode 1), by name (the probe's) */
 void hos_oot_death_event(int mode, const char *name) {
     static char last[2][80];
-    if (!probe() || !name[0] || mode < 0 || mode > 1 || (!strcmp(last[mode], name) && !strstr(name, "GameOver"))) return;   /* (a game over's every time) */
+    if (!probe() || !name[0] || mode < 0 || mode > 1 || !strcmp(last[mode], name)) return;
     strncpy(last[mode], name, sizeof last[mode] - 1);
     hos_log("death probe: %s %s", mode ? "timeline" : "event request", name);
 }
 
 /* an event request's head: 1 turns it away (a death's game over in a lobby, before Respawn) */
+int hos_netplay_fallen_near(const float at[3]);
+void hos_netplay_give_fairy(int to);
+static int g_give;
+static int64_t g_gave_at;
 int hos_oot_death_request(const char *name) {
+    if (!strcmp(name, "Dm_SY_OutBottleFairy")) {   /* (a bottled fairy used by a fallen player's body: theirs, not ours) */
+        const int64_t now = hos_now_ns();
+        if (now - g_gave_at < 2000000000LL) return 1;
+        float at[3];
+        const int to = !g_down && oot_link_pos(at) ? hos_netplay_fallen_near(at) : 0;
+        if (!to) return 0;
+        g_give = to, g_gave_at = now;
+        hos_log("netplay death: our bottled fairy goes to player %d, down by us", to);
+        return 1;
+    }
     if (strcmp(name, GAME_OVER)) return 0;
     if (g_release) {   /* (Respawn: this one through, the game over runs) */
         g_release = 0, g_down = 0;
@@ -145,9 +159,52 @@ int hos_oot_bleed_ms(void) {
     return left > 0 ? (int)left : 0;
 }
 
+/* probe: actors new by name (Link's list, +0x1b0), bottle contents changed, the upper body's state */
+static void probe_world(void) {
+    static int64_t at;
+    const int64_t now = hos_now_ns();
+    if (now - at < 100000000LL) return;
+    at = now;
+    static char seen[256][48];
+    static int nseen;
+    const uint64_t link = oot_link_actor(), list = link ? oot_game_ptr(link + 0x1b0) : 0;
+    for (int i = 0; list && i < 1024; i++) {
+        const uint64_t w = oot_game_ptr(list + (uint64_t)i * 0x60 + 0x40);
+        uint64_t vt = 0;
+        if (!w || !oot_game_rd(w, &vt, 8) || vt != 0x84b45e18ULL) continue;
+        const uint64_t np = oot_game_ptr(w + 0x20);
+        char name[48] = "";
+        if (!np || !oot_game_rd(np, name, 47)) continue;
+        name[47] = 0;
+        int ok = strlen(name) >= 3;
+        for (const char *q = name; *q && ok; q++) ok = *q >= 32 && *q <= 126;
+        if (!ok) continue;
+        int k = 0;
+        while (k < nseen && strcmp(seen[k], name)) k++;
+        if (k == nseen && nseen < 256) memcpy(seen[nseen++], name, 48), hos_log("death probe: actor %s (slot %d)", name, i);
+    }
+    const OotDataMem m = oot_data_host_mem();
+    static uint32_t was[5];
+    char key[96];
+    for (int b = 0; b < 5; b++) {
+        uint32_t it = 0;
+        snprintf(key, sizeof key, "PlayerStatus.AssignableItem.BottleInfo.Bottle%c.BottleItem", 'A' + b);
+        if (oot_data_enum(&m, key, &it) && it != was[b]) {
+            if (was[b]) hos_log("death probe: bottle %c 0x%08x -> 0x%08x (Fairy 0x%08x Empty 0x%08x)", 'A' + b, was[b], it,
+                                oot_data_hash("Fairy"), oot_data_hash("Empty"));
+            was[b] = it;
+        }
+    }
+    static char up_was[48];
+    char up[48] = "";
+    oot_link_state_at(up, 0x34c);
+    if (strcmp(up, up_was)) hos_log("death probe: upper body %s", up[0] ? up : "(none)"), snprintf(up_was, sizeof up_was, "%s", up);
+}
+
 void hos_oot_death_frame(uint64_t *buttons, int32_t stick[4]) {
     if (probe()) {
         probe_cmds();
+        probe_world();
         static char last[48];
         static int32_t last_life = -999;
         char st[48] = "";
@@ -227,6 +284,27 @@ int hos_oot_bottle_plan(uint32_t item_key[5], uint32_t valid_key[5], int valid[5
     hos_log("netplay death: the revive borrows bottle %c%s", best >= 0 ? 'A' + best : '-', best < 0 ? " (none free: a Fairy of theirs)" : "");
     return 1;
 }
+/* host/hos_main.c, Link's update: a fairy to give (its player, 0 none; once), the bottle to empty (its BottleItem's key, the
+   Empty value); the bottle emptied, it is sent */
+int hos_oot_fairy_give_take(uint32_t *item_key, uint32_t *empty) {
+    if (!g_give) return 0;
+    const int to = g_give;
+    g_give = 0;
+    const OotDataMem m = oot_data_host_mem();
+    const uint32_t h_fairy = oot_data_hash("Fairy");
+    char key[96];
+    for (int i = 0; i < 5; i++) {
+        uint32_t item = 0;
+        snprintf(key, sizeof key, "PlayerStatus.AssignableItem.BottleInfo.Bottle%c.BottleItem", 'A' + i);
+        if (oot_data_enum(&m, key, &item) && item == h_fairy) {
+            *item_key = oot_data_hash(key), *empty = oot_data_hash("Empty");
+            return to;
+        }
+    }
+    return 0;
+}
+void hos_oot_fairy_given(int to) { hos_netplay_give_fairy(to); }
+
 /* the fairy's touch spent (host/netplay.c): its charge from nothing again */
 void hos_oot_fairy_spent(void) { g_fairy_at = hos_now_ns(); }
 /* the fairy's charge, 0 to 255: whole after the lobby's Fairy Recharge Time */

@@ -273,7 +273,7 @@ static void poll_asked(Ctx *c, Slot *s, int i) {
         call5(c, TAKE_FN, req, 1, 0, 0, 0);
         memset(GP(s->block + B_HANDLE), 0, 8);
         s->phase = LIVE;
-        __atomic_store_n(&live_actor[i], s->actor, __ATOMIC_RELAXED);
+        if (i >= 0 && i < SLOTS) __atomic_store_n(&live_actor[i], s->actor, __ATOMIC_RELAXED);   /* (not the hearts' or hums' own slots, below 0) */
         hos_log("netplay: puppet %d: made after %lld ms", i, (long long)((now - s->asked_at) / 1000000));
     } else if (st == 4 || st == 5 || st == 6 || now - s->asked_at > 10000000000LL) {
         if (st == 4) call5(c, DROP_FN, req, 0, 0, 0, 0);
@@ -829,6 +829,32 @@ static void hearts_frame(Ctx *c, const float link[3], const float rot[9]) {
         }
 }
 
+/* ((Triforce) a fallen player's beacon (a fairy can revive them): NetFx_ReviveHum (scripts/netplay/puppet_pack.py, the Farore's
+   Wind warp point's sound user alone) kept on their puppet; host/netplay_sound.c plays the warp point's hum on it */
+static Slot hum_slot[SLOTS];
+static volatile uint64_t hum_live[SLOTS];
+uint64_t hos_netplay_hum_actor(int id) { return id >= 1 && id < SLOTS ? __atomic_load_n(&hum_live[id], __ATOMIC_RELAXED) : 0; }
+static void hum_frame(Ctx *c) {
+    int hos_netplay_peer_fallen(int id);
+    for (int i = 1; i < SLOTS; i++) {
+        Slot *s = &hum_slot[i];
+        const uint64_t body = __atomic_load_n(&live_actor[i], __ATOMIC_RELAXED);
+        const int want = body && hos_netplay_peer_fallen(i);
+        if (s->phase == ASKED) poll_asked(c, s, -100 - i);
+        if (s->phase == LIVE && (!want || !alive(s))) {
+            __atomic_store_n(&hum_live[i], 0, __ATOMIC_RELAXED);
+            if (alive(s)) call5(c, DELETE_FN, s->actor, 0, 0, 0, 0);
+            s->phase = FREE, s->actor = 0;
+        }
+        if (s->phase == FAILED && hos_now_ns() - s->failed_at > 5000000000LL) s->phase = FREE;
+        if (!want) continue;
+        float at[3], rot[9];
+        memcpy(at, GP(body + 0x31c), 12), memcpy(rot, GP(body + 0x328), 36);
+        if (s->phase == FREE) ask(c, s, -100 - i, "NetFx_ReviveHum", at, rot);
+        else if (s->phase == LIVE) put_pose(s->actor, at, rot), __atomic_store_n(&hum_live[i], s->actor, __ATOMIC_RELAXED);
+    }
+}
+
 /* the frame's head (f_83b6e300), the game's thread, once a frame */
 void hos_netplay_frame(Ctx *c) {
     static int checked, hands_probe;
@@ -869,6 +895,7 @@ void hos_netplay_frame(Ctx *c) {
         }
     }
     hearts_frame(c, link, link_rot);
+    hum_frame(c);
     hos_netplay_save_frame(c, event, map_since, scene_now, variant_now);
     hos_netplay_mobs_frame(c, event, map_since, scene_now, variant_now);
     hos_netplay_spawns_frame(c, event, map_since, scene_now, variant_now);
