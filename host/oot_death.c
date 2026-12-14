@@ -63,6 +63,10 @@ static void probe_cmds(void) {
         line[strcspn(line, "\r\n")] = 0;
         if (!strncmp(line, "event ", 6)) snprintf(probe_event, sizeof probe_event, "%s", line + 6), probe_event_n++;
         else if (!strcmp(line, "revive")) g_revive = 1, hos_log("death probe: a revive asked for");
+        else if (!strncmp(line, "spawn ", 6)) {
+            void hos_netplay_spawn_probe(const char *name);
+            hos_netplay_spawn_probe(line + 6), hos_log("death probe: spawn %s asked for", line + 6);
+        }
         else if (!strncmp(line, "life ", 5)) {
             const int32_t life = (int32_t)atoi(line + 5);
             const uint64_t lc = oot_link_component(0x2b8 / 8), v = lc ? oot_game_ptr(lc + 0x1c10) : 0;
@@ -201,7 +205,32 @@ static void probe_world(void) {
     if (strcmp(up, up_was)) hos_log("death probe: upper body %s", up[0] ? up : "(none)"), snprintf(up_was, sizeof up_was, "%s", up);
 }
 
+/* the Fairies in their bottles */
+static int fairies(void) {
+    const OotDataMem m = oot_data_host_mem();
+    const uint32_t h_fairy = oot_data_hash("Fairy");
+    char key[96];
+    int n = 0;
+    for (int i = 0; i < 5; i++) {
+        uint32_t item = 0;
+        snprintf(key, sizeof key, "PlayerStatus.AssignableItem.BottleInfo.Bottle%c.BottleItem", 'A' + i);
+        if (oot_data_enum(&m, key, &item) && item == h_fairy) n++;
+    }
+    return n;
+}
+
 void hos_oot_death_frame(uint64_t *buttons, int32_t stick[4]) {
+    {   /* (a Fairy taken from a bottle with Link at 0: the game's fairy revive begun; the lobby told, to show it on his puppet) */
+        static int had = -1;
+        if (hos_netplay_objs_self() && link_life() == 0) {
+            const int n = fairies();
+            if (had >= 0 && n < had) {
+                void hos_netplay_say_reviving(void);
+                hos_netplay_say_reviving(), hos_log("netplay death: our fairy revive begun: the others shown it");
+            }
+            had = n;
+        } else had = -1;
+    }
     if (probe()) {
         probe_cmds();
         probe_world();

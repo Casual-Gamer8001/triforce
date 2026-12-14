@@ -88,7 +88,7 @@ static char notice[160];
    in place of the Global fields for this connection (under lock); our code; the name said again (NP_EV_NAME) */
 #define SELF_HOST_PORT (NP_DEFAULT_PORT + 1)
 #define SELF_HOST_LOBBY "Hosted"
-static volatile LONG by_code, name_say, revive_to;
+static volatile LONG by_code, name_say, revive_to, reviving_say;
 static char code_host[64], code_port[8], code_pass[16], my_code[24];
 static void say_notice(const char *fmt, ...) {
     va_list a;
@@ -861,6 +861,10 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
                 hos_log("netplay: %s's fairy heals us: %d recovery heart(s)", peers[p[0]].name, hearts);
                 say_notice("%s's fairy healed you (+%d heart%s).", peers[p[0]].name, hearts, hearts == 1 ? "" : "s");
             }
+        } else if (n == 3 && (p[1] | p[2] << 8) == NP_EV_REVIVING && p[0] && p[0] <= NP_MAX_PLAYERS) {   /* (their fairy revive: shown on their puppet) */
+            void hos_netplay_revival_fairy(int id);
+            hos_netplay_revival_fairy(p[0]);
+            hos_log("netplay: %s is revived by a fairy", peers[p[0]].name);
         } else if (n == 3 + sizeof(NpRevive) && (p[1] | p[2] << 8) == NP_EV_REVIVE && p[0] && p[0] <= NP_MAX_PLAYERS) {   /* (a fairy given us) */
             NpRevive rv;
             memcpy(&rv, p + 3, sizeof rv);
@@ -1335,6 +1339,10 @@ static DWORD WINAPI net_main(void *arg) {
                 hos_log("netplay: our fairy given to %s", peers[to].name);
                 say_notice("You revived %s with a fairy.", peers[to].name);
             }
+        }
+        if (alive && my_id && InterlockedExchange(&reviving_say, 0)) {   /* ((Triforce) our fairy revive begun: the others show it) */
+            const uint8_t m[2] = {(uint8_t)NP_EV_REVIVING, (uint8_t)(NP_EV_REVIVING >> 8)};
+            alive = send_frame(conn.fd, NP_EVENT, m, sizeof m);
         }
         if (alive && my_id && InterlockedExchange(&name_say, 0)) {   /* (our name, changed in the lobby, or someone new to tell) */
             char nm[NP_NAME + 1];
@@ -1963,6 +1971,7 @@ int hos_netplay_fallen_near(const float at[3]) {
     return best;
 }
 void hos_netplay_give_fairy(int to) { InterlockedExchange(&revive_to, to); }
+void hos_netplay_say_reviving(void) { InterlockedExchange(&reviving_say, 1); }
 /* ((Triforce) a player down, not a fairy (a fairy given revives them): 1 */
 int hos_netplay_peer_fallen(int id) {
     if (id < 1 || id > NP_MAX_PLAYERS || InterlockedCompareExchange(&state, 0, 0) != HOS_NETPLAY_IN_LOBBY) return 0;

@@ -855,6 +855,52 @@ static void hum_frame(Ctx *c) {
     }
 }
 
+/* ((Triforce) a player's fairy revive (NP_EV_REVIVING): the game's revival fairy (Dm_Npc_RevivalFairy, which plays its whole
+   revive alone) made on their puppet, deleted after 8 s */
+static volatile uint32_t fairy_want;   /* (bits by player) */
+static Slot fairy_slot[SLOTS];
+void hos_netplay_revival_fairy(int id) { if (id >= 1 && id < SLOTS) __atomic_or_fetch(&fairy_want, 1u << id, __ATOMIC_RELEASE); }
+static void revival_fairy_frame(Ctx *c) {
+    const uint32_t want = __atomic_exchange_n(&fairy_want, 0, __ATOMIC_ACQUIRE);
+    for (int i = 1; i < SLOTS; i++) {
+        Slot *s = &fairy_slot[i];
+        if (s->phase == ASKED) poll_asked(c, s, -300 - i);
+        if (s->phase == FAILED) s->phase = FREE;
+        if (s->phase == LIVE && hos_now_ns() - s->asked_at > 8000000000LL) {
+            if (alive(s)) call5(c, DELETE_FN, s->actor, 0, 0, 0, 0);
+            s->phase = FREE, s->actor = 0;
+        }
+        const uint64_t body = __atomic_load_n(&live_actor[i], __ATOMIC_RELAXED);
+        if (!(want >> i & 1) || !body) continue;
+        if (s->phase == LIVE && alive(s)) call5(c, DELETE_FN, s->actor, 0, 0, 0, 0), s->phase = FREE, s->actor = 0;
+        if (s->phase != FREE) continue;
+        float at[3], rot[9];
+        memcpy(at, GP(body + 0x31c), 12), memcpy(rot, GP(body + 0x328), 36);
+        ask(c, s, -300 - i, "Dm_Npc_RevivalFairy", at, rot);
+    }
+}
+
+/* ((Triforce) the death probe's "spawn NAME" (host/oot_death.c): that actor made 1.5 m beside our Link, deleted 10 s after */
+static char spawn_want[64];
+static volatile int spawn_n;
+static Slot spawn_slot;
+void hos_netplay_spawn_probe(const char *name) { snprintf(spawn_want, sizeof spawn_want, "%s", name), __atomic_add_fetch(&spawn_n, 1, __ATOMIC_RELEASE); }
+static void spawn_probe_frame(Ctx *c, const float link[3], const float rot[9]) {
+    static int done;
+    Slot *s = &spawn_slot;
+    if (s->phase == ASKED) poll_asked(c, s, -200);
+    if (s->phase == FAILED) s->phase = FREE;
+    if (s->phase == LIVE && hos_now_ns() - s->asked_at > 10000000000LL) {
+        if (alive(s)) call5(c, DELETE_FN, s->actor, 0, 0, 0, 0);
+        hos_log("netplay: probe spawn %s deleted", s->made_as), s->phase = FREE, s->actor = 0;
+    }
+    const int n = __atomic_load_n(&spawn_n, __ATOMIC_ACQUIRE);
+    if (n == done || s->phase != FREE) return;
+    done = n;
+    const float at[3] = {link[0] + 1.5f, link[1], link[2]};
+    ask(c, s, -200, spawn_want, at, rot);
+}
+
 /* the frame's head (f_83b6e300), the game's thread, once a frame */
 void hos_netplay_frame(Ctx *c) {
     static int checked, hands_probe;
@@ -896,6 +942,8 @@ void hos_netplay_frame(Ctx *c) {
     }
     hearts_frame(c, link, link_rot);
     hum_frame(c);
+    spawn_probe_frame(c, link, link_rot);
+    revival_fairy_frame(c);
     hos_netplay_save_frame(c, event, map_since, scene_now, variant_now);
     hos_netplay_mobs_frame(c, event, map_since, scene_now, variant_now);
     hos_netplay_spawns_frame(c, event, map_since, scene_now, variant_now);

@@ -157,6 +157,9 @@ enum {
     /* a standing player's bottled fairy given to a fallen one (host/oot_death.c: the bottle used by their body): NpRevive.
        Relayed to the whole lobby; its target, still down (not a fairy), is revived by it */
     NP_EV_REVIVE = 21,
+    /* a fallen player's fairy revive begun in their game (their own fairy, or one given): no payload. Relayed to the whole lobby;
+       each other game in their map shows the game's revival fairy (Dm_Npc_RevivalFairy) on their puppet */
+    NP_EV_REVIVING = 22,
 };
 typedef struct {
     uint8_t version;   /* (NP_TARGETS_VERSION) */
