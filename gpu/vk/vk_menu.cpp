@@ -8940,6 +8940,47 @@ void draw_net_note(ui::Ctx& c) {
     ui::para(c, c.f.body, px, ImVec2(a.x + pad, a.y + pad + 26 * s), ui::kInkBright, net_note, wrap);
 }
 
+// ((Triforce) NetPlay's death (host/oot_death.c): Link down, "(A) Respawn (B) Rebirth" at the bottom middle; reborn, the fairy
+// glowing where the camera looks (the screen's middle), its colour going round, and "(A) Respawn" alone
+/// (a fairy's glow at m, size times its own, its colour going round from hue)
+void draw_fairy_glow(ui::Ctx& c, ImVec2 m, float size, float hue) {
+    const float u = c.h / 720.0f * size, t = std::fmod((float)(prof_now() % 6000000000LL) / 6e9f + hue, 1.0f);
+    const float pulse = 0.85f + 0.15f * std::sin(prof_now() / 1e9f * 6.0f + hue * 6.28f);
+    float r, g, b;
+    ImGui::ColorConvertHSVtoRGB(t, 0.55f, 1.0f, r, g, b);
+    for (int i = 6; i >= 1; i--) {
+        const float k = i / 6.0f;
+        c.d->AddCircleFilled(m, 34 * u * k * pulse, ImGui::ColorConvertFloat4ToU32(ImVec4(r, g, b, 0.10f + 0.12f * (1 - k))), 32);
+    }
+    c.d->AddCircleFilled(m, 7 * u * pulse, ui::rgba(255, 255, 255, 240), 24);
+}
+/// ((Triforce) the others' fairies in our map, where they are on the picture (host->netplay HOS_NETPLAY_FAIRIES)
+int net_fairies(float out[16 * 4]) {
+    return net_usable() ? host->netplay(HOS_NETPLAY_FAIRIES, 0, reinterpret_cast<char*>(out), 16 * 16) : 0;
+}
+void draw_net_respawn(ui::Ctx& c, int state) {
+    ImFont* strong = c.f.strong ? c.f.strong : c.f.body;
+    if (!strong || !c.f.glyph) return;
+    const float u = c.h / 720.0f, px = 30 * u, gpx = 40 * u, gap = 8 * u, space = 48 * u;
+    if (state == 2) draw_fairy_glow(c, ImVec2(c.w * 0.5f, c.h * 0.5f), 1.0f, 0.0f);
+    const char* const glyph[2] = {ui::kIconA, ui::kIconB};
+    const char* const word[2] = {"Respawn", "Rebirth"};
+    const int n = state == 1 ? 2 : 1;
+    float w = 0;
+    for (int i = 0; i < n; i++) w += ui::size_of(c.f.glyph, gpx, glyph[i]).x + gap + ui::size_of(strong, px, word[i]).x + (i ? space : 0);
+    float x = (c.w - w) * 0.5f;
+    const float cy = c.h - 70 * u - c.h * 0.05f;   // (above the target's HUD)
+    for (int i = 0; i < n; i++) {
+        const ImVec2 gs = ui::size_of(c.f.glyph, gpx, glyph[i]), ts = ui::size_of(strong, px, word[i]);
+        c.d->AddText(c.f.glyph, gpx, ImVec2(x + 2 * u, cy - gs.y * 0.5f + 2 * u), ui::rgba(0, 0, 0, 200), glyph[i]);
+        c.d->AddText(c.f.glyph, gpx, ImVec2(x, cy - gs.y * 0.5f), ui::rgba(250, 250, 250, 255), glyph[i]);
+        x += gs.x + gap;
+        c.d->AddText(strong, px, ImVec2(x + 2 * u, cy - ts.y * 0.5f + 2 * u), ui::rgba(0, 0, 0, 200), word[i]);
+        c.d->AddText(strong, px, ImVec2(x, cy - ts.y * 0.5f), ui::rgba(250, 250, 250, 255), word[i]);
+        x += ts.x + space;
+    }
+}
+
 void draw_ask(ui::Ctx& c) {
     const float s = c.s;
     // ((Triforce, 11-26) Apply's question (ask_kind) is this one's, as the owner asked ("Same prompt as the Restart pop up"):
@@ -14445,10 +14486,13 @@ struct Showing {
     bool cbtn = false;   // ((Triforce) the R Stick Mode's C buttons at the HUD's right (draw_c_buttons)
     bool vr_tip = false;   // ((Triforce VR) draw_vr_tip
     bool net_note = false;   // ((Triforce) draw_net_note
+    int net_down = 0;   // ((Triforce) draw_net_respawn: 1 down, 2 a fairy
+    int net_fairies = 0;   // ((Triforce) the others' fairies shown (net_fairy_at)
     bool grab = false;   // ((Triforce) the game's Equipment page's figure, grabbed (pause_grab_view): shown beside it
     bool backdrop = false;   // ((Triforce) the N64 menu's backdrop over the game's pause menu (radial_menu_n64_backdrop)
 };
 MkwVkBench overlay_bench;   // ((Triforce) benchmark mode: its panel over everything else)
+float net_fairy_at[16 * 4];   // ((Triforce) the others' fairies as showing_now read them
 Showing showing_now() {
     Showing s;
     s.start = startup_on.load(std::memory_order_acquire);
@@ -14469,6 +14513,8 @@ Showing showing_now() {
     s.earned = !s.start && ach_notice >= 0 && prof_now() - ach_notice_at < kAchNoticeMs * 1000000;   // ((Triforce) an achievement's notice)
     s.vr_tip = vr_tip_now(s.start) && !s.open;
     s.net_note = !s.start && net_note_now();
+    s.net_down = !s.start && !s.open && net_usable() ? host->netplay(HOS_NETPLAY_DOWN, 0, nullptr, 0) : 0;
+    s.net_fairies = !s.start && !s.open ? net_fairies(net_fairy_at) : 0;
     {
         VkImageView v;
         uint32_t gw, gh;
@@ -14517,6 +14563,8 @@ void draw_overlays(uint32_t w, uint32_t h, const Showing& s, ImDrawList* under) 
     if (s.earned) draw_ach_notice(c);   // ((Triforce, 11-23) flat on top, as the notice
     else if (s.vr_tip) draw_vr_tip(c);
     else if (s.net_note) draw_net_note(c);
+    for (int i = 0; i < s.net_fairies; i++) draw_fairy_glow(c, ImVec2(net_fairy_at[i * 4] * c.w, net_fairy_at[i * 4 + 1] * c.h), net_fairy_at[i * 4 + 2], net_fairy_at[i * 4 + 3]);
+    if (s.net_down) draw_net_respawn(c, s.net_down);
     {   // ((Triforce) the radial menus and the D-pad's items in a list of their own: over the window after the rest, and onto
         // VR's HUD panel (vk_imgui.h extra_list, vk_xr.cpp overlay_onto_hud))
         static ImDrawList* list = nullptr;
@@ -14627,7 +14675,7 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h) {
     tv_asked = false;
     if (!s.start) bugshot_record(cmd, index, w, h);   // (Triforce: a bug capture's picture of this frame, before anything is drawn over it)
     if (!s.start && index < dev.swap_images.size() && !dev.offscreen) pause_back_record(cmd, dev.swap_images[index], dev.swap_format, w, h);   // ((Triforce) the N64 menu's backdrop
-    if (!s.start && !s.fps && !s.open && !s.note && !s.game_tab && !s.mods_row && !s.bench_on && !s.earned && !s.vr_tip && !s.net_note && !s.wheel && !s.dpad && !s.cbtn && s.pause_page <= 0 && !s.grab && !s.backdrop) {   // (nothing shows: no ImGui frame, no render pass)
+    if (!s.start && !s.fps && !s.open && !s.note && !s.game_tab && !s.mods_row && !s.bench_on && !s.earned && !s.vr_tip && !s.net_note && !s.net_down && !s.net_fairies && !s.wheel && !s.dpad && !s.cbtn && s.pause_page <= 0 && !s.grab && !s.backdrop) {   // (nothing shows: no ImGui frame, no render pass)
         // (but a new window size or Menu size since the last bake: one frame with nothing drawn that bakes the menu's glyphs
         // and measures its page for the new size, so the next open has no hitch whatever was resized while nothing showed)
         if (prebake_needed(w, h) && ui::begin(w, h)) {

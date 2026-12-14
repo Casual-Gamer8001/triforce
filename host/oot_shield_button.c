@@ -474,6 +474,10 @@ static void shield_clip(int on) {
 }
 
 void hos_oot_shield_pad(uint64_t *buttons, int32_t stick[4]) {
+    {
+        void hos_oot_death_frame(uint64_t *buttons, int32_t stick[4]);
+        hos_oot_death_frame(buttons, stick);   /* (host/oot_death.c: NetPlay's death, A its Respawn) */
+    }
     static uint64_t last;
     static int zr_kept, zl_mine;   /* (ZR's press the shield's; ZL's the lock-on's alone) */
     static uint64_t stab_until;

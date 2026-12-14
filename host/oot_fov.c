@@ -43,8 +43,15 @@ static int fov_gameplay(Ctx *c, uint64_t camera) {
     return !(events && recomp_load64(c, events + 104));
 }
 
+volatile float hos_play_fov;   /* (the gameplay camera's vertical angle as drawn, radians: host/hos_main.c hos_play_project) */
 void hos_oot_fov(Ctx *c, uint64_t camera) {
     const int percent = rx_option(HOS_OPT_FOV, 100);
+    if (camera && fov_gameplay(c, camera)) {
+        float a;
+        memcpy(&a, c->vreg[0], sizeof a);
+        const float d = oot_fov_angle(a, percent), p = hos_wide_ratio;
+        hos_play_fov = oot_wide_taller(p) != 1.0f ? oot_wide_lens_angle(d, (float)16 / 9, p) : d;
+    }
     const int row = !(percent == 100 || percent < 50 || percent > 150);
     const float picture = hos_wide_ratio;
     /* ((Triforce, 12-05) a narrower picture: every 16:9 camera's angle is opened, whatever the row says) */

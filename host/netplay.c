@@ -150,6 +150,9 @@ typedef struct {
     uint32_t skel_seq;
     char map[NP_MAP_NAME + 1];   /* (their map, as NP_WHERE says; where_known 0: none said yet, a build before) */
     int where_known, where_event;   /* (where_event: an event plays for them, NP_WHERE_EVENT) */
+    float fairy[3];   /* ((Triforce) their fairy (NP_EV_FAIRY), when it last came; on 0 none */
+    int fairy_on, fairy_charge;
+    int64_t fairy_at;
 } Peer;
 static Peer peers[NP_MAX_PLAYERS + 1];
 static SRWLOCK peers_lock = SRWLOCK_INIT;   /* (the poses, read by the game's thread: hos_netplay_peer_pose) */
@@ -764,6 +767,14 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
                                   lp.scaling[r] % 20u * 5u, mode[np_row_mode(&lp, r)]);
                 hos_log("%s; 0: the game's own", line);
             }
+        } else if (n == 3 + sizeof(NpFairy) && (p[1] | p[2] << 8) == NP_EV_FAIRY && p[0] && p[0] <= NP_MAX_PLAYERS) {   /* (a player's fairy) */
+            NpFairy f;
+            memcpy(&f, p + 3, sizeof f);
+            AcquireSRWLockExclusive(&peers_lock);
+            Peer *e = &peers[p[0]];
+            if (f.on && !e->fairy_on) hos_log("netplay: %s is a fairy", e->name);
+            memcpy(e->fairy, f.pos, sizeof e->fairy), e->fairy_on = f.on, e->fairy_charge = f.charge, e->fairy_at = hos_now_ns();
+            ReleaseSRWLockExclusive(&peers_lock);
         } else if (n == 3 + NP_NAME && (p[1] | p[2] << 8) == NP_EV_NAME && p[0] && p[0] <= NP_MAX_PLAYERS) {   /* (a player's new name) */
             char nm[NP_NAME + 1];
             memcpy(nm, p + 3, NP_NAME), nm[NP_NAME] = 0;
@@ -1110,7 +1121,8 @@ static DWORD WINAPI net_main(void *arg) {
             }
             NpMotion m;
             float rows[9];
-            if (alive && audience && sc && oot_link_pose(m.pos, rows)) {   /* (where we are, and the skeleton's pose) */
+            int hos_oot_death_state(void);
+            if (alive && audience && sc && hos_oot_death_state() != 2 && oot_link_pose(m.pos, rows)) {   /* (where we are, and the skeleton's pose; none while our fairy flies) */
                 uint8_t buf[NP_MAX_PAYLOAD];
                 np_quat_of(rows, m.rot), m.tick = tick++;
                 memcpy(buf, &m, sizeof m);
@@ -1153,6 +1165,21 @@ static DWORD WINAPI net_main(void *arg) {
                 uint8_t m[sizeof(NpSeedHead) + NP_SEED_PART_MOST];
                 const size_t sn = hos_np_rando_next(m, sizeof m);
                 if (sn) alive = send_frame(conn.fd, NP_SEED, m, sn);
+            }
+        }
+        {   /* ((Triforce) our fairy (Rebirth): 15 a second while it flies, its end once */
+            static int64_t fairy_said;
+            static int fairy_was;
+            int hos_oot_fairy_pos(float out[3]);
+            NpFairy f;
+            memset(&f, 0, sizeof f);
+            const int on = hos_oot_fairy_pos(f.pos);
+            if (alive && my_id && ((on && now - fairy_said >= 66000000LL) || (!on && fairy_was))) {
+                f.on = (uint8_t)on;
+                uint8_t m[2 + sizeof f] = {(uint8_t)NP_EV_FAIRY, (uint8_t)(NP_EV_FAIRY >> 8)};
+                memcpy(m + 2, &f, sizeof f);
+                alive = send_frame(conn.fd, NP_EVENT, m, sizeof m);
+                fairy_said = now, fairy_was = on;
             }
         }
         if (alive && my_id && InterlockedExchange(&name_say, 0)) {   /* (our name, changed in the lobby, or someone new to tell) */
@@ -1954,6 +1981,27 @@ int hos_netplay(int op, int field, char *text, int capacity) {
         if (text && capacity > 0) AcquireSRWLockShared(&lock), snprintf(text, (size_t)capacity, "%s", InterlockedCompareExchange(&hosting, 0, 0) ? my_code : ""), ReleaseSRWLockShared(&lock);
         return InterlockedCompareExchange(&hosting, 0, 0) != 0;
     case HOS_NETPLAY_HOSTING: return InterlockedCompareExchange(&hosting, 0, 0) != 0;
+    case HOS_NETPLAY_FAIRIES: {   /* (the others' fairies in our map, on the picture: 16 bytes each, x y size as floats, hue) */
+        int hos_play_project(const float p[3], float out[3]);
+        int count = 0;
+        if (!text || InterlockedCompareExchange(&state, 0, 0) != HOS_NETPLAY_IN_LOBBY) return 0;
+        const int64_t t = hos_now_ns();
+        AcquireSRWLockShared(&peers_lock);
+        for (int i = 1; i <= NP_MAX_PLAYERS && (count + 1) * 16 <= capacity; i++) {
+            const Peer *e = &peers[i];
+            float sp[3];
+            if (!e->in || !e->fairy_on || t - e->fairy_at > 1000000000LL || !(audience >> i & 1) || !hos_play_project(e->fairy, sp)) continue;
+            const float size = fminf(2.0f, 3.0f / fmaxf(sp[2], 0.5f)), hue = (float)i / NP_MAX_PLAYERS;
+            memcpy(text + count * 16, sp, 8), memcpy(text + count * 16 + 8, &size, 4), memcpy(text + count * 16 + 12, &hue, 4);
+            count++;
+        }
+        ReleaseSRWLockShared(&peers_lock);
+        return count;
+    }
+    case HOS_NETPLAY_DOWN: {
+        int hos_oot_death_down(void);
+        return hos_oot_death_down();
+    }
     case HOS_NETPLAY_NOTICE:   /* (its count, the text with it) */
         if (text && capacity > 0) AcquireSRWLockShared(&lock), snprintf(text, (size_t)capacity, "%s", notice), ReleaseSRWLockShared(&lock);
         return (int)InterlockedCompareExchange(&notice_n, 0, 0);

@@ -146,7 +146,15 @@ enum {
     /* a player's new name (the NetPlay tab's Player name, changed in a lobby): name[NP_NAME]; said again when someone joins.
        Relayed to the whole lobby; a server that knows it keeps it as the player's (JOINED's lists, its log) */
     NP_EV_NAME = 17,
+    /* a fallen player's fairy (host/oot_death.c, Rebirth): NpFairy, 15 a second while it flies, one with on 0 when it ends (a
+       Respawn). Relayed to the whole lobby; shown by those in its scene. Its player sends no poses meanwhile */
+    NP_EV_FAIRY = 18,
 };
+typedef struct {
+    float pos[3];
+    uint8_t on, charge, spare[2];   /* (charge: 0 to 255, its healing's to come) */
+} NpFairy;
+_Static_assert(sizeof(NpFairy) == 16, "NpFairy is sent as it is: no padding");
 typedef struct {
     uint8_t minion;    /* (its index in host/netplay_bosses.h npb_set_minion_name) */
     uint8_t pad[3];

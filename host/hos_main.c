@@ -2239,6 +2239,14 @@ static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components
     oot_bench_tick(c, actor, now);   /* ((Triforce, 11-19) benchmark mode: its tour, host/hos_bench.c */
     oot_inventory_refresh(c, now);
     oot_link_tick(c, actor, now);   /* ((Triforce) the Game flags and Cutscenes pages) */
+    {   /* ((Triforce) NetPlay's death: Respawn's game over, asked for when the game does not (host/oot_death.c) */
+        int hos_oot_death_ask(void);
+        char says[96];
+        if (hos_oot_death_ask()) oot_start_event(c, actor, 1, "Delayed_GameOver", says, sizeof says);
+        int hos_oot_death_probe_event(char out[80]);
+        char ev[80];
+        if (hos_oot_death_probe_event(ev)) oot_start_event(c, actor, 1, ev, says, sizeof says), hos_log("death probe: asked for %s: %s", ev, says);
+    }
     oot_achievements_tick(c, now);   /* ((Triforce) host/achievements.c) */
     oot_save_card_tick(c, now);      /* ((Triforce) host/save_files.c: this save file's card) */
     oot_discord_refresh(c, now);     /* ((Triforce) host/discord_rpc.c: a status of the player's that names the place) */
@@ -2759,6 +2767,91 @@ static void oot_build_free_view(Ctx *c, uint64_t view, uint64_t out) {
 }
 #endif
 
+/* ((Triforce) NetPlay's Rebirth (host/oot_death.c): Link's body hidden, the fairy flown from above where he fell, the camera
+   3 m behind it and a little above, its turn the right stick's; the fairy drawn where the camera looks (vk_menu.cpp) */
+extern volatile float hos_wide_ratio;
+static volatile int fairy_flying;
+static volatile float fairy_at[3];
+/* (host/netplay.c: our fairy where it is, 1 while it flies) */
+int hos_oot_fairy_pos(float out[3]) {
+    if (!fairy_flying) return 0;
+    for (int i = 0; i < 3; i++) out[i] = fairy_at[i];
+    return 1;
+}
+/* ((Triforce) the gameplay view as it was last made (its 3x4 world-to-camera rows, hos_oot_free_view) and its vertical angle
+   (host/oot_fov.c): a point of the world onto the picture, x and y 0 to 1 from the top left, and its distance (1; 0 behind
+   the camera or no view lately) */
+static float play_view[12];
+static volatile int64_t play_view_at;
+extern volatile float hos_play_fov;
+int hos_play_project(const float p[3], float out[3]) {
+    if (hos_now_ns() - play_view_at > 500000000LL || !(hos_play_fov > 0.05f)) return 0;
+    float v[12];
+    memcpy(v, play_view, sizeof v);
+    const float x = v[0] * p[0] + v[1] * p[1] + v[2] * p[2] + v[3], y = v[4] * p[0] + v[5] * p[1] + v[6] * p[2] + v[7],
+                z = v[8] * p[0] + v[9] * p[1] + v[10] * p[2] + v[11];
+    if (z > -0.1f) return 0;
+    const float t = tanf(hos_play_fov * 0.5f), aspect = hos_wide_ratio > 0 ? hos_wide_ratio : 16.0f / 9.0f;
+    out[0] = 0.5f + 0.5f * x / (-z * t * aspect), out[1] = 0.5f - 0.5f * y / (-z * t), out[2] = -z;
+    return 1;
+}
+static int oot_fairy_view(Ctx *c, uint64_t view, uint64_t out) {
+    int hos_oot_fairy_input(double in[4], int *up, int *fast);
+    uint64_t oot_link_actor(void);
+    int oot_link_pos(float xyz[3]);
+    void oot_hide_link(uint64_t actor);
+    static int flying;
+    static double pos[3], yaw, pitch;
+    static int64_t last;
+    double in[4];
+    int up = 0, fast = 0;
+    if (!hos_oot_fairy_input(in, &up, &fast)) return fairy_flying = flying = 0;
+    const uint64_t actor = oot_link_actor();
+    const int64_t now = hos_now_ns();
+    if (!flying) {
+        float feet[3];
+        double eye[3], target[3];
+        memcpy(eye, A64_PTR(view + 96), sizeof eye), memcpy(target, A64_PTR(view + 120), sizeof target);
+        yaw = atan2(eye[0] - target[0], eye[2] - target[2]), pitch = 0.25;
+        if (!oot_link_pos(feet)) memcpy(feet, (float[3]){(float)target[0], (float)target[1], (float)target[2]}, sizeof feet);
+        pos[0] = feet[0], pos[1] = feet[1] + 1.0, pos[2] = feet[2], flying = 1, last = now;
+        hos_log("netplay death: the fairy from %.2f %.2f %.2f", pos[0], pos[1], pos[2]);
+    }
+    const double dt = now - last > 0 && now - last < 100000000 ? (now - last) * 1e-9 : 0;
+    last = now;
+    const double dz = 0.15;
+    const double rx = fabs(in[2]) > dz ? in[2] : 0, ry = fabs(in[3]) > dz ? in[3] : 0, lx = fabs(in[0]) > dz ? in[0] : 0,
+                 ly = fabs(in[1]) > dz ? in[1] : 0;
+    yaw -= 2.2 * dt * rx, pitch = fmax(-1.2, fmin(1.3, pitch - 1.5 * dt * ry));
+    const double speed = (fast ? 14.0 : 6.0) * dt, sy = sin(yaw), cy = cos(yaw);
+    {   /* (ahead: the way the camera looks, its height too; aside level) */
+        const double cp0 = cos(pitch), sp0 = sin(pitch);
+        pos[0] += speed * (lx * cy - ly * cp0 * sy), pos[1] += speed * -ly * sp0, pos[2] += speed * (-lx * sy - ly * cp0 * cy);
+        (void)up;
+    }
+    if (actor) oot_hide_link(actor);
+    for (int i = 0; i < 3; i++) fairy_at[i] = (float)pos[i];
+    fairy_flying = 1;
+    /* (the camera: behind the fairy along the yaw, raised by the pitch) */
+    const double dist = 3.0, cp = cos(pitch), sp = sin(pitch);
+    const double eye[3] = {pos[0] + dist * cp * sy, pos[1] + dist * sp + 0.4, pos[2] + dist * cp * cy};
+    const double fx = pos[0] - eye[0], fy = pos[1] - eye[1], fz = pos[2] - eye[2];
+    const double vyaw = atan2(-fx, -fz), vpitch = atan2(-fy, hypot(fx, fz));
+    const double s1 = sin(vyaw), c1 = cos(vyaw), s2 = sin(vpitch), c2 = cos(vpitch);
+    const double axes[3][3] = {{c1, 0, -s1}, {-s2 * s1, c2, -s2 * c1}, {c2 * s1, s2, c2 * c1}};
+    for (int row = 0; row < 3; row++) {
+        const double *axis = axes[row];
+        const float values[4] = {(float)axis[0], (float)axis[1], (float)axis[2],
+            (float)-(axis[0] * eye[0] + axis[1] * eye[1] + axis[2] * eye[2])};
+        for (int col = 0; col < 4; col++) {
+            uint32_t bits;
+            memcpy(&bits, &values[col], sizeof bits);
+            recomp_store32(c, out + (row * 4 + col) * 4, bits);
+        }
+    }
+    return 1;
+}
+
 void hos_oot_free_view(Ctx *c, uint64_t view) {
 #if defined(_WIN32) || defined(__linux__)   /* (the debug tools: host/posix has what they call) */
     int rx_option(int id, int otherwise);
@@ -2770,7 +2863,12 @@ void hos_oot_free_view(Ctx *c, uint64_t view) {
     static SRWLOCK lock = SRWLOCK_INIT;
     AcquireSRWLockExclusive(&lock);
     const int enabled = rx_option(HOS_OPT_CHEAT_CAMERA, 0);
-    oot_build_free_view(c, enabled ? view : 0, view + 8);
+    if (!oot_fairy_view(c, view, view + 8)) oot_build_free_view(c, enabled ? view : 0, view + 8);
+    for (int i = 0; i < 12; i++) {   /* (as it is now: hos_play_project) */
+        const uint32_t bits = (uint32_t)recomp_load32(c, view + 8 + 4 * (uint64_t)i);
+        memcpy(&play_view[i], &bits, 4);
+    }
+    play_view_at = hos_now_ns();
     ReleaseSRWLockExclusive(&lock);
 #else
     (void)c;

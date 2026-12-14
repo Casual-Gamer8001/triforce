@@ -40,6 +40,21 @@ int hos_oot_opening(Ctx *c, int mode) {
         logged[0] = 0;
         return 0;
     }
+    {   /* (host/oot_death.c's probe: every request and timeline by name) */
+        void hos_oot_death_event(int mode, const char *name);
+        char seen[80] = "";
+        const uint64_t q = !c ? 0 : mode == 0 ? (c->x[1] ? recomp_load64(c, c->x[1] + 6800) : 0) : mode == 1 && c->x[1] ? recomp_load64(c, c->x[1]) : 0;
+        for (size_t i = 0; q && i + 1 < sizeof seen; i++) {
+            seen[i] = (char)recomp_load8(c, q + i), seen[i + 1] = 0;
+            if (!seen[i]) break;
+        }
+        hos_oot_death_event(mode, seen);
+        int hos_oot_death_request(const char *name);
+        if (mode == 0 && hos_oot_death_request(seen)) {   /* (NetPlay: a death's game over held until Respawn) */
+            c->x[0] = 0;
+            return 1;
+        }
+    }
     if (!c || rx_option(HOS_OPT_SKIP_OPENING, 0) <= 0) {
         armed = 0;
         return 0;

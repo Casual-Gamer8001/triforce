@@ -629,7 +629,9 @@ enum { HOS_NETPLAY_GET, HOS_NETPLAY_SET, HOS_NETPLAY_CONNECT, HOS_NETPLAY_DISCON
        HOS_NETPLAY_HOST, HOS_NETPLAY_HOSTING, HOS_NETPLAY_NOTICE,
        /* ((Triforce) _CODE: our session's connect code into text (1 while we host); _JOIN_CODE: join the session of the Join
           code field's code */
-       HOS_NETPLAY_CODE, HOS_NETPLAY_JOIN_CODE };
+       HOS_NETPLAY_CODE, HOS_NETPLAY_JOIN_CODE,
+       HOS_NETPLAY_DOWN,
+       HOS_NETPLAY_FAIRIES };   /* ((Triforce) the others' fairies on the picture: 16 bytes each (x, y 0 to 1, size, hue), the count */   /* ((Triforce) 1 while our Link is down in a lobby, the game over held until Respawn (host/oot_death.c) */
 /* ((Triforce) the Teleport to row: _TP_PICK field = player | (way + 1) << 8 (way -1, 0, 1), answers the player that way (0 none)
    and their name into text; _TP_GO field = the player: teleport there (host/netplay_tp.c); _TP_LINE: what it came to */
 enum { HOS_NETPLAY_ADDRESS, HOS_NETPLAY_PORT, HOS_NETPLAY_LOBBY, HOS_NETPLAY_PASSWORD, HOS_NETPLAY_NAME, HOS_NETPLAY_JOIN,

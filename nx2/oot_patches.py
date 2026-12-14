@@ -2448,7 +2448,7 @@ def patch_shot_guard(s):
 # host answers 0 at once and each function runs as it is.
 OPENING_SITES = (
     ("void f_80d9a820(Ctx *__restrict A64_NOESC c) {\n",
-     "    hos_oot_opening(c, 0);   /* (nx2/oot_patches.py: the Skip opening row, an event's request) */\n"),
+     "    if (hos_oot_opening(c, 0)) return;   /* (nx2/oot_patches.py: the Skip opening row, an event's request; NetPlay's death held) */\n"),
     ("void f_83b5bfb0(Ctx *__restrict A64_NOESC c) {\n",
      "    if (hos_oot_opening(c, 1)) return;   /* (nx2/oot_patches.py: the Skip opening row, the opening's movies) */\n"),
     ("void f_80de6cb0(Ctx *__restrict A64_NOESC c) {\n",
