@@ -339,6 +339,15 @@ static int tgt_have;
 static int play_have, play_making, play_maker, play_host;   /* (play_host: the player id that said it as the lobby's host, 0 none known) */
 static int64_t play_heard_at, play_said_at;
 
+static void set_status(int st, const char *fmt, ...);
+/* ((Triforce) a lost connection: joined by a connect code, the host's game is the server, so it closed or crashed (its banner);
+   else the server's as said */
+static void host_gone_or(const char *what) {
+    if (InterlockedCompareExchange(&by_code, 0, 0) && !InterlockedCompareExchange(&hosting, 0, 0)) {
+        set_status(HOS_NETPLAY_FAILED, "The host's game closed: the session has ended.");
+        say_notice("The host's game closed or crashed: the session has ended.");
+    } else set_status(HOS_NETPLAY_FAILED, "%s", what);
+}
 static void set_status(int st, const char *fmt, ...) {
     char line[sizeof status];
     va_list a;
@@ -1112,7 +1121,7 @@ static DWORD WINAPI net_main(void *arg) {
         if (r > 0 && (pf.revents & (POLLIN | POLLHUP | POLLERR))) {
             const long got = (long)recv(conn.fd, (char *)conn.in + conn.in_n, (int)(sizeof conn.in - conn.in_n), 0);
             if (got <= 0 && !(got < 0 && NP_BLOCKED())) {
-                if (InterlockedCompareExchange(&state, 0, 0) != HOS_NETPLAY_FAILED) set_status(HOS_NETPLAY_FAILED, "The server closed the connection.");
+                if (InterlockedCompareExchange(&state, 0, 0) != HOS_NETPLAY_FAILED) host_gone_or("The server closed the connection.");
                 break;
             }
             if (got > 0) conn.in_n += (size_t)got;
@@ -1572,7 +1581,7 @@ static DWORD WINAPI net_main(void *arg) {
     if (!InterlockedCompareExchange(&want, 1, 1)) {
         send_frame(conn.fd, NP_LEAVE, NULL, 0);
         set_status(HOS_NETPLAY_OFF, "Not connected.");
-    } else if (InterlockedCompareExchange(&state, 0, 0) != HOS_NETPLAY_FAILED) set_status(HOS_NETPLAY_FAILED, "The connection was lost.");
+    } else if (InterlockedCompareExchange(&state, 0, 0) != HOS_NETPLAY_FAILED) host_gone_or("The connection was lost.");
     np_close(conn.fd);
     crypto_wipe(&conn, sizeof conn);
     if (InterlockedExchange(&hosting, 0)) {   /* (our session's end: its server, everyone else told) */
