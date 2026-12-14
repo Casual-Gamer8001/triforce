@@ -6409,6 +6409,12 @@ int net_play_value(const int* value, int* shown) {
     }
     return 0;
 }
+/// ((Triforce) a session's own fields fixed while connecting or in it (the name stays: renamed live)
+bool net_field_locked(int nf) {
+    const int st = net_state();
+    return st != HOS_NETPLAY_OFF && st != HOS_NETPLAY_FAILED &&
+           (nf == HOS_NETPLAY_ADDRESS || nf == HOS_NETPLAY_PORT || nf == HOS_NETPLAY_LOBBY || nf == HOS_NETPLAY_PASSWORD || nf == HOS_NETPLAY_JOIN);
+}
 size_t net_cap(int field) { return field == HOS_NETPLAY_ADDRESS ? 127 : field == HOS_NETPLAY_PORT ? 5 : field == HOS_NETPLAY_PASSWORD ? 63 : 31; }
 /// ((Triforce) the Status row's seed: its state (HOS_NETPLAY_SEED_*) and its line, from the host
 int net_seed(std::string* line) {
@@ -6451,7 +6457,7 @@ float row_value_cell(ui::Ctx& c, const Row& r, ImVec2 va, ImVec2 vb, bool select
             if (nf == HOS_NETPLAY_PASSWORD) v.assign(v.size(), '*');
             if (net_edit == nf) v += "_";
             else if (v.empty()) v = nf == HOS_NETPLAY_PASSWORD ? "None" : "Not set";
-            choice_cell(c, va, vb, v, selected, false, false, !net_usable());
+            choice_cell(c, va, vb, v, selected, false, false, !net_usable() || net_field_locked(nf));
         } else if (r.name == kNetConnect) {
             const int st = net_state();
             action_cell(c, va, vb, st == HOS_NETPLAY_IN_LOBBY ? "Leave" : st == HOS_NETPLAY_CONNECTING ? "Cancel" : "Connect", selected,
@@ -14365,7 +14371,8 @@ void menu_tick() {
         {   // ((Triforce) the NetPlay tab's fields typed into (net_edit), as the Output width's above
             const int tc = tab_row_count(cur_tab), si = std::min(tab_selected[cur_tab], tc - 1);
             const Row* nr = tc > 0 && si >= 0 ? &rows[tab_row_to_global(cur_tab, si)] : nullptr;
-            const int nf = nr && net_usable() ? net_field(*nr) : -1;
+            int nf = nr && net_usable() ? net_field(*nr) : -1;
+            if (net_field_locked(nf)) nf = -1;
             if (net_edit >= 0 && net_edit != nf) net_edit = -1, net_text.clear(), changed = true;
             std::vector<int> typed;
             {

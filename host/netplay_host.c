@@ -37,7 +37,9 @@ int hos_np_host_start(int port) {
 }
 
 /* everyone told the session ended, then the server gone */
+void hos_np_upnp_close(void);   /* host/netplay_upnp.c */
 void hos_np_host_stop(void) {
+    hos_np_upnp_close();
     if (!g_thread) return;
     g_stop = 1;
     WaitForSingleObject(g_thread, 3000);

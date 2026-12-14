@@ -349,7 +349,15 @@ static void set_status(int st, const char *fmt, ...) {
     const int same = !strcmp(line, status);
     snprintf(status, sizeof status, "%s", line);
     ReleaseSRWLockExclusive(&lock);
-    InterlockedExchange(&state, st);
+    const LONG was = InterlockedExchange(&state, st);
+    if (was != st && !InterlockedCompareExchange(&hosting, 0, 0) && !InterlockedCompareExchange(&by_code, 0, 0)) {   /* (Global's: a banner) */
+        if (st == HOS_NETPLAY_IN_LOBBY) {
+            char lobby[64];
+            AcquireSRWLockShared(&lock), snprintf(lobby, sizeof lobby, "%s", fields[HOS_NETPLAY_LOBBY]), ReleaseSRWLockShared(&lock);
+            say_notice("Connected to lobby %s.", lobby);
+        } else if (st == HOS_NETPLAY_FAILED) say_notice("%s %s", was == HOS_NETPLAY_IN_LOBBY ? "Disconnected:" : "Connection failed:", line);
+        else if (st == HOS_NETPLAY_OFF && (was == HOS_NETPLAY_IN_LOBBY || was == HOS_NETPLAY_CONNECTING)) say_notice("You left the lobby.");
+    }
     if (!same) {   /* (the log's line: a player each, apart) */
         for (char *q = line; *q; q++) if (*q == '\n') *q = '|';
         hos_log("netplay: %s", line);
@@ -1574,6 +1582,8 @@ static DWORD WINAPI net_main(void *arg) {
 /* ((Triforce) Host: the server started in the game on the tab's port, then joined as Connect would; a second press stops both */
 static void start(void);
 static void auto_connect_set(int on);
+static uint8_t host_code[10];   /* (our connect code's bytes: its address made the internet's by host/netplay_upnp.c) */
+void hos_np_upnp_open(int port, const char *lan_ip);
 static void host_toggle(void) {
     if (InterlockedCompareExchange(&running, 1, 1)) {
         if (InterlockedCompareExchange(&hosting, 0, 0)) InterlockedExchange(&want, 0);
@@ -1596,6 +1606,7 @@ static void host_toggle(void) {
         return;
     }
     memcpy(b, &a4, 4), b[4] = (uint8_t)(SELF_HOST_PORT >> 8), b[5] = (uint8_t)SELF_HOST_PORT, memcpy(b + 6, secret, 4);
+    memcpy(host_code, b, sizeof host_code);
     AcquireSRWLockExclusive(&lock);
     code_make(my_code, b);
     snprintf(code_port, sizeof code_port, "%d", SELF_HOST_PORT);
@@ -1609,7 +1620,25 @@ static void host_toggle(void) {
         InterlockedExchange(&hosting, 0), InterlockedExchange(&by_code, 0), hos_np_host_stop();
         return;
     }
-    say_notice("Hosting. Your connect code: %s", my_code);
+    say_notice("Hosting. Your connect code: %s (opening your router...)", my_code);
+    hos_np_upnp_open(SELF_HOST_PORT, ip);
+}
+/* ((Triforce) host/netplay_upnp.c: the router's forward of our port, and our internet address: the code made of it (else the
+   network's, as it was) */
+void hos_np_upnp_done(int ok, const char *public_ip, const char *why) {
+    if (!InterlockedCompareExchange(&hosting, 0, 0)) return;
+    struct in_addr a4;
+    if (ok && inet_pton(AF_INET, public_ip, &a4) == 1) {
+        memcpy(host_code, &a4, 4);
+        AcquireSRWLockExclusive(&lock);
+        code_make(my_code, host_code);
+        ReleaseSRWLockExclusive(&lock);
+        hos_log("netplay: hosting open to the internet");
+        say_notice("Open to the internet. Your connect code: %s", my_code);
+    } else {
+        hos_log("netplay: hosting on our network only: %s", why ? why : "?");
+        say_notice("Only players on your network can join: %s.", why ? why : "the router could not be opened");
+    }
 }
 /* ((Triforce) Self Host's Join: the session of the Join code field's code */
 static void join_code(void) {
