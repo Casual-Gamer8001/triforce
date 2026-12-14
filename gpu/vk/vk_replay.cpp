@@ -11765,6 +11765,12 @@ void fill_replay_table(MkwVkRenderer& t) {
         if (id == HOS_OPT_NP_BLEEDOUT) return opts.np_bleedout;
         if (id == HOS_OPT_NP_FAIRY_RECHARGE) return opts.np_fairy_recharge;
         if (id == HOS_OPT_NP_FAIRY_HEAL) return opts.np_fairy_heal;
+        if (id == HOS_OPT_NP_ENEMY_LOGIC) return opts.np_enemy_logic;
+        if (id == HOS_OPT_NP_BOSS_LOGIC) return opts.np_boss_logic;
+        if (id == HOS_OPT_NP_MINI_LOGIC) return opts.np_mini_logic;
+        if (id >= HOS_OPT_NP_MINI_SET && id < HOS_OPT_NP_MINI_SET + 6) return opts.np_mini_set[id - HOS_OPT_NP_MINI_SET];
+        if (id >= HOS_OPT_NP_TARGET_BASE && id < HOS_OPT_NP_TARGET_BASE + NP_TARGET_COUNT * 6)
+            return opts.np_tgt.v[(id - HOS_OPT_NP_TARGET_BASE) / 6][(id - HOS_OPT_NP_TARGET_BASE) % 6];
         if (id == HOS_OPT_AIM_VIEW) return opts.aim_view;
         if (id == HOS_OPT_DISPLAY_CAP) return fps_cap::of_display(display_refresh_mhz());   // (Monitor's rate: host/nn_vi.c fps_max)
         // ((Triforce) the HUD position and Menu sides rows as they are now: host/hos_wide_ui.c, each present)

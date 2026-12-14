@@ -39,6 +39,7 @@ def check(ok, what):
 
 HARNESS = r'''
 #include "netplay_mobs_hooks.c"
+uint32_t hos_netplay_attacker_pct(uint64_t life, uint32_t pct) { (void)life; return pct; }
 #include <stdio.h>
 static int failures;
 #define CHECK(x) do { if (!(x)) { printf("FAIL line %d: %s\n", __LINE__, #x); failures++; } } while (0)

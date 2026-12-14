@@ -748,6 +748,7 @@ void hos_netplay_mobs_life_set(const uint64_t *lives, const uint8_t *die, size_t
 int32_t hos_netplay_mobs_life_cut(uint64_t life);
 void hos_netplay_mobs_life_forget(void);
 void hos_netplay_mobs_life_counts(uint32_t out[7]);
+uint32_t hos_netplay_attacker_pct(uint64_t life, uint32_t pct) { (void)life; return pct; }   /* (host/netplay_mobs.c's: no named attacker here) */
 
 static void hold_site(Ctx *c) { HOLD_TEXT }
 static void delete_site(Ctx *c) { DELETE_TEXT }

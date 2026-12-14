@@ -48,6 +48,7 @@ typedef int NpSock;
 #include "../gpu/vk/vk_api.h"
 #include "netplay_proto.h"
 #include "netplay_crypto.h"
+#include "netplay_targets.h"
 #include "oot_area_names.h"
 int rx_option(int id, int otherwise);            /* rx_backend.c */
 int hos_ini_option(const char *key, int otherwise);   /* host/nn_applet.c */
@@ -331,6 +332,10 @@ static unsigned hatch_in_r, hatch_in_w;
    3 s by its maker, and by a player holding it once nothing was heard for 6 s (and half a second more each player id, so one
    speaks), so a player who joins after its maker left has it too. Under save_lock */
 static NpLobbyPlay play_now;
+/* ((Triforce) the lobby's named enemies and bosses (host/netplay_targets.h): its host's Modifier Logic and each one's rows, under
+   save_lock; ours as we would make them when we are its host (make_targets) */
+static uint8_t tgt_logic, tgt_steps[NP_TARGET_COUNT][3], tgt_modes[NP_TARGET_COUNT][3], tgt_mini_steps[3], tgt_mini_modes[3];
+static int tgt_have;
 static int play_have, play_making, play_maker, play_host;   /* (play_host: the player id that said it as the lobby's host, 0 none known) */
 static int64_t play_heard_at, play_said_at;
 
@@ -523,6 +528,36 @@ static size_t objs_head(uint8_t *m, unsigned kind, uint32_t scene, uint8_t varia
 }
 
 /* the lobby's play from the NetPlay tab's Settings rows as they are now (the sliders' hundredths (0 to 1000 by 5) in twentieths) */
+/* our Enemy and Boss Settings' Modifier Logic and each named one's rows: the event's payload (its size) */
+static size_t make_targets(uint8_t *out, size_t cap, uint8_t *logic, uint8_t steps[][3], uint8_t modes[][3], uint8_t ms[3], uint8_t mm[3]) {
+    const int le = rx_option(HOS_OPT_NP_ENEMY_LOGIC, hos_ini_option("np_enemy_logic", 0)) == 1,
+              lb = rx_option(HOS_OPT_NP_BOSS_LOGIC, hos_ini_option("np_boss_logic", 0)) == 1,
+              lm = rx_option(HOS_OPT_NP_MINI_LOGIC, hos_ini_option("np_mini_logic", 0)) == 1;
+    NpTargetsHead h;
+    memset(&h, 0, sizeof h), h.version = NP_TARGETS_VERSION, h.logic = (uint8_t)(le | lb << 1 | lm << 2);
+    static const char *const mini_keys[6] = {"np_mini_hp", "np_mini_hp_mode", "np_mini_dmg", "np_mini_dmg_mode", "np_mini_speed", "np_mini_speed_mode"};
+    for (int r = 0; r < 3; r++) {   /* (the mini-bosses' one set) */
+        const int v = rx_option(HOS_OPT_NP_MINI_SET + r * 2, hos_ini_option(mini_keys[r * 2], 0)),
+                  m = rx_option(HOS_OPT_NP_MINI_SET + r * 2 + 1, hos_ini_option(mini_keys[r * 2 + 1], 1));
+        h.mini_steps[r] = ms[r] = (uint8_t)(v <= 0 ? 0 : v >= 1000 ? NP_PLAY_STEPS_MOST : (v + 2) / 5);
+        mm[r] = (uint8_t)(m >= 0 && m <= 2 ? m : 1), h.mini_modes |= (uint8_t)(mm[r] << (2 * r));
+    }
+    size_t n = sizeof h;
+    for (int t = 0; t < NP_TARGET_COUNT; t++) {
+        NpTarget e = {(uint8_t)t, {0, 0, 0}, 0};
+        for (int r = 0; r < 3; r++) {
+            const int v = rx_option(HOS_OPT_NP_TARGET_BASE + t * 6 + r * 2, 0), m = rx_option(HOS_OPT_NP_TARGET_BASE + t * 6 + r * 2 + 1, 1);
+            e.steps[r] = (uint8_t)(v <= 0 ? 0 : v >= 1000 ? NP_PLAY_STEPS_MOST : (v + 2) / 5);
+            e.modes |= (uint8_t)((m >= 0 && m <= 2 ? m : 1) << (2 * r));
+            steps[t][r] = e.steps[r], modes[t][r] = (uint8_t)(m >= 0 && m <= 2 ? m : 1);
+        }
+        const int wanted = h.logic >> np_target_kind(t) & 1;
+        if (wanted && n + sizeof e <= cap) memcpy(out + n, &e, sizeof e), n += sizeof e, h.count++;
+    }
+    *logic = h.logic;
+    memcpy(out, &h, sizeof h);
+    return n;
+}
 static NpLobbyPlay make_play(void) {
     static const struct { unsigned id; const char *key; } rows[6] = {{HOS_OPT_NP_SCALING, "np_enemy_hp_scale"},
         {HOS_OPT_NP_ENEMY_DAMAGE, "np_enemy_damage_scale"}, {HOS_OPT_NP_ENEMY_SPEED, "np_enemy_speed_scale"},
@@ -563,6 +598,7 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
         AcquireSRWLockExclusive(&save_lock), save_out_n = save_in_n = 0, save_session++, save_lost = 0;
         save_ask = save_seeded = save_state = rules_have = 0;
         play_maker = play_making, play_making = 0, play_have = play_maker, play_heard_at = play_said_at = 0, play_host = 0;   /* (ours when we made it) */
+        tgt_have = 0;   /* (the named enemies: the new lobby's host's, when they come) */
         flags_out_r = flags_out_w, flags_in_r = flags_in_w;
         const int joined = save_session;
         ReleaseSRWLockExclusive(&save_lock);
@@ -778,6 +814,33 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
                     k += snprintf(line + k, sizeof line - (size_t)k, "%s %s %u.%02u (%s)", r ? "," : "", row[r], lp.scaling[r] / 20u,
                                   lp.scaling[r] % 20u * 5u, mode[np_row_mode(&lp, r)]);
                 hos_log("%s; 0: the game's own", line);
+            }
+        } else if (n >= 3 + sizeof(NpTargetsHead) && (p[1] | p[2] << 8) == NP_EV_LOBBY_TARGETS) {   /* (the host's named enemies) */
+            NpTargetsHead h;
+            memcpy(&h, p + 3, sizeof h);
+            if (h.version == NP_TARGETS_VERSION && n == 3 + sizeof h + (size_t)h.count * sizeof(NpTarget)) {
+                AcquireSRWLockExclusive(&save_lock);
+                if (!play_maker) {
+                    tgt_logic = h.logic & 7;
+                    for (int r = 0; r < 3; r++) {
+                        const unsigned m = (h.mini_modes >> (2 * r)) & 3u;
+                        tgt_mini_steps[r] = h.mini_steps[r] <= NP_PLAY_STEPS_MOST ? h.mini_steps[r] : 0, tgt_mini_modes[r] = (uint8_t)(m <= 2 ? m : 1);
+                    }
+                    for (int t = 0; t < NP_TARGET_COUNT; t++)
+                        for (int r = 0; r < 3; r++) tgt_steps[t][r] = 0, tgt_modes[t][r] = NP_PLAY_MODE_ADD_PER_PLAYER;
+                    for (unsigned i = 0; i < h.count; i++) {
+                        NpTarget e;
+                        memcpy(&e, p + 3 + sizeof h + i * sizeof e, sizeof e);
+                        if (e.target >= NP_TARGET_COUNT) continue;
+                        for (int r = 0; r < 3; r++) {
+                            const unsigned m = (e.modes >> (2 * r)) & 3u;
+                            tgt_steps[e.target][r] = e.steps[r] <= NP_PLAY_STEPS_MOST ? e.steps[r] : 0;
+                            tgt_modes[e.target][r] = (uint8_t)(m <= 2 ? m : 1);
+                        }
+                    }
+                    tgt_have = 1;
+                }
+                ReleaseSRWLockExclusive(&save_lock);
             }
         } else if (n == 3 + sizeof(NpFairyHeal) && (p[1] | p[2] << 8) == NP_EV_FAIRY_HEAL && p[0] && p[0] <= NP_MAX_PLAYERS) {   /* (a fairy's heal) */
             NpFairyHeal fh;
@@ -1274,6 +1337,25 @@ static DWORD WINAPI net_main(void *arg) {
                 uint8_t m[2 + sizeof lp] = {(uint8_t)NP_EV_LOBBY_PLAY, (uint8_t)(NP_EV_LOBBY_PLAY >> 8)};
                 memcpy(m + 2, &lp, sizeof lp);
                 alive = send_frame(conn.fd, NP_EVENT, m, sizeof m);
+            }
+            {   /* ((Triforce) its named enemies and bosses: the host's, with its play, and at once when they change */
+                static uint8_t said[2 + sizeof(NpTargetsHead) + NP_TARGET_COUNT * sizeof(NpTarget)];
+                static size_t said_n;
+                static int64_t tgt_looked;
+                if (alive && play_maker && (say_it || now - tgt_looked >= 250000000LL)) {
+                    tgt_looked = now;
+                    uint8_t m[sizeof said], logic, st[NP_TARGET_COUNT][3], md[NP_TARGET_COUNT][3], ms[3], mm[3];
+                    m[0] = (uint8_t)NP_EV_LOBBY_TARGETS, m[1] = (uint8_t)(NP_EV_LOBBY_TARGETS >> 8);
+                    const size_t n = 2 + make_targets(m + 2, sizeof m - 2, &logic, st, md, ms, mm);
+                    AcquireSRWLockExclusive(&save_lock);
+                    tgt_logic = logic, memcpy(tgt_steps, st, sizeof st), memcpy(tgt_modes, md, sizeof md), tgt_have = 1;
+                    memcpy(tgt_mini_steps, ms, 3), memcpy(tgt_mini_modes, mm, 3);
+                    ReleaseSRWLockExclusive(&save_lock);
+                    if (say_it || n != said_n || memcmp(m, said, n)) {
+                        alive = send_frame(conn.fd, NP_EVENT, m, n);
+                        memcpy(said, m, n), said_n = n;
+                    }
+                }
             }
         }
         if (alive && my_id && scene_sent && now >= next_objs) {   /* (the enemies' events of our map: a network tick's) */
@@ -1823,6 +1905,16 @@ int hos_netplay_lobby_revival(int *bleedout, int *recharge, int *heal) {
     *bleedout = mine.bleedout, *recharge = mine.fairy_recharge, *heal = mine.fairy_heal;
     return 1;
 }
+/* ((Triforce) the lobby's named enemies and bosses (host/netplay_mobs.c): its Modifier Logic (bit 0 enemies, 1 bosses: Set
+   Individual) and each one's HP, DMG and Speed steps and modes; 0 none (not in a lobby, none heard) */
+int hos_netplay_lobby_targets(uint8_t *logic, uint8_t steps[][3], uint8_t modes[][3], uint8_t mini_steps[3], uint8_t mini_modes[3]) {
+    AcquireSRWLockShared(&save_lock);
+    const int have = tgt_have && InterlockedCompareExchange(&state, 0, 0) == HOS_NETPLAY_IN_LOBBY;
+    if (have) *logic = tgt_logic, memcpy(steps, tgt_steps, sizeof tgt_steps), memcpy(modes, tgt_modes, sizeof tgt_modes),
+              memcpy(mini_steps, tgt_mini_steps, 3), memcpy(mini_modes, tgt_mini_modes, 3);
+    ReleaseSRWLockShared(&save_lock);
+    return have;
+}
 int hos_netplay_lobby_play(uint8_t out[6], uint8_t modes[6]) {
     AcquireSRWLockShared(&save_lock);
     const int have = play_have && InterlockedCompareExchange(&state, 0, 0) == HOS_NETPLAY_IN_LOBBY;
@@ -2068,6 +2160,20 @@ int hos_netplay(int op, int field, char *text, int capacity) {
         if (text && capacity > 0) AcquireSRWLockShared(&lock), snprintf(text, (size_t)capacity, "%s", InterlockedCompareExchange(&hosting, 0, 0) ? my_code : ""), ReleaseSRWLockShared(&lock);
         return InterlockedCompareExchange(&hosting, 0, 0) != 0;
     case HOS_NETPLAY_HOSTING: return InterlockedCompareExchange(&hosting, 0, 0) != 0;
+    case HOS_NETPLAY_TARGETS: {   /* (another host's named enemies: the logic byte, then each one's steps and modes) */
+        AcquireSRWLockShared(&save_lock);
+        const int r = tgt_have && !play_maker && InterlockedCompareExchange(&state, 0, 0) == HOS_NETPLAY_IN_LOBBY &&
+                      text && capacity >= 1 + NP_TARGET_COUNT * 6 + 6;
+        if (r) {
+            text[0] = (char)tgt_logic;
+            for (int k = 0; k < 3; k++)   /* (the mini-bosses' one set, after the named ones) */
+                text[1 + NP_TARGET_COUNT * 6 + k] = (char)tgt_mini_steps[k], text[1 + NP_TARGET_COUNT * 6 + 3 + k] = (char)tgt_mini_modes[k];
+            for (int t = 0; t < NP_TARGET_COUNT; t++)
+                for (int k = 0; k < 3; k++) text[1 + t * 6 + k] = (char)tgt_steps[t][k], text[1 + t * 6 + 3 + k] = (char)tgt_modes[t][k];
+        }
+        ReleaseSRWLockShared(&save_lock);
+        return r;
+    }
     case HOS_NETPLAY_CHARGE: {
         int hos_oot_fairy_charge(void);
         return hos_oot_fairy_charge();

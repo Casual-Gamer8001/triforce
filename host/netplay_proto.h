@@ -150,7 +150,24 @@ enum {
        Respawn). Relayed to the whole lobby; shown by those in its scene. Its player sends no poses meanwhile */
     NP_EV_FAIRY = 18,
     NP_EV_FAIRY_HEAL = 19,   /* (NpFairyHeal) */
+    /* the lobby's named enemies and bosses (host/netplay_targets.h), as its host set them: NpTargetsHead, then count NpTarget
+       (those of a kind whose Modifier Logic is Set Individual). Said with NP_EV_LOBBY_PLAY, by its host alone; a build of another
+       table (its version) reads none of it */
+    NP_EV_LOBBY_TARGETS = 20,
 };
+typedef struct {
+    uint8_t version;   /* (NP_TARGETS_VERSION) */
+    uint8_t logic;     /* (bit 0: the enemies Set Individual, bit 1: the bosses, bit 2: the mini-bosses) */
+    uint8_t count, spare;
+    uint8_t mini_steps[3];   /* (version 2: the Mini-Boss Settings' one set (Apply to all), as an NpTarget's) */
+    uint8_t mini_modes;
+} NpTargetsHead;
+typedef struct {
+    uint8_t target;     /* (its index in the table) */
+    uint8_t steps[3];   /* (HP, DMG, Speed: twentieths, as NpLobbyPlay's) */
+    uint8_t modes;      /* (their NP_PLAY_MODE_*, 2 bits each from bit 0) */
+} NpTarget;
+_Static_assert(sizeof(NpTargetsHead) == 8 && sizeof(NpTarget) == 5, "NpTargets are sent as they are: no padding");
 typedef struct {
     float pos[3];
     uint8_t on, charge, spare[2];   /* (charge: 0 to 255, whole: a touch heals; spare[0] NP_FAIRY_DOWN with on 0: its player is

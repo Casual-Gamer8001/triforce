@@ -78,6 +78,7 @@
    refused). */
 #include "hos.h"
 #include "netplay_proto.h"
+#include "netplay_targets.h"
 #include "netplay_mobs_sync.h"
 #include "netplay_mob_twins.h"
 #include <math.h>
@@ -1323,6 +1324,27 @@ static uint32_t row_pct(uint8_t steps, unsigned mode, int players) {
 }
 static int boss_here;
 static int64_t boss_here_at;
+/* ((Triforce) each named enemy's and boss's DMG as the lobby has it now (0: its kind's own, none of its own), for the hit on our
+   Link that it made (hos_netplay_attacker_pct, hook S) */
+static uint32_t tgt_dmg_pct[NP_TARGET_COUNT];
+/* hook S, any thread: our Link's step's multiplier: the one of the named enemy his Life's hit record names (its handle's actor:
+   the record's own id is left ~0 on his side, the handle's is right, 12-14), else pct, the category's */
+uint32_t hos_netplay_attacker_pct(uint64_t life, uint32_t pct) {
+    if (!life || !ok(life + LIFE_RECORD, 16)) return pct;
+    uint64_t handle;
+    memcpy(&handle, GP(life + LIFE_RECORD), 8);
+    const uint64_t a = handle && ok(handle + 0x40, 0x10) ? ld64(handle + 0x40) : 0;
+    const uint32_t st = a && ok(a + 0x2c, 4) ? ld32(a + 0x2c) : 0;
+    const uint64_t np = a && !(st >= 7 && st <= 11) && ok(a + 0x20, 8) ? ld64(a + 0x20) : 0;
+    char name[64];
+    size_t k = 0;
+    for (; np && k + 1 < sizeof name && ok(np + k, 1) && (name[k] = *(const char *)GP(np + k)); k++) {}
+    if (!np || !k) return pct;
+    name[k] = 0;
+    const int t = np_target_of(name);
+    const uint32_t own = t >= 0 ? __atomic_load_n(&tgt_dmg_pct[t], __ATOMIC_RELAXED) : 0;
+    return own ? own : pct;
+}
 static void scaling_frame(int event, int64_t now, int probe) {
     static uint64_t lives[SCALED_MOST], ctls[SCALED_MOST], sped[SCALED_MOST], sped_keys[SCALED_MOST];
     static uint8_t mul[SCALED_MOST];
@@ -1337,6 +1359,45 @@ static void scaling_frame(int event, int64_t now, int probe) {
             boss = sync.o[i].boss == NPB_ROOT && sync.o[i].actor && !sync.o[i].dead_at && !sync.o[i].away_until;
         __atomic_store_n(&boss_here, boss, __ATOMIC_RELAXED), __atomic_store_n(&boss_here_at, now, __ATOMIC_RELAXED);
     }
+    /* ((Triforce) the named enemies and bosses: with its kind's Modifier Logic Set Individual, each one's own HP and Speed rows */
+    int hos_netplay_lobby_targets(uint8_t *logic, uint8_t steps[][3], uint8_t modes[][3], uint8_t mini_steps[3], uint8_t mini_modes[3]);
+    static uint8_t tl, ts[NP_TARGET_COUNT][3], tm[NP_TARGET_COUNT][3], mss[3], mmd[3];
+    const int thave = have && hos_netplay_lobby_targets(&tl, ts, tm, mss, mmd);
+    int awake_t = -1;   /* (the boss awake: its named entry, for the damage it deals) */
+    {   /* ((Triforce) the probe (HOS_DEATH_PROBE=1): who hit our Link, as his Life's hit record names them, at each fall of his life */
+        static int probe_on = -1;
+        static int32_t was = -1;
+        if (probe_on < 0) probe_on = getenv("HOS_DEATH_PROBE") != NULL;
+        const uint64_t link = probe_on ? oot_link_actor() : 0, lv = link ? life_value(link, 0x1c10) : 0, life = link ? component(link, 0x2b8) : 0;
+        const int32_t now_life = lv ? (int32_t)ld32(lv) : -1;
+        if (now_life >= 0 && was >= 0 && now_life < was && life && ok(life + LIFE_RECORD, 4 * NPM_RECORD)) {
+            uint32_t rec[NPM_RECORD];
+            memcpy(rec, GP(life + LIFE_RECORD), sizeof rec);
+            uint64_t handle;
+            memcpy(&handle, rec, 8);
+            const uint64_t a = resolve(handle, rec[REC_HANDLE_ID]);
+            const uint64_t np = a && ok(a + 0x20, 8) ? ld64(a + 0x20) : 0;
+            char name[64] = "";
+            if (np && ok(np, 1))
+                for (size_t k = 0; k + 1 < sizeof name && ok(np + k, 1) && (name[k] = *(const char *)GP(np + k)); k++) name[k + 1] = 0;
+            hos_log("death probe: Link hit for %d (%d -> %d): attacker %s (handle %#llx id %u, present %u), kind %08x %08x, strength %08x, "
+                    "named entry %d", (int)(was - now_life), (int)was, (int)now_life, a ? (name[0] ? name : "(no name)") : "none",
+                    (unsigned long long)handle, rec[REC_HANDLE_ID], rec[REC_PRESENT], rec[REC_KIND], rec[REC_KIND + 1],
+                    rec[REC_STRENGTH], name[0] ? np_target_of(name) : -1);
+            {   /* (the handle's actor whatever its id; the record's words) */
+                const uint64_t ha = handle && ok(handle + 0x40, 0x10) ? ld64(handle + 0x40) : 0, hn = ha && ok(ha + 0x20, 8) ? ld64(ha + 0x20) : 0;
+                char nm[64] = "";
+                for (size_t k = 0; hn && k + 1 < sizeof nm && ok(hn + k, 1) && (nm[k] = *(const char *)GP(hn + k)); k++) nm[k + 1] = 0;
+                hos_log("death probe:   handle's actor %#llx %s (its id %u); record:", (unsigned long long)ha, nm[0] ? nm : "-",
+                        handle && ok(handle + 0x48, 4) ? ld32(handle + 0x48) : 0);
+                for (int w = 0; w < NPM_RECORD; w += 8)
+                    hos_log("death probe:   +%02x: %08x %08x %08x %08x %08x %08x %08x %08x", w * 4, rec[w], rec[w + 1], rec[w + 2], rec[w + 3],
+                            w + 4 < NPM_RECORD ? rec[w + 4] : 0, w + 5 < NPM_RECORD ? rec[w + 5] : 0, w + 6 < NPM_RECORD ? rec[w + 6] : 0,
+                            w + 7 < NPM_RECORD ? rec[w + 7] : 0);
+            }
+        }
+        was = now_life;
+    }
     if (have) {
         players = 1 + __builtin_popcount(hos_netplay_audience());   /* (the others in our map, as the server tells: and us) */
         const uint32_t hp_enemy = row_pct(s[NP_PLAY_ENEMY_HP], md[NP_PLAY_ENEMY_HP], players),
@@ -1344,9 +1405,16 @@ static void scaling_frame(int event, int64_t now, int probe) {
         for (int i = 0; i < sync.n; i++) {
             const NpmObj *o = &sync.o[i];
             if (!o->actor || o->dead_at || o->away_until) continue;
-            if (o->boss == NPB_ROOT && o->r.anim[0] && !npm_wait_anim(o->r.anim)) boss_awake = 1;
+            if (o->boss == NPB_ROOT && o->r.anim[0] && !npm_wait_anim(o->r.anim)) boss_awake = 1, awake_t = np_target_of(o->name);
             const int boss = o->boss != NPB_NONE;
-            const uint32_t hp = boss ? hp_boss : hp_enemy, sp = row_pct(s[boss ? NP_PLAY_BOSS_SPEED : NP_PLAY_ENEMY_SPEED], md[boss ? NP_PLAY_BOSS_SPEED : NP_PLAY_ENEMY_SPEED], players);
+            uint32_t hp = boss ? hp_boss : hp_enemy, sp = row_pct(s[boss ? NP_PLAY_BOSS_SPEED : NP_PLAY_ENEMY_SPEED], md[boss ? NP_PLAY_BOSS_SPEED : NP_PLAY_ENEMY_SPEED], players);
+            if (thave) {   /* (its own, when its kind is Set Individual; a mini-boss's kind's one set else) */
+                const int t = np_target_of(o->name), kind = np_target_kind(t);
+                if (t >= 0 && (tl >> kind & 1))
+                    hp = row_pct(ts[t][NP_TGT_HP], tm[t][NP_TGT_HP], players), sp = row_pct(ts[t][NP_TGT_SPEED], tm[t][NP_TGT_SPEED], players);
+                else if (kind == NP_TGT_MINI)
+                    hp = row_pct(mss[NP_TGT_HP], mmd[NP_TGT_HP], players), sp = row_pct(mss[NP_TGT_SPEED], mmd[NP_TGT_SPEED], players);
+            }
             if (o->role == NPM_OWNER && sp != 100 && nc < SCALED_MOST) {   /* (its speed: its controller's forward speed, scaled in host/hos_main.c) */
                 const uint64_t ctl = cct_of(o->actor);
                 if (ctl) ctls[nc] = ctl, pcts[nc] = sp, nc++;
@@ -1360,8 +1428,20 @@ static void scaling_frame(int event, int64_t now, int probe) {
             if (life) lives[n] = life, pct[n] = hp, mul[n] = 0, n++;
         }
         const int drow = boss_awake ? NP_PLAY_BOSS_DAMAGE : NP_PLAY_ENEMY_DAMAGE;
-        const uint32_t d = row_pct(s[drow], md[drow], players);
-        const uint64_t link = oot_link_actor(), life = link && d != 100 ? component(link, 0x2b8) : 0;
+        uint32_t d = row_pct(s[drow], md[drow], players);
+        if (thave && awake_t >= 0) {   /* (a boss or mini-boss awake: its own DMG when Set Individual, a mini-boss's kind's else) */
+            const int kind = np_target_kind(awake_t);
+            if (tl >> kind & 1) d = row_pct(ts[awake_t][NP_TGT_DMG], tm[awake_t][NP_TGT_DMG], players);
+            else if (kind == NP_TGT_MINI) d = row_pct(mss[NP_TGT_DMG], mmd[NP_TGT_DMG], players);
+        }
+        for (int t = 0; t < NP_TARGET_COUNT; t++) {   /* (each named one's DMG, for the hit it makes on our Link: hook S) */
+            const int kind = np_target_kind(t);
+            uint32_t own = 0;
+            if (thave && (tl >> kind & 1)) own = row_pct(ts[t][NP_TGT_DMG], tm[t][NP_TGT_DMG], players);
+            else if (thave && kind == NP_TGT_MINI) own = row_pct(mss[NP_TGT_DMG], mmd[NP_TGT_DMG], players);
+            __atomic_store_n(&tgt_dmg_pct[t], own, __ATOMIC_RELAXED);
+        }
+        const uint64_t link = oot_link_actor(), life = link ? component(link, 0x2b8) : 0;   /* (always: a named one's may differ) */
         if (life) lives[n] = life, pct[n] = d, mul[n] = 1, n++;
     }
     hos_netplay_mobs_scale_set(lives, pct, mul, (size_t)n);

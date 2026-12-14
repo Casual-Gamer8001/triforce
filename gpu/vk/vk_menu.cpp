@@ -199,7 +199,9 @@ enum MenuTab {
     TAB_NP_ENEMY = TAB_DLSS5 + 1,     // ((Triforce) NetPlay's Enemy Settings and Boss Settings: each scaling row and its Scale row
     TAB_NP_BOSS = TAB_NP_ENEMY + 1,
     TAB_NP_REVIVE = TAB_NP_BOSS + 1,  // ((Triforce) NetPlay's Revival Settings: the bleedout and the fairy's rows
-    TAB_HIDDEN = TAB_NP_REVIVE + 1    // ((Triforce, options_version 7) saved values a merged row stands for: never shown, merged_rows.h)
+    TAB_NP_ONE = TAB_NP_REVIVE + 1,   // ((Triforce) one named enemy's or boss's own rows (np_one_open): from Enemy or Boss Settings
+    TAB_NP_MINI = TAB_NP_ONE + 1,     // ((Triforce) NetPlay's Mini-Boss Settings
+    TAB_HIDDEN = TAB_NP_MINI + 1    // ((Triforce, options_version 7) saved values a merged row stands for: never shown, merged_rows.h)
 };
 /// (a slot for every tab and page that shows rows: tab_selected, and the rows' scrolling, scroll_at and its kin)
 constexpr int kTabSlots = TAB_HIDDEN;
@@ -244,6 +246,7 @@ constexpr char kRtRow[] = "Ray tracing settings";   // ((Triforce, 12-08))
 constexpr char kDlss5Row[] = "DLSS 5 settings";
 constexpr char kNpEnemyRow[] = "Enemy Settings";   // ((Triforce) NetPlay's two pages
 constexpr char kNpBossRow[] = "Boss Settings";
+constexpr char kNpMiniRow[] = "Mini-Boss Settings";
 constexpr char kNpReviveRow[] = "Revival Settings";   // ((Triforce) the Graphics tab's row that opens the DLSS 5 page)
 struct SubPage {
     MenuTab page, tab;
@@ -262,7 +265,9 @@ constexpr SubPage kSubPages[] = {
     {TAB_DLSS5, TAB_GRAPHICS, kDlss5Row, kDlss5Row},
     {TAB_NP_ENEMY, TAB_NETPLAY, kNpEnemyRow, kNpEnemyRow},
     {TAB_NP_BOSS, TAB_NETPLAY, kNpBossRow, kNpBossRow},
+    {TAB_NP_MINI, TAB_NETPLAY, kNpMiniRow, kNpMiniRow},
     {TAB_NP_REVIVE, TAB_NETPLAY, kNpReviveRow, kNpReviveRow},
+    {TAB_NP_ONE, TAB_NETPLAY, "", ""},   // ((Triforce) opened by a named row, not by its name: np_one_open; titled by its target
     {TAB_VRPAGE, TAB_CONTROLS, "VR Controls", "VR Controls"},   // ((Triforce VR) its rows: the hand controllers'
     {TAB_3DPAGE, TAB_DISPLAY, "3D Settings", "3D Settings"},    // ((Triforce VR) Display's 3D Style: flat screen 3D's
     {TAB_VRSET, TAB_DISPLAY, "VR Settings", "VR Settings"},     // ((Triforce VR) Display's 3D Style: the headset's view
@@ -288,9 +293,12 @@ int page_of_row(const Row& r) {
     return -1;
 }
 /// A tab's or a page's name, as the strip and the tuning bar show it
+int np_one_t = 0;   // ((Triforce) the named enemy or boss TAB_NP_ONE shows
+int np_one_none[6];   // (its rows' values before one is opened)
 const char* tab_title(int t) {
     static const char* const strip[TAB_COUNT] = {"Display", "Graphics", "Performance", "Audio", "Controls", "Gameplay", "System", "NetPlay", "Debug"};
     if (t >= 0 && t < TAB_COUNT) return strip[t];
+    if (t == TAB_NP_ONE) return np_target_name(np_one_t);
     for (const SubPage& p : kSubPages)
         if (p.page == t) return p.title;
     return "";
@@ -414,6 +422,7 @@ const char* hn_np_enemy_spd(int v, int variant) { return np_scale_hint(v, varian
 const char* hn_np_boss_dmg(int v, int variant) { return np_scale_hint(v, variant, opts.np_boss_dmg_mode); }
 const char* hn_np_boss_spd(int v, int variant) { return np_scale_hint(v, variant, opts.np_boss_speed_mode); }
 const char* tx_np_server_type(int v) { return v ? "Self Host" : "Global"; }
+const char* tx_np_logic(int v) { return v ? "Set Individual" : "Apply to all"; }
 const char* tx_np_bleedout(int v) {
     static char b[24];
     if (v < 0) return "No timer";
@@ -1365,6 +1374,9 @@ bool vr_row_locked(const int* value);   // ((Triforce VR) below
 int net_play_value(const int* value, int* shown);   // ((Triforce) NetPlay: another's lobby settings, below
 int net_state();
 bool net_row_shown(const Row& r);
+bool np_page_row_shown(const Row& r);
+int np_named(const Row& r);
+void np_one_open(int t);
 bool row_fixed(const int* value) {
     if (vr_row_locked(value)) return true;
     if (int v; net_play_value(value, &v)) return true;   // ((Triforce) the lobby's host's, while in another's lobby
@@ -3400,6 +3412,10 @@ Row rows[] = {
     {TAB_NETPLAY, "Friendly Fire", &opts.np_friendly_fire, 0, 1, 1, tx_onoff,
      "Whether players' attacks hurt each other. The host's choice: in another's session, theirs shows here.", hn_np_friendly_fire, false, true, -1, false, "np_friendly_fire"},
     {TAB_NETPLAY, kNpEnemyRow, nullptr, 0, 0, 0, nullptr, "How much tougher, harder hitting and faster enemies are with more players."},
+    MENU_HEADING(TAB_NP_ENEMY, "General"),
+    {TAB_NP_ENEMY, "Modifier Logic", &opts.np_enemy_logic, 0, 1, 1, tx_np_logic,
+     "Apply to all: one set of rows for every enemy. Set Individual: each enemy its own rows, from the list below. The host's "
+     "choice: in another's session, theirs shows here.", nullptr, false, true, -1, false, "np_enemy_logic"},
     {TAB_NP_ENEMY, "HP Modifier", &opts.np_scaling, 0, 1000, 5, tx_np_scale,
      "How much more life enemies have, by HP Scale's way with the players in their map. The host's choice: in another's session, theirs shows here.", hn_np_enemy_scale, false, true, -1,
      false, "np_enemy_hp_scale"},
@@ -3414,7 +3430,40 @@ Row rows[] = {
      "np_enemy_speed_scale"},
     {TAB_NP_ENEMY, "Speed Scale", &opts.np_enemy_speed_mode, 0, 2, 1, tx_np_scale_mode,
      "How Speed Modifier counts the players in the map. The host's choice: in another's session, theirs shows here.", hn_np_scale_mode, false, true, -1, false, "np_enemy_speed_mode"},
-    {TAB_NETPLAY, kNpBossRow, nullptr, 0, 0, 0, nullptr, "The same for the bosses: the dungeon bosses and mini-bosses."},
+#define NP_TGT_ROW_E(id, kind, name, pats) NP_TGT_ROW_E_##kind(name)
+#define NP_TGT_ROW_E_NP_TGT_ENEMY(name) {TAB_NP_ENEMY, name, nullptr, 0, 0, 0, nullptr, "Its own HP, DMG and Speed rows."},
+#define NP_TGT_ROW_E_NP_TGT_BOSS(name)
+#define NP_TGT_ROW_E_NP_TGT_MINI(name)
+    MENU_HEADING(TAB_NP_ENEMY, "Enemies"),
+    NP_TARGETS(NP_TGT_ROW_E)
+#define NP_TGT_ROW_M(id, kind, name, pats) NP_TGT_ROW_M_##kind(name)
+#define NP_TGT_ROW_M_NP_TGT_ENEMY(name)
+#define NP_TGT_ROW_M_NP_TGT_BOSS(name)
+#define NP_TGT_ROW_M_NP_TGT_MINI(name) {TAB_NP_MINI, name, nullptr, 0, 0, 0, nullptr, "Its own HP, DMG and Speed rows, its parts' too."},
+    {TAB_NETPLAY, kNpMiniRow, nullptr, 0, 0, 0, nullptr, "The same for the mini-bosses: Dark Link, Flare Dancer, Big Octo and the rest."},
+    MENU_HEADING(TAB_NP_MINI, "General"),
+    {TAB_NP_MINI, "Modifier Logic", &opts.np_mini_logic, 0, 1, 1, tx_np_logic,
+     "Apply to all: one set of rows for every mini-boss. Set Individual: each its own rows, from the list below. The host's "
+     "choice: in another's session, theirs shows here.", nullptr, false, true, -1, false, "np_mini_logic"},
+    {TAB_NP_MINI, "HP Modifier", &opts.np_mini_set[0], 0, 1000, 5, tx_np_scale, "How much more life mini-bosses have, by HP Scale's way. The host's choice: in another's session, theirs shows here.",
+     nullptr, false, true, -1, false, "np_mini_hp"},
+    {TAB_NP_MINI, "HP Scale", &opts.np_mini_set[1], 0, 2, 1, tx_np_scale_mode, "How HP Modifier counts the players in the map. The host's choice: in another's session, theirs shows here.",
+     hn_np_scale_mode, false, true, -1, false, "np_mini_hp_mode"},
+    {TAB_NP_MINI, "DMG Modifier", &opts.np_mini_set[2], 0, 1000, 5, tx_np_scale, "How much more damage mini-bosses deal, by DMG Scale's way. The host's choice: in another's session, theirs shows here.",
+     nullptr, false, true, -1, false, "np_mini_dmg"},
+    {TAB_NP_MINI, "DMG Scale", &opts.np_mini_set[3], 0, 2, 1, tx_np_scale_mode, "How DMG Modifier counts the players in the map. The host's choice: in another's session, theirs shows here.",
+     hn_np_scale_mode, false, true, -1, false, "np_mini_dmg_mode"},
+    {TAB_NP_MINI, "Speed Modifier", &opts.np_mini_set[4], 0, 1000, 5, tx_np_scale, "How much faster mini-bosses move and attack, by Speed Scale's way. The host's choice: in another's session, theirs shows here.",
+     nullptr, false, true, -1, false, "np_mini_speed"},
+    {TAB_NP_MINI, "Speed Scale", &opts.np_mini_set[5], 0, 2, 1, tx_np_scale_mode, "How Speed Modifier counts the players in the map. The host's choice: in another's session, theirs shows here.",
+     hn_np_scale_mode, false, true, -1, false, "np_mini_speed_mode"},
+    MENU_HEADING(TAB_NP_MINI, "Mini-Bosses"),
+    NP_TARGETS(NP_TGT_ROW_M)
+    {TAB_NETPLAY, kNpBossRow, nullptr, 0, 0, 0, nullptr, "The same for the dungeon bosses."},
+    MENU_HEADING(TAB_NP_BOSS, "General"),
+    {TAB_NP_BOSS, "Modifier Logic", &opts.np_boss_logic, 0, 1, 1, tx_np_logic,
+     "Apply to all: one set of rows for every boss. Set Individual: each boss its own rows, from the list below. The host's "
+     "choice: in another's session, theirs shows here.", nullptr, false, true, -1, false, "np_boss_logic"},
     {TAB_NP_BOSS, "HP Modifier", &opts.np_boss_hp, 0, 1000, 5, tx_np_scale,
      "How much more life a boss has, by HP Scale's way with the players in its map. The host's choice: in another's session, theirs shows here.", hn_np_boss_scale, false, true, -1,
      false, "np_boss_hp_scale"},
@@ -3429,6 +3478,22 @@ Row rows[] = {
      "np_boss_speed_scale"},
     {TAB_NP_BOSS, "Speed Scale", &opts.np_boss_speed_mode, 0, 2, 1, tx_np_scale_mode,
      "How Speed Modifier counts the players in the map. The host's choice: in another's session, theirs shows here.", hn_np_scale_mode, false, true, -1, false, "np_boss_speed_mode"},
+#define NP_TGT_ROW_B(id, kind, name, pats) NP_TGT_ROW_B_##kind(name)
+#define NP_TGT_ROW_B_NP_TGT_ENEMY(name)
+#define NP_TGT_ROW_B_NP_TGT_BOSS(name) {TAB_NP_BOSS, name, nullptr, 0, 0, 0, nullptr, "Its own HP, DMG and Speed rows, its parts' too."},
+#define NP_TGT_ROW_B_NP_TGT_MINI(name)
+    MENU_HEADING(TAB_NP_BOSS, "Bosses"),
+    NP_TARGETS(NP_TGT_ROW_B)
+    // ((Triforce) one named enemy's or boss's own rows: their values pointed at its own when it is opened (np_one_open)
+    {TAB_NP_ONE, "HP Modifier", &np_one_none[0], 0, 1000, 5, tx_np_scale, "How much more life it has, by HP Scale's way. The host's choice: in another's session, theirs shows here."},
+    {TAB_NP_ONE, "HP Scale", &np_one_none[1], 0, 2, 1, tx_np_scale_mode, "How HP Modifier counts the players in the map. The host's choice: in another's session, theirs shows here.",
+     hn_np_scale_mode},
+    {TAB_NP_ONE, "DMG Modifier", &np_one_none[2], 0, 1000, 5, tx_np_scale, "How much more damage it deals, by DMG Scale's way. The host's choice: in another's session, theirs shows here."},
+    {TAB_NP_ONE, "DMG Scale", &np_one_none[3], 0, 2, 1, tx_np_scale_mode, "How DMG Modifier counts the players in the map. The host's choice: in another's session, theirs shows here.",
+     hn_np_scale_mode},
+    {TAB_NP_ONE, "Speed Modifier", &np_one_none[4], 0, 1000, 5, tx_np_scale, "How much faster it moves and attacks, by Speed Scale's way. The host's choice: in another's session, theirs shows here."},
+    {TAB_NP_ONE, "Speed Scale", &np_one_none[5], 0, 2, 1, tx_np_scale_mode, "How Speed Modifier counts the players in the map. The host's choice: in another's session, theirs shows here.",
+     hn_np_scale_mode},
     {TAB_NETPLAY, kNpReviveRow, nullptr, 0, 0, 0, nullptr, "What happens when a player falls: how long they stay down, and their fairy."},
     {TAB_NP_REVIVE, "Bleedout Timer", &opts.np_bleedout, -1, 2000, 1, tx_np_bleedout,
      "How long a fallen player stays down before their game over comes anyway. No timer: as long as they like. Instant: the "
@@ -4451,6 +4516,7 @@ bool row_shown(int i) {
            ((rows[i].value != &opts.wide_hud && rows[i].value != &opts.wide_menus) || (output_picture_of(opts.output_res, opts.ultrawide).w > output_picture_of(opts.output_res, opts.ultrawide).h * (16.0 / 9.0) * 1.01)) &&
            (rows[i].value != &opts.sprint_mode || opts.sprint_button != 0) && (rows[i].value != &opts.shield_crouch || opts.shield_button != 0) &&
            (rows[i].tab != TAB_NETPLAY || net_row_shown(rows[i])) &&   // ((Triforce) the Server Type's rows alone
+           np_page_row_shown(rows[i]) &&   // ((Triforce) Enemy and Boss Settings by their Modifier Logic
            (rows[i].value != &opts.vr_cutscenes || (opts.vr_view && !opts.vr_camera)) &&   // ((Triforce VR) Full Dive's alone
            (rows[i].value != &opts.vr_dpad_gestures || opts.vr_scheme == 0) && (rows[i].value != &opts.walk_scale || opts.walk_key != 0) &&
            (rows[i].value != &opts.mic_gain || opts.mic != 0) &&   // ((Triforce) the Microphone gain with a microphone chosen)
@@ -4656,7 +4722,7 @@ const char* ini_key(const Row& r) {
 /// (Triforce) A row kept in triforce_options.ini: every row with a value but the Game language, whose choice is
 /// language.txt's
 bool ini_row(const Row& r) {
-    return r.value && r.value != &opts.language && !is_merged(r.value) && r.value != &output_pick &&
+    return r.value && r.tab != TAB_NP_ONE && r.value != &opts.language && !is_merged(r.value) && r.value != &output_pick &&
            !dlss5_unsaved(r.value);   // ((Triforce) the DLSS 5 preset: what the rows it sets hold, not saved)
 }
 
@@ -4995,7 +5061,7 @@ void save() {
             // (Triforce: the RivaTuner limit row of the test builds is gone, RivaTuner being the limiter wherever it can be:
             // its line is read by nothing and is not written again. (options_version 7) Nor are the lines of the rows whose job
             // is done otherwise now: merged_rows.h kDropped, read once by menu_init's migration)
-            mine |= key == "rivatuner_limit" || !strncmp(key.c_str(), "vr_flat_", 8);   // ((Triforce VR) written below
+            mine |= key == "rivatuner_limit" || !strncmp(key.c_str(), "vr_flat_", 8) || !strncmp(key.c_str(), "np_t_", 5);   // ((Triforce VR) written below
             for (const char* dropped : merged_rows::kDropped) mine |= key == dropped;
             for (const Row& r : rows)
                 if (!mine && r.value && key == ini_key(r)) mine = true;
@@ -5021,7 +5087,14 @@ void save() {
     else if (own_custom && disk.count("output_custom_size")) put("output_custom_size", "");
     put("layout_preset_base", std::to_string(menu_layout_base()));
     // ((Triforce) not a row: the DLSS 5 rows as last set by hand, which the DLSS 5 preset row's Custom gives back; none, no line)
-    if (const std::string custom = dlss5_custom_text(); !custom.empty()) put("dlss5_custom", custom);   // ((Triforce, 12-06) where menus keep A and B while Custom
+    if (const std::string custom = dlss5_custom_text(); !custom.empty()) put("dlss5_custom", custom);
+    for (int t = 0; t < NP_TARGET_COUNT; t++) {   // ((Triforce) each named enemy's or boss's rows, those changed alone
+        const int* v = opts.np_tgt.v[t];
+        if (!v[0] && !v[2] && !v[4] && v[1] == 1 && v[3] == 1 && v[5] == 1) continue;
+        char b[64];
+        snprintf(b, sizeof b, "%d,%d,%d,%d,%d,%d", v[0], v[1], v[2], v[3], v[4], v[5]);
+        put(std::string("np_t_") + np_target_slug(t), b);
+    }   // ((Triforce, 12-06) where menus keep A and B while Custom
     if (!mic_want.empty()) put("microphone_device", mic_want);   // (hookshot: also while it is unplugged)
     if (!output_want.empty()) {   // ((Triforce) 11-24: the Output device row's device, by its id; also while it is unplugged)
         put("audio_output_device_id", output_want);
@@ -5607,8 +5680,8 @@ int scrolled_to[kTabSlots];
     for (int& s : scrolled_to) s = -1;
     return true;
 }();
-static_assert(kTabSlots == 25, "a slot for each tab ((Triforce) NetPlay's too), the Motion page, ((Triforce VR)) the three VR pages, the Controls page, the Remembered page, the Simulated turf page and "
-                               "the pages of kSubPages after it ((Triforce, 12-08) the Ray tracing page, the DLSS 5 page, then NetPlay's Enemy, Boss and Revival Settings)");
+static_assert(kTabSlots == 27, "a slot for each tab ((Triforce) NetPlay's too), the Motion page, ((Triforce VR)) the three VR pages, the Controls page, the Remembered page, the Simulated turf page and "
+                               "the pages of kSubPages after it ((Triforce, 12-08) the Ray tracing page, the DLSS 5 page, then NetPlay's Enemy, Boss and Revival Settings, one named enemy's and Mini-Boss Settings)");
 float scroll_want[kTabSlots];   // (where scroll_at is going: the wheel moves it, a new selection too)
 // ((Triforce) the page slider: the scroll bar beside a list (scroll_bar), taken by the mouse. The owner: "I want you to make
 // that accessible for mouse. So when a player clicks that, it should be able to move up or down. How a normal touch slider
@@ -6209,6 +6282,39 @@ std::string net_get(int field) {
     return t;
 }
 int net_state() { return net_usable() ? host->netplay(HOS_NETPLAY_STATUS, 0, nullptr, 0) : HOS_NETPLAY_OFF; }
+/// ((Triforce) a named enemy's or boss's row on its page: its target, -1 none
+int np_page_kind(int tab) { return tab == TAB_NP_BOSS ? NP_TGT_BOSS : tab == TAB_NP_MINI ? NP_TGT_MINI : tab == TAB_NP_ENEMY ? NP_TGT_ENEMY : -1; }
+int np_named(const Row& r) {
+    const int kind = np_page_kind(r.tab);
+    if (r.value || r.heading || kind < 0) return -1;
+    for (int t = 0; t < NP_TARGET_COUNT; t++)
+        if (np_target_kind(t) == kind && !strcmp(r.name, np_target_name(t))) return t;
+    return -1;
+}
+/// ((Triforce) TAB_NP_ONE as that target's: its rows' values pointed at its own
+void np_one_open(int t) {
+    np_one_t = t;
+    int k = 0;
+    for (Row& r : rows)
+        if (r.tab == TAB_NP_ONE && r.value && k < 6) r.value = &opts.np_tgt.v[t][k++];
+    cur_tab = TAB_NP_ONE, tab_selected[TAB_NP_ONE] = 0;
+}
+/// ((Triforce) the Modifier Logic now of a kind (1 Set Individual): the host's in another's session
+int np_logic(int kind) {
+    int v;
+    const int* const mine = kind == NP_TGT_BOSS ? &opts.np_boss_logic : kind == NP_TGT_MINI ? &opts.np_mini_logic : &opts.np_enemy_logic;
+    return net_play_value(mine, &v) ? v : *mine;
+}
+/// ((Triforce) the Enemy and Boss Settings pages' rows by their Modifier Logic: Apply to all, the one set; Set Individual, the list
+bool np_page_row_shown(const Row& r) {
+    const int kind = np_page_kind(r.tab);
+    if (kind < 0) return true;
+    const int individual = np_logic(kind);
+    if (r.value == &opts.np_enemy_logic || r.value == &opts.np_boss_logic || r.value == &opts.np_mini_logic) return true;
+    if (r.heading) return strcmp(r.name, "General") ? individual != 0 : true;
+    if (!r.value) return individual != 0;   // (a named one)
+    return individual == 0;                 // (the one set)
+}
 /// ((Triforce) a NetPlay row by the Server Type: Global's server and lobby rows and Connect; Self Host's Host, then our code
 /// while hosting, or the Join code and Join while not
 bool net_row_shown(const Row& r) {
@@ -6265,6 +6371,28 @@ int net_play_value(const int* value, int* shown) {
         return *shown = r, 1;
     }
     if (value == &opts.np_fairy_heal) return *shown = p[17], 1;
+    {   // ((Triforce) the Modifier Logic and each named one's, from another host
+        static int64_t t_at = 0;
+        static int t_have = 0;
+        static unsigned char tp[1 + NP_TARGET_COUNT * 6 + 6];
+        if (now - t_at > 100000000LL) t_at = now, t_have = net_usable() && host->netplay(HOS_NETPLAY_TARGETS, 0, reinterpret_cast<char*>(tp), (int)sizeof tp) == 1;
+        if (t_have) {
+            if (value == &opts.np_enemy_logic) return *shown = tp[0] & 1, 1;
+            if (value == &opts.np_boss_logic) return *shown = tp[0] >> 1 & 1, 1;
+            if (value == &opts.np_mini_logic) return *shown = tp[0] >> 2 & 1, 1;
+            if (value >= opts.np_mini_set && value < opts.np_mini_set + 6) {
+                const int k = (int)(value - opts.np_mini_set);
+                const unsigned char* e = tp + 1 + NP_TARGET_COUNT * 6;
+                return *shown = k % 2 ? e[3 + k / 2] : e[k / 2] * 5, 1;
+            }
+            const int* const base = &opts.np_tgt.v[0][0];
+            if (value >= base && value < base + NP_TARGET_COUNT * 6) {
+                const int i = (int)(value - base), t = i / 6, k = i % 6;
+                const unsigned char* e = tp + 1 + t * 6;   // (steps HP DMG Speed, then their modes)
+                return *shown = k % 2 ? e[3 + k / 2] : e[k / 2] * 5, 1;
+            }
+        }
+    }
     return 0;
 }
 size_t net_cap(int field) { return field == HOS_NETPLAY_ADDRESS ? 127 : field == HOS_NETPLAY_PORT ? 5 : field == HOS_NETPLAY_PASSWORD ? 63 : 31; }
@@ -11245,6 +11373,13 @@ void menu_init() {
                 *r.value = r.value == &opts.output_res ? output_choice(v) : std::min(std::max(v, r.lo), r.hi);
             }
             has_resolution |= !strcmp(line, "resolution");
+            if (!strncmp(line, "np_t_", 5))   // ((Triforce) a named enemy's or boss's rows
+                for (int t = 0; t < NP_TARGET_COUNT; t++)
+                    if (!strcmp(line + 5, np_target_slug(t))) {
+                        int v[6];
+                        if (sscanf(eq + 1, "%d,%d,%d,%d,%d,%d", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) == 6)
+                            for (int k = 0; k < 6; k++) opts.np_tgt.v[t][k] = k % 2 ? std::clamp(v[k], 0, 2) : std::clamp(v[k], 0, 1000);
+                    }
             if (!strcmp(line, "assignable_dpad")) old_dpad = atoi(eq + 1);
             if (!strcmp(line, "vr_scheme")) old_scheme = atoi(eq + 1);
             if (!strcmp(line, "radial_menus")) old_radial = atoi(eq + 1);
@@ -12446,14 +12581,14 @@ void menu_option_set(int id, int value) {
 // Recursive: a setter reached from inside menu_tick's frame on the same thread does not lock itself out
 std::recursive_mutex menu_mu;
 static bool bridge_row(int i) {
-    return rows[i].value && !rows[i].heading && rows[i].cheat < 0 && rows[i].tab != TAB_HIDDEN && row_shown(i);
+    return rows[i].value && !rows[i].heading && rows[i].cheat < 0 && rows[i].tab != TAB_HIDDEN && rows[i].tab != TAB_NP_ONE && row_shown(i);
 }
 static void bridge_fill(int i, MkwVkSetting* out) {
     // (a page's rows under its tab's name (strip_tab), but the Motion page's: "motion", as before)
     static const char* const tabs[] = {"display", "graphics", "performance", "audio", "controls", "gameplay", "system", "netplay", "debug",
                                        "motion", "controls", "display", "display",   // ((Triforce VR) VR Controls, 3D Settings, VR Settings
                                        "controls", "graphics", "graphics", "display", "display", "audio", "controls", "graphics", "graphics",
-                                       "netplay", "netplay", "netplay", "hidden"};   // ((Triforce) NetPlay's Enemy, Boss and Revival Settings
+                                       "netplay", "netplay", "netplay", "netplay", "netplay", "hidden"};   // ((Triforce) NetPlay's Enemy, Boss and Revival Settings, one named
     static_assert(sizeof tabs / sizeof tabs[0] == TAB_HIDDEN + 1, "a name for each MenuTab");
     const Row& r = rows[i];
     *out = MkwVkSetting{};
@@ -14267,7 +14402,10 @@ void menu_tick() {
         }
         // (back from a page to its tab: the Motion page to Controls, ((Triforce, N64 Classic)) the Remembered page to Graphics,
         // ((12-06)) every page of kSubPages to its tab)
-        if (press[5] && is_sub_page(cur_tab)) cur_tab = strip_tab(cur_tab), press[5] = false, changed = true;
+        if (press[5] && cur_tab == TAB_NP_ONE)
+            cur_tab = np_target_kind(np_one_t) == NP_TGT_BOSS ? TAB_NP_BOSS : np_target_kind(np_one_t) == NP_TGT_MINI ? TAB_NP_MINI : TAB_NP_ENEMY,
+            press[5] = false, changed = true;
+        else if (press[5] && is_sub_page(cur_tab)) cur_tab = strip_tab(cur_tab), press[5] = false, changed = true;
         if (press[5] && pending) pending = nullptr, changed = true;   // (a Restart or Quit waiting for its second press: cancelled)
         else if (press[5] && ask_first()) {}   // (Apply's question first, then the restart question: ((Triforce, 11-26)) ask_first)
         else if (press[5]) open_now = false;
@@ -14316,6 +14454,10 @@ void menu_tick() {
         else if (press[7] && is_files_row(r)) files_open(false), press[7] = false, changed = true;
         // (a row that opens a page: the Motion row, ((Triforce, N64 Classic)) Remembered settings, ((12-06)) every row of kSubPages.
         // Before the rows of no value that open the Controls page, below)
+        else if (press[7] && np_named(r) >= 0) {   // ((Triforce) a named enemy or boss: its own rows
+            np_one_open(np_named(r));
+            press[7] = false, changed = true;
+        }
         else if (press[7] && page_of_row(r) >= 0) {
             const int to = page_of_row(r);
             cur_tab = to, tab_selected[to] = 0, press[7] = false, changed = true;

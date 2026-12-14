@@ -1,5 +1,6 @@
 // The Insert menu (vk_menu.cpp): options that apply while the game runs, kept in triforce_options.ini beside the executable.
 #pragma once
+#include "../../host/netplay_targets.h"   // ((Triforce) NP_TARGET_COUNT: Options np_tgt
 
 #include "vk_internal.h"
 #include "replay_threads.h"   // (the Replay helper threads row: its Automatic and what it is unless set)
@@ -284,6 +285,18 @@ struct Options {
     int np_bleedout = -1;          // (Triforce) Revival Settings: the bleedout's seconds (-1 none, 0 at once)
     int np_fairy_recharge = 30;    // (Triforce) a fairy's whole charge, in seconds
     int np_fairy_heal = 12;        // (Triforce) what it heals, in quarter hearts
+    int np_enemy_logic = 0;        // (Triforce) Enemy and Boss Settings' Modifier Logic: 0 Apply to all, 1 Set Individual
+    int np_boss_logic = 0;
+    int np_mini_logic = 0;         // (Triforce) Mini-Boss Settings' Modifier Logic, and its one set: HP, its mode, DMG, its mode,
+    int np_mini_set[6] = {0, 1, 0, 1, 0, 1};   // Speed, its mode
+    // (Triforce) each named enemy's and boss's: HP, its mode, DMG, its mode, Speed, its mode (the modifiers the game's own, 0; the
+    // modes Add Per Player, 1)
+    struct NpTargets {
+        int v[NP_TARGET_COUNT][6]{};
+        constexpr NpTargets() {
+            for (int t = 0; t < NP_TARGET_COUNT; t++) v[t][1] = v[t][3] = v[t][5] = 1;
+        }
+    } np_tgt;
     int np_server_type = 0;        // (Triforce) NetPlay's Server Type: 0 Global (a server's address), 1 Self Host (this PC, a code)
     int ledge_jump = 1;      // (Triforce) 0 Off (the game's own), 1 Auto: running off a ledge jumps (host/oot_ledge_jump.c)
     int sprint_mode = 0;     // 0 toggle (a press starts it, the next ends it), 1 hold

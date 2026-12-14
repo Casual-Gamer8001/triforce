@@ -229,7 +229,7 @@ static uint32_t scale_at, scale_n, scale_steps, scale_cut, scale_raised;
 void hos_netplay_mobs_scale_set(const uint64_t *lives, const uint32_t *pct, const uint8_t *mul, size_t n) {
     uint32_t count = 0;
     for (size_t j = 0; j < n && count < SCALE_MOST; j++) {
-        if (!lives[j] || (lives[j] & 7) || pct[j] == 100 || pct[j] < SCALE_PCT_LEAST || pct[j] > SCALE_PCT_MOST) continue;
+        if (!lives[j] || (lives[j] & 7) || (pct[j] == 100 && !mul[j]) || pct[j] < SCALE_PCT_LEAST || pct[j] > SCALE_PCT_MOST) continue;   /* (our Link at 100% kept: a named attacker's own) */
         const uint64_t want = lives[j] | (mul[j] ? 1ULL : 0);
         if (__atomic_load_n(&scale_key[count], __ATOMIC_RELAXED) != want) {   /* (another's slot now: its carry starts at 0) */
             __atomic_store_n(&scale_key[count], 0, __ATOMIC_RELEASE);
@@ -252,7 +252,11 @@ static int32_t scale_step(uint64_t life, int32_t sum) {
     for (int i = 0; i < SCALE_MOST; i++) {
         const uint64_t k = __atomic_load_n(&scale_key[i], __ATOMIC_ACQUIRE);
         if (!k || (k & ~7ULL) != life) continue;
-        const int64_t p = (int64_t)__atomic_load_n(&scale_pct[i], __ATOMIC_RELAXED);
+        int64_t p = (int64_t)__atomic_load_n(&scale_pct[i], __ATOMIC_RELAXED);
+        if (k & 1ULL) {   /* ((Triforce) our Link: the named enemy that hit him, its own DMG (host/netplay_mobs.c) */
+            uint32_t hos_netplay_attacker_pct(uint64_t life, uint32_t pct);
+            p = (int64_t)hos_netplay_attacker_pct(life, (uint32_t)p);
+        }
         if (p == 100 || p < SCALE_PCT_LEAST) return sum;
         __atomic_fetch_add(&scale_steps, 1, __ATOMIC_RELAXED);
         const int64_t carry = __atomic_load_n(&scale_carry[i], __ATOMIC_RELAXED);
