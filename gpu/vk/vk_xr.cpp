@@ -392,6 +392,7 @@ static int item_mirrored_right(const char *it) {
         if (strstr(it, n)) return 0;
     return 1;
 }
+std::atomic<int> g_refresh_mhz{0};   // ((Triforce VR) vk_xr_refresh_mhz
 Xr &xr() {
     static Xr x;
     return x;
@@ -3233,6 +3234,8 @@ void run(void *) {
         XrFrameWaitInfo wi{XR_TYPE_FRAME_WAIT_INFO};
         XrFrameState fs{XR_TYPE_FRAME_STATE};
         if (XR_FAILED(x.xrWaitFrame(session, &wi, &fs))) continue;
+        if (fs.predictedDisplayPeriod > 0)   // ((Triforce VR) the headset's refresh rate, its frame's period: vk_xr_refresh_mhz
+            g_refresh_mhz.store((int)(1000000000000LL / fs.predictedDisplayPeriod), std::memory_order_relaxed);
         {   // ((Triforce VR) the headset's recommended eye asked again every 3 s: the VR software's resolution changed while the
             // game runs goes to the menu, which saves it and asks for the restart that takes it (vk_menu.cpp)
             static uint64_t asked_at;
@@ -3719,6 +3722,12 @@ extern "C" void vk_xr_keep_depth(VkCommandBuffer cb, VkImageView depth, uint32_t
     x.depths_kept++;
 }
 
+/// ((Triforce VR) the headset's refresh rate in mHz while a session runs (its frames' period, as the VR software says), 0 none:
+/// vk_main.cpp display_refresh_mhz, so the Frame rate cap's Monitor's rate (VR's) is the headset's
+extern "C" int vk_xr_refresh_mhz(void) {
+    Xr &x = xr();
+    return x.ok && x.running.load(std::memory_order_relaxed) ? g_refresh_mhz.load(std::memory_order_relaxed) : 0;
+}
 extern "C" int vk_xr_head_active(void) {
     Xr &x = xr();
     return x.ok && x.head_view.load(std::memory_order_relaxed) && x.running.load(std::memory_order_relaxed);

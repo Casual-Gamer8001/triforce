@@ -338,23 +338,25 @@ const char* tx_resolution(int v);
 // the recommendation's (2064 x 2162 on a Quest 3 at any scale): the row is the player's. The 3D drawn at the whole frame. The
 // host takes it at the next start (vr_output_height, host/nn_applet.c), held where the game's render targets end
 // (gpu/vk/output_sizes.h)
-static const int kVrScale[] = {0, 100, 110, 120, 130, 150, 170, 200};
+// ((Triforce VR) 12-14: the player's on every VR software, SteamVR's too (its Render Resolution is in the headset's recommended
+// eye, this row's 100%): steps under it as well, for a GPU that cannot keep up. vr_render_size= in the options file, a new key:
+// everyone starts at the game's native size again (SteamVR's players had 100% forced on them, never chosen))
+static const int kVrScale[] = {0, 50, 60, 70, 80, 90, 100, 110, 120, 130, 150, 170, 200};
 static uint32_t vr_rec_h;
 static bool vr_rec_steam;
-static int vr_scale_percent(int v) { return vr_rec_steam ? 100 : v > 0 && v < (int)(sizeof kVrScale / sizeof kVrScale[0]) ? kVrScale[v] : 0; }
+static int vr_scale_percent(int v) { return v > 0 && v < (int)(sizeof kVrScale / sizeof kVrScale[0]) ? kVrScale[v] : 0; }
 static int vr_frame_height(int v) {
     const int p = vr_scale_percent(v);
     return p && vr_rec_h ? (int)(((uint64_t)vr_rec_h * (uint64_t)p / 100u) & ~1u) : 0;
 }
 const char* tx_vr_resolution(int v) {
     static char b[64];
-    if (!vr_rec_steam && v <= 0) return "Game's native (2048x1152)";
+    if (v <= 0) return "Game's native (2048x1152)";
     const int h = vr_frame_height(v);
     unsigned uw = 0, uh = 0;   // (as the host will take it: output_sizes.h, held at the most the game draws)
     const bool sized = h && output_size_used((h * 16 / 9) & ~1, h, &uw, &uh);
     const char* held = sized && (int)uh < h ? ", the most" : "";
-    if (vr_rec_steam) snprintf(b, sizeof b, sized ? "SteamVR's (%ux%u%s)" : "SteamVR's", uw, uh, held);
-    else if (sized) snprintf(b, sizeof b, "%d%% (%ux%u%s)", vr_scale_percent(v), uw, uh, held);
+    if (sized) snprintf(b, sizeof b, "%d%% (%ux%u%s)", vr_scale_percent(v), uw, uh, held);
     else snprintf(b, sizeof b, "%d%% of the headset's", vr_scale_percent(v));
     return b;
 }
@@ -364,8 +366,7 @@ void vr_frame_save() {   // (saved when the frame the row asks for is not the on
 }
 void vr_recommended_set(uint32_t w, uint32_t h, bool steamvr) {   // (menu_vr_recommended, below)
     (void)w;
-    vr_rec_h = h, vr_rec_steam = steamvr;
-    if (steamvr) opts.vr_resolution = 1;   // (SteamVR's own, whatever was chosen before)
+    vr_rec_h = h, vr_rec_steam = steamvr;   // (SteamVR's too: the row stays the player's, its 100% SteamVR's own size)
 }
 const char* tx_flat3d(int v) {
     static const char* const t[] = {"Off", "Red/cyan glasses", "Side by side (3D TV)", "Crossed eyes", "Above and below", "Side by side (Cardboard)"};
@@ -1381,7 +1382,6 @@ bool row_fixed(const int* value) {
     if (vr_row_locked(value)) return true;
     if (int v; net_play_value(value, &v)) return true;   // ((Triforce) the lobby's host's, while in another's lobby
     if (value == &opts.np_server_type && net_state() != HOS_NETPLAY_OFF && net_state() != HOS_NETPLAY_FAILED) return true;
-    if (value == &opts.vr_resolution && vr_rec_steam) return true;   // ((Triforce VR) SteamVR's own size)
     // ((Triforce) the Ultrawide row while the Output resolution's own shape or HOS_ASPECT is the picture's; the Custom rows
     // while HOS_OUTPUT_SIZE is Custom's size)
     if (value == &opts.ultrawide && shape_owner() != 0) return true;
@@ -3360,11 +3360,11 @@ Row rows[] = {
     {TAB_VRSET, "Curved screen", &opts.vr_screen_curve, 0, 1, 1, tx_onoff,
      "The floating screen's shape.", hn_vr_screen_curve, false, true, -1, false, "vr_screen_curve"},
     MENU_HEADING(TAB_VRSET, "View"),
-    {TAB_VRSET, "Render resolution", &opts.vr_resolution, 0, 7, 1, tx_vr_resolution,
-     "The size the game draws at while VR is on, in every stereo mode: the game's native 2048x1152, or your headset's "
-     "recommended size and steps above it (each side). SteamVR sets it itself, from its Render Resolution (the game sees a "
-     "change there while it runs). Larger costs more GPU time but looks sharper; very large sizes are held at the most the "
-     "game can draw. Applies after a restart.", nullptr, true, true, -1, false, "vr_resolution"},
+    {TAB_VRSET, "Render resolution", &opts.vr_resolution, 0, 12, 1, tx_vr_resolution,
+     "The size the game draws at while VR is on, in every stereo mode: the game's native 2048x1152, or a share of your headset's "
+     "recommended size (with SteamVR, its own Render Resolution is that 100%). Lower runs faster on a GPU that cannot keep up; "
+     "higher looks sharper. Very large sizes are held at the most the game can draw. Applies after a restart.", nullptr, true,
+     true, -1, false, "vr_render_size"},
     {TAB_HIDDEN, "VR output height", &opts.vr_output_height, 0, 20000, 1, nullptr, nullptr, nullptr, false, true, -1, false,
      "vr_output_height"},
     {TAB_VRSET, "Stereo Vision", &opts.vr_stereo, 0, 2, 1, tx_vr_stereo,
@@ -4731,7 +4731,10 @@ bool ini_row(const Row& r) {
 // defaults (Options{}: HDR, RenoDX and frame generation off), which VR is known to work with (HDR on gave a black headset), and
 // cannot be changed there: the 3D Style (VR's own switch), the VR Settings page and the rows below stay the player's. The
 // player's own values are kept (vr_flat, saved as vr_flat_<key>= lines) and put back when VR is turned off
-const int* const kVrFree[] = {&merged.view3d, &opts.gpu_device, &opts.fullscreen, &opts.fs_screen, &opts.show_fps, &opts.colour_vision};
+// ((Triforce VR) 12-14: grass distance, foliage and texture detail the player's too: what the game draws, not how its frames reach
+// the headset (the upscalers held: they break in VR, in most games)
+const int* const kVrFree[] = {&merged.view3d, &opts.gpu_device, &opts.fullscreen, &opts.fs_screen, &opts.show_fps, &opts.colour_vision,
+                              &opts.grass_distance, &opts.foliage, &opts.tex_detail};
 const int* const kVrHeld[] = {&opts.hdr, &opts.renodx, &opts.framegen, &opts.dlssg, &opts.pace, &opts.steady_fps, &opts.reflex, &opts.antilag};
 std::map<std::string, int> vr_flat;
 bool vr_tab(int tab) {   // (the Display, Graphics and Performance tabs and their pages, but VR's own two)
@@ -4764,6 +4767,16 @@ bool vr_save_due = false;   // (changed at the start, before the file may be wri
 void vr_settings_sync(bool write = true) {
     if (write && vr_save_due) vr_save_due = false, save();
     const bool on = vr_server_running() != 0;
+    if (on) {
+        // ((Triforce VR) 12-14: the frame rate cap the headset's refresh rate (Monitor's rate: vk_main.cpp display_refresh_mhz takes
+        // the headset's in VR); and a row freed since, held before: the player's own value back at once
+        if (!vr_flat.empty() && opts.fps_cap != 6) opts.fps_cap = 6, vr_save_due = true;   // (the player's own kept first: below)
+        for (const Row& r : rows)
+            if (r.value && vr_free(r.value)) {
+                const auto it = vr_flat.find(ini_key(r));
+                if (it != vr_flat.end()) *r.value = std::min(std::max(it->second, r.lo), r.hi), vr_flat.erase(it), vr_save_due = true;
+            }
+    }
     if (on == !vr_flat.empty()) return;
     static const Options defaults{};
     int n = 0;
@@ -4780,6 +4793,7 @@ void vr_settings_sync(bool write = true) {
         n++;
     }
     if (on && vr_flat.empty()) vr_flat["vr"] = 1;   // (nothing to keep: still marked as done)
+    if (on) opts.fps_cap = 6;   // ((Triforce VR) the headset's refresh rate, the player's own cap kept above
     if (!on) vr_flat.clear();
     logf("menu: VR %s: %d picture settings %s", on ? "on" : "off", n, on ? "held at VR's defaults (yours kept)" : "back as you had them");
     merged_sync();

@@ -2297,7 +2297,9 @@ HWND app_window() { return main_window; }   // (hookshot: the Insert menu's Full
 
 /// (hookshot) The refresh rate of the display the window is on, in mHz; 0 when not known (frame generation's Auto). Asked
 /// again once a second at most: the window may move to another display, and Windows' answer costs a few system calls
+extern "C" int vk_xr_refresh_mhz(void);   // ((Triforce VR) vk_xr.cpp: the headset's, while VR plays
 int display_refresh_mhz() {
+    if (const int headset = vk_xr_refresh_mhz(); headset > 0) return headset;   // ((Triforce VR) VR's display is the headset
     static std::atomic<int> cached{0};
     static std::atomic<int64_t> asked_at{0};
     const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
