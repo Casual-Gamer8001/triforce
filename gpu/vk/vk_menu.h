@@ -276,7 +276,12 @@ struct Options {
     int np_boss_damage = 0;
     int np_boss_speed = 0;
     int np_enemy_scale_mode = 1;   // (Triforce) Enemy Scale: 0 Static, 1 Add Per Player, 2 Times Player (NP_PLAY_MODE_*)
-    int np_boss_scale_mode = 1;    // (Triforce) Boss Scale: the same for the boss rows
+    int np_boss_scale_mode = 1;    // (Triforce) Boss Scale: the same for the boss rows (now the HP rows' alone)
+    int np_enemy_dmg_mode = 1;     // (Triforce) the enemy damage and speed rows' own Scale rows, and the boss ones'
+    int np_enemy_speed_mode = 1;
+    int np_boss_dmg_mode = 1;
+    int np_boss_speed_mode = 1;
+    int np_server_type = 0;        // (Triforce) NetPlay's Server Type: 0 Global (a server's address), 1 Self Host (this PC, a code)
     int ledge_jump = 1;      // (Triforce) 0 Off (the game's own), 1 Auto: running off a ledge jumps (host/oot_ledge_jump.c)
     int sprint_mode = 0;     // 0 toggle (a press starts it, the next ends it), 1 hold
     int sword_button = 0;    // (Triforce) the sword's button: 0 Y, the game's; 1 B (host/oot_sword_button.c)

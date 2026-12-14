@@ -196,7 +196,9 @@ enum MenuTab {
     TAB_TOGGLES = TAB_PADAUDIO + 1,   // (Controls' Hold to toggle: a row for each button)
     TAB_RT = TAB_TOGGLES + 1,         // ((Triforce, 12-08) Graphics' Ray tracing settings: a row for each ray-traced part)
     TAB_DLSS5 = TAB_RT + 1,           // ((Triforce) Graphics' DLSS 5 settings: the DLSS 5 model's tuning rows, dlss5_shown)
-    TAB_HIDDEN = TAB_DLSS5 + 1    // ((Triforce, options_version 7) saved values a merged row stands for: never shown, merged_rows.h)
+    TAB_NP_ENEMY = TAB_DLSS5 + 1,     // ((Triforce) NetPlay's Enemy Settings and Boss Settings: each scaling row and its Scale row
+    TAB_NP_BOSS = TAB_NP_ENEMY + 1,
+    TAB_HIDDEN = TAB_NP_BOSS + 1    // ((Triforce, options_version 7) saved values a merged row stands for: never shown, merged_rows.h)
 };
 /// (a slot for every tab and page that shows rows: tab_selected, and the rows' scrolling, scroll_at and its kin)
 constexpr int kTabSlots = TAB_HIDDEN;
@@ -238,7 +240,9 @@ constexpr char kHudRow[] = "HUD layout";
 constexpr char kPadAudioRow[] = "DualSense speaker";   // ((12-06) not "& headphones": it ran into its value box)
 constexpr char kTogglesRow[] = "Hold to toggle";
 constexpr char kRtRow[] = "Ray tracing settings";   // ((Triforce, 12-08))
-constexpr char kDlss5Row[] = "DLSS 5 settings";   // ((Triforce) the Graphics tab's row that opens the DLSS 5 page)
+constexpr char kDlss5Row[] = "DLSS 5 settings";
+constexpr char kNpEnemyRow[] = "Enemy Settings";   // ((Triforce) NetPlay's two pages
+constexpr char kNpBossRow[] = "Boss Settings";   // ((Triforce) the Graphics tab's row that opens the DLSS 5 page)
 struct SubPage {
     MenuTab page, tab;
     const char* row;     // (the row that opens it, on tab)
@@ -254,6 +258,8 @@ constexpr SubPage kSubPages[] = {
     {TAB_TOGGLES, TAB_CONTROLS, kTogglesRow, kTogglesRow},
     {TAB_RT, TAB_GRAPHICS, kRtRow, "Ray tracing"},
     {TAB_DLSS5, TAB_GRAPHICS, kDlss5Row, kDlss5Row},
+    {TAB_NP_ENEMY, TAB_NETPLAY, kNpEnemyRow, kNpEnemyRow},
+    {TAB_NP_BOSS, TAB_NETPLAY, kNpBossRow, kNpBossRow},
     {TAB_VRPAGE, TAB_CONTROLS, "VR Controls", "VR Controls"},   // ((Triforce VR) its rows: the hand controllers'
     {TAB_3DPAGE, TAB_DISPLAY, "3D Settings", "3D Settings"},    // ((Triforce VR) Display's 3D Style: flat screen 3D's
     {TAB_VRSET, TAB_DISPLAY, "VR Settings", "VR Settings"},     // ((Triforce VR) Display's 3D Style: the headset's view
@@ -400,6 +406,11 @@ const char* np_scale_hint(int v, int variant, int mode_now) {
 }
 const char* hn_np_enemy_scale(int v, int variant) { return np_scale_hint(v, variant, opts.np_enemy_scale_mode); }
 const char* hn_np_boss_scale(int v, int variant) { return np_scale_hint(v, variant, opts.np_boss_scale_mode); }
+const char* hn_np_enemy_dmg(int v, int variant) { return np_scale_hint(v, variant, opts.np_enemy_dmg_mode); }
+const char* hn_np_enemy_spd(int v, int variant) { return np_scale_hint(v, variant, opts.np_enemy_speed_mode); }
+const char* hn_np_boss_dmg(int v, int variant) { return np_scale_hint(v, variant, opts.np_boss_dmg_mode); }
+const char* hn_np_boss_spd(int v, int variant) { return np_scale_hint(v, variant, opts.np_boss_speed_mode); }
+const char* tx_np_server_type(int v) { return v ? "Self Host" : "Global"; }
 const char* tx_aim_view(int v) { return v ? "First person" : "Third person"; }
 const char* tx_radial_dpad(int v) { return v == 1 ? "Off" : v == 2 ? "Assignable" : v == 3 ? "Assignable+Navi" : "Default"; }
 const char* tx_dlssg(int v) { return v == 1 ? "2x" : v == 2 ? "3x" : v == 3 ? "4x" : "Off"; }
@@ -1330,9 +1341,12 @@ bool dlss5_fixed(const int* value);   // ((Triforce) DLSS 5's rows, below
 /// A row with nothing else to choose here: shown without its arrows, Left and Right leave it (and the saved value) alone
 bool vr_row_locked(const int* value);   // ((Triforce VR) below
 int net_play_value(const int* value, int* shown);   // ((Triforce) NetPlay: another's lobby settings, below
+int net_state();
+bool net_row_shown(const Row& r);
 bool row_fixed(const int* value) {
     if (vr_row_locked(value)) return true;
     if (int v; net_play_value(value, &v)) return true;   // ((Triforce) the lobby's host's, while in another's lobby
+    if (value == &opts.np_server_type && net_state() != HOS_NETPLAY_OFF && net_state() != HOS_NETPLAY_FAILED) return true;
     if (value == &opts.vr_resolution && vr_rec_steam) return true;   // ((Triforce VR) SteamVR's own size)
     // ((Triforce) the Ultrawide row while the Output resolution's own shape or HOS_ASPECT is the picture's; the Custom rows
     // while HOS_OUTPUT_SIZE is Custom's size)
@@ -2463,6 +2477,12 @@ constexpr char kNetLobby[] = "Lobby name";
 constexpr char kNetPassword[] = "Lobby password";
 constexpr char kNetName[] = "Player name";
 constexpr char kNetConnect[] = "Connection";
+// ((Triforce) Host: a session served from this PC (host/netplay_host.c) and joined; pressed again, ended for everyone
+constexpr char kNetHost[] = "Host";
+// ((Triforce) Self Host: our session's connect code (shown, not typed), another's typed in, and Join
+constexpr char kNetCode[] = "Connect code";
+constexpr char kNetJoinCode[] = "Join code";
+constexpr char kNetJoin[] = "Join session";
 // ((Triforce) the Status row: the connection's state, its lines (the lobby, what it plays, each player and where) in its help;
 // and a randomizer lobby's seed (host/netplay_rando.c) when it is not ours: Get it (pressed twice: net_seed_armed), which
 // restarts the game as Restart Game does, the launcher building the seed first
@@ -3333,52 +3353,65 @@ Row rows[] = {
      "Moves your eyes up or down from the game's own cutscene camera.", nullptr, false, true, -1, false, "vr_event_up"},
     // ---- ((Triforce) NetPlay: co-op online (host/netplay.c). The fields are typed into: select one and type, Enter keeps it,
     // Esc leaves it as it was ----
-    MENU_HEADING(TAB_NETPLAY, "Server"),
+    MENU_HEADING(TAB_NETPLAY, "Session"),
+    {TAB_NETPLAY, "Server Type", &opts.np_server_type, 0, 1, 1, tx_np_server_type,
+     "Global: a lobby on a co-op server, by its address. Self Host: a session hosted on this PC, or a friend's joined with "
+     "their connect code.", nullptr, false, true, -1, false, "np_server_type"},
     {TAB_NETPLAY, kNetAddress, nullptr, 0, 0, 0, nullptr,
      "The co-op server's address: an IP address or a host name. Select it and type; Enter keeps it, Esc leaves it as it was."},
     {TAB_NETPLAY, kNetPort, nullptr, 0, 0, 0, nullptr, "The co-op server's port (27620 unless its host chose another)."},
-    MENU_HEADING(TAB_NETPLAY, "Lobby"),
     {TAB_NETPLAY, kNetLobby, nullptr, 0, 0, 0, nullptr,
      "The lobby to join. The first player to join a name makes that lobby, with their password; the others give the same name "
      "and password."},
     {TAB_NETPLAY, kNetPassword, nullptr, 0, 0, 0, nullptr,
      "The lobby's password. Not saved: type it again each time the game starts."},
-    {TAB_NETPLAY, kNetName, nullptr, 0, 0, 0, nullptr, "Your name, as the other players see it."},
+    {TAB_NETPLAY, kNetConnect, nullptr, 0, 0, 0, nullptr, "Joins the lobby on the server, or leaves it."},
+    {TAB_NETPLAY, kNetHost, nullptr, 0, 0, 0, nullptr,
+     "Hosts a session on this PC (port 27621) and joins it. Give your friends its Connect code. Ending it, or closing the game, "
+     "ends the session for everyone. For now the others must be on your network, or port 27621 forwarded to this PC."},
+    {TAB_NETPLAY, kNetCode, nullptr, 0, 0, 0, nullptr, "Your session's code: your friends type it into their Join code."},
+    {TAB_NETPLAY, kNetJoinCode, nullptr, 0, 0, 0, nullptr,
+     "A friend's connect code (XXXX-XXXX-XXXX-XXXX). Select it and type; Enter keeps it."},
+    {TAB_NETPLAY, kNetJoin, nullptr, 0, 0, 0, nullptr, "Joins the session of the Join code, or leaves it."},
     MENU_HEADING(TAB_NETPLAY, "Settings"),
+    {TAB_NETPLAY, kNetName, nullptr, 0, 0, 0, nullptr, "Your name, as the other players see it. Change it any time, in a session too."},
     {TAB_NETPLAY, "Friendly Fire", &opts.np_friendly_fire, 0, 1, 1, tx_onoff,
-     "Whether players' attacks hurt each other. The lobby's maker's choice, kept for the lobby's life.", hn_np_friendly_fire, false, true, -1, false,
-     "np_friendly_fire"},
-    {TAB_NETPLAY, "Enemy HP", &opts.np_scaling, 0, 1000, 5, tx_np_scale,
-     "How much more life enemies have, by the Enemy Scale row's way with the players in their map. "
-     "The lobby's maker's choice, kept for the lobby's life.", hn_np_enemy_scale, false, true, -1, false, "np_enemy_hp_scale"},
-    {TAB_NETPLAY, "Enemy Damage", &opts.np_enemy_damage, 0, 1000, 5, tx_np_scale,
-     "How much more damage enemies deal, the same way. The lobby's maker's choice, kept for the lobby's "
-     "life.", hn_np_enemy_scale, false, true, -1, false, "np_enemy_damage_scale"},
-    {TAB_NETPLAY, "Enemy Speed", &opts.np_enemy_speed, 0, 1000, 5, tx_np_scale,
-     "How much faster enemies move and attack, the same way. The lobby's maker's choice, kept for the "
-     "lobby's life.", hn_np_enemy_scale, false, true, -1, false, "np_enemy_speed_scale"},
-    {TAB_NETPLAY, "Enemy Scale", &opts.np_enemy_scale_mode, 0, 2, 1, tx_np_scale_mode,
-     "How the three enemy rows count the players in the map, for a row set to v. Default is the game's own in every "
-     "one. The lobby's maker's choice, kept for the lobby's life.",
-     hn_np_scale_mode, false, true, -1, false, "np_enemy_scale_mode"},
-    {TAB_NETPLAY, "Boss HP", &opts.np_boss_hp, 0, 1000, 5, tx_np_scale,
-     "The same for a boss's life (the dungeon bosses and mini-bosses), by the Boss Scale row's way. The lobby's maker's choice, "
-     "kept for the lobby's life.", hn_np_boss_scale, false, true, -1, false, "np_boss_hp_scale"},
-    {TAB_NETPLAY, "Boss Damage", &opts.np_boss_damage, 0, 1000, 5, tx_np_scale,
-     "The same for the damage a boss deals. The lobby's maker's choice, kept for the lobby's life.", hn_np_boss_scale, false, true, -1,
-     false, "np_boss_damage_scale"},
-    {TAB_NETPLAY, "Boss Speed", &opts.np_boss_speed, 0, 1000, 5, tx_np_scale,
-     "The same for how fast a boss moves and attacks. The lobby's maker's choice, kept for the lobby's life.", hn_np_boss_scale, false,
-     true, -1, false, "np_boss_speed_scale"},
-    {TAB_NETPLAY, "Boss Scale", &opts.np_boss_scale_mode, 0, 2, 1, tx_np_scale_mode,
-     "How the three boss rows count the players in the map, as the Enemy Scale row does for the enemy rows. The lobby's maker's "
-     "choice, kept for the lobby's life.", hn_np_scale_mode, false, true, -1, false, "np_boss_scale_mode"},
-    MENU_HEADING(TAB_NETPLAY, "Connection"),
+     "Whether players' attacks hurt each other. The host's choice: in another's session, theirs shows here.", hn_np_friendly_fire, false, true, -1, false, "np_friendly_fire"},
+    {TAB_NETPLAY, kNpEnemyRow, nullptr, 0, 0, 0, nullptr, "How much tougher, harder hitting and faster enemies are with more players."},
+    {TAB_NP_ENEMY, "HP Modifier", &opts.np_scaling, 0, 1000, 5, tx_np_scale,
+     "How much more life enemies have, by HP Scale's way with the players in their map. The host's choice: in another's session, theirs shows here.", hn_np_enemy_scale, false, true, -1,
+     false, "np_enemy_hp_scale"},
+    {TAB_NP_ENEMY, "HP Scale", &opts.np_enemy_scale_mode, 0, 2, 1, tx_np_scale_mode,
+     "How HP Modifier counts the players in the map. The host's choice: in another's session, theirs shows here.", hn_np_scale_mode, false, true, -1, false, "np_enemy_scale_mode"},
+    {TAB_NP_ENEMY, "DMG Modifier", &opts.np_enemy_damage, 0, 1000, 5, tx_np_scale,
+     "How much more damage enemies deal, by DMG Scale's way. The host's choice: in another's session, theirs shows here.", hn_np_enemy_dmg, false, true, -1, false, "np_enemy_damage_scale"},
+    {TAB_NP_ENEMY, "DMG Scale", &opts.np_enemy_dmg_mode, 0, 2, 1, tx_np_scale_mode,
+     "How DMG Modifier counts the players in the map. The host's choice: in another's session, theirs shows here.", hn_np_scale_mode, false, true, -1, false, "np_enemy_damage_mode"},
+    {TAB_NP_ENEMY, "Speed Modifier", &opts.np_enemy_speed, 0, 1000, 5, tx_np_scale,
+     "How much faster enemies move and attack, by Speed Scale's way. The host's choice: in another's session, theirs shows here.", hn_np_enemy_spd, false, true, -1, false,
+     "np_enemy_speed_scale"},
+    {TAB_NP_ENEMY, "Speed Scale", &opts.np_enemy_speed_mode, 0, 2, 1, tx_np_scale_mode,
+     "How Speed Modifier counts the players in the map. The host's choice: in another's session, theirs shows here.", hn_np_scale_mode, false, true, -1, false, "np_enemy_speed_mode"},
+    {TAB_NETPLAY, kNpBossRow, nullptr, 0, 0, 0, nullptr, "The same for the bosses: the dungeon bosses and mini-bosses."},
+    {TAB_NP_BOSS, "HP Modifier", &opts.np_boss_hp, 0, 1000, 5, tx_np_scale,
+     "How much more life a boss has, by HP Scale's way with the players in its map. The host's choice: in another's session, theirs shows here.", hn_np_boss_scale, false, true, -1,
+     false, "np_boss_hp_scale"},
+    {TAB_NP_BOSS, "HP Scale", &opts.np_boss_scale_mode, 0, 2, 1, tx_np_scale_mode,
+     "How HP Modifier counts the players in the map. The host's choice: in another's session, theirs shows here.", hn_np_scale_mode, false, true, -1, false, "np_boss_scale_mode"},
+    {TAB_NP_BOSS, "DMG Modifier", &opts.np_boss_damage, 0, 1000, 5, tx_np_scale,
+     "How much more damage a boss deals, by DMG Scale's way. The host's choice: in another's session, theirs shows here.", hn_np_boss_dmg, false, true, -1, false, "np_boss_damage_scale"},
+    {TAB_NP_BOSS, "DMG Scale", &opts.np_boss_dmg_mode, 0, 2, 1, tx_np_scale_mode,
+     "How DMG Modifier counts the players in the map. The host's choice: in another's session, theirs shows here.", hn_np_scale_mode, false, true, -1, false, "np_boss_damage_mode"},
+    {TAB_NP_BOSS, "Speed Modifier", &opts.np_boss_speed, 0, 1000, 5, tx_np_scale,
+     "How much faster a boss moves and attacks, by Speed Scale's way. The host's choice: in another's session, theirs shows here.", hn_np_boss_spd, false, true, -1, false,
+     "np_boss_speed_scale"},
+    {TAB_NP_BOSS, "Speed Scale", &opts.np_boss_speed_mode, 0, 2, 1, tx_np_scale_mode,
+     "How Speed Modifier counts the players in the map. The host's choice: in another's session, theirs shows here.", hn_np_scale_mode, false, true, -1, false, "np_boss_speed_mode"},
+    MENU_HEADING(TAB_NETPLAY, "Status"),
     {TAB_NETPLAY, kNetStatus, nullptr, 0, 0, 0, nullptr, ""},
     {TAB_NETPLAY, kNetTeleport, nullptr, 0, 0, 0, nullptr,
      "Goes to the player chosen: beside them in your map, or into theirs (your age's) and then beside them. Not during a "
      "cutscene (yours or theirs), nor into a boss's or a fight's room."},
-    {TAB_NETPLAY, kNetConnect, nullptr, 0, 0, 0, nullptr, "Joins the lobby on the server, or leaves it."},
     // ---- Debug: the tools' switch, the tools themselves below it while they are on (cheat: menu_tick does what they do),
     // then the developer's rows ----
     {TAB_DEBUG, "Show physics shapes", &opts.vr_phys_show, 0, 1, 1, tx_onoff,
@@ -4384,6 +4417,7 @@ bool row_shown(int i) {
            ((rows[i].value != &opts.hdr_white && rows[i].value != &opts.hdr_peak) || opts.hdr != 0) &&
            ((rows[i].value != &opts.wide_hud && rows[i].value != &opts.wide_menus) || (output_picture_of(opts.output_res, opts.ultrawide).w > output_picture_of(opts.output_res, opts.ultrawide).h * (16.0 / 9.0) * 1.01)) &&
            (rows[i].value != &opts.sprint_mode || opts.sprint_button != 0) && (rows[i].value != &opts.shield_crouch || opts.shield_button != 0) &&
+           (rows[i].tab != TAB_NETPLAY || net_row_shown(rows[i])) &&   // ((Triforce) the Server Type's rows alone
            (rows[i].value != &opts.vr_cutscenes || (opts.vr_view && !opts.vr_camera)) &&   // ((Triforce VR) Full Dive's alone
            (rows[i].value != &opts.vr_dpad_gestures || opts.vr_scheme == 0) && (rows[i].value != &opts.walk_scale || opts.walk_key != 0) &&
            (rows[i].value != &opts.mic_gain || opts.mic != 0) &&   // ((Triforce) the Microphone gain with a microphone chosen)
@@ -5540,8 +5574,8 @@ int scrolled_to[kTabSlots];
     for (int& s : scrolled_to) s = -1;
     return true;
 }();
-static_assert(kTabSlots == 22, "a slot for each tab ((Triforce) NetPlay's too), the Motion page, ((Triforce VR)) the three VR pages, the Controls page, the Remembered page, the Simulated turf page and "
-                               "the pages of kSubPages after it ((Triforce, 12-08) the Ray tracing page, then the DLSS 5 page, the last)");
+static_assert(kTabSlots == 24, "a slot for each tab ((Triforce) NetPlay's too), the Motion page, ((Triforce VR)) the three VR pages, the Controls page, the Remembered page, the Simulated turf page and "
+                               "the pages of kSubPages after it ((Triforce, 12-08) the Ray tracing page, the DLSS 5 page, then NetPlay's Enemy and Boss Settings)");
 float scroll_want[kTabSlots];   // (where scroll_at is going: the wheel moves it, a new selection too)
 // ((Triforce) the page slider: the scroll bar beside a list (scroll_bar), taken by the mouse. The owner: "I want you to make
 // that accessible for mouse. So when a player clicks that, it should be able to move up or down. How a normal touch slider
@@ -6133,7 +6167,7 @@ void draw_tabs(ui::Ctx& c, int sel, bool game, bool hit) {
 /// ((Triforce) the NetPlay tab: a row's field (HOS_NETPLAY_*), -1 none; the field's text and the connection's state from the host
 int net_field(const Row& r) {
     return r.name == kNetAddress ? HOS_NETPLAY_ADDRESS : r.name == kNetPort ? HOS_NETPLAY_PORT : r.name == kNetLobby ? HOS_NETPLAY_LOBBY
-         : r.name == kNetPassword ? HOS_NETPLAY_PASSWORD : r.name == kNetName ? HOS_NETPLAY_NAME : -1;
+         : r.name == kNetPassword ? HOS_NETPLAY_PASSWORD : r.name == kNetName ? HOS_NETPLAY_NAME : r.name == kNetJoinCode ? HOS_NETPLAY_JOIN : -1;
 }
 bool net_usable() { return host && host->netplay; }
 std::string net_get(int field) {
@@ -6142,6 +6176,19 @@ std::string net_get(int field) {
     return t;
 }
 int net_state() { return net_usable() ? host->netplay(HOS_NETPLAY_STATUS, 0, nullptr, 0) : HOS_NETPLAY_OFF; }
+/// ((Triforce) a NetPlay row by the Server Type: Global's server and lobby rows and Connect; Self Host's Host, then our code
+/// while hosting, or the Join code and Join while not
+bool net_row_shown(const Row& r) {
+    if (r.heading) return true;
+    const bool self = opts.np_server_type == 1;
+    if (r.name == kNetAddress || r.name == kNetPort || r.name == kNetLobby || r.name == kNetPassword || r.name == kNetConnect) return !self;
+    if (r.name == kNetHost) return self;
+    if (r.name == kNetCode || r.name == kNetJoinCode || r.name == kNetJoin) {
+        const bool hosting = net_usable() && host->netplay(HOS_NETPLAY_HOSTING, 0, nullptr, 0) == 1;
+        return self && (r.name == kNetCode) == hosting;
+    }
+    return true;
+}
 std::string net_status() {
     char t[2048] = "NetPlay is not available in this build.";
     if (net_usable()) host->netplay(HOS_NETPLAY_STATUS, 0, t, (int)sizeof t);
@@ -6159,7 +6206,7 @@ int net_tp_pick(int id, int way, std::string* name) {
 int net_play_value(const int* value, int* shown) {
     static int64_t asked_at = 0;
     static int have = -1;
-    static unsigned char p[8];
+    static unsigned char p[13];
     const int64_t now = prof_now();
     if (now - asked_at > 100000000LL) {
         asked_at = now;
@@ -6169,9 +6216,11 @@ int net_play_value(const int* value, int* shown) {
     const int* const scaled[6] = {&opts.np_scaling, &opts.np_enemy_damage, &opts.np_enemy_speed, &opts.np_boss_hp, &opts.np_boss_damage, &opts.np_boss_speed};
     for (int k = 0; k < 6; k++)
         if (value == scaled[k]) return *shown = p[k] * 5, 1;   // (twentieths: the sliders' hundredths)
-    if (value == &opts.np_enemy_scale_mode) return *shown = p[6] & 3, 1;
-    if (value == &opts.np_boss_scale_mode) return *shown = p[6] >> 2 & 3, 1;
-    if (value == &opts.np_friendly_fire) return *shown = p[7] ? 1 : 0, 1;
+    const int* const modes[6] = {&opts.np_enemy_scale_mode, &opts.np_enemy_dmg_mode, &opts.np_enemy_speed_mode,
+                                 &opts.np_boss_scale_mode, &opts.np_boss_dmg_mode, &opts.np_boss_speed_mode};
+    for (int k = 0; k < 6; k++)
+        if (value == modes[k]) return *shown = p[6 + k] & 3, 1;
+    if (value == &opts.np_friendly_fire) return *shown = p[12] ? 1 : 0, 1;
     return 0;
 }
 size_t net_cap(int field) { return field == HOS_NETPLAY_ADDRESS ? 127 : field == HOS_NETPLAY_PORT ? 5 : field == HOS_NETPLAY_PASSWORD ? 63 : 31; }
@@ -6221,6 +6270,18 @@ float row_value_cell(ui::Ctx& c, const Row& r, ImVec2 va, ImVec2 vb, bool select
             const int st = net_state();
             action_cell(c, va, vb, st == HOS_NETPLAY_IN_LOBBY ? "Leave" : st == HOS_NETPLAY_CONNECTING ? "Cancel" : "Connect", selected,
                         !net_usable());
+        } else if (r.name == kNetCode) {   // ((Triforce) our session's code, shown alone
+            char code[32] = "";
+            const bool hosting = net_usable() && host->netplay(HOS_NETPLAY_CODE, 0, code, (int)sizeof code) == 1;
+            choice_cell(c, va, vb, hosting ? code : "Not hosting", selected, false, false, true);
+        } else if (r.name == kNetJoin) {
+            const int st = net_state();
+            action_cell(c, va, vb, st == HOS_NETPLAY_IN_LOBBY ? "Leave" : st == HOS_NETPLAY_CONNECTING ? "Cancel" : "Join", selected,
+                        !net_usable());
+        } else if (r.name == kNetHost) {
+            const int st = net_state(), hosting = net_usable() && host->netplay(HOS_NETPLAY_HOSTING, 0, nullptr, 0) == 1;
+            const bool busy = !hosting && (st == HOS_NETPLAY_IN_LOBBY || st == HOS_NETPLAY_CONNECTING);
+            action_cell(c, va, vb, hosting ? "End session" : "Host", selected, !net_usable() || busy);
         } else if (r.name == kNetTeleport) {   // ((Triforce) the player chosen, kept while they are in the lobby)
             std::string who;
             net_tp_id = net_tp_pick(net_tp_id, 0, &who);
@@ -8849,6 +8910,34 @@ void draw_vr_tip(ui::Ctx& c) {
     c.d->AddRect(a, b, ui::alpha(ui::kGoldHi, 0.9f), 0, 0, std::max(1.5f, 1.6f * s));
     ui::text_mid(c, c.f.strong, 15 * s, a.x + pad, a.y + pad + 4 * s, ui::kGoldHi, "Started without VR");
     ui::para(c, c.f.body, px, ImVec2(a.x + pad, a.y + pad + 26 * s), ui::kInkBright, kVrTip, wrap);
+}
+
+// ((Triforce) NetPlay's banner (host->netplay HOS_NETPLAY_NOTICE: "The host ended the session."), down from the top as
+// draw_vr_tip's, for kNetNoteMs from when its count grew
+constexpr int64_t kNetNoteMs = 6000;
+int64_t net_note_at = 0;
+char net_note[160] = "";
+bool net_note_now() {
+    static int seen = -1;
+    if (!net_usable()) return false;
+    char t[160] = "";
+    const int n = host->netplay(HOS_NETPLAY_NOTICE, 0, t, (int)sizeof t);
+    if (seen >= 0 && n != seen) snprintf(net_note, sizeof net_note, "%s", t), net_note_at = prof_now();
+    seen = n;
+    return net_note_at && prof_now() - net_note_at < kNetNoteMs * 1000000;
+}
+void draw_net_note(ui::Ctx& c) {
+    const float k = achievement_rows::notice_in((prof_now() - net_note_at) / 1000000, kNetNoteMs);
+    if (k <= 0) return;
+    const float s = c.s, in = 1 - (1 - k) * (1 - k), pad = 22 * s, px = 18 * s;
+    const float wrap = std::min(c.w - 80 * s, 560 * s);
+    const float th = ui::para(c, c.f.body, px, ImVec2(), 0, net_note, wrap, false);
+    const float w = wrap + 2 * pad, h = th + 2 * pad + 30 * s;
+    const ImVec2 a((c.w - w) * 0.5f, -h + (h + 34 * s) * in), b(a.x + w, a.y + h);
+    ui::plate(c, a, b, true);
+    c.d->AddRect(a, b, ui::alpha(ui::kGoldHi, 0.9f), 0, 0, std::max(1.5f, 1.6f * s));
+    ui::text_mid(c, c.f.strong, 15 * s, a.x + pad, a.y + pad + 4 * s, ui::kGoldHi, "NetPlay");
+    ui::para(c, c.f.body, px, ImVec2(a.x + pad, a.y + pad + 26 * s), ui::kInkBright, net_note, wrap);
 }
 
 void draw_ask(ui::Ctx& c) {
@@ -12239,7 +12328,7 @@ static void bridge_fill(int i, MkwVkSetting* out) {
     static const char* const tabs[] = {"display", "graphics", "performance", "audio", "controls", "gameplay", "system", "netplay", "debug",
                                        "motion", "controls", "display", "display",   // ((Triforce VR) VR Controls, 3D Settings, VR Settings
                                        "controls", "graphics", "graphics", "display", "display", "audio", "controls", "graphics", "graphics",
-                                       "hidden"};
+                                       "netplay", "netplay", "hidden"};   // ((Triforce) NetPlay's Enemy and Boss Settings
     static_assert(sizeof tabs / sizeof tabs[0] == TAB_HIDDEN + 1, "a name for each MenuTab");
     const Row& r = rows[i];
     *out = MkwVkSetting{};
@@ -14114,6 +14203,16 @@ void menu_tick() {
         }
         else if (press[7] && reshade_menu::act(r.name)) press[7] = false, changed = true;   // ((Triforce) 11-24: Compare, Rescan)
         // ((Triforce) 11-24) the Test microphone row: on and off again (mic_test_tick tells the host)
+        else if (press[7] && r.name == kNetJoin) {   // ((Triforce) NetPlay: join the Join code's session, or leave it
+            if (net_usable())
+                host->netplay(net_state() == HOS_NETPLAY_OFF || net_state() == HOS_NETPLAY_FAILED ? HOS_NETPLAY_JOIN_CODE : HOS_NETPLAY_DISCONNECT,
+                              0, nullptr, 0);
+            press[7] = false, changed = true;
+        }
+        else if (press[7] && r.name == kNetHost) {   // ((Triforce) NetPlay: host and join, or end the session
+            if (net_usable()) host->netplay(HOS_NETPLAY_HOST, 0, nullptr, 0);
+            press[7] = false, changed = true;
+        }
         else if (press[7] && (r.name == kNetConnect || net_field(r) >= 0)) {   // ((Triforce) NetPlay: join, or leave or stop trying)
             if (r.name == kNetConnect && net_usable())
                 host->netplay(net_state() == HOS_NETPLAY_OFF || net_state() == HOS_NETPLAY_FAILED ? HOS_NETPLAY_CONNECT : HOS_NETPLAY_DISCONNECT,
@@ -14146,6 +14245,7 @@ void menu_tick() {
         else if (press[7] && n64_action(r)) n64_act(n64_action(r)), changed = true;
         // ((Triforce, 11-24) the Simulated turf page's Reset current area acts on a press (its press kept, as above)
         else if (press[7] && is_sim_turf_reset_row(r)) sim_turf_reset(), changed = true;
+        else if (press[7] && r.name == kNetCode) press[7] = false;   // ((Triforce) our code: shown, nothing to press
         else if (press[7] && !r.value && can_bind()) page = 1, ctl_set_device(pad_last ? 0 : 1), changed = true;   // ((Triforce, 12-06) the device used last
         if ((press[3] || press[4] || press[7]) && r.value) {   // (Enter, or A, as Right)
             if (press[7]) press[4] = true;
@@ -14344,6 +14444,7 @@ struct Showing {
     bool dpad = false;   // ((Triforce) the D-pad's items around the HUD's D-pad
     bool cbtn = false;   // ((Triforce) the R Stick Mode's C buttons at the HUD's right (draw_c_buttons)
     bool vr_tip = false;   // ((Triforce VR) draw_vr_tip
+    bool net_note = false;   // ((Triforce) draw_net_note
     bool grab = false;   // ((Triforce) the game's Equipment page's figure, grabbed (pause_grab_view): shown beside it
     bool backdrop = false;   // ((Triforce) the N64 menu's backdrop over the game's pause menu (radial_menu_n64_backdrop)
 };
@@ -14367,6 +14468,7 @@ Showing showing_now() {
     s.pause_page = s.open || s.start ? -1 : radial_menu_menu_page_now();   // ((Triforce) the pause menu's Equipment 1, Items 2 or Collection 3: the D-pad's items too)
     s.earned = !s.start && ach_notice >= 0 && prof_now() - ach_notice_at < kAchNoticeMs * 1000000;   // ((Triforce) an achievement's notice)
     s.vr_tip = vr_tip_now(s.start) && !s.open;
+    s.net_note = !s.start && net_note_now();
     {
         VkImageView v;
         uint32_t gw, gh;
@@ -14414,6 +14516,7 @@ void draw_overlays(uint32_t w, uint32_t h, const Showing& s, ImDrawList* under) 
     if (s.note) draw_notice(c);
     if (s.earned) draw_ach_notice(c);   // ((Triforce, 11-23) flat on top, as the notice
     else if (s.vr_tip) draw_vr_tip(c);
+    else if (s.net_note) draw_net_note(c);
     {   // ((Triforce) the radial menus and the D-pad's items in a list of their own: over the window after the rest, and onto
         // VR's HUD panel (vk_imgui.h extra_list, vk_xr.cpp overlay_onto_hud))
         static ImDrawList* list = nullptr;
@@ -14524,7 +14627,7 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h) {
     tv_asked = false;
     if (!s.start) bugshot_record(cmd, index, w, h);   // (Triforce: a bug capture's picture of this frame, before anything is drawn over it)
     if (!s.start && index < dev.swap_images.size() && !dev.offscreen) pause_back_record(cmd, dev.swap_images[index], dev.swap_format, w, h);   // ((Triforce) the N64 menu's backdrop
-    if (!s.start && !s.fps && !s.open && !s.note && !s.game_tab && !s.mods_row && !s.bench_on && !s.earned && !s.vr_tip && !s.wheel && !s.dpad && !s.cbtn && s.pause_page <= 0 && !s.grab && !s.backdrop) {   // (nothing shows: no ImGui frame, no render pass)
+    if (!s.start && !s.fps && !s.open && !s.note && !s.game_tab && !s.mods_row && !s.bench_on && !s.earned && !s.vr_tip && !s.net_note && !s.wheel && !s.dpad && !s.cbtn && s.pause_page <= 0 && !s.grab && !s.backdrop) {   // (nothing shows: no ImGui frame, no render pass)
         // (but a new window size or Menu size since the last bake: one frame with nothing drawn that bakes the menu's glyphs
         // and measures its page for the new size, so the next open has no hitch whatever was resized while nothing showed)
         if (prebake_needed(w, h) && ui::begin(w, h)) {

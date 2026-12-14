@@ -430,6 +430,10 @@ enum { HOS_OPT_OCARINA_STICK = 470 };
 enum { HOS_OPT_NP_FRIENDLY_FIRE = 480, HOS_OPT_NP_SCALING = 481, HOS_OPT_NP_ENEMY_DAMAGE = 482, HOS_OPT_NP_ENEMY_SPEED = 483,
        HOS_OPT_NP_BOSS_HP = 484, HOS_OPT_NP_BOSS_DAMAGE = 485, HOS_OPT_NP_BOSS_SPEED = 486,
        HOS_OPT_NP_ENEMY_SCALE_MODE = 487, HOS_OPT_NP_BOSS_SCALE_MODE = 488 };
+/* ((Triforce) each scaling row's own Scale row (the Enemy and Boss Settings pages): HOS_OPT_NP_ENEMY_SCALE_MODE and
+   HOS_OPT_NP_BOSS_SCALE_MODE are the HP rows'; these the damage and speed rows', NP_PLAY_MODE_* */
+enum { HOS_OPT_NP_ENEMY_DMG_MODE = 489, HOS_OPT_NP_ENEMY_SPEED_MODE = 490, HOS_OPT_NP_BOSS_DMG_MODE = 491,
+       HOS_OPT_NP_BOSS_SPEED_MODE = 492 };
 /* ((Triforce) 11-24) A bug capture's settings changed from the defaults (host/bug_capture.c, capture.txt; 286 to 289 the bug
    capture's). HOS_OPT_BUG_SETTINGS, option_set 1: the menu writes down its rows that are not at their defaults, as it shows
    them, "Name: value (default: value)" a line each, or one line that says none is; option: the next byte of that text,
@@ -618,11 +622,18 @@ typedef struct MkwVkHost {
 } MkwVkHost;
 enum { HOS_NETPLAY_GET, HOS_NETPLAY_SET, HOS_NETPLAY_CONNECT, HOS_NETPLAY_DISCONNECT, HOS_NETPLAY_STATUS, HOS_NETPLAY_SEED,
        HOS_NETPLAY_SEED_GET, HOS_NETPLAY_TP_PICK, HOS_NETPLAY_TP_GO, HOS_NETPLAY_TP_LINE,
-       HOS_NETPLAY_PLAY };   /* ((Triforce) the lobby's settings: -1 none (not in a lobby), 0 ours (we are its host), 1 another's: text gets
-                                 8 bytes, the six scaling rows in twentieths, the modes, Friendly Fire) */
+       HOS_NETPLAY_PLAY,   /* ((Triforce) the lobby's settings: -1 none (not in a lobby), 0 ours (we are its host), 1 another's: text gets
+                              8 bytes, the six scaling rows in twentieths, the modes, Friendly Fire) */
+       /* ((Triforce) _HOST: host on the tab's port (the server inside the game) and join it, or stop; _HOSTING: 1 while we host;
+          _NOTICE: the banner's count (a new one when it grows) and its text into text */
+       HOS_NETPLAY_HOST, HOS_NETPLAY_HOSTING, HOS_NETPLAY_NOTICE,
+       /* ((Triforce) _CODE: our session's connect code into text (1 while we host); _JOIN_CODE: join the session of the Join
+          code field's code */
+       HOS_NETPLAY_CODE, HOS_NETPLAY_JOIN_CODE };
 /* ((Triforce) the Teleport to row: _TP_PICK field = player | (way + 1) << 8 (way -1, 0, 1), answers the player that way (0 none)
    and their name into text; _TP_GO field = the player: teleport there (host/netplay_tp.c); _TP_LINE: what it came to */
-enum { HOS_NETPLAY_ADDRESS, HOS_NETPLAY_PORT, HOS_NETPLAY_LOBBY, HOS_NETPLAY_PASSWORD, HOS_NETPLAY_NAME, HOS_NETPLAY_FIELDS };
+enum { HOS_NETPLAY_ADDRESS, HOS_NETPLAY_PORT, HOS_NETPLAY_LOBBY, HOS_NETPLAY_PASSWORD, HOS_NETPLAY_NAME, HOS_NETPLAY_JOIN,
+       HOS_NETPLAY_FIELDS };   /* ((Triforce) HOS_NETPLAY_JOIN: Self Host's Join code, another's session's code */
 enum { HOS_NETPLAY_OFF, HOS_NETPLAY_CONNECTING, HOS_NETPLAY_IN_LOBBY, HOS_NETPLAY_FAILED };
 /* (the Lobby's seed row: nothing to do, the lobby's is ours, sending or fetching, the lobby's here and offered) */
 enum { HOS_NETPLAY_SEED_NONE, HOS_NETPLAY_SEED_SAME, HOS_NETPLAY_SEED_BUSY, HOS_NETPLAY_SEED_OFFER };

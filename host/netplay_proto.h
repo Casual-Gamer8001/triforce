@@ -143,6 +143,9 @@ enum {
        there, of its own set (listed and synced as its set's enemy), so every player in the fight has a set. Relayed to the whole
        lobby by every server (a kind it does not know); a build before drops it */
     NP_EV_MINION_HATCH = 16,
+    /* a player's new name (the NetPlay tab's Player name, changed in a lobby): name[NP_NAME]; said again when someone joins.
+       Relayed to the whole lobby; a server that knows it keeps it as the player's (JOINED's lists, its log) */
+    NP_EV_NAME = 17,
 };
 typedef struct {
     uint8_t minion;    /* (its index in host/netplay_bosses.h npb_set_minion_name) */
@@ -152,13 +155,22 @@ typedef struct {
 _Static_assert(sizeof(NpHatch) == 16, "NpHatch is sent as it is: no padding");
 #define NP_HATCH_EVENT_MOST 16   /* (an event's entries at most) */
 typedef struct {
-    uint8_t version;     /* (3: scaling in twentieths, modes; 2 (12-12, #58): tenths, every row Times Player; 1 (12-11): whole
-                            settings 0 to 3 (x the players), taken as Add Per Player) */
+    uint8_t version;     /* (4: a mode for each row, row_modes; 3: scaling in twentieths, modes (8 bytes, no row_modes); 2 (12-12,
+                            #58): tenths, every row Times Player; 1 (12-11): whole settings 0 to 3 (x the players), taken as Add
+                            Per Player) */
     uint8_t modes;       /* (NP_PLAY_MODE_*: the enemy rows' in bits 0-1, the boss rows' in bits 2-3; 0 in version 1 and 2; and
                             NP_PLAY_FROM_HOST, NP_PLAY_FRIENDLY_FIRE: a build before reads bits 0-3 alone) */
     uint8_t scaling[6];  /* (NP_PLAY_*, in twentieths of a setting (the sliders' 0.00 to 10.00 by 0.05: 0 to 200); 0 the game's own) */
+    uint8_t row_modes[2];   /* (version 4: each row's NP_PLAY_MODE_*, 2 bits a row from bit 0 of the first, NP_PLAY_* order) */
 } NpLobbyPlay;
-_Static_assert(sizeof(NpLobbyPlay) == 8, "NpLobbyPlay is sent as it is: no padding");
+_Static_assert(sizeof(NpLobbyPlay) == 10, "NpLobbyPlay is sent as it is: no padding");
+#define NP_LOBBY_PLAY_V3 8   /* (versions 1 to 3: the first 8 bytes alone) */
+static inline unsigned np_row_mode(const NpLobbyPlay *p, int row) { return (unsigned)((p->row_modes[0] | p->row_modes[1] << 8) >> (2 * row)) & 3u; }
+static inline void np_set_row_mode(NpLobbyPlay *p, int row, unsigned mode) {
+    unsigned m = (unsigned)(p->row_modes[0] | p->row_modes[1] << 8);
+    m = (m & ~(3u << (2 * row))) | (mode & 3u) << (2 * row);
+    p->row_modes[0] = (uint8_t)m, p->row_modes[1] = (uint8_t)(m >> 8);
+}
 enum { NP_PLAY_ENEMY_HP = 0, NP_PLAY_ENEMY_DAMAGE, NP_PLAY_ENEMY_SPEED, NP_PLAY_BOSS_HP, NP_PLAY_BOSS_DAMAGE, NP_PLAY_BOSS_SPEED };
 /* (Amber's 12-12 Enemy Scale and Boss Scale rows: how a row's setting v becomes its multiplier with P players in the map; v = 0 is
    the game's own in every mode) Static: 100% + v x 100%; Add Per Player: 100% + v x 100% x (P - 1); Times Player: 100% + v x 100% x P */
@@ -310,7 +322,8 @@ static inline size_t np_obj_entry(unsigned kind) {
 }
 #define NP_OBJS_MOST(kind) ((NP_MAX_PAYLOAD - 3 - sizeof(NpObjs)) / np_obj_entry(kind))
 
-enum { NP_ERR_VERSION = 1, NP_ERR_PASSWORD, NP_ERR_FULL, NP_ERR_BAD, NP_ERR_RATE, NP_ERR_NAME, NP_ERR_ORDER };
+enum { NP_ERR_VERSION = 1, NP_ERR_PASSWORD, NP_ERR_FULL, NP_ERR_BAD, NP_ERR_RATE, NP_ERR_NAME, NP_ERR_ORDER,
+       NP_ERR_ENDED };   /* (NP_ERR_ENDED: a hosted server stopped, its host gone) */
 
 /* where a player is, each tick (the animation's changes follow it in the same frame) */
 typedef struct {
