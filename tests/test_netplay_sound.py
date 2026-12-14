@@ -9,7 +9,7 @@ no game).
   the game's "Ocarina" sound user made in it; the game's search, emit and stop as stand-ins):
   - the emit hook keeps a name started on our Link's sound user, an Ocarina note on the "Ocarina" user (learned by its name),
     nothing on another user, nothing this file starts itself, and no name that is not one;
-  - each name is sent once in 80 ms, at most 20 a second;
+  - each name is sent once in 80 ms, at most 30 a second;
   - another player's sound is looked for in its puppet's sound user (once per name) and started there with the game's own
     emit; a note the puppet's user has not, on our Ocarina user (learned from our own notes, or found by the Ocarina module);
     one neither has is not started; each started sound is stopped after 3 s, and every one when the map changes;
@@ -241,17 +241,17 @@ int main(void) {
     game_emit(link_user, "Pl_Swing_Sword");
     frame(1);
     CHECK(sent_named("Pl_Swing_Sword") == 2);
-    /* 3. at most 20 a second */
+    /* 3. at most 30 a second */
     fake_now += 2 * SEC;
     frame(1);
     n_sent = 0;
-    for (int i = 0; i < 30; i++) {
+    for (int i = 0; i < 45; i++) {
         char name[16];
         snprintf(name, sizeof name, "Pl_Step_%02d", i);
         game_emit(link_user, name);
     }
     frame(1);
-    CHECK(n_sent == 20 && rate_n == 10);
+    CHECK(n_sent == 30 && rate_n == 15);
     /* 4. another's sound: looked for in its puppet's user and started there; the game's own emit of it is not caught as ours */
     fake_now += 2 * SEC;
     n_sent = 0;
@@ -458,7 +458,7 @@ def main():
         print("FAILED: %d" % len(failures))
         sys.exit(1)
     print("PASS: netplay sound: ours caught by name on our Link's user and the Ocarina's and by our Link's running events, once in "
-          "80 ms, 20 a second; another's started on its puppet's user (a note on our Ocarina user), not one it sounds itself or "
+          "80 ms, 30 a second; another's started on its puppet's user (a note on our Ocarina user), not one it sounds itself or "
           "plays already, looked for once, stopped after 3 s and with the map")
 
 

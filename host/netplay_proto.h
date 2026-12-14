@@ -263,7 +263,9 @@ typedef struct {
     char name[54];     /* (the asset's name: letters, digits and '_'; not terminated) */
 } NpSound;
 _Static_assert(sizeof(NpSound) == 56, "NpSound is sent as it is: no padding");
-enum { NP_SOUND_OCARINA = 1, NP_SOUND_PIECE = 2 };
+enum { NP_SOUND_OCARINA = 1, NP_SOUND_PIECE = 2, NP_SOUND_EFFECT = 4 };   /* (NP_SOUND_EFFECT: an effect, not a sound: the effect (ELink)
+                                                                                user's, the puppet's or its piece's; a build before plays it on
+                                                                                the sound user, which has it not: nothing) */
 #define NP_SOUND_SLOT(flags) (((flags) >> 4) & 7)
 #define NP_SOUND_PIECE_OF(slot) ((uint8_t)(NP_SOUND_PIECE | ((slot) & 7) << 4))
 #define NP_SOUND_NAME_MOST 54

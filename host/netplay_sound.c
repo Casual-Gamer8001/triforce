@@ -59,7 +59,7 @@ uint64_t oot_game_ptr(uint64_t a);
 #define OCARINA_LOOK_NS 2000000000LL       /* (our Ocarina user looked for in the sound system at most this often) */
 #define FRAME_RARE_RETURN 0x80706ddcULL   /* (the frame head's second caller's return, main+0x6e6ddc) */
 #define SAME_NS 80000000LL        /* (a name again within this: one sound started twice) */
-#define RATE_MOST 20              /* (names sent a second at most) */
+#define RATE_MOST 30              /* (names sent a second at most) */
 #define LONGEST_NS 3000000000LL   /* (a sound played on a puppet stopped after this) */
 #define CAUGHT_MOST 64            /* (the hook's ring: a frame's catches) */
 #define PLAYING_MOST 32           /* (sounds played at once on every puppet) */
@@ -212,6 +212,7 @@ static volatile uint64_t watch_user, ocarina_user;   /* (our Link's sound user, 
 static volatile uint64_t puppet_users[PLAYERS];      /* (the probe's: each puppet's sound user) */
 #define HAND_SLOTS 8
 static volatile uint64_t piece_users[HAND_SLOTS];    /* (the sound users of the pieces our Link has in his hand slots, each frame) */
+static volatile uint64_t watch_fx_user, piece_fx_users[HAND_SLOTS];   /* ((Triforce) their effect (ELink) users: effects shared too */
 static volatile int replaying;                       /* (an emit of ours on a puppet or the Ocarina user: not caught) */
 static struct {
     volatile uint32_t seq;   /* (the slot's write count + 1 once written) */
@@ -274,6 +275,16 @@ void hos_netplay_sound_emit(Ctx *c) {
     const uint64_t user = c->x[0];
     if (!user) return;
     uint8_t flags;
+    {   /* ((Triforce) an effect on our Link's effect user or a piece's in his hands */
+        int fx = user == __atomic_load_n(&watch_fx_user, __ATOMIC_RELAXED) ? 0 : -1;
+        for (int k = 0; k < HAND_SLOTS && fx < 0; k++)
+            if (user == __atomic_load_n(&piece_fx_users[k], __ATOMIC_RELAXED)) fx = 1 + k;
+        if (fx >= 0) {
+            char name[NP_SOUND_NAME_MOST + 1];
+            if (asset_name(ld64(ld64(c->x[1])), name)) catch_name(name, (uint8_t)(NP_SOUND_EFFECT | (fx ? NP_SOUND_PIECE_OF(fx - 1) : 0)));
+            return;
+        }
+    }
     if (user == __atomic_load_n(&watch_user, __ATOMIC_RELAXED)) flags = 0;
     else if (user == __atomic_load_n(&ocarina_user, __ATOMIC_RELAXED)) flags = NP_SOUND_OCARINA;
     else if (is_ocarina_user(user)) {   /* (the user the game plays its own notes on: ours from now on, over the module's) */
@@ -353,6 +364,7 @@ static struct {
 static struct {
     char name[NP_SOUND_NAME_MOST + 1];
     int64_t at;
+    uint8_t fx;
 } recent[16];   /* (the names sent lately: one again within SAME_NS is the same sound) */
 static int recent_at;
 static double tokens = RATE_MOST;
@@ -443,21 +455,25 @@ static int user_plays(uint64_t user, const char *name) {
    most of his through xlink2's trigger path, not searchAndEmit: the lab, 12-08, a roll and a sword swing reached no emit):
    a running event that was not there the frame before is a sound started; a new user (a new map) is only read */
 #define WATCH_EVENTS 24
-static uint64_t watch_ev[WATCH_EVENTS], watch_asset[WATCH_EVENTS], watch_was;
-static int watch_n;
+typedef struct {
+    uint64_t ev[WATCH_EVENTS], asset[WATCH_EVENTS], was;
+    int n;
+} Watch;
+static Watch watch_snd, watch_fx[1 + HAND_SLOTS];   /* (our Link's sound user's; ((Triforce)) his effect user's, then each hand piece's) */
 static unsigned watched_n;
-static void watch_events(uint64_t user) {
+static void watch_into(Watch *w, uint64_t user, uint8_t flags) {
     uint64_t ev[WATCH_EVENTS], asset[WATCH_EVENTS];
-    const int n = events_of(user, ev, asset, WATCH_EVENTS);
-    if (user == watch_was)
+    const int n = user ? events_of(user, ev, asset, WATCH_EVENTS) : 0;
+    if (user && user == w->was)
         for (int i = 0; i < n; i++) {
             int had = 0;
-            for (int j = 0; j < watch_n && !had; j++) had = watch_ev[j] == ev[i] && watch_asset[j] == asset[i];
+            for (int j = 0; j < w->n && !had; j++) had = w->ev[j] == ev[i] && w->asset[j] == asset[i];
             char name[NP_SOUND_NAME_MOST + 1];
-            if (!had && asset_name(ld64(asset[i]), name)) catch_name(name, 0), watched_n++;
+            if (!had && asset_name(ld64(asset[i]), name)) catch_name(name, flags), watched_n++;
         }
-    memcpy(watch_ev, ev, sizeof ev), memcpy(watch_asset, asset, sizeof asset), watch_n = n, watch_was = user;
+    memcpy(w->ev, ev, sizeof ev), memcpy(w->asset, asset, sizeof asset), w->n = n, w->was = user;
 }
+static void watch_events(uint64_t user) { watch_into(&watch_snd, user, 0); }
 
 /* another player's sound on its puppet (or a note on our game's Ocarina user) */
 static void play(Ctx *c, uint8_t sender, const NpSound *e, int64_t now, int probe) {
@@ -468,7 +484,8 @@ static void play(Ctx *c, uint8_t sender, const NpSound *e, int64_t now, int prob
         if (!((name[i] >= 'a' && name[i] <= 'z') || (name[i] >= 'A' && name[i] <= 'Z') || (name[i] >= '0' && name[i] <= '9') || name[i] == '_')) return;
     if (is_own_only(name)) return;   /* (another player's own system sound: his alone) */
     heard_n++;
-    const uint64_t puppet = hos_netplay_puppet_actor(sender), user = sound_user(puppet);
+    const int fx = (e->flags & NP_SOUND_EFFECT) != 0;   /* ((Triforce) an effect: the effect users' */
+    const uint64_t puppet = hos_netplay_puppet_actor(sender), user = fx ? effect_user(puppet) : sound_user(puppet);
     if (!user) {
         nopuppet_n++;
         return;
@@ -476,13 +493,13 @@ static void play(Ctx *c, uint8_t sender, const NpSound *e, int64_t now, int prob
     const int piece = (e->flags & NP_SOUND_PIECE) ? (int)NP_SOUND_SLOT(e->flags) : -1;
     uint64_t target = user;
     if (piece >= 0) {   /* (a piece's own sound: on the piece in that hand slot of the puppet, which its player holds there) */
-        target = sound_user(hos_netplay_hand_piece(puppet, piece));
+        target = fx ? effect_user(hos_netplay_hand_piece(puppet, piece)) : sound_user(hos_netplay_hand_piece(puppet, piece));
         if (!target) {
             nopiece_n++;
             if (probe && first("no piece", name)) hos_log("netplay: sounds: player %u's '%s' is its piece's (hand slot %d): its puppet holds none there", sender, name, piece);
             return;
         }
-    } else if (sender < PLAYERS && own_has(sender, name_hash(name))) {   /* (its own animation sounds it: not twice) */
+    } else if (!fx && sender < PLAYERS && own_has(sender, name_hash(name))) {   /* (its own animation sounds it: not twice) */
         own_skip_n++;
         return;
     }
@@ -559,11 +576,13 @@ static void send_caught(int session, int self, uint32_t scene, unsigned variant,
         if (probe && first("caught", name)) {
             char what[40] = "";
             if (flags & NP_SOUND_OCARINA) snprintf(what, sizeof what, " (an Ocarina note)");
+            else if (flags & NP_SOUND_EFFECT) snprintf(what, sizeof what, " (an effect%s)", (flags & NP_SOUND_PIECE) ? ", a hand piece's" : "");
             else if (flags & NP_SOUND_PIECE) snprintf(what, sizeof what, " (hand slot %d's piece)", (int)NP_SOUND_SLOT(flags));
             hos_log("netplay: sounds: ours '%s'%s caught", name, what);
         }
         int again = 0;
-        for (int i = 0; i < 16 && !again; i++) again = recent[i].at && now - recent[i].at < SAME_NS && !strcmp(recent[i].name, name);
+        for (int i = 0; i < 16 && !again; i++) again = recent[i].at && now - recent[i].at < SAME_NS && !strcmp(recent[i].name, name) &&
+                                                      recent[i].fx == (flags & NP_SOUND_EFFECT);
         if (again) {
             same_n++;
             continue;
@@ -573,7 +592,7 @@ static void send_caught(int session, int self, uint32_t scene, unsigned variant,
             continue;
         }
         tokens -= 1.0;
-        snprintf(recent[recent_at].name, sizeof recent[0].name, "%s", name), recent[recent_at].at = now, recent_at = (recent_at + 1) % 16;
+        snprintf(recent[recent_at].name, sizeof recent[0].name, "%s", name), recent[recent_at].at = now, recent[recent_at].fx = flags & NP_SOUND_EFFECT, recent_at = (recent_at + 1) % 16;
         memset(&out[n], 0, sizeof out[n]);
         out[n].len = (uint8_t)strlen(name), out[n].flags = flags, memcpy(out[n].name, name, out[n].len);
         n++;
@@ -614,6 +633,16 @@ void hos_netplay_sound_frame(Ctx *c, int event, int64_t map, uint32_t scene, uns
     }
     const int session = hos_netplay_save_session(), self = session ? hos_netplay_objs_self() : 0;
     if (!oot_paused()) watch_events(our_user);
+    {   /* ((Triforce) our Link's effect user and his hand pieces': their effects caught too */
+        const uint64_t fu = effect_user(oot_link_actor());
+        __atomic_store_n(&watch_fx_user, fu, __ATOMIC_RELAXED);
+        if (!oot_paused()) watch_into(&watch_fx[0], fu, NP_SOUND_EFFECT);
+        for (int k = 0; k < HAND_SLOTS; k++) {
+            const uint64_t pf = effect_user(hos_netplay_hand_piece(oot_link_actor(), k));
+            __atomic_store_n(&piece_fx_users[k], pf != fu ? pf : 0, __ATOMIC_RELAXED);
+            if (!oot_paused()) watch_into(&watch_fx[1 + k], pf != fu ? pf : 0, (uint8_t)(NP_SOUND_EFFECT | NP_SOUND_PIECE_OF(k)));
+        }
+    }
     send_caught(session, self, scene, variant, now, probe);
     for (int id = 1; id < PLAYERS; id++) __atomic_store_n(&puppet_users[id], sound_user(hos_netplay_puppet_actor(id)), __ATOMIC_RELAXED);
     if (self && !oot_paused()) {

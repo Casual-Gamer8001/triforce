@@ -24,7 +24,8 @@ import sarc  # noqa: E402
 
 PUPPET = "NetPuppet_%s"
 KEEP = ("ModelInfoRef", "ModelBindRef", "BoneBindRef", "LODRef",
-        "LocalDepthShadowRef", "EquipmentUserRef", "SLinkRef", "SoundFootStepRef", "ELinkRef")
+        "LocalDepthShadowRef", "EquipmentUserRef", "SLinkRef", "SoundFootStepRef", "ELinkRef", "XLinkRef")   # (XLinkRef: Link's
+# property table, which his effects' choices read: with the plain one they end at once)
 DEFAULTS = {
     "ActorLogicNodeRef": "Work/Logic/NodeDefinition/Node/ActorLogicSimpleActor.aidefn",
     "PreActorSettingRef": "?ActorSystem/PreActorSetting/ActorOnly.game__actor__PreActorSetting.bgyml",
@@ -98,7 +99,7 @@ def puppet(age, player_files):
     missing = sorted(set(KEEP) - set(kept))
     if missing:
         fail("Link's %s ActorParam has no %s" % (age, ", ".join(missing)))
-    kept.update(DEFAULTS)
+    kept.update({k: v for k, v in DEFAULTS.items() if k not in kept})
     files = {ACTOR_PARAM % name: byml.write({"Components": kept}, version)}
     todo = [as_path(v) for v in kept.values()]
     while todo:   # (the component files Link's pack holds, and the ones they name in turn)
