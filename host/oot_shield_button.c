@@ -81,6 +81,14 @@ static uint64_t g_agony;          /* (Pa_AgonyStone_00: the Stone of Agony's ico
 static uint64_t g_navi_node;      /* (Pa_GuideCross_00/N_Navi_00: Navi's icon, moved to the C buttons' up with the R Stick Mode's) */
 static float g_navi_at[2];
 static float g_agony_at[2];       /* (its place as the layout made it: +0x6c, +0x70) */
+static float g_navi_put[2], g_agony_put[2];   /* (where we last put them) */
+/* (a pane's place as the layout made it: a setup again finding it where we put it keeps the one it had) */
+static void home_of(uint64_t pane, uint64_t was, float home[2], const float put[2]) {
+    float now[2];
+    memcpy(now, GP(pane + 0x6c), sizeof now);
+    if (pane != was || now[0] != put[0] || now[1] != put[1]) memcpy(home, now, sizeof now);
+}
+
 static int g_cross_hid;
 int hos_dpad_off(void);           /* host/radial_menu_game.c */
 static volatile int g_stab_hold;   /* (a crouched stab: Link kept at g_stab_at, its x and z) */
@@ -162,17 +170,27 @@ void hos_oot_agony_place(Ctx *c) {
         /* (the Assignable+Navi D-pad's up: from its right, about 35 left and 9 up at 720p, the renderer's D-pad 36 under the game's) */
         const int zr = setting(), cbtn = hos_rstick_c(), up = !cbtn && hos_dpad_navi();
         /* (at the C buttons, 1 left and 7.2 up of 720p's pixels more: their middle, 1% of the screen higher) */
-        float dx = cbtn ? (zr ? 3162.0f : 3154.5f) : up ? -106.0f : 0.0f, dy = cbtn ? (zr ? 375.6f : -6.9f) : up ? 28.0f : 0.0f;
+        float dx = cbtn ? (zr ? 3155.0f : 3154.5f) : up ? -106.0f : 0.0f, dy = cbtn ? (zr ? 306.0f : -6.9f) : up ? 28.0f : 0.0f;
         if (cbtn) {   /* (her own move as the plan has it, her D-pad's when she is not noted) */
             float nx, ny;
             if (!hos_wide_ui_moved(g_navi_node, &nx, &ny)) nx = side[0], ny = side[1];
             dx += side[2] - nx, dy += side[3] - ny;
         }
-        pane_place(c, g_navi_node, g_navi_at[0] + dx, g_navi_at[1] + dy);
+        g_navi_put[0] = g_navi_at[0] + dx, g_navi_put[1] = g_navi_at[1] + dy;
+        {
+            static float told[4];
+            const float now[4] = {g_navi_at[0], g_navi_at[1], g_navi_put[0], g_navi_put[1]};
+            if (memcmp(now, told, sizeof now))
+                memcpy(told, now, sizeof now), hos_log("shield button: Navi's icon from %.1f %.1f to %.1f %.1f (it was at %.1f %.1f)", now[0],
+                                                       now[1], now[2], now[3], ((const float *)GP(g_navi_node + 0x6c))[0],
+                                                       ((const float *)GP(g_navi_node + 0x6c))[1]);
+        }
+        pane_place(c, g_navi_node, g_navi_put[0], g_navi_put[1]);
     }
     if (g_agony && readable(g_agony + 0x6c, 8)) {
         static const float up = 312.5f;   /* (the D-pad's room, in the pane's units) */
-        pane_place(c, g_agony, g_agony_at[0], g_agony_at[1] + (hos_dpad_off() ? up : 0.0f));
+        g_agony_put[0] = g_agony_at[0], g_agony_put[1] = g_agony_at[1] + (hos_dpad_off() ? up : 0.0f);
+        pane_place(c, g_agony, g_agony_put[0], g_agony_put[1]);
     }
     const MkwVkRadialMenu *w = rx_radial_menu();
     if (w && w->hud_moves) w->hud_moves(side[0], side[1], side[2], side[3]);
@@ -221,8 +239,9 @@ void hos_oot_status_screen(Ctx *c) {
         for (size_t i = 0; i < sizeof name; i++) recomp_store8(c, at + i, (uint8_t)name[i]);
         c->x[0] = layout, c->x[1] = at;
         find(c);
+        const uint64_t was = g_agony;
         g_agony = readable(c->x[0] + 0x6c, 8) ? c->x[0] : 0;
-        if (g_agony) memcpy(g_agony_at, GP(g_agony + 0x6c), sizeof g_agony_at);
+        if (g_agony) home_of(g_agony, was, g_agony_at, g_agony_put);
         *c = saved;
         if (getenv("HOS_SHIELD_BUTTON_LOG"))
             hos_log("shield button: the HUD's Stone of Agony pane %#llx at %.1f %.1f", (unsigned long long)g_agony, g_agony_at[0], g_agony_at[1]);
@@ -235,8 +254,12 @@ void hos_oot_status_screen(Ctx *c) {
         for (size_t i = 0; i < sizeof name; i++) recomp_store8(c, at + i, (uint8_t)name[i]);
         c->x[0] = layout, c->x[1] = at;
         find(c);
+        const uint64_t was = g_navi_node;
         g_navi_node = readable(c->x[0] + 0x6c, 8) ? c->x[0] : 0;
-        if (g_navi_node) memcpy(g_navi_at, GP(g_navi_node + 0x6c), sizeof g_navi_at);
+        if (g_navi_node) home_of(g_navi_node, was, g_navi_at, g_navi_put);
+        if (g_navi_node) hos_log("shield button: the HUD set up, Navi's icon %#llx (it was %#llx) at %.1f %.1f, kept as %.1f %.1f",
+                                 (unsigned long long)g_navi_node, (unsigned long long)was, ((const float *)GP(g_navi_node + 0x6c))[0],
+                                 ((const float *)GP(g_navi_node + 0x6c))[1], g_navi_at[0], g_navi_at[1]);
         *c = saved;
         if (getenv("HOS_SHIELD_BUTTON_LOG"))
             hos_log("shield button: the HUD's Navi icon %#llx at %.1f %.1f", (unsigned long long)g_navi_node, g_navi_at[0], g_navi_at[1]);
@@ -265,6 +288,15 @@ int hos_navi_has_advice(void) {
     const uint64_t screen = g_screen, pane = g_navi_node;
     if (!screen || !pane || ld64(screen + 0x28) != g_layout || ld64(screen + 0x330) != g_dpad || !readable(pane + 0x334, 4)) return 1;
     return *(const float *)GP(pane + 0x334) > 0.5f;
+}
+
+/* Link locked on to a target, as f_808fab60 decides his weapon mode: his component 43's lock state ([+264] but bit 0) 2, its
+   list (+120 its count, +128 its entries) a first one */
+int hos_lock_target(void) {
+    const uint64_t c43 = oot_link_component(43);
+    if (!readable(c43 + 120, 152)) return 0;
+    const uint64_t list = ld64(c43 + 128);
+    return (*(const uint32_t *)GP(c43 + 264) & ~1u) == 2 && *(const uint32_t *)GP(c43 + 120) && ld64(list);
 }
 
 /* f_80c225d0, Link's stance and camera update (x0 his component 107), which makes his shield's animation's left and right from

@@ -15283,6 +15283,7 @@ void pause_back_record(VkCommandBuffer cmd, VkImage image, VkFormat format, uint
     if (!sys) {
         const int64_t start = radial_menu_start_ns();
         if (start && grab_now_ns() - start < 1500000000LL) return;   // (Start just pressed: the frames before it kept for its pause)
+        if (!radial_menu_in_play()) return;   // (the Options screen and the like: not play, the backdrop kept)
         pause_grab.back_kept = -1;   // (in play again: a pause to come keeps its own)
     }
     GrabImg& g = sys ? pause_grab.sys : pause_grab.back[pause_grab.back_next];

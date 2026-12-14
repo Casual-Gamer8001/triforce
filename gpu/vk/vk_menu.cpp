@@ -9889,6 +9889,7 @@ static void n64_box(ImDrawList* d, ImTextureData* tex, ImVec2 mid, float u, floa
 }
 static bool n64_front = true;   // ((Triforce) the page being drawn is the one the N64 menu's box turns to: its tab, its figure
 static bool n64_defer = false, n64_turning = false;
+static bool n64_no_front = false;   // ((Triforce) leaving after a shut on the back: the side pages alone go
 static bool n64_flipping = false;   // ((Triforce) B's flip to the back under way or done: no tabs, no name box
 static float n64_flip_angle = 0;   // (the page in front's turn about its level middle: past 90 its back, the game's System page)
 static void n64_flip(ImDrawList* d, int vtx0, float angle, ImVec2 mid, float s);
@@ -10119,7 +10120,7 @@ static void draw_n64_gear(ui::Ctx& c, const N64Geom& g, int picked) {
         uint32_t gw, gh;
         const VkFormat df = ui::draw_format();
         const bool srgb = df == VK_FORMAT_B8G8R8A8_SRGB || df == VK_FORMAT_R8G8B8A8_SRGB || df == VK_FORMAT_A8B8G8R8_SRGB_PACK32;
-        if (n64_front && pause_grab_view(&v, &gw, &gh, srgb)) {
+        if (pause_grab_view(&v, &gw, &gh, srgb)) {
             const float x0 = g.I0.x, x1 = g.I1.x - 3 * g.gw, y0 = g.I0.y, y1 = g.I1.y;
             const float u0 = 0.30f, u1 = 0.68f, v0 = 0.12f, v1 = 0.92f, aspect = (u1 - u0) * gw / ((v1 - v0) * gh);
             const float h = y1 - y0, w = std::min(x1 - x0, h * aspect), hh = w / aspect, cx = (x0 + x1) * 0.5f, cy = (y0 + y1) * 0.5f;
@@ -10322,7 +10323,8 @@ static void draw_n64_quest(ui::Ctx& c, int picked) {
         // (the cursor round the cell: the Gold Skulltulas' its whole box)
         const ImVec2 m = P(r[0], r[1]);
         const float hx = (picked == 2 ? r[2] : std::min(r[2], r[3])) * 0.5f * u, hy = (picked == 2 ? r[3] : std::min(r[2], r[3])) * 0.5f * u;
-        n64_cursor(c, m, hx, hy, u, ui::rgba(80, 140, 255, 255), true);
+        const bool blue = picked == 0 || (picked >= 4 && picked <= 15);   // (blue on what A does something with: the songs, the Stone of Agony)
+        n64_cursor(c, m, hx, hy, u, blue ? ui::rgba(80, 140, 255, 255) : ui::rgba(255, 255, 255, 255), true);
         n64_name(c, g, s.label, true);
         if (picked == 0 && n64_defer && n64_front) n64_hint = 1;
     }
@@ -10408,6 +10410,7 @@ static void draw_n64_box(ui::Ctx& c, int picked) {
         const float alpha = alphas[p];
         if (std::fabs(alpha) > 91.0f) continue;
         const bool front = p == page;
+        if (front && n64_no_front) continue;
         n64_front = front;
         const int vtx0 = c.d->VtxBuffer.Size, idx0 = c.d->IdxBuffer.Size, at = front ? local : -1;
         if (front && n64_flipping) {   // ((Triforce) B's flip: the page in front alone turns over, to the back
@@ -10437,7 +10440,7 @@ static void draw_n64_box(ui::Ctx& c, int picked) {
     }
     n64_front = true, n64_defer = false, n64_tab_hover = -1;
     // (the name box, flat where it is, whatever turns: the page in front's name in it, none while the box turns)
-    if (n64_flipping) return void(n64_turning = false);
+    if (n64_flipping || n64_no_front) return void(n64_turning = false);
     {   // (a new name shows for 2 s first, then its hint for 2 s, and so on)
         static std::string was;
         static int64_t since = 0;
@@ -10465,10 +10468,15 @@ static void n64_back_page(ui::Ctx& c, const N64Geom& g) {
     VkImageView v;
     uint32_t w, h;
     if (pause_sys_view(&v, &w, &h)) {
-        const float v0 = 0.20f, v1 = 0.95f;   // (the page's header and footer left out; the rest fitted whole, bars either side)
-        const float bw = g.B.x - g.A.x, bh = g.B.y - g.A.y, pic = (float)w / ((float)h * (v1 - v0));
-        const float pw = std::min(bw, bh * pic), ph = pw / pic, x0 = g.A.x + (bw - pw) * 0.5f, y0 = g.A.y + (bh - ph) * 0.5f;
-        grid_image(c.d, ImTextureRef((ImTextureID)ui::view_texture(v)), ImVec2(x0, y0), ImVec2(x0 + pw, y0 + ph), ImVec2(0, v0), ImVec2(1, v1), 16, 10);
+        // (two cuts of the 1280x720 page side by side: the options' cloth, the box's height; then the Basic Controls panel across
+        // the rest, its shape kept, in the middle of the height; the screen between them left out)
+        static const float cut[2][4] = {{35, 100.25f, 360, 678.75f}, {414, 194, 1226, 583}};
+        const float split = g.A.x + (g.B.x - g.A.x) * (cut[0][2] - cut[0][0]) / (cut[0][2] - cut[0][0] + cut[1][2] - cut[1][0]);
+        const float pw = g.B.x - split, ph = std::min(g.B.y - g.A.y, pw * (cut[1][3] - cut[1][1]) / (cut[1][2] - cut[1][0]));
+        const float py = (g.A.y + g.B.y - ph) * 0.5f;
+        const ImTextureRef t((ImTextureID)ui::view_texture(v));
+        grid_image(c.d, t, g.A, ImVec2(split, g.B.y), ImVec2(cut[0][0] / 1280, cut[0][1] / 720), ImVec2(cut[0][2] / 1280, cut[0][3] / 720), 6, 10);
+        grid_image(c.d, t, ImVec2(split, py), ImVec2(g.B.x, py + ph), ImVec2(cut[1][0] / 1280, cut[1][1] / 720), ImVec2(cut[1][2] / 1280, cut[1][3] / 720), 12, 10);
     }
     c.d->AddRect(g.A, g.B, ui::rgba(10, 10, 16, 255), 0, 0, 4.0f * g.u);
 }
@@ -10523,11 +10531,18 @@ static void draw_n64_menu(ui::Ctx& c, int picked) {
     const auto ease = [](float t) { t = std::clamp(t, 0.0f, 1.0f); return t * t * (3 - 2 * t); };
     const float in = open_at ? ease((float)(now - open_at) / span) : 0.0f, out = out_at ? ease((float)(now - out_at) / span) : 0.0f;
     n64_show = std::min(in, 1.0f - out);
-    if (!n64_bare) n64_prompts(c, at != 0);
+    n64_no_front = radial_menu_n64_left_back() != 0;
+    if (!n64_bare) n64_prompts(c, at != 0 || n64_no_front);
     const int vtx0 = c.d->VtxBuffer.Size;
     if (!at) draw_n64_box(c, picked);
     else {
-        const float t = std::clamp((float)(now - at) / 450000000.0f, 0.0f, 1.0f), e = t * t * (3 - 2 * t), angle = 180.0f * e;
+        // (edge on in its first half, held there until the game's System page is reached and settled, then the back round)
+        const float half = RADIAL_MENU_N64_FLIP_MS * 0.5e6f;
+        const int64_t sys = radial_menu_n64_sys_ns();
+        const int64_t second = sys ? std::max<int64_t>(at + (int64_t)half, sys + RADIAL_MENU_N64_SETTLE_MS * 1000000LL) : 0;
+        const auto smooth = [](float t) { t = std::clamp(t, 0.0f, 1.0f); return t * t * (3 - 2 * t); };
+        const float angle = second && now >= second ? 90.0f + 90.0f * smooth((float)(now - second) / half)
+                                                    : 90.0f * smooth((float)(now - at) / half);
         n64_flipping = true, n64_flip_angle = angle;
         draw_n64_box(c, picked);
         n64_flipping = false;
@@ -10538,7 +10553,7 @@ static void draw_n64_menu(ui::Ctx& c, int picked) {
             const ImU32 a = (ImU32)((float)(col >> IM_COL32_A_SHIFT & 0xff) * n64_show + 0.5f);
             col = (col & ~IM_COL32_A_MASK) | a << IM_COL32_A_SHIFT;
         }
-    n64_show = 1.0f;
+    n64_show = 1.0f, n64_no_front = false;
 }
 void draw_n64_items(ui::Ctx& c, int picked) {
     if (picked >= 100) return draw_n64_gear(c, n64_geom(c, true), picked - 100);   // ((Triforce) the Equipment page's)
@@ -14346,6 +14361,7 @@ Showing showing_now() {
     s.mods_row = !s.open && !s.start && (mods_list_fresh() || mods_title_fading());   // ((Triforce) the Mods entry under the game's list)
     perf_rect[2] = 0;   // ((Triforce VR) drawn again, or not this frame)
     s.wheel = s.open || s.start ? 0 : radial_menu_open(&s.wheel_slot);   // ((Triforce) a radial menu open: radial_menu.cpp)
+    if (!s.wheel && !s.open && !s.start) s.wheel = radial_menu_n64_leaving(&s.wheel_slot);
     s.dpad = !s.open && !s.start && !s.wheel && radial_menu_dpad_hud();   // ((Triforce) the D-pad's items around the HUD's D-pad)
     s.cbtn = !s.open && !s.start && !s.wheel && menu_rstick_c() && radial_menu_hud_play();   // ((Triforce) the C buttons)
     s.pause_page = s.open || s.start ? -1 : radial_menu_menu_page_now();   // ((Triforce) the pause menu's Equipment 1, Items 2 or Collection 3: the D-pad's items too)
@@ -14412,7 +14428,13 @@ void draw_overlays(uint32_t w, uint32_t h, const Showing& s, ImDrawList* under) 
             rc.d = list;
             if (s.backdrop) {   // ((Triforce) over the game's pause menu, and while it closes after ours: the last
                 // play frame before Start under it (black without one), as the N64's
-                rc.d->AddRectFilled(ImVec2(0, 0), ImVec2(rc.w, rc.h), ui::rgba(0, 0, 0, 255));
+                float show = 1.0f;   // (faded out with the menu)
+                if (const int64_t out = radial_menu_n64_fade_out_ns()) {
+                    const float t = std::clamp((float)(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count() - out) /
+                                                 (RADIAL_MENU_N64_FADE_MS * 1e6f), 0.0f, 1.0f);
+                    show = 1.0f - t * t * (3 - 2 * t);
+                }
+                rc.d->AddRectFilled(ImVec2(0, 0), ImVec2(rc.w, rc.h), ui::rgba(0, 0, 0, (int)(255 * show + 0.5f)));
                 VkImageView v;
                 uint32_t bw, bh;
                 const VkFormat df = ui::draw_format();
@@ -14426,7 +14448,7 @@ void draw_overlays(uint32_t w, uint32_t h, const Showing& s, ImDrawList* under) 
                         rc.d->AddImage(ImTextureRef((ImTextureID)ui::view_texture(v)),
                                        ImVec2((rc.w - pw) * 0.5f + tap[t][0] * o, (rc.h - ph) * 0.5f + tap[t][1] * o),
                                        ImVec2((rc.w + pw) * 0.5f + tap[t][0] * o, (rc.h + ph) * 0.5f + tap[t][1] * o), ImVec2(0, 0),
-                                       ImVec2(1, 1), ui::rgba(255, 255, 255, alpha[t]));
+                                       ImVec2(1, 1), ui::rgba(255, 255, 255, (int)(alpha[t] * show + 0.5f)));
                 }
             }
             if (s.wheel == RADIAL_MENU_N64) {   // ((Triforce) the N64 item menu, once its pictures are read

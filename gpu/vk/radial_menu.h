@@ -122,7 +122,12 @@ int radial_menu_menu_page_raw(void);
 int radial_menu_n64_over_pause(void);
 int radial_menu_n64_backdrop(void);   // ((Triforce) open over the pause menu, or shut and the pause menu still closing: the backdrop drawn
 enum { RADIAL_MENU_N64_FADE_MS = 600 };   // ((Triforce) the N64 menu's fade and its side pages' slide, in and out
-int64_t radial_menu_n64_fade_out_ns(void);   // ((Triforce) when Start or B began its fade out (steady ns), 0 none
+enum { RADIAL_MENU_N64_FLIP_MS = 450, RADIAL_MENU_N64_SETTLE_MS = 200 };   // (B's flip, its two halves; System's tabs settling between)
+int64_t radial_menu_n64_fade_out_ns(void);   // ((Triforce) when its fade out began, play back after a shut (steady ns), 0 none
+int radial_menu_n64_leaving(int *slot);   // (shut, still drawn until its fade out ends: RADIAL_MENU_N64 and its slot, else 0)
+int radial_menu_n64_left_back(void);   // (shut from its back: the middle page not drawn as it leaves)
+int64_t radial_menu_n64_sys_ns(void);   // (when the game's System page was reached after B's flip began, 0 not yet)
+int radial_menu_in_play(void);   // (a save's play: no pause, menu, event or loading screen)
 int64_t radial_menu_n64_back_ns(void);   // ((Triforce) when B flipped the N64 menu to its back, the game's System page (steady ns), 0 none
 int radial_menu_n64_back_grab(void);   // ((Triforce) flipped, the game on its System page: the window's frames kept for the back (vk_draw.cpp)
 int64_t radial_menu_start_ns(void);   // ((Triforce) when Start was last pressed with the N64 menu row (steady ns), 0 never   // ((Triforce) the N64 menu is open over the game's pause menu (its backdrop drawn under it)   // (the pause menu's page whatever the D-pad's mode: Equipment 1, Items 2, Collection 3; -1 none)

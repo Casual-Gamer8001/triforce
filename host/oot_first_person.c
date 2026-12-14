@@ -163,7 +163,7 @@ static void flat_fp_camera(Ctx *c) {
     t_last = now;
     const double lx = g_fp_look[0] / 32767.0, ly = g_fp_look[1] / 32767.0;
     if (fabs(lx) > 0.15) yaw = wrap_pi(yaw - lx * 2.1 * dt);   /* (some 120 degrees a second at the stick's edge) */
-    if (fabs(ly) > 0.15) pitch = fmax(-1.2, fmin(1.2, pitch + ly * 1.6 * dt));
+    if (fabs(ly) > 0.15) pitch = fmax(-1.2, fmin(1.2, pitch - ly * 1.6 * dt));
     else pitch -= copysign(fmin(2.62 * dt, fabs(pitch) * (1 - exp(-6.0 * dt))), pitch);   /* (let go: back level) */
     const double fx = sin(yaw), fz = cos(yaw), cp = cos(pitch);
     const int child = oot_game_childhood();

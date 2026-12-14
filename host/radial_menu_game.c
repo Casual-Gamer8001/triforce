@@ -682,7 +682,9 @@ void hos_radial_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
         int hos_shield_zl_held(void);   /* (ZL before the Shield button's lock-on split takes it from the buttons) */
         const int aim = !scripted && !shielding && oot_aim_mode(), zl_aim = aim && ((*buttons >> 8 & 1) || hos_shield_zl_held());
         void oot_hold_facing_now(void);
-        oot_hold_facing(zl_aim), oot_hold_facing_now();
+        int hos_lock_target(void);
+        const int locked = zl_aim && hos_lock_target();   /* (locked on: the game aims and turns him, the stick his) */
+        oot_hold_facing(zl_aim && !locked), oot_hold_facing_now();
         /* (the Aim view row's First person: aiming without ZL looks from his eyes, host/oot_first_person.c; the boomerang the game's view.
            Its up and down inverted, with ZL too: back looks up) */
         static int aim_file = -1;
@@ -703,7 +705,7 @@ void hos_radial_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
         if (aim && !aim_was) still_until = t + 300000000;
         aim_was = aim;
         if (aim && t < still_until) stick[0] = stick[1] = 0;
-        if (zl_aim) {
+        if (zl_aim && !locked) {
             double up;
             const int32_t ly = stick[1];
             if (a_now && !a_was && ly < -16384 && abs(stick[0]) < -ly) flip_until = t + 250000000;
@@ -715,7 +717,7 @@ void hos_radial_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
                 const double push = copysign(fmax(0.25, fmin(1.0, fabs(up) / 10.0)), -up);
                 stick[3] = (int32_t)(push * 32767);
             }
-        } else if (aim) {
+        } else if (aim && !zl_aim) {
             stick[2] = stick[0], stick[3] = !fp_aim ? stick[1] : stick[1] == -32768 ? 32767 : -stick[1];
             stick[0] = stick[1] = 0;
         }
