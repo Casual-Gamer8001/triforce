@@ -20,6 +20,8 @@ int hos_netplay_lobby_revival(int *bleedout, int *recharge, int *heal);
 #define GAME_OVER "Delayed_GameOver"
 
 static volatile int g_down, g_release;   /* (Link down, a game over held; Respawn pressed: the next request let through) */
+#define HOLD_NS 1500000000LL   /* (a choice held this long: done) */
+static int64_t g_a_at, g_b_at;   /* (A, B held since: 0 not) */
 /* Rebirth (B while down): Link's body hidden, a fairy flown about in his place, the camera after it (host/hos_main.c
    hos_oot_free_view). Its input from the pad: the left stick its move (ahead the way the camera looks, up or down with it),
    the right the camera's turn */
@@ -149,8 +151,15 @@ static int has_fairy(void) {
    wait as a fairy). The Bleedout Timer still ends it */
 int hos_netplay_boss_here(void), hos_netplay_other_standing(void);
 static int respawn_locked(void) { return !has_fairy() && hos_netplay_boss_here() && hos_netplay_other_standing(); }
-/* 0 alive, 1 down, 2 a fairy; and 4 a Fairy in a bottle (A revives), 8 Respawn locked */
-int hos_oot_death_down(void) { return !g_down ? 0 : (g_fairy ? 2 : 1) | (has_fairy() ? 4 : 0) | (respawn_locked() ? 8 : 0); }
+/* 0 alive, 1 down, 2 a fairy; and 4 a Fairy in a bottle (A revives), 8 Respawn locked; bits 4-5 the button held (1 A, 2 B), bits
+   8-15 how far, 0 to 255 */
+int hos_oot_death_down(void) {
+    if (!g_down) return 0;
+    const int64_t now = hos_now_ns(), at = g_a_at ? g_a_at : g_b_at;
+    const int held = g_a_at ? 1 : g_b_at ? 2 : 0;
+    const int k = held ? (int)((now - at) * 255 / HOLD_NS) : 0;
+    return (g_fairy ? 2 : 1) | (has_fairy() ? 4 : 0) | (respawn_locked() ? 8 : 0) | held << 4 | (k > 255 ? 255 : k) << 8;
+}
 
 /* each pad read: the probe's lines; down: A (a fresh press, kept from the game) is Respawn; the lobby left is too; his life
    back or Link gone ends it */
@@ -219,6 +228,9 @@ static int fairies(void) {
     return n;
 }
 
+/* host/netplay_sound.c: a Fairy in one of our bottles (we can revive another: their swirl shown) */
+int hos_oot_have_fairy(void) { return fairies() > 0; }
+
 void hos_oot_death_frame(uint64_t *buttons, int32_t stick[4]) {
     {   /* (a Fairy taken from a bottle with Link at 0: the game's fairy revive begun; the lobby told, to show it on his puppet) */
         static int had = -1;
@@ -244,8 +256,19 @@ void hos_oot_death_frame(uint64_t *buttons, int32_t stick[4]) {
             snprintf(last, sizeof last, "%s", st), last_life = life;
         }
     }
-    static int a_was;
-    const int a = buttons && (*buttons & 1);
+    static int a_was, b_was;
+    const int a = buttons && (*buttons & 1), b = buttons && (*buttons >> 1 & 1);
+    {   /* (a choice held HOLD_NS, a fresh press's: A Respawn or Revive, B Rebirth; let go, it starts again) */
+        const int64_t now = hos_now_ns();
+        if (!g_down || g_release) g_a_at = g_b_at = 0;
+        else {
+            if (a && !a_was && !respawn_locked()) g_a_at = now;
+            else if (!a || respawn_locked()) g_a_at = 0;
+            if (b && !b_was && !g_fairy) g_b_at = now;
+            else if (!b || g_fairy) g_b_at = 0;
+        }
+    }
+    const int a_done = g_a_at && hos_now_ns() - g_a_at >= HOLD_NS, b_done = g_b_at && hos_now_ns() - g_b_at >= HOLD_NS;
     if (g_down && !g_release) {
         if (!oot_link_actor() || link_life() > 0) {
             g_down = 0, g_fairy = 0, g_bled = 0;
@@ -254,16 +277,14 @@ void hos_oot_death_frame(uint64_t *buttons, int32_t stick[4]) {
             g_bled = 1;
             if (!g_fairy) g_fairy = 1, g_fairy_at = hos_now_ns();
             hos_log("netplay death: bled out in a boss's room with others standing: a fairy now, the game over once they are not");
-        } else if ((a && !a_was && !respawn_locked()) || !hos_netplay_objs_self() || hos_oot_bleed_ms() == 0 || (g_bled && !respawn_locked())) {
+        } else if (a_done || !hos_netplay_objs_self() || hos_oot_bleed_ms() == 0 || (g_bled && !respawn_locked())) {
             const int bled = hos_oot_bleed_ms() == 0 || g_bled;
             g_release = 1, g_release_at = hos_now_ns(), g_asked_at = 0, g_fairy = 0, g_bled = 0;
             hos_log("netplay death: %s", bled ? "bled out: the game over goes on" : hos_netplay_objs_self() ? "Respawn pressed"
                                                                                 : "the lobby left: the game over goes on");
         }
     }
-    static int b_was;
-    const int b = buttons && (*buttons >> 1 & 1);
-    if (g_down && !g_release && !g_fairy && b && !b_was) g_fairy = 1, g_fairy_at = hos_now_ns(), hos_log("netplay death: Rebirth, a fairy");
+    if (g_down && !g_release && !g_fairy && b_done) g_fairy = 1, g_fairy_at = hos_now_ns(), g_b_at = 0, hos_log("netplay death: Rebirth, a fairy");
     a_was = a, b_was = b;
     if (g_fairy && buttons && stick) {   /* (the fairy's: none of it the game's) */
         const uint64_t bt = *buttons;

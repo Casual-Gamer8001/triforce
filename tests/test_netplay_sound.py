@@ -170,6 +170,7 @@ int hos_netplay_save_session(void) { return 1; }
 int hos_netplay_objs_self(void) { return 1; }
 int hos_netplay_peer_fallen(int id) { (void)id; return 0; }
 uint64_t hos_netplay_hum_actor(int id) { (void)id; return 0; }
+int hos_oot_have_fairy(void) { return 0; }
 static NpSound sent[256];
 static int n_sent;
 int hos_netplay_sounds_out(int session, uint32_t scene, unsigned variant, const NpSound *e, size_t n) {

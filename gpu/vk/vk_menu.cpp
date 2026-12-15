@@ -9136,7 +9136,24 @@ void draw_net_note(ui::Ctx& c) {
 // glowing where the camera looks (the screen's middle), its colour going round, and "(A) Respawn" alone
 /// (a fairy's glow at m, size times its own: soft (many faint rings), its colour by its charge: cyan and faint at nothing,
 /// then lime, orange, and rose when whole (a touch heals). hue: kept for the call's shape)
-void draw_fairy_glow(ui::Ctx& c, ImVec2 m, float size, float hue, float charge) {
+/// ((Triforce) a fairy's wings: two ovals out along the upper diagonals, fluttering, two smaller along the lower ones, barely
+static void fairy_wings(ui::Ctx& c, ImVec2 m, float u, float r, float g, float b) {
+    const float t = prof_now() / 1e9f, beat = t * 36.0f, flap = 0.25f * std::sin(beat), low = 0.10f * std::sin(beat + 1.0f);
+    const ImU32 col = ImGui::ColorConvertFloat4ToU32(ImVec4(0.85f + 0.15f * r, 0.85f + 0.15f * g, 0.85f + 0.15f * b, 0.5f));
+    const float PI = 3.14159265f;
+    for (int side = 0; side < 2; side++) {   // (right, then left: mirrored)
+        const float at[2] = {-PI / 4 - flap, PI / 4 + low}, len[2] = {17.3f * u, 10.0f * u},
+                    wid[2] = {7.3f * (1.25f - 0.25f * std::sin(beat)) * u, 4.7f * (1.25f - 0.25f * std::sin(beat + 1.0f)) * u};   // (thin at
+                    // the top of the top ones' beat and the bottom of the bottom ones', 1.5 times that at the other end: a flap seen edge on)
+        for (int k = 0; k < 2; k++) {
+            const float a = side ? PI - at[k] : at[k];
+            const ImVec2 d(std::cos(a), std::sin(a)), ctr(m.x + d.x * (5.3f * u + len[k]), m.y + d.y * (5.3f * u + len[k]));
+            c.d->AddEllipseFilled(ctr, ImVec2(len[k], wid[k]), col, a, 24);
+        }
+    }
+}
+/// wings: 0 none, else drawn between the white glow and the middle (ours or another's)
+void draw_fairy_glow(ui::Ctx& c, ImVec2 m, float size, float hue, float charge, int wings = 0) {
     (void)hue;
     static const float stops[4][3] = {{0.20f, 0.95f, 1.00f}, {0.60f, 1.00f, 0.25f}, {1.00f, 0.60f, 0.15f}, {1.00f, 0.35f, 0.55f}};
     const float q = std::clamp(charge, 0.0f, 1.0f) * 3.0f;
@@ -9144,16 +9161,34 @@ void draw_fairy_glow(ui::Ctx& c, ImVec2 m, float size, float hue, float charge) 
     const float f = q - (float)i0;
     const float r = stops[i0][0] + (stops[i0 + 1][0] - stops[i0][0]) * f, g = stops[i0][1] + (stops[i0 + 1][1] - stops[i0][1]) * f,
                 b = stops[i0][2] + (stops[i0 + 1][2] - stops[i0][2]) * f;
-    const float u = c.h / 720.0f * size, pulse = 0.9f + 0.1f * std::sin(prof_now() / 1e9f * 5.0f);
+    const float u = c.h / 720.0f * size, pulse = 0.9f + 0.1f * std::sin(prof_now() / 1e9f * 10.0f);
     const float strength = 0.45f + 0.55f * std::clamp(charge, 0.0f, 1.0f), reach = 42.0f + 16.0f * charge;
-    for (int i = 16; i >= 1; i--) {   // (soft: each ring faint, the middle where they pile up brightest)
-        const float k = i / 16.0f;
-        c.d->AddCircleFilled(m, reach * u * k * pulse, ImGui::ColorConvertFloat4ToU32(ImVec4(r, g, b, 0.065f * strength * (1.5f - k))), 40);
-    }
-    const ImVec4 core(0.75f + 0.25f * r, 0.75f + 0.25f * g, 0.75f + 0.25f * b, 0.55f + 0.4f * strength);
-    for (int i = 3; i >= 1; i--)   // (its middle: a thin soft rim)
-        c.d->AddCircleFilled(m, (13.0f + 0.6f * i) * u * pulse, ImGui::ColorConvertFloat4ToU32(ImVec4(core.x, core.y, core.z, core.w * 0.35f)), 32);
-    c.d->AddCircleFilled(m, 13.0f * u * pulse, ImGui::ColorConvertFloat4ToU32(core), 32);
+    const ImVec4 core(1.0f, 1.0f, 1.0f, 1.0f);   // (its middle solid white: the white glow, tinted, softens it)
+    auto glow = [&] {   // (an outer haze, its colour paler, 1.3 times the glow's old reach; then the glow, 3/4 of it)
+        for (int i = 16; i >= 1; i--) {
+            const float k = i / 16.0f;
+            c.d->AddCircleFilled(m, 1.3f * reach * u * k * pulse,
+                                 ImGui::ColorConvertFloat4ToU32(ImVec4(0.5f + 0.5f * r, 0.5f + 0.5f * g, 0.5f + 0.5f * b, 0.04f * strength * (1.5f - k))), 40);
+        }
+        for (int i = 16; i >= 1; i--) {   // (soft: each ring faint, the middle where they pile up brightest)
+            const float k = i / 16.0f;
+            c.d->AddCircleFilled(m, 0.75f * reach * u * k * pulse, ImGui::ColorConvertFloat4ToU32(ImVec4(r, g, b, 0.065f * strength * (1.5f - k))), 40);
+        }
+    };
+    auto white = [&] {   // (a small white glow behind the middle, a quarter the fairy's colour: 1.2 times its size, a touch stronger than the glow)
+        for (int i = 8; i >= 1; i--) {
+            const float k = i / 8.0f;
+            c.d->AddCircleFilled(m, 1.2f * 11.4f * u * k, ImGui::ColorConvertFloat4ToU32(ImVec4(0.75f + 0.25f * r, 0.75f + 0.25f * g, 0.75f + 0.25f * b, 0.08f * strength * (1.5f - k))), 32);
+        }
+    };
+    auto middle = [&] {   // (its size steady: the glow alone pulses)
+        for (int i = 3; i >= 1; i--)   // (its middle: a thin soft rim)
+            c.d->AddCircleFilled(m, (11.4f + 0.53f * i) * u, ImGui::ColorConvertFloat4ToU32(ImVec4(core.x, core.y, core.z, core.w * 0.35f)), 32);
+        c.d->AddCircleFilled(m, 11.4f * u, ImGui::ColorConvertFloat4ToU32(core), 32);
+    };
+    glow(), white();   // (back to front: the haze, the glow, the white glow, the wings, the middle)
+    if (wings) fairy_wings(c, m, u, r, g, b);
+    middle();
 }
 /// ((Triforce) the others' fairies in our map, where they are on the picture (host->netplay HOS_NETPLAY_FAIRIES)
 int net_fairies(float out[16 * 5]) {
@@ -9186,7 +9221,7 @@ void draw_net_respawn(ui::Ctx& c, int state_bits, int bleed_ms) {
                      sec <= 10 ? ui::rgba(255, 90, 80, 255) : ui::kInkBright, t);
     }
     if (state == 2)
-        draw_fairy_glow(c, ImVec2(c.w * 0.5f, c.h * 0.5f), 1.0f, 0.0f, net_usable() ? host->netplay(HOS_NETPLAY_CHARGE, 0, nullptr, 0) / 255.0f : 1.0f);
+        draw_fairy_glow(c, ImVec2(c.w * 0.5f, c.h * 0.5f), 1.0f, 0.0f, net_usable() ? host->netplay(HOS_NETPLAY_CHARGE, 0, nullptr, 0) / 255.0f : 1.0f, 1);
     const char* const glyph[2] = {ui::kIconA, ui::kIconB};
     const char* const word[2] = {revives ? "Revive" : "Respawn", "Rebirth"};
     const int n = state == 1 ? 2 : 1;
@@ -9203,6 +9238,24 @@ void draw_net_respawn(ui::Ctx& c, int state_bits, int bleed_ms) {
         c.d->AddText(strong, px, ImVec2(x, cy - ts.y * 0.5f), i == 0 && revives ? ui::rgba(255, 90, 140, 255) : i == 0 && locked ? ui::rgba(250, 250, 250, 90)
                                                                                                          : ui::rgba(250, 250, 250, 255), word[i]);
         x += ts.x + space;
+    }
+    if (const int held = state_bits >> 4 & 3) {   // ((Triforce) a choice held: its glyph, a ring filling in 1.5 s, its word under
+        const float k = (float)(state_bits >> 8 & 255) / 255.0f, R = 46 * u, hpx = 56 * u, lpx = 28 * u;
+        const ImVec2 m(c.w * 0.5f, state == 2 ? c.h * 0.68f : c.h * 0.5f);
+        const char* g = glyph[held - 1];
+        const char* lw = word[held - 1];
+        const ImU32 tint = held == 1 && revives ? ui::rgba(255, 90, 140, 255) : ui::rgba(250, 250, 250, 255);
+        c.d->AddCircleFilled(m, R + 6 * u, ui::rgba(0, 0, 0, 120), 64);
+        c.d->AddCircle(m, R, ui::rgba(255, 255, 255, 60), 64, 5 * u);
+        if (k > 0) {
+            c.d->PathArcTo(m, R, -IM_PI * 0.5f, -IM_PI * 0.5f + k * 2 * IM_PI, 64);
+            c.d->PathStroke(tint, 0, 5 * u);
+        }
+        const ImVec2 gs = ui::size_of(c.f.glyph, hpx, g), ls = ui::size_of(strong, lpx, lw);
+        c.d->AddText(c.f.glyph, hpx, ImVec2(m.x - gs.x * 0.5f, m.y - gs.y * 0.5f), ui::rgba(250, 250, 250, 255), g);
+        const float ly = m.y + R + 12 * u;
+        c.d->AddText(strong, lpx, ImVec2(m.x - ls.x * 0.5f + 2 * u, ly + 2 * u), ui::rgba(0, 0, 0, 200), lw);
+        c.d->AddText(strong, lpx, ImVec2(m.x - ls.x * 0.5f, ly), tint, lw);
     }
     if (locked) {   // (why: under the row)
         const char* why = "Wait for a revive";
@@ -14812,7 +14865,7 @@ void draw_overlays(uint32_t w, uint32_t h, const Showing& s, ImDrawList* under) 
     else if (s.net_note) draw_net_note(c);
     for (int i = 0; i < s.net_fairies; i++)
         draw_fairy_glow(c, ImVec2(net_fairy_at[i * 5] * c.w, net_fairy_at[i * 5 + 1] * c.h), net_fairy_at[i * 5 + 2], net_fairy_at[i * 5 + 3],
-                        net_fairy_at[i * 5 + 4]);
+                        net_fairy_at[i * 5 + 4], 2);
     if (s.net_down) draw_net_respawn(c, s.net_down, net_usable() ? host->netplay(HOS_NETPLAY_BLEED, 0, nullptr, 0) : -1);
     {   // ((Triforce) the radial menus and the D-pad's items in a list of their own: over the window after the rest, and onto
         // VR's HUD panel (vk_imgui.h extra_list, vk_xr.cpp overlay_onto_hud))

@@ -2862,7 +2862,7 @@ static int oot_fairy_view(Ctx *c, uint64_t view, uint64_t out) {
     void oot_hide_link(uint64_t actor);
     static int flying;
     static double pos[3], yaw, pitch;
-    static int64_t last;
+    static int64_t last, began;
     double in[4];
     int up = 0, fast = 0;
     if (!hos_oot_fairy_input(in, &up, &fast)) return fairy_flying = flying = 0;
@@ -2874,7 +2874,7 @@ static int oot_fairy_view(Ctx *c, uint64_t view, uint64_t out) {
         memcpy(eye, A64_PTR(view + 96), sizeof eye), memcpy(target, A64_PTR(view + 120), sizeof target);
         yaw = atan2(eye[0] - target[0], eye[2] - target[2]), pitch = 0.25;
         if (!oot_link_pos(feet)) memcpy(feet, (float[3]){(float)target[0], (float)target[1], (float)target[2]}, sizeof feet);
-        pos[0] = feet[0], pos[1] = feet[1] + 1.0, pos[2] = feet[2], flying = 1, last = now;
+        pos[0] = feet[0], pos[1] = feet[1] + 1.0, pos[2] = feet[2], flying = 1, last = began = now;
         hos_log("netplay death: the fairy from %.2f %.2f %.2f", pos[0], pos[1], pos[2]);
     }
     const double dt = now - last > 0 && now - last < 100000000 ? (now - last) * 1e-9 : 0;
@@ -2890,12 +2890,17 @@ static int oot_fairy_view(Ctx *c, uint64_t view, uint64_t out) {
         (void)up;
     }
     if (actor) oot_hide_link(actor);
-    for (int i = 0; i < 3; i++) fairy_at[i] = (float)pos[i];
+    /* (a fairy's float: 10 cm up and down every 0.6 s, rising in a third of it and falling in the rest; the camera with it, never
+       added to where it flies) */
+    const double ph = fmod((now - began) * 1e-9 / 0.6, 1.0), PI_ = 3.14159265358979;
+    const double bob = ph < 1.0 / 3 ? -0.10 * cos(PI_ * ph * 3) : 0.10 * cos(PI_ * (ph - 1.0 / 3) * 1.5);
+    const double at[3] = {pos[0], pos[1] + bob, pos[2]};
+    for (int i = 0; i < 3; i++) fairy_at[i] = (float)at[i];
     fairy_flying = 1;
     /* (the camera: behind the fairy along the yaw, raised by the pitch) */
     const double dist = 3.0, cp = cos(pitch), sp = sin(pitch);
-    const double eye[3] = {pos[0] + dist * cp * sy, pos[1] + dist * sp + 0.4, pos[2] + dist * cp * cy};
-    const double fx = pos[0] - eye[0], fy = pos[1] - eye[1], fz = pos[2] - eye[2];
+    const double eye[3] = {at[0] + dist * cp * sy, at[1] + dist * sp + 0.4, at[2] + dist * cp * cy};
+    const double fx = at[0] - eye[0], fy = at[1] - eye[1], fz = at[2] - eye[2];
     const double vyaw = atan2(-fx, -fz), vpitch = atan2(-fy, hypot(fx, fz));
     const double s1 = sin(vyaw), c1 = cos(vyaw), s2 = sin(vpitch), c2 = cos(vpitch);
     const double axes[3][3] = {{c1, 0, -s1}, {-s2 * s1, c2, -s2 * c1}, {c2 * s1, s2, c2 * c1}};

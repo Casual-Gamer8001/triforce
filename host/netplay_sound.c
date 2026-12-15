@@ -655,13 +655,16 @@ void hos_netplay_sound_frame(Ctx *c, int event, int64_t map, uint32_t scene, uns
     }
     for (int k = 0; k < PLAYING_MOST; k++)
         if (playing[k].at && now - playing[k].at >= LONGEST_NS) stop(c, k);
-    {   /* ((Triforce) a fallen player a fairy can revive (down, not a fairy): Farore's Wind's swirl (3.2 s) on their body, one
-           started every 1.6 s, so two always play, each over the other's middle */
-        int hos_netplay_peer_fallen(int id);
+    {   /* ((Triforce) a fallen player a fairy can revive (down, not a fairy), while we have a Fairy to give: Farore's Wind's swirl
+           (3.2 s) on their body, one started every 1.6 s, so two always play, each over the other's middle */
+        int hos_netplay_peer_fallen(int id), hos_oot_have_fairy(void);
+        static int have;
+        static int64_t have_at;
+        if (now - have_at > 250000000LL) have = hos_oot_have_fairy(), have_at = now;
         static uint64_t fx_user[PLAYERS];
         static int64_t fx_at[PLAYERS][2], last_at[PLAYERS];
         for (int id = 1; id < PLAYERS; id++) {
-            const uint64_t u = self && !oot_paused() && hos_netplay_peer_fallen(id) ? effect_user(hos_netplay_puppet_actor(id)) : 0;
+            const uint64_t u = self && have && !oot_paused() && hos_netplay_peer_fallen(id) ? effect_user(hos_netplay_puppet_actor(id)) : 0;
             if (fx_user[id] && u != fx_user[id]) {
                 for (int k = 0; k < 2; k++)
                     if (fx_at[id][k]) call4(c, KILL_FN, block + B_FX + 16ULL * (uint64_t)id + 8ULL * (uint64_t)k, 0, 0, 0), fx_at[id][k] = 0;
