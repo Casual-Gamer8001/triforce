@@ -21,7 +21,7 @@ appearance 4 times a second (as at the save), so the changes of a quarter second
 
 This reads the source:
 - slot_actor checks the slot's number, the holder's number and the actor's state as the game does; read_gear reads every
-  slot through it, and our own Link's head piece and boots only while their worn bits are set (hos_oot_worn_bits);
+  slot through it, and our own Link's head piece and boots only while their worn bits are set (worn_bits);
 - the take-off never passes the head's index 0, and nothing calls the hair's function (0x804d8240);
 - each kind sent from the slots 8 to 20 is taken off by its slot (UNEQUIP index in 0..12, the head's 13), boots included,
   not before the piece has been off 0.4 s;
@@ -56,7 +56,6 @@ def block(text, head):
 
 def main():
     src = (ROOT / "host" / "netplay_puppet.c").read_text(encoding="utf-8")
-    radial = (ROOT / "host" / "radial_menu_game.c").read_text(encoding="utf-8")
 
     sa = block(src, "static uint64_t slot_actor(uint64_t eu, int k) {")
     check("id == 0xffffffffu" in sa and "ld32(holder + 0x48) != id" in sa, "slot_actor does not check the slot's holder number")
@@ -64,10 +63,10 @@ def main():
 
     rg = block(src, "static void read_gear(uint64_t actor, char out[GEAR_KINDS][64], int mine) {")
     check("slot_actor(eu, k)" in rg and "holder + 0x40" not in rg, "read_gear reads a slot's holder without its number")
-    check("hos_oot_worn_bits()" in rg and "kind == 7 && !(worn & 1)" in rg and "kind == 9 && !(worn & 2)" in rg,
+    check("worn_bits()" in rg and "kind == 7 && !(worn & 1)" in rg and "kind == 9 && !(worn & 2)" in rg,
           "read_gear sends our head piece or boots while their worn flags are off")
-    check(re.search(r"int hos_oot_worn_bits\(void\) \{\s*const OotDataMem m = mem_now\(\);\s*return worn_flag\(&m, WORN_HEAD\) \| worn_flag\(&m, WORN_BOOT\) << 1", radial),
-          "host/radial_menu_game.c has no hos_oot_worn_bits with the head's bit 1 and the boots' 2")
+    check(re.search(r"static int worn_bits\(void\) \{\s*static const uint32_t flags\[4\] = \{0xc27c80fbu, 0xa6719419u,", src),
+          "host/netplay_puppet.c has no worn_bits with the head's bit 1 and the boots' 2")
 
     frame = block(src, "void hos_netplay_frame(Ctx *c) {")
     check("read_gear(me, g, 1)" in frame, "our own Link's gear is not read with his worn flags")

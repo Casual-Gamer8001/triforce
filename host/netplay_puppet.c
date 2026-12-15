@@ -24,6 +24,7 @@
 #include "hos.h"
 #include "netplay_proto.h"
 #include "../gpu/vk/vk_api.h"   /* (HOS_SHARE_NOTICE) */
+#include "../gpu/vk/oot_game_data.h"   /* (our Link's worn flags: worn_bits) */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -327,15 +328,26 @@ uint64_t hos_netplay_hand_piece(uint64_t actor, int k) {
     const uint64_t comps = actor && ok(actor + 0x270, 8) ? ld64(actor + 0x270) : 0, eu = comps ? ld64(comps + 0x200) : 0;
     return eu && k >= 0 && k < 8 ? slot_actor(eu, k) : 0;   /* (the hand slots: the sword 0, the shield 4, what is taken out) */
 }
+/* our own Link's worn flags, for what he is seen wearing (read_gear): 1 the head's piece worn, 2 the boots, 4 the Stone of Agony
+   got, 8 the stone on (PlayerStatus's EquipHeadArmor's and EquipBoot's worn flags, IsEquipAgonyStone, IsActiveAgonyStone) */
+static int worn_bits(void) {
+    static const uint32_t flags[4] = {0xc27c80fbu, 0xa6719419u, 0x58bda396u, 0x71426924u};
+    const OotDataMem m = oot_data_host_mem();
+    int bits = 0;
+    for (int i = 0; i < 4; i++) {
+        int on = 0;
+        if (oot_data_flag_hash(&m, flags[i], &on) && on) bits |= 1 << i;
+    }
+    return bits;
+}
 
 /* what an actor wears: the pieces its EquipmentUser's slots hold, by slot kind (not the save's flags, which keep the other
    age's pieces). Our own Link's (mine): his head's piece and his boots only while their worn flags are set: the game keeps
-   a mask, the Lens of Truth or boots taken off in their slot, hidden (host/radial_menu_game.c hos_oot_worn_bits) */
+   a mask, the Lens of Truth or boots taken off in their slot, hidden (worn_bits) */
 static void read_gear(uint64_t actor, char out[GEAR_KINDS][64], int mine) {
-    int hos_oot_worn_bits(void);
     memset(out, 0, (size_t)GEAR_KINDS * 64);
     const uint64_t comps = ld64(actor + 0x270), eu = comps ? ld64(comps + 0x200) : 0;
-    const int worn = mine ? hos_oot_worn_bits() : 3;
+    const int worn = mine ? worn_bits() : 3;
     for (int k = 0; eu && k < 24; k++) {
         const int kind = slot_kind[k];
         const uint64_t a = kind >= 0 ? slot_actor(eu, k) : 0, name = a ? ld64(a + 0x20) : 0;
