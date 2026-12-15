@@ -423,6 +423,9 @@ enum { HOS_OPT_FOV = 200, HOS_OPT_TEXT_SIZE, HOS_OPT_CAMERA_CENTERING, HOS_OPT_D
    (host/oot_pad.c ocarina_notes), on the screen and in VR alike. Its own number: it followed HOS_OPT_AMIIBO_UNLIMITED as 212,
    which upstream's HOS_OPT_CAMERA_FOLLOW took, so the row read the camera's */
 enum { HOS_OPT_OCARINA_STICK = 470 };
+/* ((Triforce) the game's own Ocarina Controls, told by the host (host/oot_pad.c): 1 Classic ("Performance"), 0 Normal ("Game");
+   the N64 menu's songs' notes drawn with its buttons */
+enum { HOS_OPT_OCARINA_CLASSIC = 471 };
 /* ((Triforce) NetPlay's Settings rows, the lobby we make (host/netplay.c NP_CREATE, NP_EV_LOBBY_PLAY): HOS_OPT_NP_FRIENDLY_FIRE 0 Off,
    1 On; HOS_OPT_NP_SCALING (the Enemy HP row) and the five after it (enemy damage and speed; boss HP, damage and speed): a setting in
    hundredths, 0 (Default, the game's own) to 1000 by 5; HOS_OPT_NP_ENEMY_SCALE_MODE and HOS_OPT_NP_BOSS_SCALE_MODE (the Enemy and

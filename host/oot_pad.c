@@ -36,6 +36,11 @@ static void ocarina_keys_normal(int n64, int chosen) {
     uint32_t v = 0;
     if (!e || !oot_game_rd(e + 0x1c, &v, 4)) return;
     const uint32_t normal = oot_data_hash("Game");
+    {   /* (the player's own choice, Normal or Classic, told to the renderer: its songs' notes drawn with those buttons) */
+        static int said = -1;
+        const int classic = (theirs ? theirs : v) == oot_data_hash("Performance");
+        if (classic != said) said = classic, rx_option_set(HOS_OPT_OCARINA_CLASSIC, classic);
+    }
     if (n64 && v != normal) theirs = chosen ? 0 : v, oot_game_poke(e + 0x1c, &normal, 4);
     else if (!n64 && theirs) {
         if (v == normal) oot_game_poke(e + 0x1c, &theirs, 4);

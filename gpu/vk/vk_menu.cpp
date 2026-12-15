@@ -10825,6 +10825,18 @@ static void n64_hint_box(ui::Ctx& c, const N64Geom& g, int kind) {
     c.d->AddText(strong, px, ImVec2(x, cy - ts.y * 0.5f), ink, text);
 }
 /// ((Triforce) Quest Status's page and the Map's: their frames and tabs (their contents to come)
+std::atomic<int> ocarina_keys_classic{0};   // ((Triforce) the game's Ocarina Controls is Classic: host/oot_pad.c (menu_option_set)
+/// ((Triforce) a song's notes (0 low D, 1 F, 2 A, 3 B, 4 high D), the N64 quest page's songs (its cells 4 to 15) in order
+static const char* const kSongNotes[12] = {"342342", "432432", "123123", "214214", "201201", "014014",
+                                           "043232", "10102121", "01223", "010210", "3220321", "424234"};
+/// the button a note is played with, as the player plays it: N64 (the right stick's ways and A), the game's Classic or Normal
+static const char* note_glyph(int note) {
+    static const char* const n64[5] = {"\xEE\x81\x80", "\xEE\x81\x91", "\xEE\x81\x99", "\xEE\x81\x9B", "\xEE\x81\x93"};   // (A, RS down, right, left, up)
+    static const char* const classic[5] = {"\xEE\x81\x85", "\xEE\x81\x81", "\xEE\x81\x80", "\xEE\x81\x83", "\xEE\x81\x82"};   // (R, B, A, Y, X)
+    static const char* const normal[5] = {"\xEE\x81\x84", "\xEE\x81\x85", "\xEE\x81\x80", "\xEE\x81\x83", "\xEE\x81\x82"};   // (L, R, A, Y, X)
+    if (note < 0 || note > 4) return "";
+    return opts.ocarina_stick ? n64[note] : ocarina_keys_classic.load(std::memory_order_relaxed) ? classic[note] : normal[note];
+}
 static void draw_n64_quest(ui::Ctx& c, int picked) {
     const N64Geom g = n64_geom(c);
     const float u = g.u;
@@ -10915,6 +10927,40 @@ static void draw_n64_quest(ui::Ctx& c, int picked) {
         n64_cursor(c, m, hx, hy, u, blue ? ui::rgba(80, 140, 255, 255) : ui::rgba(255, 255, 255, 255), true);
         n64_name(c, g, s.label, true);
         if (picked == 0 && n64_defer && n64_front) n64_hint = 1;
+        if (picked >= 4 && picked <= 15 && c.f.glyph) {   // ((Triforce) a song: its notes on the staff, each at its pitch, as the player's buttons
+            const char* notes = kSongNotes[picked - 4];
+            const int n = (int)strlen(notes);
+            // (across the staff's middle half, its 25% to 75%; N64: A in the Water warp's blue, the C buttons' discs yellow as
+            // the N64's; the game's styles all gray)
+            // (each note's height on the staff as the game's songbook sets them: its lines at 338, 350.6, 362.8, 375, 387.2 of the
+            // page's units (OcarinaGlowScore_00's rows 197.5 to 358.5 through its crop); high D on the second line, B the middle one,
+            // A the space under it, F the space over the bottom line, low D under it; each a line's gap across)
+            static const float ny[5] = {393.3f, 381.1f, 368.9f, 362.8f, 350.6f};
+            const float sx0 = 30.3f, sx1 = 327.7f, x0 = sx0 + (sx1 - sx0) * 0.25f, x1 = sx0 + (sx1 - sx0) * 0.75f;
+            const float gpx = 16 * u, r = 7 * u;
+            const bool n64 = opts.ocarina_stick != 0;
+            for (int k = 0; k < n; k++) {
+                const int note = notes[k] - '0';
+                const ImVec2 at = P(x0 + (n > 1 ? (x1 - x0) * k / (n - 1) : 0), ny[note]);
+                if (n64 && note > 0) {   // (a C button: its disc, its arrow the way it points)
+                    static const float dx[5] = {0, 0, 1, -1, 0}, dy[5] = {0, 1, 0, 0, -1};   // (F down, A right, B left, high D up)
+                    c.d->AddCircleFilled(ImVec2(at.x + 1.2f * u, at.y + 1.2f * u), r, ui::rgba(0, 0, 0, 170), 24);
+                    c.d->AddCircleFilled(at, r, ui::rgba(250, 220, 70, 255), 24);
+                    const float a = r * 0.55f, nx = -dy[note], ny = dx[note];
+                    const ImVec2 tip(at.x + dx[note] * a, at.y + dy[note] * a), base(at.x - dx[note] * a * 0.6f, at.y - dy[note] * a * 0.6f);
+                    c.d->AddTriangleFilled(tip, ImVec2(base.x + nx * a * 0.8f, base.y + ny * a * 0.8f), ImVec2(base.x - nx * a * 0.8f, base.y - ny * a * 0.8f),
+                                           ui::rgba(60, 45, 10, 255));
+                    continue;
+                }
+                const char* gl = note_glyph(note);
+                const ImVec2 g0 = ui::size_of(c.f.glyph, gpx, gl);   // (the icon font's glyph has room round it: sized to the discs' width)
+                const float gpx2 = g0.x > 0 ? gpx * (2.3f * r) / g0.x : gpx;
+                const ImVec2 gs = ui::size_of(c.f.glyph, gpx2, gl);
+                const ImU32 col = n64 ? ui::rgba(95, 140, 245, 255) : ui::rgba(175, 175, 175, 255);
+                c.d->AddText(c.f.glyph, gpx2, ImVec2(at.x - gs.x * 0.5f + 1.2f * u, at.y - gs.y * 0.5f + 1.2f * u), ui::rgba(0, 0, 0, 200), gl);
+                c.d->AddText(c.f.glyph, gpx2, ImVec2(at.x - gs.x * 0.5f, at.y - gs.y * 0.5f), col, gl);
+            }
+        }
     }
     n64_tab_cursor(c, g, picked, "To Map", "To Equipment", true);
 }
@@ -12642,6 +12688,10 @@ extern "C" void menu_vr_recommended(uint32_t w, uint32_t h, int steamvr) {
 }
 namespace mkwvk {
 void menu_option_set(int id, int value) {
+    if (id == HOS_OPT_OCARINA_CLASSIC) {
+        ocarina_keys_classic.store(value != 0, std::memory_order_relaxed);
+        return;
+    }
     if (id == HOS_OPT_OCARINA_STICK) {   // ((Triforce) the game's Ocarina Controls set to N64 or off it: host/oot_pad.c)
         std::lock_guard<std::recursive_mutex> lk(menu_mu);
         if (opts.ocarina_stick != (value != 0)) opts.ocarina_stick = value != 0, save();
