@@ -644,7 +644,9 @@ enum { HOS_NETPLAY_GET, HOS_NETPLAY_SET, HOS_NETPLAY_CONNECT, HOS_NETPLAY_DISCON
        HOS_NETPLAY_FAIRIES,   /* (20 bytes each now: and its charge, 0 to 1) */
        HOS_NETPLAY_BLEED,
        HOS_NETPLAY_CHARGE,
-       HOS_NETPLAY_TARGETS };   /* ((Triforce) another host's named enemies: 1 (text: the logic byte, then 6 bytes a target: steps and
+       HOS_NETPLAY_TARGETS,
+       HOS_NETPLAY_NAVI,
+       HOS_NETPLAY_NAVI_AT };   /* ((Triforce) where Navi is on the picture: 1 (text: x, y 0 to 1, as floats), 0 not seen */   /* ((Triforce) Navi's NetPlay line: its count (a new one when it grows), its text into text */   /* ((Triforce) another host's named enemies: 1 (text: the logic byte, then 6 bytes a target: steps and
                                    modes as NpTarget's, HP DMG Speed), 0 ours or none */   /* ((Triforce) our fairy's charge, 0 to 255 */   /* ((Triforce) down: the bleedout's milliseconds left, -1 none */   /* ((Triforce) the others' fairies on the picture: 16 bytes each (x, y 0 to 1, size, hue), the count */   /* ((Triforce) 1 while our Link is down in a lobby, the game over held until Respawn (host/oot_death.c) */
 /* ((Triforce) the Teleport to row: _TP_PICK field = player | (way + 1) << 8 (way -1, 0, 1), answers the player that way (0 none)
    and their name into text; _TP_GO field = the player: teleport there (host/netplay_tp.c); _TP_LINE: what it came to */

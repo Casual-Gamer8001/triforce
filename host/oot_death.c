@@ -228,6 +228,28 @@ static int fairies(void) {
     return n;
 }
 
+/* host/netplay.c, the renderer's Navi balloon: where Navi (Npc_Navi, in Link's list +0x1b0) is, her place (+0x31c); 0 not found */
+int hos_oot_navi_pos(float out[3]) {
+    static uint64_t navi;
+    static int64_t looked;
+    const int64_t now = hos_now_ns();
+    const uint64_t link = oot_link_actor();
+    char name[16] = "";
+    uint64_t np;
+    if (navi && !((np = oot_game_ptr(navi + 0x20)) && oot_game_rd(np, name, 9) && !memcmp(name, "Npc_Navi", 9))) navi = 0;
+    if (!navi && link && now - looked > 1000000000LL) {
+        looked = now;
+        const uint64_t list = oot_game_ptr(link + 0x1b0);
+        for (int i = 0; list && i < 1024 && !navi; i++) {
+            const uint64_t w = oot_game_ptr(list + (uint64_t)i * 0x60 + 0x40);
+            uint64_t vt = 0;
+            if (!w || !oot_game_rd(w, &vt, 8) || vt != 0x84b45e18ULL) continue;
+            if ((np = oot_game_ptr(w + 0x20)) && oot_game_rd(np, name, 9) && !memcmp(name, "Npc_Navi", 9)) navi = w;
+        }
+    }
+    return navi && oot_game_rd(navi + 0x31c, out, 12);
+}
+
 /* host/netplay_sound.c: a Fairy in one of our bottles (we can revive another: their swirl shown) */
 int hos_oot_have_fairy(void) { return fairies() > 0; }
 

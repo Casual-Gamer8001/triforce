@@ -9190,6 +9190,101 @@ void draw_fairy_glow(ui::Ctx& c, ImVec2 m, float size, float hue, float charge, 
     if (wings) fairy_wings(c, m, u, r, g, b);
     middle();
 }
+// ((Triforce) Navi's balloon with a NetPlay line (host->netplay HOS_NETPLAY_NAVI: "SpiceyWolf is down!", "Wow! You saved
+// SpiceyWolf!"): the game's own balloon masks (Common.bntx BalloonWindowNavi_00, its glow BalloonWindowNaviGlow_01) coloured as
+// hers, in three slices so its round ends keep their shape round any line, fading in and out over kNaviMs
+constexpr int64_t kNaviMs = 4000;
+int64_t navi_at = 0;
+char navi_line[96] = "";
+bool navi_now() {
+    static int seen = -1;
+    if (!net_usable()) return false;
+    char t[96] = "";
+    const int n = host->netplay(HOS_NETPLAY_NAVI, 0, t, (int)sizeof t);
+    if (seen >= 0 && n != seen) snprintf(navi_line, sizeof navi_line, "%s", t), navi_at = prof_now();
+    seen = n;
+    return navi_at && prof_now() - navi_at < kNaviMs * 1000000;
+}
+ImTextureData* wheel_icon(const RadialMenuTex& ic);
+/// (her balloon's rim: its glow's mask times the game's caustic noise (Abstract04_BC4A_I) scrolling two ways, purple, made each
+/// frame into a texture of ours: the bubbling round her balloon's edge)
+static ImTextureData* navi_rim() {
+    static int state = 0;   // (0 not read, 1 read, 2 not there)
+    static mkwvk::game_tex::Image rim, noise;
+    static ImTextureData* t = nullptr;
+    if (state == 0) {
+        state = 2;
+        size_t n = 0;
+        uint8_t* bytes = game_asset_load("UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2.bntx.zs", &n);
+        mkwvk::game_tex::Bntx archive;
+        if (bytes && archive.parse(std::vector<unsigned char>(bytes, bytes + n))) {
+            const auto *er = archive.find("BalloonWindowNaviGlow_01"), *en = archive.find("Abstract04_BC4A_I");
+            if (er && en && archive.decode(*er, rim) && archive.decode(*en, noise) && rim.w > 0 && noise.w > 0) state = 1;
+        }
+        free(bytes);
+    }
+    if (state != 1) return nullptr;
+    const int w = (int)rim.w, h = (int)rim.h, nw = (int)noise.w, nh = (int)noise.h;
+    if (!t) {
+        t = IM_NEW(ImTextureData)();
+        t->Create(ImTextureFormat_RGBA32, w, h);
+        t->UseColors = true;
+        memset(t->GetPixels(), 0, (size_t)w * h * 4);
+        ImGui::RegisterUserTexture(t);
+        return t;
+    }
+    if (t->Status != ImTextureStatus_OK) return t;
+    const float s = (float)(prof_now() / 1e9);
+    const int ox1 = (int)(s * 30.0f), oy1 = (int)(s * 17.0f), ox2 = (int)(s * -23.0f), oy2 = (int)(s * 26.0f);
+    uint8_t* px = (uint8_t*)t->GetPixels();
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            const int m = rim.rgba[((size_t)y * w + x) * 4 + 3];
+            uint8_t* q = px + ((size_t)y * w + x) * 4;
+            if (!m) {
+                q[3] = 0;
+                continue;
+            }
+            const int n1 = noise.rgba[((size_t)(((y * 2 + oy1) % nh + nh) % nh) * nw + ((x * 2 + ox1) % nw + nw) % nw) * 4 + 3];
+            const int n2 = noise.rgba[((size_t)(((y * 2 + oy2) % nh + nh) % nh) * nw + ((x * 2 + ox2) % nw + nw) % nw) * 4 + 3];
+            const int k = 70 + (185 * ((n1 + n2) / 2)) / 255;
+            q[0] = 255, q[1] = 255, q[2] = 255, q[3] = (uint8_t)(m * k / 255);
+        }
+    const ImTextureRect rr{0, 0, (unsigned short)w, (unsigned short)h};
+    t->Updates.resize(0), t->Updates.push_back(rr), t->UpdateRect = rr;
+    t->SetStatus(ImTextureStatus_WantUpdates);
+    return t;
+}
+void draw_navi_balloon(ui::Ctx& c) {
+    static RadialMenuTex fill = {"UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2.bntx.zs", "BalloonWindowNavi_00", 0},
+                         glow = {"UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2.bntx.zs", "BalloonWindowNaviGlow_01", 0};
+    ImTextureData *tf = wheel_icon(fill), *tg = wheel_icon(glow);
+    ImFont* f = c.f.strong ? c.f.strong : c.f.body;
+    if (!tf || !f) return;
+    const float ms = (float)(prof_now() - navi_at) / 1e6f, fade = std::clamp(std::min(ms / 250.0f, (kNaviMs - ms) / 400.0f), 0.0f, 1.0f);
+    const float u = c.h / 720.0f, px = 26 * u;
+    const ImVec2 ts = ui::size_of(f, px, navi_line);
+    const float H = ts.y * 3.0f, side = H * (171.0f / 3.0f) / 117.0f, W = std::max(ts.x + 1.2f * side, 2 * side + 10 * u);
+    ImVec2 a(c.w * 0.30f - W * 0.5f, c.h * 0.16f);
+    {   // (on Navi where she is on the picture: the tail's tip (its mask's 21% across, 92% down) at her, a little above)
+        float at[2];
+        if (host->netplay(HOS_NETPLAY_NAVI_AT, 0, reinterpret_cast<char*>(at), (int)sizeof at) == 1 && at[0] > 0.02f && at[0] < 0.98f && at[1] > 0.05f &&
+            at[1] < 0.98f)
+            a = ImVec2(std::clamp(at[0] * c.w - side * 0.63f, 8.0f, c.w - W - 8), std::clamp(at[1] * c.h - H * 0.92f - 18 * u, 8.0f, c.h - H - 8));
+    }
+    auto slices = [&](ImTextureData* t, ImU32 col, float in) {   // (in: drawn that much inside the balloon's box, each side)
+        const float x0 = a.x + in, x1 = a.x + W - in, y0 = a.y + in, y1 = a.y + H - in;
+        const float xs[4] = {x0, x0 + side - in, x1 - side + in, x1}, us[4] = {0, 1.0f / 3, 2.0f / 3, 1};
+        for (int i = 0; i < 3; i++) c.d->AddImage(t->GetTexRef(), ImVec2(xs[i], y0), ImVec2(xs[i + 1], y1), ImVec2(us[i], 0), ImVec2(us[i + 1], 1), col);
+    };
+    // (as hers: black within, three quarters see-through; purple round it)
+    slices(tf, ui::rgba(0, 0, 0, (int)(64 * fade)), 0);
+    if (ImTextureData* tr = navi_rim()) slices(tr, ui::rgba(150, 95, 255, (int)(255 * fade)), 0);   // (the bubbling rim)
+    else if (tg) slices(tg, ui::rgba(150, 95, 255, (int)(255 * fade)), 0);
+    const ImVec2 tp(a.x + (W - ts.x) * 0.5f, a.y + H * 0.42f - ts.y * 0.5f);
+    c.d->AddText(f, px, ImVec2(tp.x + 2 * u, tp.y + 2 * u), ui::rgba(0, 0, 0, (int)(160 * fade)), navi_line);
+    c.d->AddText(f, px, tp, ui::rgba(255, 255, 255, (int)(255 * fade)), navi_line);
+}
 /// ((Triforce) the others' fairies in our map, where they are on the picture (host->netplay HOS_NETPLAY_FAIRIES)
 int net_fairies(float out[16 * 5]) {
     return net_usable() ? host->netplay(HOS_NETPLAY_FAIRIES, 0, reinterpret_cast<char*>(out), 16 * 20) : 0;
@@ -14786,6 +14881,7 @@ struct Showing {
     bool cbtn = false;   // ((Triforce) the R Stick Mode's C buttons at the HUD's right (draw_c_buttons)
     bool vr_tip = false;   // ((Triforce VR) draw_vr_tip
     bool net_note = false;   // ((Triforce) draw_net_note
+    bool navi = false;   // ((Triforce) draw_navi_balloon
     int net_down = 0;   // ((Triforce) draw_net_respawn: 1 down, 2 a fairy
     int net_fairies = 0;   // ((Triforce) the others' fairies shown (net_fairy_at)
     bool grab = false;   // ((Triforce) the game's Equipment page's figure, grabbed (pause_grab_view): shown beside it
@@ -14813,6 +14909,7 @@ Showing showing_now() {
     s.earned = !s.start && ach_notice >= 0 && prof_now() - ach_notice_at < kAchNoticeMs * 1000000;   // ((Triforce) an achievement's notice)
     s.vr_tip = vr_tip_now(s.start) && !s.open;
     s.net_note = !s.start && net_note_now();
+    s.navi = !s.start && !s.open && navi_now();
     s.net_down = !s.start && !s.open && net_usable() ? host->netplay(HOS_NETPLAY_DOWN, 0, nullptr, 0) : 0;
     s.net_fairies = !s.start && !s.open ? net_fairies(net_fairy_at) : 0;
     {
@@ -14863,6 +14960,7 @@ void draw_overlays(uint32_t w, uint32_t h, const Showing& s, ImDrawList* under) 
     if (s.earned) draw_ach_notice(c);   // ((Triforce, 11-23) flat on top, as the notice
     else if (s.vr_tip) draw_vr_tip(c);
     else if (s.net_note) draw_net_note(c);
+    if (s.navi) draw_navi_balloon(c);
     for (int i = 0; i < s.net_fairies; i++)
         draw_fairy_glow(c, ImVec2(net_fairy_at[i * 5] * c.w, net_fairy_at[i * 5 + 1] * c.h), net_fairy_at[i * 5 + 2], net_fairy_at[i * 5 + 3],
                         net_fairy_at[i * 5 + 4], 2);
@@ -14977,7 +15075,7 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h) {
     tv_asked = false;
     if (!s.start) bugshot_record(cmd, index, w, h);   // (Triforce: a bug capture's picture of this frame, before anything is drawn over it)
     if (!s.start && index < dev.swap_images.size() && !dev.offscreen) pause_back_record(cmd, dev.swap_images[index], dev.swap_format, w, h);   // ((Triforce) the N64 menu's backdrop
-    if (!s.start && !s.fps && !s.open && !s.note && !s.game_tab && !s.mods_row && !s.bench_on && !s.earned && !s.vr_tip && !s.net_note && !s.net_down && !s.net_fairies && !s.wheel && !s.dpad && !s.cbtn && s.pause_page <= 0 && !s.grab && !s.backdrop) {   // (nothing shows: no ImGui frame, no render pass)
+    if (!s.start && !s.fps && !s.open && !s.note && !s.game_tab && !s.mods_row && !s.bench_on && !s.earned && !s.vr_tip && !s.net_note && !s.navi && !s.net_down && !s.net_fairies && !s.wheel && !s.dpad && !s.cbtn && s.pause_page <= 0 && !s.grab && !s.backdrop) {   // (nothing shows: no ImGui frame, no render pass)
         // (but a new window size or Menu size since the last bake: one frame with nothing drawn that bakes the menu's glyphs
         // and measures its page for the new size, so the next open has no hitch whatever was resized while nothing showed)
         if (prebake_needed(w, h) && ui::begin(w, h)) {

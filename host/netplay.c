@@ -82,7 +82,8 @@ static volatile LONG state, want, running, loaded;
 int hos_np_host_start(int port), hos_np_hosting(void), hos_np_host_address(char *out, size_t cap);
 void hos_np_host_stop(void);
 static volatile LONG hosting;
-static volatile LONG notice_n;
+static volatile LONG notice_n, navi_n;
+static char navi_line[96];   /* ((Triforce) Navi's balloon's NetPlay line (gpu/vk/vk_menu.cpp draw_navi_balloon) */
 static char notice[160];
 /* ((Triforce) Self Host: a session's server, lobby and password from its connect code (ours while hosting, or the Join code's),
    in place of the Global fields for this connection (under lock); our code; the name said again (NP_EV_NAME) */
@@ -96,6 +97,14 @@ static void say_notice(const char *fmt, ...) {
     AcquireSRWLockExclusive(&lock), vsnprintf(notice, sizeof notice, fmt, a), ReleaseSRWLockExclusive(&lock);
     va_end(a);
     InterlockedIncrement(&notice_n);
+}
+/* ((Triforce) Navi's balloon says it (a player down, one we saved) */
+static void navi_say(const char *fmt, ...) {
+    va_list a;
+    va_start(a, fmt);
+    AcquireSRWLockExclusive(&lock), vsnprintf(navi_line, sizeof navi_line, fmt, a), ReleaseSRWLockExclusive(&lock);
+    va_end(a);
+    InterlockedIncrement(&navi_n);
 }
 /* a connect code: the host's IPv4 address, port and lobby password (4 random bytes), 10 bytes in 16 letters and digits of a
    32 with no look-alikes, as XXXX-XXXX-XXXX-XXXX */
@@ -889,12 +898,16 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
             memcpy(&f, p + 3, sizeof f);
             AcquireSRWLockExclusive(&peers_lock);
             Peer *e = &peers[p[0]];
-            if (!f.on && (f.spare[0] & NP_FAIRY_DOWN)) e->down_at = hos_now_ns();   /* (down, not a fairy) */
-            else {
+            char fell[NP_NAME + 1] = "";
+            if (!f.on && (f.spare[0] & NP_FAIRY_DOWN)) {   /* (down, not a fairy) */
+                if (hos_now_ns() - e->down_at > 3000000000LL) snprintf(fell, sizeof fell, "%s", e->name);
+                e->down_at = hos_now_ns();
+            } else {
                 if (f.on && !e->fairy_on) hos_log("netplay: %s is a fairy", e->name);
                 memcpy(e->fairy, f.pos, sizeof e->fairy), e->fairy_on = f.on, e->fairy_charge = f.charge, e->fairy_at = hos_now_ns(), e->down_at = 0;
             }
             ReleaseSRWLockExclusive(&peers_lock);
+            if (fell[0]) navi_say("%s is down!", fell);
         } else if (n == 3 + NP_NAME && (p[1] | p[2] << 8) == NP_EV_NAME && p[0] && p[0] <= NP_MAX_PLAYERS) {   /* (a player's new name) */
             char nm[NP_NAME + 1];
             memcpy(nm, p + 3, NP_NAME), nm[NP_NAME] = 0;
@@ -1346,7 +1359,7 @@ static DWORD WINAPI net_main(void *arg) {
                 memcpy(m + 2, &rv, sizeof rv);
                 alive = send_frame(conn.fd, NP_EVENT, m, sizeof m);
                 hos_log("netplay: our fairy given to %s", peers[to].name);
-                say_notice("You revived %s with a fairy.", peers[to].name);
+                navi_say("Wow! You saved %s!", peers[to].name);
             }
         }
         if (alive && my_id && InterlockedExchange(&reviving_say, 0)) {   /* ((Triforce) our fairy revive begun: the others show it) */
@@ -2301,6 +2314,24 @@ int hos_netplay(int op, int field, char *text, int capacity) {
         int hos_oot_death_down(void);
         return hos_oot_death_down();
     }
+    case HOS_NETPLAY_NAVI_AT: {
+        int hos_oot_navi_pos(float out[3]), hos_play_project(const float p[3], float out[3]);
+        float p[3] = {0, 0, 0}, sp[3] = {0, 0, 0};
+        int oot_link_pos(float xyz[3]);
+        int found = text && capacity >= 8 && hos_oot_navi_pos(p);
+        if (!found && text && capacity >= 8 && oot_link_pos(p)) p[1] += 1.5f, found = 2;   /* (not out as an actor: where she would be, over Link's head) */
+        const int seen = found && hos_play_project(p, sp);
+        static int64_t said;
+        if (hos_now_ns() - said > 2000000000LL)   /* (while the balloon shows: what was found, every 2 s) */
+            said = hos_now_ns(), hos_log("netplay: navi balloon: Navi %s at %.2f %.2f %.2f, on the picture %s %.3f %.3f", found == 1 ? "found" : found ? "not out: over Link" : "not found", p[0], p[1],
+                                         p[2], seen ? "at" : "not", sp[0], sp[1]);
+        if (!seen) return 0;
+        memcpy(text, sp, 8);
+        return 1;
+    }
+    case HOS_NETPLAY_NAVI:
+        if (text && capacity > 0) AcquireSRWLockShared(&lock), snprintf(text, (size_t)capacity, "%s", navi_line), ReleaseSRWLockShared(&lock);
+        return (int)InterlockedCompareExchange(&navi_n, 0, 0);
     case HOS_NETPLAY_NOTICE:   /* (its count, the text with it) */
         if (text && capacity > 0) AcquireSRWLockShared(&lock), snprintf(text, (size_t)capacity, "%s", notice), ReleaseSRWLockShared(&lock);
         return (int)InterlockedCompareExchange(&notice_n, 0, 0);
