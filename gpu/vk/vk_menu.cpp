@@ -15343,27 +15343,29 @@ void draw_overlays(uint32_t w, uint32_t h, const Showing& s, ImDrawList* under) 
             ui::Ctx rc = c;
             rc.d = list;
             if (s.backdrop) {   // ((Triforce) over the game's pause menu, and while it closes after ours: the last
-                // play frame before Start under it (black without one), as the N64's
+                // play frame before Start under it (black without one), as the N64's; into the window's own list, not this one: the
+                // window alone has it, VR's HUD panel not (its panel floats in the world, the game's menu cleared from it:
+                // vk_xr.cpp extra_onto_hud)
                 float show = 1.0f;   // (faded out with the menu)
                 if (const int64_t out = radial_menu_n64_fade_out_ns()) {
                     const float t = std::clamp((float)(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count() - out) /
                                                  (RADIAL_MENU_N64_FADE_MS * 1e6f), 0.0f, 1.0f);
                     show = 1.0f - t * t * (3 - 2 * t);
                 }
-                rc.d->AddRectFilled(ImVec2(0, 0), ImVec2(rc.w, rc.h), ui::rgba(0, 0, 0, (int)(255 * show + 0.5f)));
+                c.d->AddRectFilled(ImVec2(0, 0), ImVec2(c.w, c.h), ui::rgba(0, 0, 0, (int)(255 * show + 0.5f)));
                 VkImageView v;
                 uint32_t bw, bh;
                 const VkFormat df = ui::draw_format();
                 const bool srgb = df == VK_FORMAT_B8G8R8A8_SRGB || df == VK_FORMAT_R8G8B8A8_SRGB || df == VK_FORMAT_A8B8G8R8_SRGB_PACK32;
                 if (pause_back_view(&v, &bw, &bh, srgb)) {
                     // (blurred: an eighth of the frame stretched, four times half its pixel apart, evenly)
-                    const float k = std::min(rc.w / bw, rc.h / bh), pw = bw * k, ph = bh * k, o = k * 0.5f;
+                    const float k = std::min(c.w / bw, c.h / bh), pw = bw * k, ph = bh * k, o = k * 0.5f;
                     static const float tap[4][2] = {{-1, -1}, {1, 1}, {1, -1}, {-1, 1}};
                     static const int alpha[4] = {255, 128, 85, 64};
                     for (int t = 0; t < 4; t++)
-                        rc.d->AddImage(ImTextureRef((ImTextureID)ui::view_texture(v)),
-                                       ImVec2((rc.w - pw) * 0.5f + tap[t][0] * o, (rc.h - ph) * 0.5f + tap[t][1] * o),
-                                       ImVec2((rc.w + pw) * 0.5f + tap[t][0] * o, (rc.h + ph) * 0.5f + tap[t][1] * o), ImVec2(0, 0),
+                        c.d->AddImage(ImTextureRef((ImTextureID)ui::view_texture(v)),
+                                       ImVec2((c.w - pw) * 0.5f + tap[t][0] * o, (c.h - ph) * 0.5f + tap[t][1] * o),
+                                       ImVec2((c.w + pw) * 0.5f + tap[t][0] * o, (c.h + ph) * 0.5f + tap[t][1] * o), ImVec2(0, 0),
                                        ImVec2(1, 1), ui::rgba(255, 255, 255, (int)(alpha[t] * show + 0.5f)));
                 }
             }

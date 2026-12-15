@@ -53,6 +53,7 @@
 #include "shaders/xr_flat3d_conv_comp_spv.h"
 #include "shaders/xr_hud_comp_spv.h"
 #include "vk_work.h"
+#include "radial_menu.h"   // ((Triforce) radial_menu_n64_backdrop: extra_onto_hud
 
 // the picture's place in a window of dw x dh, as the present puts a cw x ch picture there (vk_replay.cpp present_rect)
 static void gfx_fit_rect(int cw, int ch, int dw, int dh, int out[4]) {
@@ -1197,7 +1198,12 @@ void extra_onto_hud(VkCommandBuffer cb, int slot, VkExtent2D extent) {
     b.srcSubresource = b.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     b.srcOffsets[1] = b.dstOffsets[1] = {(int32_t)x.width, (int32_t)x.height, 1};
     barrier(cb, x.extra_img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    vkCmdBlitImage(cb, hb, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, x.extra_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_NEAREST);
+    if (radial_menu_n64_backdrop()) {   // ((Triforce) the N64 menu over the game's pause menu: that menu not under it, the panel clear
+        const VkClearColorValue clear{};
+        const VkImageSubresourceRange all{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        vkCmdClearColorImage(cb, x.extra_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &clear, 1, &all);
+    } else
+        vkCmdBlitImage(cb, hb, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, x.extra_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_NEAREST);
     barrier(cb, x.extra_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     int wr[4];
     gfx_fit_rect((int)x.width, (int)x.height, (int)extent.width, (int)extent.height, wr);
