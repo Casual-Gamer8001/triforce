@@ -657,11 +657,13 @@ enum { HOS_NETPLAY_GET, HOS_NETPLAY_SET, HOS_NETPLAY_CONNECT, HOS_NETPLAY_DISCON
        HOS_NETPLAY_NAVI,
        HOS_NETPLAY_NAVI_AT,
        HOS_NETPLAY_FOUND };   /* ((Triforce) what other players found: field 0 the count so far; field k (the k-th, still kept)
-                                 its text, "q" or "i" then the line, 1; 0 gone */   /* ((Triforce) a dungeon's (its name in text, "InsideTheDekuTree") items: bit 0 its Map, 1 its
-                                         Compass, 2 its Boss Key, bits 8 on its small keys; -1 not one */   /* ((Triforce) a place (its name in text, "KokiriForest") visited: 1, 0 not, -1 not known */   /* ((Triforce) where Link is (any time, a lobby or none): its map's name into text ("KokiriForest_Child",
-                                 "InsideTheDekuTree"); 2 a child, 1 an adult, 0 no map (a load, the title) */   /* ((Triforce) what other players found: field 0 the count so far; field k (the k-th, still kept)
-                                 its text, "q" or "i" then the line, 1; 0 gone */   /* ((Triforce) where Navi is on the picture: 1 (text: x, y 0 to 1, as floats), 0 not seen */   /* ((Triforce) Navi's NetPlay line: its count (a new one when it grows), its text into text */   /* ((Triforce) another host's named enemies: 1 (text: the logic byte, then 6 bytes a target: steps and
-                                   modes as NpTarget's, HP DMG Speed), 0 ours or none */   /* ((Triforce) our fairy's charge, 0 to 255 */   /* ((Triforce) down: the bleedout's milliseconds left, -1 none */   /* ((Triforce) the others' fairies on the picture: 16 bytes each (x, y 0 to 1, size, hue), the count */   /* ((Triforce) 1 while our Link is down in a lobby, the game over held until Respawn (host/oot_death.c) */
+                                 its text, "q" or "i" then the line, 1; 0 gone */
+/* (the ops' answers above, by op: _NAVI_AT where Navi is on the picture: 1 (text: x, y 0 to 1, as floats), 0 not seen; _NAVI
+   Navi's NetPlay line: its count (a new one when it grows), its text into text; _TARGETS another host's named enemies: 1 (text:
+   the logic byte, then 6 bytes a target: steps and modes as NpTarget's, HP DMG Speed), 0 ours or none; _CHARGE our fairy's charge,
+   0 to 255; _BLEED down: the bleedout's milliseconds left, -1 none; _FAIRIES the others' fairies on the picture: 20 bytes each (x,
+   y 0 to 1, size, hue, charge), the count; _DOWN 1 while our Link is down in a lobby, the game over held until Respawn
+   (host/oot_death.c)) */
 /* ((Triforce) the Teleport to row: _TP_PICK field = player | (way + 1) << 8 (way -1, 0, 1), answers the player that way (0 none)
    and their name into text; _TP_GO field = the player: teleport there (host/netplay_tp.c); _TP_LINE: what it came to */
 enum { HOS_NETPLAY_ADDRESS, HOS_NETPLAY_PORT, HOS_NETPLAY_LOBBY, HOS_NETPLAY_PASSWORD, HOS_NETPLAY_NAME, HOS_NETPLAY_JOIN,
