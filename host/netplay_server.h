@@ -1259,7 +1259,7 @@ static void save_items(Conn *c, const uint8_t *p, size_t n) {
     Lobby *L = &lobbies[c->lobby];
     uint8_t news[1 + NP_SAVE_BATCH], sums[1 + NP_SAVE_BATCH];
     size_t nn = 1, sn = 1;
-    news[0] = sums[0] = NP_SERVER_ID;
+    news[0] = sums[0] = c->id;   /* (whose they are: the others' popups name the finder) */
     for (size_t at = 0; at < n;) {
         const uint8_t kind = p[at];
         const size_t sz = np_sv_size(kind);

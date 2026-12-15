@@ -9285,6 +9285,84 @@ void draw_navi_balloon(ui::Ctx& c) {
     c.d->AddText(f, px, ImVec2(tp.x + 2 * u, tp.y + 2 * u), ui::rgba(0, 0, 0, (int)(160 * fade)), navi_line);
     c.d->AddText(f, px, tp, ui::rgba(255, 255, 255, (int)(255 * fade)), navi_line);
 }
+// ((Triforce) what other players found, in from the right (host->netplay HOS_NETPLAY_FOUND): "SpiceyWolf found the [its icon]
+// Master Sword.", a quest item's "collected", "Deku Tree was completed by SpiceyWolf."; four at most, each kFoundMs
+constexpr int64_t kFoundMs = 5500;
+struct FoundToast {
+    char kind;
+    std::string icon, before, name, text;
+    int64_t at;
+};
+std::vector<FoundToast> found_toasts;
+bool found_now() {
+    static int seen = -1;
+    if (!net_usable()) return false;
+    const int n = host->netplay(HOS_NETPLAY_FOUND, 0, nullptr, 0);
+    if (seen < 0) seen = n;
+    for (int k = std::max(seen + 1, n - 7); k <= n; k++) {
+        char t[128] = "";
+        if (host->netplay(HOS_NETPLAY_FOUND, k, t, (int)sizeof t) != 1 || !t[0]) continue;
+        FoundToast f{t[0], "", "", "", "", prof_now()};
+        std::string body(t + 1);
+        const size_t a = body.find('\t'), b = a == std::string::npos ? a : body.find('\t', a + 1);
+        if ((f.kind == 'i' || f.kind == 'q') && b != std::string::npos)
+            f.icon = body.substr(0, a), f.before = body.substr(a + 1, b - a - 1), f.name = body.substr(b + 1);
+        else f.text = body;
+        found_toasts.push_back(f);
+    }
+    seen = n;
+    const int64_t now = prof_now();
+    found_toasts.erase(std::remove_if(found_toasts.begin(), found_toasts.end(), [&](const FoundToast& f) { return now - f.at > kFoundMs * 1000000; }),
+                       found_toasts.end());
+    while (found_toasts.size() > 4) found_toasts.erase(found_toasts.begin());
+    return !found_toasts.empty();
+}
+void draw_found(ui::Ctx& c) {
+    ImFont* f = c.f.body;
+    if (!f) return;
+    const float s = c.s, px = 18 * s, pad = 14 * s, ic = 30 * s, gap = 8 * s;
+    float y = c.h * 0.42f;   // (the middle of the right side: clear of the C buttons and the hearts)
+    const int64_t now = prof_now();
+    for (const FoundToast& t : found_toasts) {
+        const float ms = (float)(now - t.at) / 1e6f;
+        const float in = std::clamp(ms / 300.0f, 0.0f, 1.0f), out = std::clamp((kFoundMs - ms) / 400.0f, 0.0f, 1.0f);
+        const float k = std::min(1 - (1 - in) * (1 - in), out * out * (3 - 2 * out));
+        ImTextureData* tex = nullptr;
+        if (!t.icon.empty()) {   // (the medallions and stones: the N64 menu's pictures of them, the Common archive's; the rest their own)
+            static const char* const important[][2] = {{"Item_Stone_Forest", "DataFileImportantIcon_00"}, {"Item_Stone_Fire", "DataFileImportantIcon_01"},
+                                                       {"Item_Stone_Water", "DataFileImportantIcon_02"}, {"Item_Medal_Light", "DataFileImportantIcon_03"},
+                                                       {"Item_Medal_Forest", "DataFileImportantIcon_04"}, {"Item_Medal_Fire", "DataFileImportantIcon_05"},
+                                                       {"Item_Medal_Water", "DataFileImportantIcon_06"}, {"Item_Medal_Spirit", "DataFileImportantIcon_07"},
+                                                       {"Item_Medal_Shadow", "DataFileImportantIcon_08"}};
+            RadialMenuTex r{};
+            snprintf(r.file, sizeof r.file, "UI/Tex/Icon/%s.bntx.zs", t.icon.c_str()), snprintf(r.tex, sizeof r.tex, "%s", t.icon.c_str());
+            for (const auto& m : important)
+                if (t.icon == m[0])
+                    snprintf(r.file, sizeof r.file, "UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2.bntx.zs"), snprintf(r.tex, sizeof r.tex, "%s", m[1]);
+            tex = wheel_icon(r);
+        }
+        const bool parts = !t.name.empty();
+        const std::string lead = parts ? t.before : t.text;
+        const ImVec2 ls = ui::size_of(f, px, lead.c_str()), ns = parts ? ui::size_of(f, px, t.name.c_str()) : ImVec2(0, 0);
+        const float w = 2 * pad + ls.x + (parts ? 6 * s + ic + 1 * s + ns.x : 0), h = std::max(ls.y, ic) + 2 * pad * 0.7f;
+        const float x = c.w - (w + 24 * s) * k;
+        const ImVec2 a(x, y), b(x + w, y + h);
+        ui::plate(c, a, b, true);
+        const ImU32 edge = t.kind == 'i' ? ui::alpha(ui::kGoldHi, 0.55f) : ui::alpha(ui::kGoldHi, 0.95f);
+        c.d->AddRect(a, b, edge, 0, 0, std::max(1.5f, (t.kind == 'i' ? 1.2f : 2.2f) * s));
+        const float cy = y + h * 0.5f;
+        float tx = x + pad;
+        c.d->AddText(f, px, ImVec2(tx, cy - ls.y * 0.5f), ui::kInkBright, lead.c_str());
+        tx += ls.x;
+        if (parts) {
+            tx += 6 * s;
+            if (tex) c.d->AddImage(tex->GetTexRef(), ImVec2(tx, cy - ic * 0.5f), ImVec2(tx + ic, cy + ic * 0.5f));
+            tx += ic + 1 * s;   // (the name against its picture)
+            c.d->AddText(f, px, ImVec2(tx, cy - ns.y * 0.5f), t.kind == 'q' ? ui::kGoldHi : ui::kInkBright, t.name.c_str());
+        }
+        y += h + gap;
+    }
+}
 /// ((Triforce) the others' fairies in our map, where they are on the picture (host->netplay HOS_NETPLAY_FAIRIES)
 int net_fairies(float out[16 * 5]) {
     return net_usable() ? host->netplay(HOS_NETPLAY_FAIRIES, 0, reinterpret_cast<char*>(out), 16 * 20) : 0;
@@ -14882,6 +14960,7 @@ struct Showing {
     bool vr_tip = false;   // ((Triforce VR) draw_vr_tip
     bool net_note = false;   // ((Triforce) draw_net_note
     bool navi = false;   // ((Triforce) draw_navi_balloon
+    bool found = false;   // ((Triforce) draw_found
     int net_down = 0;   // ((Triforce) draw_net_respawn: 1 down, 2 a fairy
     int net_fairies = 0;   // ((Triforce) the others' fairies shown (net_fairy_at)
     bool grab = false;   // ((Triforce) the game's Equipment page's figure, grabbed (pause_grab_view): shown beside it
@@ -14910,6 +14989,7 @@ Showing showing_now() {
     s.vr_tip = vr_tip_now(s.start) && !s.open;
     s.net_note = !s.start && net_note_now();
     s.navi = !s.start && !s.open && navi_now();
+    s.found = !s.start && found_now();
     s.net_down = !s.start && !s.open && net_usable() ? host->netplay(HOS_NETPLAY_DOWN, 0, nullptr, 0) : 0;
     s.net_fairies = !s.start && !s.open ? net_fairies(net_fairy_at) : 0;
     {
@@ -14961,6 +15041,7 @@ void draw_overlays(uint32_t w, uint32_t h, const Showing& s, ImDrawList* under) 
     else if (s.vr_tip) draw_vr_tip(c);
     else if (s.net_note) draw_net_note(c);
     if (s.navi) draw_navi_balloon(c);
+    if (s.found) draw_found(c);
     for (int i = 0; i < s.net_fairies; i++)
         draw_fairy_glow(c, ImVec2(net_fairy_at[i * 5] * c.w, net_fairy_at[i * 5 + 1] * c.h), net_fairy_at[i * 5 + 2], net_fairy_at[i * 5 + 3],
                         net_fairy_at[i * 5 + 4], 2);
@@ -15075,7 +15156,7 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h) {
     tv_asked = false;
     if (!s.start) bugshot_record(cmd, index, w, h);   // (Triforce: a bug capture's picture of this frame, before anything is drawn over it)
     if (!s.start && index < dev.swap_images.size() && !dev.offscreen) pause_back_record(cmd, dev.swap_images[index], dev.swap_format, w, h);   // ((Triforce) the N64 menu's backdrop
-    if (!s.start && !s.fps && !s.open && !s.note && !s.game_tab && !s.mods_row && !s.bench_on && !s.earned && !s.vr_tip && !s.net_note && !s.navi && !s.net_down && !s.net_fairies && !s.wheel && !s.dpad && !s.cbtn && s.pause_page <= 0 && !s.grab && !s.backdrop) {   // (nothing shows: no ImGui frame, no render pass)
+    if (!s.start && !s.fps && !s.open && !s.note && !s.game_tab && !s.mods_row && !s.bench_on && !s.earned && !s.vr_tip && !s.net_note && !s.navi && !s.found && !s.net_down && !s.net_fairies && !s.wheel && !s.dpad && !s.cbtn && s.pause_page <= 0 && !s.grab && !s.backdrop) {   // (nothing shows: no ImGui frame, no render pass)
         // (but a new window size or Menu size since the last bake: one frame with nothing drawn that bakes the menu's glyphs
         // and measures its page for the new size, so the next open has no hitch whatever was resized while nothing showed)
         if (prebake_needed(w, h) && ui::begin(w, h)) {

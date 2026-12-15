@@ -89,7 +89,7 @@ static char notice[160];
    in place of the Global fields for this connection (under lock); our code; the name said again (NP_EV_NAME) */
 #define SELF_HOST_PORT (NP_DEFAULT_PORT + 1)
 #define SELF_HOST_LOBBY "Hosted"
-static volatile LONG by_code, name_say, revive_to, reviving_say;
+static volatile LONG by_code, name_say, revive_to, reviving_say, cleared_say;
 static char code_host[64], code_port[8], code_pass[16], my_code[24];
 static void say_notice(const char *fmt, ...) {
     va_list a;
@@ -168,6 +168,135 @@ static Peer peers[NP_MAX_PLAYERS + 1];
 static SRWLOCK peers_lock = SRWLOCK_INIT;   /* (the poses, read by the game's thread: hos_netplay_peer_pose) */
 static char lobby_now[NP_NAME + 1];
 static int my_id, ping_ms = -1;
+/* ((Triforce) what other players found (the right side's popups: gpu/vk/vk_menu.cpp draw_found): netplay/item_names.txt
+   (scripts/netplay/sync_list.py, from the player's game) names each told item in the game's 16 languages; language.txt picks
+   one. An item another player's save sends that grows (an owned one got, a count up) is a line; the lobby's whole save when we
+   join only tells where each stands */
+#define FOUND_NAMES 160
+#define FOUND_RING 16
+static struct {
+    uint32_t hash;
+    char kind;
+    char icon[40];   /* (its actor's name: UI/Tex/Icon/<icon>.bntx its picture) */
+    char name[48];
+    int32_t last;   /* (the lobby's value as last heard, -1 not yet) */
+} found_names[FOUND_NAMES];
+static int found_names_n = -1, found_session;
+static volatile LONG found_n;
+static char found_ring[FOUND_RING][100];
+static void found_load(void) {
+    static const char *const codes[16] = {"en-US", "en-GB", "fr-CA", "fr", "de", "it", "es", "es-419", "pt-BR", "nl", "pl", "ru", "ja",
+                                          "ko", "zh-Hans", "zh-Hant"};
+    char dir[MAX_PATH], path[MAX_PATH + 64], line[2048];
+    found_names_n = 0;
+    if (!hos_game_path_a(dir, sizeof dir)) return;
+    char *b = strrchr(dir, '\\'), *f = strrchr(dir, '/'), *sep = b > f ? b : f;
+    if (!sep) return;
+    *sep = 0;
+    int col = 0;
+    snprintf(path, sizeof path, "%s/language.txt", dir);
+    FILE *lf = fopen(path, "r");
+    if (lf) {
+        while (fgets(line, sizeof line, lf)) {
+            line[strcspn(line, "\r\n")] = 0;
+            if (!line[0] || line[0] == '#') continue;
+            for (int k = 0; k < 16; k++)
+                if (!strcmp(line, codes[k])) col = k;
+            break;
+        }
+        fclose(lf);
+    }
+    snprintf(path, sizeof path, "%s/netplay/item_names.txt", dir);
+    FILE *nf = fopen(path, "r");
+    if (!nf) return;
+    while (found_names_n < FOUND_NAMES && fgets(line, sizeof line, nf)) {
+        line[strcspn(line, "\r\n")] = 0;
+        char *field[19] = {0};
+        int nfld = 0;
+        for (char *p = line; p && nfld < 19;) {
+            field[nfld++] = p;
+            char *t = strchr(p, '\t');
+            if (t) *t = 0, p = t + 1;
+            else p = NULL;
+        }
+        if (nfld < 4) continue;
+        const char *nm = nfld > 3 + col && field[3 + col][0] ? field[3 + col] : field[3];
+        found_names[found_names_n].hash = (uint32_t)strtoul(field[0], NULL, 16), found_names[found_names_n].kind = field[1][0];
+        snprintf(found_names[found_names_n].icon, sizeof found_names[0].icon, "%s", field[2]);
+        snprintf(found_names[found_names_n].name, sizeof found_names[0].name, "%s", nm), found_names[found_names_n].last = -1;
+        found_names_n++;
+    }
+    fclose(nf);
+    hos_log("netplay: %d items' names for what others find (language %s)", found_names_n, codes[col]);
+}
+/* an NP_SAVE frame's items: from another player (sender), a line for each named item that grew; from the server, kept only */
+static void found_say(char kind, const char *fmt, ...);
+static char my_name[NP_NAME + 1];
+static void found_frame(uint8_t sender, const uint8_t *p, size_t n, int session) {
+    if (found_names_n < 0) found_load();
+    if (!found_names_n) return;
+    if (session != found_session) {
+        found_session = session;
+        for (int i = 0; i < found_names_n; i++) found_names[i].last = -1;
+    }
+    const int told = sender != NP_SERVER_ID && sender != my_id && sender >= 1 && sender <= NP_MAX_PLAYERS;
+    for (size_t at = 0; at < n && np_sv_size(p[at]) && at + np_sv_size(p[at]) <= n; at += np_sv_size(p[at])) {
+        if (p[at] != NP_SV_SET && p[at] != NP_SV_COUNT) continue;
+        uint32_t h;
+        int32_t v;
+        memcpy(&h, p + at + 1, 4), memcpy(&v, p + at + 5, 4);
+        for (int i = 0; i < found_names_n; i++) {
+            if (found_names[i].hash != h) continue;
+            const int32_t was = found_names[i].last < 0 ? 0 : found_names[i].last;
+            if (told && v > was) {
+                char who[NP_NAME + 1];
+                AcquireSRWLockShared(&peers_lock), snprintf(who, sizeof who, "%s", peers[sender].name), ReleaseSRWLockShared(&peers_lock);
+                const char *nm = found_names[i].name, *last = strrchr(nm, ' ');   /* (a medallion "Medallion", a stone its last word: its picture tells which) */
+                if (!strncmp(found_names[i].icon, "Item_Medal_", 11) && last) nm = last + 1;
+                else if (!strncmp(found_names[i].icon, "Item_Stone_", 11) && last) nm = last + 1;
+                if (found_names[i].kind == 'q') found_say('q', "%s\t%s collected\t%s.", found_names[i].icon, who[0] ? who : "A player", nm);
+                else found_say('i', "%s\t%s found the\t%s.", found_names[i].icon, who[0] ? who : "A player", nm);
+            }
+            found_names[i].last = v;
+            break;
+        }
+    }
+}
+/* ((Triforce) a boss beaten (NP_EV_CLEARED: its target, the players in its map then): "Queen Gohma was defeated by A, B and C." */
+static int beaten_boss(int t) { return np_target_kind(t) == NP_TGT_BOSS; }
+static void beaten_say(int t, uint32_t who) {
+    char names[NP_MAX_PLAYERS + 1][NP_NAME + 1];
+    int n = 0;
+    AcquireSRWLockShared(&peers_lock);
+    for (int i = 1; i <= NP_MAX_PLAYERS; i++)
+        if (who >> i & 1) {
+            const char *nm = i == my_id ? my_name : peers[i].name;
+            if (nm[0]) snprintf(names[n++], sizeof names[0], "%s", nm);
+        }
+    ReleaseSRWLockShared(&peers_lock);
+    if (!n) return;
+    char list[NP_MAX_PLAYERS * (NP_NAME + 2) + 8] = "";
+    size_t at = 0;
+    for (int i = 0; i < n; i++)
+        at += (size_t)snprintf(list + at, sizeof list - at, "%s%s", i == 0 ? "" : i == n - 1 ? " and " : ", ", names[i]);
+    found_say('d', "%s was defeated by %s.", np_target_name(t), list);
+}
+static void found_say(char kind, const char *fmt, ...) {
+    char line[99];
+    va_list a;
+    va_start(a, fmt);
+    vsnprintf(line, sizeof line, fmt, a);
+    va_end(a);
+    AcquireSRWLockExclusive(&lock);
+    const LONG k = found_n + 1;
+    snprintf(found_ring[k % FOUND_RING], sizeof found_ring[0], "%c%s", kind, line);
+    ReleaseSRWLockExclusive(&lock);
+    InterlockedExchange(&found_n, k);
+}
+/* host/netplay_mobs.c: our game beat a boss (its target), told to the lobby */
+void hos_netplay_say_cleared(int target) {
+    if (beaten_boss(target)) InterlockedExchange(&cleared_say, target + 1);
+}
 static char my_name[NP_NAME + 1], my_map[NP_MAP_NAME + 1];
 static int my_event;   /* (as our NP_SCENE said it) */   /* (ours, for the status: as we said HELLO, as our NP_SCENE said) */
 static uint32_t audience;   /* (the players in our scene, bit 1 << id: none, no poses sent) */
@@ -879,6 +1008,9 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
                 hos_log("netplay: %s's fairy heals us: %d recovery heart(s)", peers[p[0]].name, hearts);
                 say_notice("%s's fairy healed you (+%d heart%s).", peers[p[0]].name, hearts, hearts == 1 ? "" : "s");
             }
+        } else if (n == 8 && (p[1] | p[2] << 8) == NP_EV_CLEARED && p[0] && p[0] <= NP_MAX_PLAYERS) {   /* (a boss beaten by them) */
+            const uint32_t who = (uint32_t)(p[4] | p[5] << 8 | p[6] << 16 | (uint32_t)p[7] << 24) | 1u << p[0];
+            if (beaten_boss(p[3])) beaten_say(p[3], who), hos_log("netplay: %s beat %s", peers[p[0]].name, np_target_name(p[3]));
         } else if (n == 3 && (p[1] | p[2] << 8) == NP_EV_REVIVING && p[0] && p[0] <= NP_MAX_PLAYERS) {   /* (their fairy revive: shown on their puppet) */
             void hos_netplay_revival_fairy(int id);
             hos_netplay_revival_fairy(p[0]);
@@ -1028,7 +1160,9 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
             AcquireSRWLockExclusive(&save_lock);
             if (save_in_n + at - 1 <= SAVE_IN) memcpy(save_in + save_in_n, p + 1, at - 1), save_in_n += at - 1;
             else save_lost += 1;
+            const int sess = save_session;
             ReleaseSRWLockExclusive(&save_lock);
+            found_frame(p[0], p + 1, at - 1, sess);
         }
         return 1;
     default: return 1;
@@ -1360,6 +1494,17 @@ static DWORD WINAPI net_main(void *arg) {
                 alive = send_frame(conn.fd, NP_EVENT, m, sizeof m);
                 hos_log("netplay: our fairy given to %s", peers[to].name);
                 navi_say("Wow! You saved %s!", peers[to].name);
+            }
+        }
+        {   /* ((Triforce) a boss we beat: its dungeon's clearing told */
+            const LONG t = InterlockedExchange(&cleared_say, 0);
+            if (alive && my_id && t > 0) {   /* (with the players in its map: ours and theirs; shown here too) */
+                const uint32_t who = audience | 1u << my_id;
+                const uint8_t m[7] = {(uint8_t)NP_EV_CLEARED, (uint8_t)(NP_EV_CLEARED >> 8), (uint8_t)(t - 1), (uint8_t)who, (uint8_t)(who >> 8),
+                                      (uint8_t)(who >> 16), (uint8_t)(who >> 24)};
+                alive = send_frame(conn.fd, NP_EVENT, m, sizeof m);
+                beaten_say((int)t - 1, who);
+                hos_log("netplay: we beat %s: told", np_target_name((int)t - 1));
             }
         }
         if (alive && my_id && InterlockedExchange(&reviving_say, 0)) {   /* ((Triforce) our fairy revive begun: the others show it) */
@@ -2313,6 +2458,13 @@ int hos_netplay(int op, int field, char *text, int capacity) {
     case HOS_NETPLAY_DOWN: {
         int hos_oot_death_down(void);
         return hos_oot_death_down();
+    }
+    case HOS_NETPLAY_FOUND: {
+        const LONG total = InterlockedCompareExchange(&found_n, 0, 0);
+        if (field <= 0) return (int)total;
+        if (field > total || total - field >= FOUND_RING || !text || capacity <= 0) return 0;
+        AcquireSRWLockShared(&lock), snprintf(text, (size_t)capacity, "%s", found_ring[field % FOUND_RING]), ReleaseSRWLockShared(&lock);
+        return 1;
     }
     case HOS_NETPLAY_NAVI_AT: {
         int hos_oot_navi_pos(float out[3]), hos_play_project(const float p[3], float out[3]);

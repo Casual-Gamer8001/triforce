@@ -160,6 +160,9 @@ enum {
     /* a fallen player's fairy revive begun in their game (their own fairy, or one given): no payload. Relayed to the whole lobby;
        each other game in their map shows the game's revival fairy (Dm_Npc_RevivalFairy) on their puppet */
     NP_EV_REVIVING = 22,
+    /* a boss beaten in its owner's game: u8 its index in host/netplay_targets.h (version NP_TARGETS_VERSION), u32 the players
+       in its map then (bit 1 << id). Relayed to the whole lobby; each game tells "<boss> was defeated by <them>" */
+    NP_EV_CLEARED = 23,
 };
 typedef struct {
     uint8_t version;   /* (NP_TARGETS_VERSION) */

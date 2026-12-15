@@ -537,6 +537,7 @@ static void owner_step(NpmSync *s, NpmObj *o, int64_t now, int act, NpmOut *out)
         memcpy(out->removes[out->n_removes], &e, sizeof e), memcpy(out->removes[out->n_removes] + sizeof e, &w, sizeof w);
         out->n_removes++, s->counts.removes++;
         o->dead_said = 1, o->dead_due = 0;
+        if (o->boss == NPB_ROOT) snprintf(out->boss_died, sizeof out->boss_died, "%s", o->name);
         note(s, "our %s %016llx died: said to the others", o->name, hex(o->key));
     }
 }
@@ -703,6 +704,7 @@ static void here_step(NpmSync *s, int64_t now, uint8_t status, NpmOut *out) {
 
 void npm_tick(NpmSync *s, int64_t now, uint8_t status, int act, NpmOut *out) {
     out->here = 0, out->n_here = 0, out->n_group = 0, out->n_samples = out->n_states = out->n_removes = out->n_damages = out->n_life = out->n_deletes = 0;
+    out->boss_died[0] = 0;
     for (int i = s->n - 1; i >= 0; i--) {   /* (another's set left (its maker gone from the map): our copy taken away, then forgotten) */
         NpmObj *o = &s->o[i];
         if (!o->gone_due) continue;

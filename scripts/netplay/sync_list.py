@@ -161,6 +161,60 @@ def quests(data):
     return sorted(out)
 
 
+# (host/netplay.c, the right side's popups: what another player found, by its own name in every language the game has;
+# quest items marked)
+LANGS = ("USen", "EUen", "USfr", "EUfr", "EUde", "EUit", "EUes", "USes", "USpt", "EUnl", "EUpl", "EUru", "JPja", "KRko", "CNzh",
+         "TWzh")
+QUEST_ITEMS = ("Item_Stone_", "Item_Medal_", "Item_Melody_", "Item_Ocarina_Time")
+FOUND_CLASSES = (VALUE_OWNED, VALUE_COUNT, VALUE_MASK, VALUE_TRADE, VALUE_MOST)
+
+
+def item_names(data, structs, romfs, folder):
+    """netplay/item_names.txt: a line a pouch item whose finding is told (its value's name hash, q quest or i item, its actor's
+    name (its icon's), its name in each of LANGS, tab apart); made from the player's own game, never kept in the repo"""
+    sys.path.insert(0, os.path.join(ROOT, "scripts", "text_tweak"))
+    import mals_dump  # noqa: E402
+    import collections
+    import re
+    pouch = structs[h("PouchData")]["DefaultValue"]
+    names = {}
+    for f in os.listdir(romfs + "/Pack/Actor"):
+        if f.endswith(".pack.zs"):
+            names[h(f[:-8])] = f[:-8]
+    dicts = mals_dump.zs_dicts(romfs)
+    per_lang = []
+    for lang in LANGS:
+        got = {}
+        fn = next((n for n in os.listdir(os.path.join(romfs, "Mals")) if n.startswith(lang + ".")), None)
+        if fn:
+            sarc = mals_dump.unzs(os.path.join(romfs, "Mals", fn), dicts["zs.zsdic"])
+            for f, (a, b) in mals_dump.sarc_files(sarc).items():
+                if f != "ActorMsg/PouchContent.msbt":
+                    continue
+                enc, _, labels, texts, _ = mals_dump.msbt(sarc[a:b])
+                tags = collections.defaultdict(lambda: [0, ""])
+                for i, t in enumerate(texts):
+                    lab = labels.get(i, "")
+                    if lab.endswith("_Name"):
+                        got[lab[:-5]] = re.sub(r"\{[^}]*\}", "", mals_dump.render(t, enc, tags, lab)).replace("\t", " ").strip()
+        per_lang.append(got)
+    lines = []
+    for m in pouch:
+        item = names.get(int(m["Hash"]))
+        if item is None or not per_lang[0].get(item):
+            continue
+        cls = (VALUE_AMMO if item in AMMO else VALUE_COUNT if item in COUNTS else VALUE_MOST if item in MOSTS
+               else VALUE_MASK if item.startswith("Armor_Child_Mask_") else VALUE_TRADE if item in TRADE else VALUE_OWNED)
+        if cls not in FOUND_CLASSES:
+            continue
+        kind = "q" if item.startswith(QUEST_ITEMS) else "i"
+        lines.append("%08x\t%s\t%s\t%s" % (h("PouchData.%s.StockNum" % item), kind, item,
+                                            "\t".join(g.get(item) or per_lang[0][item] for g in per_lang)))
+    with open(os.path.join(folder, "item_names.txt"), "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    return len(lines)
+
+
 def values(data, structs):
     """the shared values: [(name hash, type, class)], by name hash"""
     pouch = structs[h("PouchData")]["DefaultValue"]
@@ -255,6 +309,10 @@ def main():
     os.makedirs(folder, exist_ok=True)
     with open(os.path.join(folder, "sync.bin"), "wb") as f:
         f.write(out)
+    try:
+        print("sync_list: %d items' names for the finding popups" % item_names(data, structs, a.romfs, folder), flush=True)
+    except Exception as e:   # (the sync goes on without them: no popups)
+        print("sync_list: the items' names not made (%s)" % e, flush=True)
     print("sync_list: %d flags, %d opened-for-good keys; %d one-off, %d the player's own, %d going down (%d start flags); %d quests"
           " (%d steps' bits); values: %s" % (len(bools), len(keys), classes.count(1), classes.count(2), classes.count(3), len(start),
                                              len(steps), sum(len(v) - 1 for _, v in steps),

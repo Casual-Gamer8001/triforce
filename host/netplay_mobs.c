@@ -1677,6 +1677,11 @@ void hos_netplay_mobs_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsi
             if (out.n_samples) hos_netplay_objs_out(session, NP_EV_OBJ_SAMPLE, scene, variant, out.samples, (size_t)out.n_samples);
             if (out.n_states) hos_netplay_objs_out(session, NP_EV_OBJ_STATE, scene, variant, out.states, (size_t)out.n_states);
             if (out.n_removes) hos_netplay_objs_out(session, NP_EV_OBJ_REMOVE, scene, variant, out.removes, (size_t)out.n_removes);
+            if (out.boss_died[0]) {   /* ((Triforce) our boss beaten: its dungeon's clearing told to the whole lobby) */
+                void hos_netplay_say_cleared(int target);
+                const int t = np_target_of(out.boss_died);
+                if (t >= 0) hos_netplay_say_cleared(t);
+            }
             if (out.n_damages) hos_netplay_objs_out(session, NP_EV_OBJ_DAMAGE, scene, variant, out.damages, (size_t)out.n_damages);
             for (int i = 0; i < out.n_life; i++) life_change(&out.life[i], link, now, probe);
             for (int i = 0; i < out.n_deletes; i++)   /* (copies their owner saw die, still here after the grace; one killed before we

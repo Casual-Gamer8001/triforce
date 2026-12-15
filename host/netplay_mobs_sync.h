@@ -213,6 +213,7 @@ typedef struct {
     uint8_t damages[NPM_OUT_MOST][NPM_DAMAGE_SIZE];
     NpmLife life[NPM_OUT_MOST];
     NpmActor deletes[NPM_OUT_MOST];
+    char boss_died[48];            /* ((Triforce) a boss of ours (NPB_ROOT) died this step: its actor's name; "" none */
 } NpmOut;
 
 /* a copy shown this frame: placed, played and held */
