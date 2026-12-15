@@ -424,11 +424,13 @@ int hos_oot_shield_aim(Ctx *c) {
 /* The controller as the game is about to read it (host/nn_hid.c npad_states), before the radial menus' */
 static volatile int g_zl_held;   /* (ZL held at the last read, before the lock-on's split takes it: hos_shield_zl_held) */
 int hos_shield_zl_held(void) { return g_zl_held; }
-/* ((Triforce) the Shield crouch's own clip, ShieldCrouch: the game's shield stance with the legs crouched (scripts/add_anims, its name
-   last in Link's ASB's string pool). The stance's SkelAnim node, the one naming LockOn_Wait_ShieldGuard, names it while he
+/* ((Triforce) the Shield crouch's own clips, ShieldCrouch and ShieldCrouchCaution: the game's shield stances with the legs crouched
+   (scripts/add_anims, their names in Link's ASB's string pool). Each stance's SkelAnim node, the one naming the game's clip, names ours while he
    crouches and the game's again after: the name is read as the clip plays. Link's ASB: his component 8, +0x78, +0x10 (each
    checked by its vtable), +8. Without the clip (an ASB without the name), the game's stance */
-#define CLIP_NAME "ShieldCrouch"
+/* (each of the game's stances and our crouched copy of it: near an enemy the game's Caution stance plays) */
+static const char *const clip_pairs[2][2] = {{"LockOn_Wait_ShieldGuard", "ShieldCrouch"},
+                                             {"LockOn_Wait_Caution_ShieldGuard", "ShieldCrouchCaution"}};
 static int guest_ok(uint64_t a, uint64_t n) { return a >= HOS_HEAP_BASE && hos_guest_range(a, n); }
 static uint64_t gld64(uint64_t a) { return guest_ok(a, 8) ? *(const uint64_t *)GP(a) : 0; }
 static uint32_t gld32(uint64_t a) { return guest_ok(a, 4) ? *(const uint32_t *)GP(a) : 0; }
@@ -439,38 +441,40 @@ static uint32_t pool_find(const uint8_t *pool, uint32_t size, const char *name) 
     return 0;
 }
 static void shield_clip(int on) {
-    static uint64_t asb, slot;
-    static uint32_t game, mine;
+#define CLIP_SLOTS 16
+    static uint64_t asb, slot[2][CLIP_SLOTS];   /* (every node naming the clip: the game's tree names one in several) */
+    static int slots[2];
+    static uint32_t game[2], mine[2];
     const uint64_t actor = oot_link_actor(), comps = actor ? gld64(actor + 0x270) : 0, c8 = comps ? gld64(comps + 8 * 8) : 0;
     const uint64_t bind = gld64(c8) == 0x84c7a9a8ULL ? gld64(c8 + 0x78) : 0, res = gld64(bind) == 0x84c49bf0ULL ? gld64(bind + 0x10) : 0;
     const uint64_t a = gld64(res) == 0x84c49eb8ULL ? gld64(res + 8) : 0;
     if (!a || !guest_ok(a, 0x64) || memcmp(GP(a), "ASB \x1b\x04\0\0", 8)) return;
     if (a != asb) {   /* (his ASB, new: an age change, a level's load) */
-        asb = a, slot = 0;
+        asb = a, slots[0] = slots[1] = 0;
         const uint32_t pool = gld32(a + 0x3c), size = gld32(a + 0x60), els = gld32(a + 0x14), el = gld32(a + 0x18);
         if (!guest_ok(a + pool, size) || !guest_ok(a + el, (uint64_t)els * 0x24)) return;
         const uint8_t *p = (const uint8_t *)GP(a + pool);
-        const size_t n = sizeof CLIP_NAME;
-        if (size <= n || p[size - n - 1] || memcmp(p + size - n, CLIP_NAME, n)) return;
-        mine = size - (uint32_t)n, game = pool_find(p, size, "LockOn_Wait_ShieldGuard");
-        for (uint32_t i = 0; game && i < els; i++) {
-            const uint64_t e = a + el + (uint64_t)i * 0x24;
-            if (*(const uint16_t *)GP(e) != 3) continue;
-            const uint32_t prm = *(const uint32_t *)GP(e + 8);
-            if (!guest_ok(a + prm, 8)) continue;
-            const uint32_t v = *(const uint32_t *)GP(a + prm + 4);
-            if (!(*(const uint32_t *)GP(a + prm) & 0x80000000u) && (v == game || v == mine)) {
-                slot = a + prm + 4;
-                break;
+        for (int k = 0; k < 2; k++) {
+            mine[k] = pool_find(p, size, clip_pairs[k][1]), game[k] = mine[k] ? pool_find(p, size, clip_pairs[k][0]) : 0;
+            for (uint32_t i = 0; game[k] && i < els; i++) {
+                const uint64_t e = a + el + (uint64_t)i * 0x24;
+                if (*(const uint16_t *)GP(e) != 3) continue;
+                const uint32_t prm = *(const uint32_t *)GP(e + 8);
+                if (!guest_ok(a + prm, 8)) continue;
+                const uint32_t v = *(const uint32_t *)GP(a + prm + 4);
+                if (!(*(const uint32_t *)GP(a + prm) & 0x80000000u) && (v == game[k] || v == mine[k]) && slots[k] < CLIP_SLOTS)
+                    slot[k][slots[k]++] = a + prm + 4;
             }
+            if (getenv("HOS_SHIELD_BUTTON_LOG"))
+                hos_log("shield button: Link's ASB at %#llx: %s %s, %d nodes", (unsigned long long)a, clip_pairs[k][1], mine[k] ? "found" : "not there", slots[k]);
         }
-        if (getenv("HOS_SHIELD_BUTTON_LOG"))
-            hos_log("shield button: Link's ASB at %#llx: the crouch's clip %s", (unsigned long long)a, slot ? "found" : "not there");
     }
-    if (!slot) return;
-    uint32_t *v = (uint32_t *)GP(slot);
-    const uint32_t want = on ? mine : game;
-    if (*v != want && (*v == game || *v == mine)) *v = want;
+    for (int k = 0; k < 2; k++)
+        for (int j = 0; j < slots[k]; j++) {
+            uint32_t *v = (uint32_t *)GP(slot[k][j]);
+            const uint32_t want = on ? mine[k] : game[k];
+            if (*v != want && (*v == game[k] || *v == mine[k])) *v = want;
+        }
 }
 
 void hos_oot_shield_pad(uint64_t *buttons, int32_t stick[4]) {
