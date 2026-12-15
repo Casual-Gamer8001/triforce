@@ -2883,7 +2883,7 @@ static int oot_fairy_view(Ctx *c, uint64_t view, uint64_t out) {
     const double rx = fabs(in[2]) > dz ? in[2] : 0, ry = fabs(in[3]) > dz ? in[3] : 0, lx = fabs(in[0]) > dz ? in[0] : 0,
                  ly = fabs(in[1]) > dz ? in[1] : 0;
     yaw -= 2.2 * dt * rx, pitch = fmax(-1.2, fmin(1.3, pitch - 1.5 * dt * ry));
-    const double speed = (fast ? 14.0 : 6.0) * dt, sy = sin(yaw), cy = cos(yaw);
+    const double speed = (fast ? 14.0 : 3.0) * dt, sy = sin(yaw), cy = cos(yaw);
     {   /* (ahead: the way the camera looks, its height too; aside level) */
         const double cp0 = cos(pitch), sp0 = sin(pitch);
         pos[0] += speed * (lx * cy - ly * cp0 * sy), pos[1] += speed * -ly * sp0, pos[2] += speed * (-lx * sy - ly * cp0 * cy);
