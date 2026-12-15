@@ -76,6 +76,8 @@ enum { RADIAL_MENU_N64_QUEST = 25 };
 int radial_menu_n64_quest(int i, RadialMenuSlot *out, float rect[4], int *on);
 int radial_menu_n64_quest_ghost(int i, RadialMenuTex *out);
 void radial_menu_n64_staff(RadialMenuTex *out);
+// ((Triforce) the Map page's floor steps since the last take (up +1, down -1)
+int radial_menu_n64_map_floor_take(void);
 const char *radial_menu_n64_upgrade_label(int i);   // ((Triforce) the shown upgrade's name, NULL none   // its upgrades' column (0 the seeds' or arrows' bag, 1 the bombs', 2 strength, 3 the scale): 1 shown
 int radial_menu_on_zr(const char *value);                  // 1 when the value is the item on ZR now (PlayerStatus.AssignableItem, Link's age's)
 int radial_menu_used(int *kind, int *slot);   // a slot used at a radial menu's close (taken once): 1 with it

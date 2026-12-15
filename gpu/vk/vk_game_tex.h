@@ -82,8 +82,14 @@ public:
     }
     /// A texture's pixels (RGBA, 8 bits each): false for a format or a shape this does not read
     bool decode(const Entry& e, Image& out) const {
-        const uint32_t kind = e.format >> 8, bw = (e.w + 3) / 4, bh = (e.h + 3) / 4;
-        const uint32_t bytes = kind == 0x1d ? 8 : kind == 0x2d ? 16 : 0;
+        // ((Triforce) ASTC at every block size the console's formats name (0x2d 4x4 to 0x3a 12x12: the maps' 5x5 and 6x6), and
+        // R8G8 (0x09, two channels: red and green))
+        static const uint8_t astc[14][2] = {{4, 4}, {5, 4}, {5, 5}, {6, 5}, {6, 6}, {8, 5}, {8, 6}, {8, 8}, {10, 5}, {10, 6}, {10, 8}, {10, 10}, {12, 10}, {12, 12}};
+        const uint32_t kind = e.format >> 8;
+        const bool is_astc = kind >= 0x2d && kind <= 0x3a, rg = kind == 0x09;
+        const uint32_t xw = is_astc ? astc[kind - 0x2d][0] : rg ? 1 : 4, xh = is_astc ? astc[kind - 0x2d][1] : rg ? 1 : 4;
+        const uint32_t bw = (e.w + xw - 1) / xw, bh = (e.h + xh - 1) / xh;
+        const uint32_t bytes = kind == 0x1d ? 8 : is_astc ? 16 : rg ? 2 : 0;
         if (!bytes || !e.size || !e.w || !e.h || e.w > 8192 || e.h > 8192) return false;
         std::vector<unsigned char> blocks((size_t)bw * bh * bytes);
         // (the console's block-linear order to rows of blocks)
@@ -103,7 +109,11 @@ public:
                 }
             return true;
         }
-        Tegra::Texture::ASTC::DecompressSerial(std::span<const unsigned char>(blocks), e.w, e.h, 1, 4, 4, std::span<unsigned char>(out.rgba));
+        if (rg) {
+            for (size_t i = 0, n = (size_t)e.w * e.h; i < n; i++) out.rgba[i * 4] = blocks[i * 2], out.rgba[i * 4 + 1] = blocks[i * 2 + 1], out.rgba[i * 4 + 2] = 0;
+            return true;
+        }
+        Tegra::Texture::ASTC::DecompressSerial(std::span<const unsigned char>(blocks), e.w, e.h, 1, xw, xh, std::span<unsigned char>(out.rgba));
         return true;
     }
     std::vector<Entry> entries;

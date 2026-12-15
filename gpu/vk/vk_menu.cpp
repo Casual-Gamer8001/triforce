@@ -10085,6 +10085,7 @@ struct WheelIcon {
     uint8_t* rgba = nullptr;
     uint32_t w = 0, h = 0;
     ImTextureData* t = nullptr;
+    float box[4] = {0, 0, 1, 1};   // ((Triforce) where its picture is (alpha over 8), u0 v0 u1 v1: the map page fits that alone
 };
 std::deque<WheelIcon> wheel_icons;   // (the render thread alone adds; a deque keeps each one where it is)
 std::atomic<bool> wheel_worker{false};
@@ -10114,8 +10115,28 @@ void wheel_decode() {
         int ok = 0;
         const mkwvk::game_tex::Bntx::Entry* e = archive_ok ? archive.find(todo->tex.c_str()) : nullptr;
         mkwvk::game_tex::Image im;
-        if (e && archive.decode(*e, im) && (todo->rgba = (uint8_t*)malloc(im.rgba.size())))
+        bool got = e && archive.decode(*e, im);
+        while (got && (size_t)im.w * im.h > (size_t)2560 * 2048) {   // ((Triforce) the world map's 4608 x 3360: halved (a 2x2 box) till it is no larger
+            mkwvk::game_tex::Image half;
+            half.w = im.w / 2, half.h = im.h / 2, half.mask = im.mask, half.srgb = im.srgb;
+            half.rgba.resize((size_t)half.w * half.h * 4);
+            for (uint32_t y = 0; y < half.h; y++)
+                for (uint32_t x = 0; x < half.w; x++)
+                    for (int ch = 0; ch < 4; ch++) {
+                        const auto at = [&](uint32_t xx, uint32_t yy) { return (unsigned)im.rgba[((size_t)yy * im.w + xx) * 4 + ch]; };
+                        half.rgba[((size_t)y * half.w + x) * 4 + ch] = (unsigned char)((at(2 * x, 2 * y) + at(2 * x + 1, 2 * y) + at(2 * x, 2 * y + 1) + at(2 * x + 1, 2 * y + 1) + 2) / 4);
+                    }
+            im = std::move(half);
+        }
+        if (got && (todo->rgba = (uint8_t*)malloc(im.rgba.size()))) {
             memcpy(todo->rgba, im.rgba.data(), im.rgba.size()), todo->w = im.w, todo->h = im.h, ok = 1;
+            uint32_t x0 = im.w, y0 = im.h, x1 = 0, y1 = 0;
+            for (uint32_t y = 0; y < im.h; y++)
+                for (uint32_t x = 0; x < im.w; x++)
+                    if (im.rgba[((size_t)y * im.w + x) * 4 + 3] > 8) x0 = std::min(x0, x), x1 = std::max(x1, x + 1), y0 = std::min(y0, y), y1 = std::max(y1, y + 1);
+            if (x1 > x0 && y1 > y0)
+                todo->box[0] = (float)x0 / im.w, todo->box[1] = (float)y0 / im.h, todo->box[2] = (float)x1 / im.w, todo->box[3] = (float)y1 / im.h;
+        }
         if (ok && todo->gray)   // (its light alone, a little dimmed; its alpha kept)
             for (size_t i = 0, px = (size_t)todo->w * todo->h; i < px; i++) {
                 uint8_t* q = todo->rgba + 4 * i;
@@ -10130,6 +10151,8 @@ void wheel_decode() {
 
 static int wheel_waiting = 0;   // ((Triforce) the icons asked for and not yet decoded (n64_ready counts them)
 /// An icon's texture, nullptr until it is there (or when the files do not have it)
+/// ((Triforce) an icon's state: 0 not decoded yet (asked for), 1 there (box: where its picture is), 2 not in the files
+int wheel_icon_state(const RadialMenuTex& ic, float box[4]);
 ImTextureData* wheel_icon(const RadialMenuTex& ic) {
     if (!ic.file[0] || !ic.tex[0]) return nullptr;
     WheelIcon* found = nullptr;
@@ -10160,6 +10183,19 @@ ImTextureData* wheel_icon(const RadialMenuTex& ic) {
         free(found->rgba), found->rgba = nullptr;
     }
     return found->t;
+}
+int wheel_icon_state(const RadialMenuTex& ic, float box[4]) {
+    if (!wheel_icon(ic)) {   // (asked for, or not there)
+        for (WheelIcon& w : wheel_icons)
+            if (w.file == ic.file && w.tex == ic.tex && w.gray == (ic.gray != 0)) return w.state.load(std::memory_order_acquire) == 2 ? 2 : 0;
+        return 0;
+    }
+    for (WheelIcon& w : wheel_icons)
+        if (w.file == ic.file && w.tex == ic.tex && w.gray == (ic.gray != 0)) {
+            if (box) memcpy(box, w.box, sizeof w.box);
+            return 1;
+        }
+    return 0;
 }
 
 /// a count, size high, centred on c or (corner) with its bottom right at c, outlined so it reads over any icon: green full
@@ -10400,7 +10436,7 @@ struct N64Art {
     ImTextureData* t = nullptr;
 };
 static ImTextureData* n64_art(int which);
-constexpr int kN64Arts = 6;
+constexpr int kN64Arts = 9;
 /// ((Triforce) all the N64 menu's pictures read: until then nothing of it shows (as the N64's menu, late on a slow frame)
 static bool n64_art_ready() {
     for (int i = 0; i < kN64Arts; i++)
@@ -10408,9 +10444,11 @@ static bool n64_art_ready() {
     return true;
 }
 static ImTextureData* n64_art(int which) {
-    static N64Art art[kN64Arts];   // (4 Quest Status's page, 5 the Map's)
+    static N64Art art[kN64Arts];   // (4 Quest Status's page, 5 the Map's; 6 to 8 the Map's layers: its background, its menu frame
+                                   // over the world's map, its dungeon frame (draw_n64_map))
     static const char* const names[] = {"n64_equipment_frame", "n64_select_item_frame", "n64_name_box", "n64_name_box",
-                                        "n64_quest_frame", "n64_map_frame"};   // (2 and 3 the one name box, as the N64's)
+                                        "n64_quest_frame", "n64_map_frame", "n64_map_background", "n64_map_menu_frame",
+                                        "n64_map_dungeon_frame"};   // (2 and 3 the one name box, as the N64's)
     N64Art& a = art[which];
     int st = a.state.load(std::memory_order_acquire);
     if (st == 0) {
@@ -10494,7 +10532,7 @@ static void n64_frame(ui::Ctx& c, const N64Geom& g, int art_index, const char* t
     const float u = g.u;
     const ImVec2 mid = g.mid, A = g.A, B = g.B;
     ImDrawList* d = c.d;
-    ImTextureData* art = n64_art(art_index);   // ((Triforce) the painted page
+    ImTextureData* art = art_index >= 0 ? n64_art(art_index) : nullptr;   // ((Triforce) the painted page (-1: the page draws its own layers)
     if (art) grid_image(d, art->GetTexRef(), A, B, ImVec2(0, 0), ImVec2(1, 1), 16, 10);
     ImFont* strong = c.f.strong ? c.f.strong : c.f.body;
     if (strong) ui::text_mid_centre(c, strong, 34 * u, mid.x, A.y + 30 * u, ui::rgba(10, 10, 16, 255), title);
@@ -10964,11 +11002,207 @@ static void draw_n64_quest(ui::Ctx& c, int picked) {
     }
     n64_tab_cursor(c, g, picked, "To Map", "To Equipment", true);
 }
+/// ((Triforce) a file of the game's (from its romfs folder) there
+static bool map_file_there(const std::string& rel) {
+    std::error_code ec;
+    return std::filesystem::exists(game_assets::reader()->romfs + rel, ec);
+}
+/// ((Triforce) the Map page: where Link is (host->map_query HOS_MAP_WHERE), the game's own map of it (UI/CustomTex/Map:
+/// Field/<map>_00, a dungeon's floors Dungeon/<map>_<floor>_State00_Main or _Main, else its _Back), fitted to the page's field
+/// by where its picture is (a dungeon's by its _All's, so its floors stay in place); a dungeon's floors listed at the left, up
+/// and down choosing one (radial_menu_n64_map_floor_take)
 static void draw_n64_map(ui::Ctx& c, int picked) {
     const N64Geom g = n64_geom(c);
+    const float u = g.u;
     n64_tab_hover = picked == 98 ? 0 : picked == 99 ? 1 : -1;
-    n64_frame(c, g, 5, "MAP", ui::rgba(0xb7, 0x71, 0x73, 255));
-    if (n64_bare) return;
+    const auto P = [&](float x, float y) { return ImVec2(g.A.x + x * u, g.A.y + y * u); };
+    // ((Triforce) its layers, the art template's map/: the background; the world's map in the menu frame's opening (30..629 x
+    // 56..378); the menu frame; in a dungeon its frame, the floor's map in its box (220..521 x 115..350), its name in its top
+    // strip; then the title and the tabs (n64_frame, no art of its own)
+    const auto layer = [&](int i) {
+        if (ImTextureData* t = n64_art(i)) grid_image(c.d, t->GetTexRef(), g.A, g.B, ImVec2(0, 0), ImVec2(1, 1), 16, 10);
+    };
+    layer(6);
+    if (n64_bare) {
+        layer(7);
+        n64_frame(c, g, -1, "MAP", ui::rgba(0xb7, 0x71, 0x73, 255));
+        return;
+    }
+    // (the regions of the art template's map guides (N64 Menu Art Template/map_guides_*.png, the page's units): the world's map
+    // 80..590 x 65..360; in a dungeon its minimap 220..520 x 115..350, its floors' list centred at 140, its name strip and items'
+    // column in its panel)
+    ImVec2 f0 = P(30, 56), f1 = P(629, 378);
+    char where[96] = "";
+    const int age = host && host->map_query ? host->map_query(HOS_MAP_WHERE, where, (int)sizeof where) : 0;
+    static std::string place;
+    static std::vector<std::string> floors;   // (the dungeon's, lowest first; none a field's map)
+    static int floor_at = 0;
+    static bool field = false;
+    if (age && place != where) {
+        place = where, floors.clear(), field = map_file_there("UI/CustomTex/Map/Field/" + place + "_00.bntx.zs"), floor_at = 0;
+        static const char* const all[] = {"B3", "B2", "B1", "1F", "2F", "3F", "4F", "5F"};
+        for (const char* fl : all)
+            if (!field && map_file_there("UI/CustomTex/Map/Dungeon/" + place + "_" + fl + "_Back.bntx.zs")) floors.push_back(fl);
+        for (size_t i = 0; i < floors.size(); i++)
+            if (floors[i] == "1F") floor_at = (int)i;
+    }
+    if (!floors.empty()) floor_at = std::clamp(floor_at + radial_menu_n64_map_floor_take(), 0, (int)floors.size() - 1), f0 = P(220, 115), f1 = P(521, 350);
+    const auto fit = [&](const RadialMenuTex& t, const float* box) {   // (the picture's box fitted to the field, its shape kept)
+        ImTextureData* tex = wheel_icon(t);
+        if (!tex || tex->Width <= 0) return;
+        const float bw = (box[2] - box[0]) * tex->Width, bh = (box[3] - box[1]) * tex->Height;
+        if (bw <= 0 || bh <= 0) return;
+        const float k = std::min((f1.x - f0.x) / bw, (f1.y - f0.y) / bh), w = bw * k, h = bh * k;
+        const ImVec2 a((f0.x + f1.x - w) * 0.5f, (f0.y + f1.y - h) * 0.5f);
+        c.d->AddImage(tex->GetTexRef(), a, ImVec2(a.x + w, a.y + h), ImVec2(box[0], box[1]), ImVec2(box[2], box[3]));
+    };
+    const auto tex_of = [](const std::string& sub, const std::string& name) {
+        RadialMenuTex t{};
+        snprintf(t.file, sizeof t.file, "UI/CustomTex/Map/%s/%s.bntx.zs", sub.c_str(), name.c_str()), snprintf(t.tex, sizeof t.tex, "%s", name.c_str());
+        return t;
+    };
+    // (outside, or in a place of no map of its own: the world's map, the N64's way: a point on each place visited (the game's
+    // IsVisitLocation.<place>), where Link is the one that pulses; up and down go round the visited ones, their name below)
+    struct WorldPlace {
+        const char *key, *name;
+        float u, v;   // (on MapTexWorldAll_00, 0 to 1: just above its name on the game's labelled map; Hyrule Field on its big tree,
+                      // Lake Hylia on its house, the crater over the volcano's last doorway)
+    };
+    static const WorldPlace places[] = {
+        {"KokiriForest", "Kokiri Forest", 0.6196f, 0.6576f},     {"LostWood", "Lost Woods", 0.6947f, 0.6207f},
+        {"SacredForestMeadow", "Sacred Forest Meadow", 0.7776f, 0.6543f}, {"HyruleField", "Hyrule Field", 0.4593f, 0.5590f},
+        {"LonLonRanch", "Lon Lon Ranch", 0.3700f, 0.4745f},      {"Market", "Hyrule Castle Town", 0.4221f, 0.4062f},
+        {"HyruleCastle", "Hyrule Castle", 0.4048f, 0.3033f},     {"GanonCastle", "Ganon's Castle", 0.4048f, 0.3033f},
+        {"KakarikoVillage", "Kakariko Village", 0.6196f, 0.4344f}, {"Graveyard", "Graveyard", 0.7460f, 0.3651f},
+        {"DeathMountainTrail", "Death Mountain Trail", 0.5596f, 0.3163f}, {"GoronCity", "Goron City", 0.6646f, 0.2795f},
+        {"DeathMountainCrater", "Death Mountain Crater", 0.6117f, 0.1387f}, {"ZoraRiver", "Zora's River", 0.5880f, 0.5330f},
+        {"ZoraDomain", "Zora's Domain", 0.6923f, 0.5276f},       {"ZoraFountain", "Zora's Fountain", 0.7839f, 0.5037f},
+        {"LakeHylia", "Lake Hylia", 0.3653f, 0.7594f},           {"GerudoValley", "Gerudo Valley", 0.2484f, 0.5720f},
+        {"GerudoFortress", "Gerudo's Fortress", 0.2089f, 0.3857f}, {"HountedWasteland", "Haunted Wasteland", 0.1378f, 0.3597f},
+        {"DesertColossus", "Desert Colossus", 0.1678f, 0.2524f}};
+    constexpr int kPlaces = (int)(sizeof places / sizeof places[0]);
+    if (age && floors.empty()) {
+        RadialMenuTex t{};
+        snprintf(t.file, sizeof t.file, "UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2.bntx.zs"), snprintf(t.tex, sizeof t.tex, "MapTexWorldAll_00");
+        ImTextureData* tex = wheel_icon(t);
+        const std::string here_key = place.substr(0, place.rfind('_') == std::string::npos ? place.size() : place.rfind('_'));
+        static bool seen[kPlaces];
+        static int64_t seen_at = 0;
+        static int cursor = -1;
+        static std::string cursor_place;
+        if (prof_now() - seen_at > 1000000000LL) {   // (the visited places read again each second the page shows)
+            seen_at = prof_now();
+            for (int i = 0; i < kPlaces; i++) {
+                char k[64];
+                snprintf(k, sizeof k, "%s", places[i].key);
+                seen[i] = host->map_query(HOS_MAP_VISITED, k, (int)sizeof k) == 1 || here_key == places[i].key;
+            }
+        }
+        if (cursor_place != place) {   // (a new place: the cursor on it)
+            cursor_place = place, cursor = -1;
+            for (int i = 0; i < kPlaces; i++)
+                if (here_key == places[i].key) cursor = i;
+        }
+        if (const int st = radial_menu_n64_map_floor_take()) {   // (up and down: the next visited place round)
+            for (int n = 0; n < kPlaces; n++) {
+                cursor = ((cursor < 0 ? 0 : cursor) + (st > 0 ? kPlaces - 1 : 1)) % kPlaces;
+                if (seen[cursor]) break;
+            }
+        }
+        if (tex && tex->Width > 0) {   // (stretched to the opening, its parchment a little cut off above and below: the frame's edge
+                                        // over its top no more)
+            const float v0 = 0.06f, v1 = 0.95f, w = f1.x - f0.x, h = (f1.y - f0.y) / (v1 - v0);
+            const ImVec2 a(f0.x, f0.y - v0 * h);
+            c.d->AddImage(tex->GetTexRef(), f0, f1, ImVec2(0, v0), ImVec2(1, v1));
+            const float pulse = 0.5f + 0.5f * std::sin(prof_now() / 1e9f * 6.0f);
+            for (int i = 0; i < kPlaces; i++) {   // (blue, where Link is pulsing; the cursor's ringed in yellow)
+                if (!seen[i]) continue;
+                const ImVec2 p(a.x + places[i].u * w, a.y + places[i].v * h);
+                const bool here = here_key == places[i].key;
+                const float r = (here ? 6.0f + 2.0f * pulse : 5.0f) * u;
+                c.d->AddCircleFilled(ImVec2(p.x + 1.5f * u, p.y + 1.5f * u), r, ui::rgba(0, 0, 0, 150), 20);
+                c.d->AddCircleFilled(p, r, ui::rgba(70, 140, 245, 255), 20);
+                c.d->AddCircle(p, r, ui::rgba(15, 30, 70, 255), 20, 1.2f * u);
+                if (i == cursor) c.d->AddCircle(p, r + 5 * u, ui::kGoldHi, 24, 2.2f * u);
+            }
+        }
+        layer(7);
+        if (cursor >= 0 && seen[cursor] && picked != 98 && picked != 99) n64_name(c, g, places[cursor].name, true);
+    } else if (age && !floors.empty()) {
+        layer(7), layer(8);
+        {   // (the dungeon's name in its frame's top strip)
+            static const char* const named[][2] = {{"InsideTheDekuTree", "Inside the Deku Tree"}, {"DodongoCavern", "Dodongo's Cavern"},
+                                                   {"InsideJabuJabuBelly", "Jabu-Jabu's Belly"}, {"ForestTemple", "Forest Temple"},
+                                                   {"FireTemple", "Fire Temple"}, {"WaterTemple", "Water Temple"}, {"ShadowTemple", "Shadow Temple"},
+                                                   {"SpiritTemple", "Spirit Temple"}, {"BottomOfTheWell", "Bottom of the Well"},
+                                                   {"IceCavern", "Ice Cavern"}, {"GerudoTrainingGround", "Gerudo Training Ground"},
+                                                   {"GanonCastle", "Ganon's Castle"}};
+            std::string title = place;
+            for (const auto& n : named)
+                if (place == n[0]) title = n[1];
+            if (ImFont* tf = c.f.strong ? c.f.strong : c.f.body) {
+                const float px = 28 * u;
+                const ImVec2 ts = ui::size_of(tf, px, title.c_str()), at(P(402, 88).x - ts.x * 0.5f, P(402, 88).y - ts.y * 0.5f);
+                c.d->AddText(tf, px, ImVec2(at.x + 2 * u, at.y + 2 * u), ui::rgba(0, 0, 0, 200), title.c_str());
+                c.d->AddText(tf, px, at, ui::rgba(250, 250, 250, 255), title.c_str());
+            }
+        }
+        {   // (its items in the frame's boxes, as the N64's, from the bottom: its Map, Compass, Boss Key, small keys (their count
+            // at the key's bottom left, white, gray at none: the key always shown); the others not got not drawn)
+            static int have = 0;
+            static int64_t have_at = 0;
+            static std::string have_of;
+            if (have_of != place || prof_now() - have_at > 1000000000LL) {
+                char k[96];
+                snprintf(k, sizeof k, "%s", place.c_str());
+                have = host->map_query(HOS_MAP_DUNGEON_ITEMS, k, (int)sizeof k), have_of = place, have_at = prof_now();
+            }
+            static const char* const icons[4] = {"Item_Dungeon_Map", "Item_Dungeon_Compass", "Item_Dungeon_BossKey", "Item_Dungeon_SmallKey"};
+            static const float cy[4] = {317, 260, 200, 142};
+            const int keys = have >= 0 ? have >> 8 & 255 : 0;
+            for (int i = 0; i < 4 && have >= 0; i++) {
+                if (i < 3 && !(have >> i & 1)) continue;
+                RadialMenuTex t{};
+                snprintf(t.file, sizeof t.file, "UI/Tex/Icon/%s.bntx.zs", icons[i]), snprintf(t.tex, sizeof t.tex, "%s", icons[i]);
+                const ImVec2 m = P(562, cy[i]);
+                const float is = 46 * u;
+                if (ImTextureData* tex = wheel_icon(t)) c.d->AddImage(tex->GetTexRef(), ImVec2(m.x - is * 0.5f, m.y - is * 0.5f), ImVec2(m.x + is * 0.5f, m.y + is * 0.5f));
+                if (i == 3) if (ImFont* kf = c.f.strong ? c.f.strong : c.f.body) {
+                    char n[8];
+                    snprintf(n, sizeof n, "%d", keys);
+                    const float px = 20 * u;
+                    const ImVec2 ns = ui::size_of(kf, px, n), at(m.x - is * 0.5f, m.y + is * 0.5f - ns.y);
+                    c.d->AddText(kf, px, ImVec2(at.x + 1.5f * u, at.y + 1.5f * u), ui::rgba(0, 0, 0, 220), n);
+                    c.d->AddText(kf, px, at, keys > 0 ? ui::rgba(255, 255, 255, 255) : ui::rgba(150, 150, 150, 255), n);
+                }
+            }
+        }
+        const std::string fl = floors[(size_t)floor_at];
+        float all_box[4] = {0, 0, 1, 1};
+        const RadialMenuTex all = tex_of("Dungeon", place + "_All");
+        const int all_state = map_file_there(std::string("UI/CustomTex/Map/Dungeon/") + place + "_All.bntx.zs") ? wheel_icon_state(all, all_box) : 2;
+        RadialMenuTex main = tex_of("Dungeon", place + "_" + fl + "_State00_Main");
+        if (!map_file_there(std::string(main.file))) main = tex_of("Dungeon", place + "_" + fl + "_Main");
+        if (!map_file_there(std::string(main.file))) main = tex_of("Dungeon", place + "_" + fl + "_Back");
+        float own_box[4];
+        if (wheel_icon_state(main, own_box) == 1 && all_state != 0) fit(main, all_state == 1 ? all_box : own_box);
+        ImFont* font = c.f.strong ? c.f.strong : c.f.body;   // (the floors, the highest at the top; the shown one gold, framed)
+        if (font) {
+            const float px = 26 * u, step = 40 * u, x = g.A.x + 140 * u;
+            const float top = g.A.y + 240 * u - step * (floors.size() - 1) * 0.5f;   // (the floors' column: 120..360, centred)
+            for (size_t i = 0; i < floors.size(); i++) {
+                const size_t k = floors.size() - 1 - i;
+                const ImVec2 ts = ui::size_of(font, px, floors[k].c_str());
+                const ImVec2 at(x - ts.x * 0.5f, top + step * i - ts.y * 0.5f);
+                const bool on = (int)k == floor_at;
+                if (on) c.d->AddRect(ImVec2(x - 30 * u, at.y - 4 * u), ImVec2(x + 30 * u, at.y + ts.y + 4 * u), ui::kGoldHi, 4 * u, 0, 2 * u);
+                c.d->AddText(font, px, ImVec2(at.x + 2 * u, at.y + 2 * u), ui::rgba(0, 0, 0, 200), floors[k].c_str());
+                c.d->AddText(font, px, at, on ? ui::kGoldHi : ui::rgba(230, 230, 230, 255), floors[k].c_str());
+            }
+        }
+    }
+    else layer(7);
+    n64_frame(c, g, -1, "MAP", ui::rgba(0xb7, 0x71, 0x73, 255));
     n64_tab_cursor(c, g, picked, "To Select Item", "To Quest Status", false);
 }
 /// ((Triforce) the N64 menu at an open: true once every page's icons are read (all four drawn unseen until then); its frames

@@ -1010,6 +1010,8 @@ int radial_menu_n64_quest_ghost(int i, RadialMenuTex *out) {
     out->gray = i >= 16;
     return 1;
 }
+std::atomic<int> g_map_floor_step{0};
+int radial_menu_n64_map_floor_take(void) { return g_map_floor_step.exchange(0, std::memory_order_relaxed); }
 void radial_menu_n64_staff(RadialMenuTex *out) { common_tex(out, "OcarinaGlowScore_00"); }
 const char *radial_menu_n64_upgrade_label(int i) {
     RadialMenuTex t;
@@ -1309,6 +1311,10 @@ int radial_menu_pad(uint64_t *buttons, int32_t left[2], int32_t right[2], int wa
         if (dir < 0) w.n64_dir = -1;
         else if (dir != w.n64_dir || now >= w.n64_next) {
             w.n64_next = now + (dir != w.n64_dir ? 350000000ull : 120000000ull), w.n64_dir = dir;
+            if (page == 3 && (dir == 0 || dir == 2)) {   // ((Triforce) the Map: up and down a dungeon's floors (vk_menu.cpp draw_n64_map)
+                g_map_floor_step.fetch_add(dir == 0 ? 1 : -1, std::memory_order_relaxed);
+                radial_menu_nav_sound(3);
+            }
             const auto filled = [&](int cell) {   // (a cell with something owned in it)
                 if (gear) {
                     int wearable;
