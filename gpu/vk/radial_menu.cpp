@@ -1010,8 +1010,12 @@ int radial_menu_n64_quest_ghost(int i, RadialMenuTex *out) {
     out->gray = i >= 16;
     return 1;
 }
-std::atomic<int> g_map_floor_step{0};
-int radial_menu_n64_map_floor_take(void) { return g_map_floor_step.exchange(0, std::memory_order_relaxed); }
+// ((Triforce) the Map page's field (vk_menu.cpp draw_n64_map): the stick's pushes in it (its way + 1), the way it came in from a
+// tab (1 the left, 2 the right), and its leaving to a tab, the renderer's (1 the left, 2 the right)
+std::atomic<int> g_map_move{0}, g_map_enter{0}, g_map_exit{0};
+int radial_menu_n64_map_move_take(void) { return g_map_move.exchange(0, std::memory_order_relaxed); }
+int radial_menu_n64_map_enter_take(void) { return g_map_enter.exchange(0, std::memory_order_relaxed); }
+void radial_menu_n64_map_exit(int side) { g_map_exit.store(side, std::memory_order_relaxed); }
 void radial_menu_n64_staff(RadialMenuTex *out) { common_tex(out, "OcarinaGlowScore_00"); }
 const char *radial_menu_n64_upgrade_label(int i) {
     RadialMenuTex t;
@@ -1308,13 +1312,11 @@ int radial_menu_pad(uint64_t *buttons, int32_t left[2], int32_t right[2], int wa
         // the left, from the right tab from the right; a page with no cells: its other tab) and away turns the page
         if (cur < 0 && sx * sx + sy * sy > 0.25f && std::fabs(sx) > 0.35f) dir = sx > 0 ? 1 : 3;
         bool turned = false;
+        if (page == 3 && cur >= 0)   // ((Triforce) the Map's field left past its edge: that side's tab
+            if (const int side = g_map_exit.exchange(0, std::memory_order_relaxed)) cur = side == 1 ? -1 : -2;
         if (dir < 0) w.n64_dir = -1;
         else if (dir != w.n64_dir || now >= w.n64_next) {
             w.n64_next = now + (dir != w.n64_dir ? 350000000ull : 120000000ull), w.n64_dir = dir;
-            if (page == 3 && (dir == 0 || dir == 2)) {   // ((Triforce) the Map: up and down a dungeon's floors (vk_menu.cpp draw_n64_map)
-                g_map_floor_step.fetch_add(dir == 0 ? 1 : -1, std::memory_order_relaxed);
-                radial_menu_nav_sound(3);
-            }
             const auto filled = [&](int cell) {   // (a cell with something owned in it)
                 if (gear) {
                     int wearable;
@@ -1334,7 +1336,13 @@ int radial_menu_pad(uint64_t *buttons, int32_t left[2], int32_t right[2], int wa
                 }
                 return -1;
             };
-            if (gear && cur >= 20) {   // (on an upgrade: up and down its column, right into the gear's row, left its tab)
+            if (page == 3) {   // ((Triforce) the Map: from a tab into its field (the renderer moves in it, and out to a tab past its edge)
+                if (cur >= 0) g_map_move.store(dir + 1, std::memory_order_relaxed), radial_menu_nav_sound(3);
+                else if ((cur == -1 && dir == 1) || (cur == -2 && dir == 3))
+                    g_map_enter.store(cur == -1 ? 1 : 2, std::memory_order_relaxed), g_map_exit.store(0, std::memory_order_relaxed), cur = 0,
+                    radial_menu_nav_sound(3);
+                else if (dir == 1 || dir == 3) turn(dir == 3), turned = true, w.n64_next = now + 350000000ull;
+            } else if (gear && cur >= 20) {   // (on an upgrade: up and down its column, right into the gear's row, left its tab)
                 const int row = cur - 20;
                 if (dir == 0 || dir == 2) {
                     for (int r = row + (dir == 2 ? 1 : -1); r >= 0 && r < 4; r += dir == 2 ? 1 : -1)

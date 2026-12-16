@@ -2193,6 +2193,10 @@ static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components
     const int64_t now = hos_now_ns();
     __atomic_store_n(&flight_player_seen, now, __ATOMIC_RELAXED);
     {
+        void hos_oot_map_tick(void);   /* ((Triforce) host/oot_map.c: the way into his room he came by, for the Map page */
+        hos_oot_map_tick();
+    }
+    {
         const uint64_t events = oot_singleton(c, OOT_EVENTMGR_SLOT);
         __atomic_store_n(&flight_event_playing, events && recomp_load64(c, events + 104) ? 1 : 0, __ATOMIC_RELAXED);
     }

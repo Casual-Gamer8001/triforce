@@ -1519,6 +1519,14 @@ def ship_state_list(out):
     print("the shipped pipeline state list: %d pipelines" % ((os.path.getsize(src) - 12) // 528), flush=True)
 
 
+def n64_map_data(out, romfs):
+    """(Triforce) the N64 menu's Map page's dungeon data (scripts/n64_map/map_data.py): floors, chests, boss rooms, from this
+    game's own map screen's data into <out>/n64_map. Without it the page shows the floors' maps alone"""
+    tool = os.path.join(ROOT, "scripts", "n64_map", "map_data.py")
+    if os.path.exists(tool) and run(PY + [tool, out, "--romfs", romfs], check=False, output=sys.stderr):
+        print("The Map page's dungeon data was not made: no chests or boss room on it", flush=True)
+
+
 def ship_triforce_assets(out):
     """(Triforce, v0.5.0) Triforce's own files the game reads beside it (assets/triforce_assets: the Mods screen's mask, CC BY 4.0,
     its credits in CREDITS.txt), as <out>/triforce_assets. None is a game file. Without them the game runs as before: the Mask
@@ -3797,6 +3805,7 @@ def main(a=None):
     seed_pipelines(out)
     ship_state_list(out)
     ship_triforce_assets(out)
+    n64_map_data(out, romfs)
     language = os.path.join(out, "language.txt")   # (the same text as host/nn_applet.c writes)
     with open(language, "w", encoding="utf-8", newline="\n") as f:
         f.write("# The game's language. Change the line below to one of the codes listed here, save, and start the game again.\n\n%s\n\n" % a.language)
