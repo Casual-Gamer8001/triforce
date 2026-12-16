@@ -22,6 +22,7 @@ int oot_aim_boomerang(void);   /* (the item on his button is the boomerang) */
 int oot_scene_camera(uint64_t state);   /* (1 the camera following Link, 2 the events', 0 another) */
 void oot_hide_link(uint64_t actor);
 int oot_face_link(uint64_t actor, float s, float co);
+void oot_hold_link_yaw(uint64_t actor, double yaw);   /* (his facing, turn yaws, rotation and physics: radians, atan2 of x, z) */
 uint64_t oot_link_body(uint64_t actor, uint64_t *rec_out);
 void oot_link_names(char names[512]);
 int oot_names_aim(const char *names, int item);

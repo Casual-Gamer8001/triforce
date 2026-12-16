@@ -426,6 +426,9 @@ enum { HOS_OPT_OCARINA_STICK = 470 };
 /* ((Triforce) the game's own Ocarina Controls, told by the host (host/oot_pad.c): 1 Classic ("Performance"), 0 Normal ("Game");
    the N64 menu's songs' notes drawn with its buttons */
 enum { HOS_OPT_OCARINA_CLASSIC = 471 };
+/* ((Triforce) HOS_OPT_ESS_TURN: the ESS Turning row, with R Stick Mode C Buttons (1 on): a push of the left stick too small to walk
+   turns Link in place, the N64's ESS steps (host/oot_ess.c) */
+enum { HOS_OPT_ESS_TURN = 510 };   /* (past NetPlay's 480..504) */
 /* ((Triforce) NetPlay's Settings rows, the lobby we make (host/netplay.c NP_CREATE, NP_EV_LOBBY_PLAY): HOS_OPT_NP_FRIENDLY_FIRE 0 Off,
    1 On; HOS_OPT_NP_SCALING (the Enemy HP row) and the five after it (enemy damage and speed; boss HP, damage and speed): a setting in
    hundredths, 0 (Default, the game's own) to 1000 by 5; HOS_OPT_NP_ENEMY_SCALE_MODE and HOS_OPT_NP_BOSS_SCALE_MODE (the Enemy and

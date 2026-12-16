@@ -107,7 +107,7 @@ int oot_face_link(uint64_t actor, float s, float co) {
 }
 /* Link turned to yaw (radians, atan2 of x, z): his facing, its yaws in component 107 (+0x102c, +0x18c4, +0x18c8), his actor's
    rotation and his physics record's */
-static void hold_link_yaw(uint64_t actor, double yaw) {
+void oot_hold_link_yaw(uint64_t actor, double yaw) {
     const double fx = sin(yaw), fz = cos(yaw);
     if (!oot_face_link(actor, (float)fx, (float)fz)) return;
     const uint64_t comps = oot_game_ptr(actor + 0x270), c107 = comps ? oot_game_ptr(comps + 107 * 8) : 0;
@@ -179,7 +179,7 @@ static void flat_fp_camera(Ctx *c) {
     g_fp_yaw_deg = yaw * 180 / M_PI;
     if (oot_game_paused()) return;
     oot_hide_link(actor);
-    hold_link_yaw(actor, yaw);
+    oot_hold_link_yaw(actor, yaw);
 }
 
 /* ---- the Aim view row's First person (host/radial_menu_game.c: the C buttons, aiming a ranged item without ZL): the gameplay
@@ -216,7 +216,7 @@ void oot_hold_facing_now(void) {
         return;
     }
     if (!held) held_yaw = atan2(rot[2], rot[0]), held = 1;
-    hold_link_yaw(actor, held_yaw);
+    oot_hold_link_yaw(actor, held_yaw);
 }
 
 /* the gameplay camera's view's height in degrees (up positive), as it updates: host/radial_menu_game.c's aim back level. 1 when

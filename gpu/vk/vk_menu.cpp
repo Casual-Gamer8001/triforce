@@ -1758,6 +1758,8 @@ MENU_HINTS(hn_menu_1998, 0, "Start opens the game's own menu.",
            "Start opens a recreation of the N64's Start menu in place of the game's own (Select Item and Equipment), over the "
            "frozen game. Its items' look is kept on the D-Pad, the C Buttons and the Radial Menu.")
 MENU_HINTS(hn_aim_view, 0, "NX2 style over-the-shoulder aiming.", "N64 style first person aiming.")
+MENU_HINTS(hn_ess_turn, 0, "The left stick's smallest push is walking, as in the game.",
+           "N64 style: the left stick's smallest push turns Link in place, in steps, toward its way.")
 MENU_HINTS(hn_right_handed, 0, "Link is left-handed, as in the game.",
            "Link holds his sword (main hand) and what he uses in his right hand, and his shield (off hand) on his left arm: his "
            "moves and stances are mirrored, his body is not.")
@@ -3296,6 +3298,8 @@ Row rows[] = {
      "The quick inventory menu on L and R.", hn_item_overlay, false, true},
     {TAB_GAMEPLAY, "Projectile Aim Style", &opts.aim_view, 0, 1, 1, tx_aim_view,   // ((Triforce) host/oot_first_person.c aim_fp_camera)
      "How Link aims a ranged item with the C Buttons.", hn_aim_view, false, true, -1, false, "aim_view"},
+    {TAB_GAMEPLAY, "ESS Turning", &opts.ess_turn, 0, 1, 1, tx_onoff,   // ((Triforce) host/oot_ess.c
+     "A light push of the left stick turns Link in place.", hn_ess_turn, false, true, -1, false, "ess_turn"},
     {TAB_GAMEPLAY, "Right handed Link", &opts.right_handed, 0, 1, 1, tx_onoff,
      "Which hand Link holds his sword in.", hn_right_handed, false, true},
     {TAB_GAMEPLAY, "Ledge Jump", &opts.ledge_jump, 0, 1, 1, tx_ledge_jump,   // ((Triforce) host/oot_ledge_jump.c)
@@ -4523,6 +4527,7 @@ bool row_shown(int i) {
            (rows[i].value != &opts.rstick_mode || !vk_xr_head_active()) &&
            (rows[i].value != &opts.radial_dpad || !vk_xr_head_active() || vk_xr_pad_buttons()) &&
            (rows[i].value != &opts.aim_view || menu_rstick_c()) &&   // ((Triforce) with the C buttons alone
+           (rows[i].value != &opts.ess_turn || menu_rstick_c()) &&
            // ((Triforce) HUD placement on a 16:9 or wider picture (host/hos_wide_ui.c leaves a narrower one), Custom's rows with it)
            ((rows[i].value != &opts.hud_placement && !hud_custom_row(rows[i].value)) ||
             (output_picture_of(opts.output_res, opts.ultrawide).w >= output_picture_of(opts.output_res, opts.ultrawide).h * (16.0 / 9.0) * 0.99 &&

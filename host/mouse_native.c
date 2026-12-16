@@ -244,6 +244,12 @@ void hos_mouse_camera(uint64_t cam) {
             target_ok = 0;   /* (the mouse starts again from it) */
         }
     }
+    {   /* ((Triforce) the R Stick Mode C buttons' follow camera, the N64's: the view eased round behind Link (host/oot_camera_follow.c) */
+        int hos_oot_camera_follow(uint64_t cam);
+        void hos_oot_ess_frame(void);   /* (ESS Turning's steps, host/oot_ess.c) */
+        if (!settling_now) hos_oot_ess_frame();
+        if (looks_like_camera(cam) && !settling_now && hos_oot_camera_follow(cam)) target_ok = 0;
+    }
     /* (no recording written or played: as before, the mouse camera's row first, and nothing of the guest's read while it is
        off. With one, every update goes through it, the native camera on or not) */
     const int recorded = hos_input_movie_active();

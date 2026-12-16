@@ -2198,6 +2198,10 @@ static void npad_states(Ctx *c) {
             void hos_oot_shield_pad(uint64_t *buttons, int32_t stick[4]);
             hos_oot_shield_pad(&buttons, stick);
         }
+        {   /* ((Triforce) ESS Turning: a push of the left stick too small to walk kept from the game, Link turned instead (host/oot_ess.c) */
+            void hos_oot_ess_pad(uint64_t buttons, int32_t stick[4]);
+            hos_oot_ess_pad(buttons, stick);
+        }
         {   /* ((Triforce) the item carousel's presses (item_choice_buttons), by the L and R the game is given: a Toggle's second
                press closes the row in this report, with no press in it. After the toggles, so none latches them */
             const int item_row = item_row_live && (buttons & ((1ULL << B_L) | (1ULL << B_R))) != 0;
