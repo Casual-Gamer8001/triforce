@@ -3217,9 +3217,14 @@ void run(void *) {
     XrSwapchain swapchain = XR_NULL_HANDLE, hud_swapchain = XR_NULL_HANDLE;   // (the HUD's panel's own)
     std::vector<XrSwapchainImageVulkanKHR> images, hud_images;
     bool hud_has = false;
-    VkCommandPool pool = VK_NULL_HANDLE;
-    VkCommandBuffer cb = VK_NULL_HANDLE;
-    VkFence fence = VK_NULL_HANDLE;
+    VkCommandPool pool = VK_NULL_HANDLE, hud_pool = VK_NULL_HANDLE;
+    VkCommandBuffer cb = VK_NULL_HANDLE, hud_cb = VK_NULL_HANDLE;
+    VkFence fence = VK_NULL_HANDLE, hud_fence = VK_NULL_HANDLE;
+    // ((Triforce VR) the copies into the swapchains not waited for on the CPU: the headset's frame ends at once, at its own rate
+    // (a wait behind the game's GPU work on a shared queue held it to a few frames a second, which the runtime then throttled,
+    // Meta's to a half or a quarter: the eyes' pictures held over many refreshes, seen as crossed). Each copy's fence is looked
+    // at, not waited on, at the next frame; the box read stays the game's no more only once both are done
+    bool copy_busy = false, hud_busy = false;
     // the swapchain is the window's size, known at the first capture
     const auto make_swapchain = [&]() -> bool {
         uint32_t w = x.want_w.load(), h = x.want_h.load();
@@ -3267,6 +3272,10 @@ void run(void *) {
         vkAllocateCommandBuffers(x.device, &ai, &cb);
         VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
         vkCreateFence(x.device, &fi, nullptr, &fence);
+        vkCreateCommandPool(x.device, &pi, nullptr, &hud_pool);
+        ai.commandPool = hud_pool;
+        vkAllocateCommandBuffers(x.device, &ai, &hud_cb);
+        vkCreateFence(x.device, &fi, nullptr, &hud_fence);
         x.ready.store(true, std::memory_order_release);
         rt_log("vr: swapchain made: %ux%u, %u images, format %lld, queue %u of family %u; the screen %.2f m away",
                x.width, x.height, n, (long long)format, x.queue_index, x.family, x.screen_distance);
@@ -3410,13 +3419,23 @@ void run(void *) {
             controls.read(session, space, fs.predictedDisplayTime, head_now);
         }
 
+        if (copy_busy && (vkWaitForFences)(x.device, 1, &fence, VK_TRUE, 0) == VK_SUCCESS)
+            (vkResetFences)(x.device, 1, &fence), copy_busy = false;
+        if (hud_busy && (vkWaitForFences)(x.device, 1, &hud_fence, VK_TRUE, 0) == VK_SUCCESS)
+            (vkResetFences)(x.device, 1, &hud_fence), hud_busy = false;
         int slot = -1;
         uint64_t value = 0;
         Drawn drawn;
-        if (swapchain) {
+        if (swapchain && !copy_busy && !hud_busy) {   // (a new picture only once the last copies are done, and only one the game
+                                                      // has finished on the GPU: no copy waits behind its work)
+            uint64_t reached = 0;
+            (vkGetSemaphoreCounterValue)(x.device, x.timeline, &reached);
             std::lock_guard<std::mutex> lk(x.mu);
-            if (x.latest >= 0 && x.box_value[x.latest] > shown)
-                slot = x.latest, value = x.box_value[slot], drawn = x.box_drawn[slot], x.reading = slot;
+            x.reading = -1;
+            for (int i = 0; i < 3; i++)   // (the newest the GPU has finished: the latest may still be drawing, as in the pause menu's)
+                if (x.box_value[i] > shown && x.box_value[i] <= reached && (slot < 0 || x.box_value[i] > value))
+                    slot = i, value = x.box_value[i];
+            if (slot >= 0) drawn = x.box_drawn[slot], x.reading = slot;
         }
         // a box into the next image of a swapchain on VR's queue, after the present that wrote it (its timeline value)
         const auto copy_into = [&](XrSwapchain target, std::vector<XrSwapchainImageVulkanKHR> &imgs, VkImage from) -> bool {
@@ -3431,32 +3450,30 @@ void run(void *) {
             }
             if (XR_FAILED(ar) || XR_FAILED(x.xrWaitSwapchainImage(target, &wait))) return false;
             const VkImage dst = imgs[index].image;
-            (vkResetCommandPool)(x.device, pool, 0);
+            (vkResetCommandPool)(x.device, hud_pool, 0);
             VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
             bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-            (vkBeginCommandBuffer)(cb, &bi);
-            barrier_direct(cb, dst, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+            (vkBeginCommandBuffer)(hud_cb, &bi);
+            barrier_direct(hud_cb, dst, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
             VkImageCopy c{};
             c.srcSubresource = c.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
             c.extent = {x.width, x.height, 1};
-            (vkCmdCopyImage)(cb, from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
-            barrier_direct(cb, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-            (vkEndCommandBuffer)(cb);
+            (vkCmdCopyImage)(hud_cb, from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+            barrier_direct(hud_cb, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+            (vkEndCommandBuffer)(hud_cb);
             VkSemaphoreSubmitInfo w{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
             w.semaphore = x.timeline, w.value = value, w.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
             VkCommandBufferSubmitInfo cbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
-            cbi.commandBuffer = cb;
+            cbi.commandBuffer = hud_cb;
             VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
             si.waitSemaphoreInfoCount = 1, si.pWaitSemaphoreInfos = &w;
             si.commandBufferInfoCount = 1, si.pCommandBufferInfos = &cbi;
             XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
             {
                 QueueHold qh(x.shared_queue, qh_submit);
-                (vkQueueSubmit2)(x.queue, 1, &si, fence);
+                hud_busy = (vkQueueSubmit2)(x.queue, 1, &si, hud_fence) == VK_SUCCESS;
                 x.xrReleaseSwapchainImage(target, &rel);
             }
-            (vkWaitForFences)(x.device, 1, &fence, VK_TRUE, UINT64_MAX);
-            (vkResetFences)(x.device, 1, &fence);
             return true;
         };
         if (slot >= 0 && (drawn.hud || drawn.menu) && hud_swapchain)
@@ -3500,18 +3517,18 @@ void run(void *) {
                 XrSwapchainImageReleaseInfo rel{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
                 {
                     QueueHold qh(x.shared_queue, qh_submit);
-                    (vkQueueSubmit2)(x.queue, 1, &si, fence);
+                    copy_busy = (vkQueueSubmit2)(x.queue, 1, &si, fence) == VK_SUCCESS;
                     x.xrReleaseSwapchainImage(swapchain, &rel);
                 }
-                (vkWaitForFences)(x.device, 1, &fence, VK_TRUE, UINT64_MAX);
-                (vkResetFences)(x.device, 1, &fence);
                 have_image = true;
                 shown = value;
                 shown_drawn = drawn;
                 copies++;
             }
-            std::lock_guard<std::mutex> lk(x.mu);
-            x.reading = -1;
+            if (!copy_busy && !hud_busy) {   // (else the box stays read till its copies are done: the next frame's look)
+                std::lock_guard<std::mutex> lk(x.mu);
+                x.reading = -1;
+            }
         }
 
         // the screen: VR_SCREEN_SIZE degrees of the view wide, screen_distance away, an arc of a cylinder around
@@ -4488,6 +4505,7 @@ extern "C" void vk_xr_capture(VkCommandBuffer cb, VkImage window, VkExtent2D ext
             if (c != x.reading && c != x.latest) slot = c;
         }
         if (slot < 0) return;
+        x.box_value[slot] = 0;   // ((Triforce VR) being drawn again: no older picture of it to take till it is done (vk_xr_captured))
         x.next_slot = (slot + 1) % 3;
     }
     // the head's view: the game's picture (without the window's menu, which the screen shows) with the pose the last
