@@ -529,7 +529,7 @@ static const struct { const char *key; uint16_t bit; } rule_keys[] = {
     {"sync_ammo", NP_SYNC_AMMO}, {"sync_bottles", NP_SYNC_BOTTLES}, {"sync_masks", NP_SYNC_MASKS}, {"sync_rupees", NP_SYNC_RUPEES}};
 
 static void load(void) {   /* (under lock) */
-    snprintf(fields[HOS_NETPLAY_ADDRESS], 128, "127.0.0.1");
+    snprintf(fields[HOS_NETPLAY_ADDRESS], 128, "%s", HOS_NETPLAY_DEFAULT_ADDRESS);   /* (the official server) */
     snprintf(fields[HOS_NETPLAY_PORT], 8, "%d", NP_DEFAULT_PORT);
     snprintf(fields[HOS_NETPLAY_NAME], NP_NAME + 1, "Player");
     char path[MAX_PATH + 16], line[256];

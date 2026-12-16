@@ -2513,6 +2513,7 @@ constexpr char kNetLobby[] = "Lobby name";
 constexpr char kNetPassword[] = "Lobby password";
 constexpr char kNetName[] = "Player name";
 constexpr char kNetConnect[] = "Connection";
+constexpr char kNetRestore[] = "Restore Default Server";   // ((Triforce) the official server's address and port again
 // ((Triforce) Host: a session served from this PC (host/netplay_host.c) and joined; pressed again, ended for everyone
 constexpr char kNetHost[] = "Host";
 // ((Triforce) Self Host: our session's connect code (shown, not typed), another's typed in, and Join
@@ -3398,6 +3399,9 @@ Row rows[] = {
     {TAB_NETPLAY, kNetAddress, nullptr, 0, 0, 0, nullptr,
      "The co-op server's address: an IP address or a host name. Select it and type; Enter keeps it, Esc leaves it as it was."},
     {TAB_NETPLAY, kNetPort, nullptr, 0, 0, 0, nullptr, "The co-op server's port (27620 unless its host chose another)."},
+    {TAB_NETPLAY, kNetRestore, nullptr, 0, 0, 0, nullptr,
+     "Sets the server address and port back to the official co-op server's (" HOS_NETPLAY_DEFAULT_ADDRESS ", port "
+     HOS_NETPLAY_DEFAULT_PORT ")."},
     {TAB_NETPLAY, kNetLobby, nullptr, 0, 0, 0, nullptr,
      "The lobby to join. The first player to join a name makes that lobby, with their password; the others give the same name "
      "and password."},
@@ -6339,7 +6343,9 @@ bool np_page_row_shown(const Row& r) {
 bool net_row_shown(const Row& r) {
     if (r.heading) return true;
     const bool self = opts.np_server_type == 1;
-    if (r.name == kNetAddress || r.name == kNetPort || r.name == kNetLobby || r.name == kNetPassword || r.name == kNetConnect) return !self;
+    if (r.name == kNetAddress || r.name == kNetPort || r.name == kNetRestore || r.name == kNetLobby || r.name == kNetPassword ||
+        r.name == kNetConnect)
+        return !self;
     if (r.name == kNetHost) return self;
     if (r.name == kNetCode || r.name == kNetJoinCode || r.name == kNetJoin) {
         const bool hosting = net_usable() && host->netplay(HOS_NETPLAY_HOSTING, 0, nullptr, 0) == 1;
@@ -6463,6 +6469,8 @@ float row_value_cell(ui::Ctx& c, const Row& r, ImVec2 va, ImVec2 vb, bool select
             if (net_edit == nf) v += "_";
             else if (v.empty()) v = nf == HOS_NETPLAY_PASSWORD ? "None" : "Not set";
             choice_cell(c, va, vb, v, selected, false, false, !net_usable() || net_field_locked(nf));
+        } else if (r.name == kNetRestore) {
+            action_cell(c, va, vb, "Restore", selected, !net_usable() || net_field_locked(HOS_NETPLAY_ADDRESS));
         } else if (r.name == kNetConnect) {
             const int st = net_state();
             action_cell(c, va, vb, st == HOS_NETPLAY_IN_LOBBY ? "Leave" : st == HOS_NETPLAY_CONNECTING ? "Cancel" : "Connect", selected,
@@ -15383,6 +15391,14 @@ void menu_tick() {
             if (net_usable())
                 host->netplay(net_state() == HOS_NETPLAY_OFF || net_state() == HOS_NETPLAY_FAILED ? HOS_NETPLAY_JOIN_CODE : HOS_NETPLAY_DISCONNECT,
                               0, nullptr, 0);
+            press[7] = false, changed = true;
+        }
+        else if (press[7] && r.name == kNetRestore) {   // ((Triforce) NetPlay: the official server's address and port again
+            if (net_usable() && !net_field_locked(HOS_NETPLAY_ADDRESS)) {
+                char a[] = HOS_NETPLAY_DEFAULT_ADDRESS, p[] = HOS_NETPLAY_DEFAULT_PORT;
+                host->netplay(HOS_NETPLAY_SET, HOS_NETPLAY_ADDRESS, a, (int)sizeof a);
+                host->netplay(HOS_NETPLAY_SET, HOS_NETPLAY_PORT, p, (int)sizeof p);
+            }
             press[7] = false, changed = true;
         }
         else if (press[7] && r.name == kNetHost) {   // ((Triforce) NetPlay: host and join, or end the session

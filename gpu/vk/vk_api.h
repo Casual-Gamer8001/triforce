@@ -645,6 +645,9 @@ enum { HOS_MAP_WHERE, HOS_MAP_VISITED, HOS_MAP_DUNGEON_ITEMS,
        HOS_MAP_KEY,     /* (a chest of the dungeon Link is in opened, live (its placement's decimal id in text): 1, 0 not, -1 not known) */
        HOS_MAP_LINK,    /* (Link's place and facing into text, "x y z fx fz": 1, 0 not known) */
        HOS_MAP_ENTRANCE };   /* (the way into his room he last came through, and his facing then, as HOS_MAP_LINK: 1, 0 none) */
+/* ((Triforce) NetPlay's official co-op server: the address and port Global starts with, and its Restore Default Server row's */
+#define HOS_NETPLAY_DEFAULT_ADDRESS "43.224.183.18"
+#define HOS_NETPLAY_DEFAULT_PORT "27620"
 enum { HOS_NETPLAY_GET, HOS_NETPLAY_SET, HOS_NETPLAY_CONNECT, HOS_NETPLAY_DISCONNECT, HOS_NETPLAY_STATUS, HOS_NETPLAY_SEED,
        HOS_NETPLAY_SEED_GET, HOS_NETPLAY_TP_PICK, HOS_NETPLAY_TP_GO, HOS_NETPLAY_TP_LINE,
        HOS_NETPLAY_PLAY,   /* ((Triforce) the lobby's settings: -1 none (not in a lobby), 0 ours (we are its host), 1 another's: text gets
