@@ -2583,6 +2583,9 @@ Row rows[] = {
      "Virtual Desktop, WiVRn or Monado) runs as the game starts; the window then shows this style made from the headset's "
      "eyes.",
      hn_view3d, false, true},
+    {TAB_DISPLAY, "Start in VR", &opts.vr_start, 0, 1, 1, tx_onoff,   // ((Triforce VR) host/hos_main.c vr_start_switch
+     "Whether the game starts in VR when a VR server runs. Off: the flat screen always, with no VR notice at the start. "
+     "Needs a restart.", nullptr, true, true, -1, false, "vr_start"},
     {TAB_DISPLAY, "3D Settings", nullptr, 0, 0, 0, nullptr,   // ((Triforce VR) opens the 3D Settings page, the TAB_3DPAGE rows)
      "Flat Screen 3D: general non-VR 3D settings."},
     {TAB_DISPLAY, "VR Settings", nullptr, 0, 0, 0, nullptr,   // ((Triforce VR) opens the VR Settings page, the TAB_VRSET rows)
@@ -9139,7 +9142,8 @@ constexpr char kVrTip[] = "If you were intending to launch with VR, double check
 int64_t vr_tip_at = 0;
 bool vr_tip_now(bool start) {
     static const bool flat = !vr_server_running() || !vk_xr_headset();
-    if (!flat || start) return false;
+    static const bool asked = mkwvk::opts.vr_start != 0;   // ((Triforce VR) Start in VR Off: no notice
+    if (!flat || start || !asked) return false;
     if (!vr_tip_at) vr_tip_at = prof_now();
     return prof_now() - vr_tip_at < kVrTipMs * 1000000;
 }

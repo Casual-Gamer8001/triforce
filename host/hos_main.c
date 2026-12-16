@@ -52,6 +52,18 @@ const char *hos_version(void) { return HOOKSHOT_VERSION; }   /* (discord_rpc.c's
 #include <unistd.h>
 #include <sys/syscall.h>
 #endif
+
+/* ((Triforce VR) the 3D Style's Start in VR row Off (vr_start=0): VR never started, as HOS_VR=0 (gpu/vk/vr_server.h); a HOS_VR
+   of the player's own kept. Before anything asks vr_server_running */
+static void vr_start_switch(void) {
+    int hos_ini_option(const char *key, int otherwise);
+    if (getenv("HOS_VR") || hos_ini_option("vr_start", 1)) return;
+#ifdef _WIN32
+    _putenv("HOS_VR=0");
+#else
+    setenv("HOS_VR", "0", 0);
+#endif
+}
 /* (linux) the separator of the paths the executable's folder is joined with */
 #ifdef _WIN32
 #define SEP 92
@@ -3217,6 +3229,7 @@ static int game_main(int argc, char **argv) {
     }
     if (!narrow_paths_ok(argc, argv)) return 1;
     load_hookshot_env();
+    vr_start_switch();
 #endif
     occlusion_switch();
     {   /* (the heap retry's test switches, read once the environment file is in: host/oot_heap_retry.c) */
@@ -3784,6 +3797,7 @@ int main(int argc, char **argv) {
     int hos_display_init(void);
     void hos_display_loop(void);
     load_hookshot_env();
+    vr_start_switch();
     steam_shader_cache_drop();   /* ((Triforce, 12-04) Steam's pre-caching folder out first: see above */
     nv_own_cache_folder();   /* ((Triforce, 11-27) before the driver loads: see above (and before driver_cache_folder makes it) */
 #ifdef __linux__
