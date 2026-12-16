@@ -4627,6 +4627,11 @@ std::string ini_path() {
     std::string dir(exe, n);
     return dir.substr(0, dir.find_last_of("\\/") + 1) + "triforce_options.ini";
 }
+/// ((Triforce) NetPlay's rows' own file, beside triforce_options.ini: the NetPlay tab and its pages, each named enemy's rows
+std::string np_ini_path() {
+    const std::string p = ini_path();
+    return p.substr(0, p.find_last_of("\\/") + 1) + "netplay_options.ini";
+}
 // (Triforce VR) the VR rows by their key (vk_xr_cfg; its lower case is the options file's), and their values as text where a
 // value is a choice (choices[v], "|"-separated); a number's text is the number
 struct VrKey {
@@ -4727,6 +4732,10 @@ const char* ini_key(const Row& r) {
     for (const char* p = r.name; *p && n + 1 < sizeof k; p++) k[n++] = *p == ' ' ? '_' : (char)tolower(*p);
     k[n] = 0;
     return k;
+}
+/// ((Triforce) a row of the NetPlay tab or its pages: kept in netplay_options.ini (np_ini_path), not triforce_options.ini
+bool np_row(const Row& r) {
+    return r.tab == TAB_NETPLAY || r.tab == TAB_NP_ENEMY || r.tab == TAB_NP_BOSS || r.tab == TAB_NP_REVIVE || r.tab == TAB_NP_MINI;
 }
 /// (Triforce) A row kept in triforce_options.ini: every row with a value but the Game language, whose choice is
 /// language.txt's
@@ -5084,7 +5093,8 @@ void save() {
             // (Triforce: the RivaTuner limit row of the test builds is gone, RivaTuner being the limiter wherever it can be:
             // its line is read by nothing and is not written again. (options_version 7) Nor are the lines of the rows whose job
             // is done otherwise now: merged_rows.h kDropped, read once by menu_init's migration)
-            mine |= key == "rivatuner_limit" || !strncmp(key.c_str(), "vr_flat_", 8) || !strncmp(key.c_str(), "np_t_", 5);   // ((Triforce VR) written below
+            // ((Triforce VR) written below; (Triforce) every np_ line NetPlay's own file's now, old names too: np_ini_path)
+            mine |= key == "rivatuner_limit" || !strncmp(key.c_str(), "vr_flat_", 8) || !strncmp(key.c_str(), "np_", 3);
             for (const char* dropped : merged_rows::kDropped) mine |= key == dropped;
             for (const Row& r : rows)
                 if (!mine && r.value && key == ini_key(r)) mine = true;
@@ -5103,7 +5113,7 @@ void save() {
         if (taken) outside += (outside.empty() ? "" : ", ") + key;
     };
     for (const Row& r : rows)
-        if (ini_row(r)) put(ini_key(r), std::to_string(*r.value));
+        if (ini_row(r) && !np_row(r)) put(ini_key(r), std::to_string(*r.value));
     for (const auto& [k, v] : vr_flat)   // ((Triforce VR) the player's own picture settings, kept while VR is on
         put("vr_flat_" + k, std::to_string(v));
     if (remembered_custom.h) put("output_custom_size", std::to_string(remembered_custom.w) + "x" + std::to_string(remembered_custom.h));
@@ -5111,12 +5121,19 @@ void save() {
     put("layout_preset_base", std::to_string(menu_layout_base()));
     // ((Triforce) not a row: the DLSS 5 rows as last set by hand, which the DLSS 5 preset row's Custom gives back; none, no line)
     if (const std::string custom = dlss5_custom_text(); !custom.empty()) put("dlss5_custom", custom);
-    for (int t = 0; t < NP_TARGET_COUNT; t++) {   // ((Triforce) each named enemy's or boss's rows, those changed alone
-        const int* v = opts.np_tgt.v[t];
-        if (!v[0] && !v[2] && !v[4] && v[1] == 1 && v[3] == 1 && v[5] == 1) continue;
-        char b[64];
-        snprintf(b, sizeof b, "%d,%d,%d,%d,%d,%d", v[0], v[1], v[2], v[3], v[4], v[5]);
-        put(std::string("np_t_") + np_target_slug(t), b);
+    {   // ((Triforce) NetPlay's rows and each named enemy's or boss's (those changed alone) in their own file: np_ini_path
+        std::string np;
+        for (const Row& r : rows)
+            if (ini_row(r) && np_row(r)) np += std::string(ini_key(r)) + "=" + std::to_string(*r.value) + "\n";
+        for (int t = 0; t < NP_TARGET_COUNT; t++) {
+            const int* v = opts.np_tgt.v[t];
+            if (!v[0] && !v[2] && !v[4] && v[1] == 1 && v[3] == 1 && v[5] == 1) continue;
+            char b[64];
+            snprintf(b, sizeof b, "%d,%d,%d,%d,%d,%d", v[0], v[1], v[2], v[3], v[4], v[5]);
+            np += std::string("np_t_") + np_target_slug(t) + "=" + b + "\n";
+        }
+        if (!file_writers::write_whole(np_ini_path(), np) && !file_writers::stopping())
+            if (FILE* f = fopen(np_ini_path().c_str(), "wb")) fwrite(np.data(), 1, np.size(), f), fclose(f);
     }   // ((Triforce, 12-06) where menus keep A and B while Custom
     if (!mic_want.empty()) put("microphone_device", mic_want);   // (hookshot: also while it is unplugged)
     if (!output_want.empty()) {   // ((Triforce) 11-24: the Output device row's device, by its id; also while it is unplugged)
@@ -12434,6 +12451,26 @@ void menu_init() {
         if (!ini_base.count("layout_preset") && (ini_base.count("pad_a") || ini_base.count("pad_b") || ini_base.count("pad_x") ||
                                                  ini_base.count("pad_y")))
             opts.pad_layout = 0;
+    }
+    // ((Triforce) NetPlay's own file over what triforce_options.ini had (a file from before it: its NetPlay lines taken there, then
+    // written here at the next save and gone from there)
+    if (FILE* f = fopen(np_ini_path().c_str(), "r")) {
+        char line[160];
+        while (fgets(line, sizeof line, f)) {
+            char* eq = strchr(line, '=');
+            if (!eq) continue;
+            *eq = 0;
+            for (Row& r : rows)
+                if (ini_row(r) && np_row(r) && !strcmp(line, ini_key(r))) *r.value = std::min(std::max(atoi(eq + 1), r.lo), r.hi);
+            if (!strncmp(line, "np_t_", 5))
+                for (int t = 0; t < NP_TARGET_COUNT; t++)
+                    if (!strcmp(line + 5, np_target_slug(t))) {
+                        int v[6];
+                        if (sscanf(eq + 1, "%d,%d,%d,%d,%d,%d", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) == 6)
+                            for (int k = 0; k < 6; k++) opts.np_tgt.v[t][k] = k % 2 ? std::clamp(v[k], 0, 2) : std::clamp(v[k], 0, 1000);
+                    }
+        }
+        fclose(f);
     }
     pad_layout_read.store(true);   // ((Triforce) the row's value for the host now: HOS_OPT_PAD_LAYOUT
     // An opt-in profile for 4 GB cards: keep existing options authoritative, but make a first run usable on

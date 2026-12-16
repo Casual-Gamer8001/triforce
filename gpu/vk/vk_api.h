@@ -397,7 +397,7 @@ enum { HOS_OPT_BENCH_SET_TEXT = 439, HOS_OPT_BENCH_SET_APPLY, HOS_OPT_BENCH_SET_
 /* ((Triforce) NetPlay's puppets' colours, option_set only, gpu/vk/np_tint.h: HOS_OPT_NP_TINT_BYTE the next byte of a tint (r, g, b),
    HOS_OPT_NP_TINT_SAID the bytes so far are the tint of that id (a texture whose last level's first block marks it). 900 on: the
    game's own options count up from below) */
-enum { HOS_OPT_NP_TINT_BYTE = 900, HOS_OPT_NP_TINT_SAID };
+enum { HOS_OPT_NP_TINT_BYTE = 4121, HOS_OPT_NP_TINT_SAID };
 /* (Triforce) More rows of how the game plays (gpu/vk/vk_menu.cpp; 200 to 239 are theirs), each an option: what the row is
    set to, the game's own at its default. HOS_OPT_FOV: the System tab's Field of view row, percent of the game's own vertical
    angle in play, 50 to 150, 100 the game's own (host/oot_fov.c). HOS_OPT_TEXT_SIZE: its Text size row, 0 the game's own
@@ -428,28 +428,29 @@ enum { HOS_OPT_OCARINA_STICK = 470 };
 enum { HOS_OPT_OCARINA_CLASSIC = 471 };
 /* ((Triforce) HOS_OPT_ESS_TURN: the ESS Turning row, with R Stick Mode C Buttons (1 on): a push of the left stick too small to walk
    turns Link in place, the N64's ESS steps (host/oot_ess.c) */
-enum { HOS_OPT_ESS_TURN = 510 };   /* (past NetPlay's 480..504) */
+enum { HOS_OPT_ESS_TURN = 472 };
+/* ((Triforce) NetPlay's options: 4096 on, apart from the rest (every branch numbers the others alike, with no gaps for NetPlay's) */
 /* ((Triforce) NetPlay's Settings rows, the lobby we make (host/netplay.c NP_CREATE, NP_EV_LOBBY_PLAY): HOS_OPT_NP_FRIENDLY_FIRE 0 Off,
    1 On; HOS_OPT_NP_SCALING (the Enemy HP row) and the five after it (enemy damage and speed; boss HP, damage and speed): a setting in
    hundredths, 0 (Default, the game's own) to 1000 by 5; HOS_OPT_NP_ENEMY_SCALE_MODE and HOS_OPT_NP_BOSS_SCALE_MODE (the Enemy and
    Boss Scale rows): 0 Static, 1 Add Per Player, 2 Times Player (netplay_proto.h NP_PLAY_MODE_*) */
-enum { HOS_OPT_NP_FRIENDLY_FIRE = 480, HOS_OPT_NP_SCALING = 481, HOS_OPT_NP_ENEMY_DAMAGE = 482, HOS_OPT_NP_ENEMY_SPEED = 483,
-       HOS_OPT_NP_BOSS_HP = 484, HOS_OPT_NP_BOSS_DAMAGE = 485, HOS_OPT_NP_BOSS_SPEED = 486,
-       HOS_OPT_NP_ENEMY_SCALE_MODE = 487, HOS_OPT_NP_BOSS_SCALE_MODE = 488 };
+enum { HOS_OPT_NP_FRIENDLY_FIRE = 4096, HOS_OPT_NP_SCALING = 4097, HOS_OPT_NP_ENEMY_DAMAGE = 4098, HOS_OPT_NP_ENEMY_SPEED = 4099,
+       HOS_OPT_NP_BOSS_HP = 4100, HOS_OPT_NP_BOSS_DAMAGE = 4101, HOS_OPT_NP_BOSS_SPEED = 4102,
+       HOS_OPT_NP_ENEMY_SCALE_MODE = 4103, HOS_OPT_NP_BOSS_SCALE_MODE = 4104 };
 /* ((Triforce) each scaling row's own Scale row (the Enemy and Boss Settings pages): HOS_OPT_NP_ENEMY_SCALE_MODE and
    HOS_OPT_NP_BOSS_SCALE_MODE are the HP rows'; these the damage and speed rows', NP_PLAY_MODE_* */
-enum { HOS_OPT_NP_ENEMY_DMG_MODE = 489, HOS_OPT_NP_ENEMY_SPEED_MODE = 490, HOS_OPT_NP_BOSS_DMG_MODE = 491,
-       HOS_OPT_NP_BOSS_SPEED_MODE = 492 };
+enum { HOS_OPT_NP_ENEMY_DMG_MODE = 4105, HOS_OPT_NP_ENEMY_SPEED_MODE = 4106, HOS_OPT_NP_BOSS_DMG_MODE = 4107,
+       HOS_OPT_NP_BOSS_SPEED_MODE = 4108 };
 /* ((Triforce) the Revival Settings page: the bleedout's seconds (-1 none, 0 at once, to 2000), a fairy's recharge seconds (5 to
    600), its heal in quarter hearts (1 to 80) */
-enum { HOS_OPT_NP_BLEEDOUT = 493, HOS_OPT_NP_FAIRY_RECHARGE = 494, HOS_OPT_NP_FAIRY_HEAL = 495 };
+enum { HOS_OPT_NP_BLEEDOUT = 4109, HOS_OPT_NP_FAIRY_RECHARGE = 4110, HOS_OPT_NP_FAIRY_HEAL = 4111 };
 /* ((Triforce) the Enemy and Boss Settings pages' Modifier Logic (0 Apply to all, 1 Set Individual), and each named enemy's and
    boss's six rows (host/netplay_targets.h): HOS_OPT_NP_TARGET_BASE + target * 6 + k, k: HP hundredths, its mode, DMG, its mode,
    Speed, its mode */
-enum { HOS_OPT_NP_ENEMY_LOGIC = 496, HOS_OPT_NP_BOSS_LOGIC = 497, HOS_OPT_NP_TARGET_BASE = 8192 };
+enum { HOS_OPT_NP_ENEMY_LOGIC = 4112, HOS_OPT_NP_BOSS_LOGIC = 4113, HOS_OPT_NP_TARGET_BASE = 8192 };
 /* ((Triforce) the Mini-Boss Settings page: its Modifier Logic, and its one set (HP hundredths, its mode, DMG, its mode, Speed, its
    mode) */
-enum { HOS_OPT_NP_MINI_LOGIC = 498, HOS_OPT_NP_MINI_SET = 499 /* to 504 */ };
+enum { HOS_OPT_NP_MINI_LOGIC = 4114, HOS_OPT_NP_MINI_SET = 4115 /* to 4120 */ };
 /* ((Triforce) 11-24) A bug capture's settings changed from the defaults (host/bug_capture.c, capture.txt; 286 to 289 the bug
    capture's). HOS_OPT_BUG_SETTINGS, option_set 1: the menu writes down its rows that are not at their defaults, as it shows
    them, "Name: value (default: value)" a line each, or one line that says none is; option: the next byte of that text,
