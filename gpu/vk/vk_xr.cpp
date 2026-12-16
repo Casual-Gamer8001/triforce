@@ -190,10 +190,21 @@ struct Xr {
         Drawn d;
         double at[3];
         bool used;
+        uint64_t frame;   // ((Triforce VR) its camera update's count (camera_given): vk_xr_camera_frame
     } given[6];
     int given_next = 0;
     double scene_at[3]{};
     bool scene_new = false;
+    // ((Triforce VR) the scenes' places as seen, each with the submission it was replayed in (vk_replay_value_now): a picture takes
+    // the newest at or before its own present's value. With the render thread a frame behind, the next frame's scene was often
+    // seen before this frame's present was made: the pictures went one frame back and two forward by turns (the sideways jitter,
+    // Accurate's flashing eyes)
+    struct Sighting {
+        uint64_t value;
+        double at[3];
+        bool used;
+    } sight[8]{};
+    int sight_next = 0;
     double frozen_bx = 0, frozen_bz = 1, cur_bx = 0, cur_bz = 1;
     double aim_o[3]{}, aim_d[3]{};
     std::atomic<uint32_t> camera_given{0}, lens_given{0}, tracked_pictures{0};
@@ -3882,6 +3893,20 @@ extern "C" void vk_xr_child(int child) { xr().child.store(child != 0); }
 
 extern "C" void vk_xr_in_play(int on) { xr().in_play.store(on != 0); }
 
+extern "C" uint64_t vk_replay_value_now(void);
+// ((Triforce VR) the camera update a scene camera's place is (the given one at it exactly: its count), -1 none (another camera's))
+extern "C" int64_t vk_xr_camera_frame(const double at[3]) {
+    Xr &x = xr();
+    std::lock_guard<std::mutex> lk(x.frame_mu);
+    int64_t f = -1;
+    for (const auto &g : x.given) {
+        if (!g.used) continue;
+        double e2 = 0;
+        for (int c = 0; c < 3; c++) e2 += (g.at[c] - at[c]) * (g.at[c] - at[c]);
+        if (e2 < 1e-8 && (int64_t)g.frame > f) f = (int64_t)g.frame;
+    }
+    return f;
+}
 extern "C" void vk_xr_scene_camera(const float r[12]) {
     Xr &x = xr();
     double at[3];   // the camera's place: -R^T t
@@ -3889,6 +3914,9 @@ extern "C" void vk_xr_scene_camera(const float r[12]) {
     if (!std::isfinite(at[0]) || !std::isfinite(at[1]) || !std::isfinite(at[2])) return;
     std::lock_guard<std::mutex> lk(x.frame_mu);
     std::memcpy(x.scene_at, at, sizeof at), x.scene_new = true;
+    Xr::Sighting &s = x.sight[x.sight_next++ % 8];
+    s.value = vk_replay_value_now(), s.used = true;
+    std::memcpy(s.at, at, sizeof at);
 }
 
 extern "C" void vk_xr_aim_freeze(int on) {
@@ -4303,7 +4331,7 @@ extern "C" int vk_xr_camera(double pos[3], double at[3], float up[3], int in_pla
     x.drawn.scale = x.render_scale, x.drawn.ipd = ipd;
     x.camera_given++;
     Xr::Given &g = x.given[x.given_next++ % 6];
-    g.d = x.drawn, g.used = true;
+    g.d = x.drawn, g.used = true, g.frame = x.camera_given;
     for (int c = 0; c < 3; c++) g.at[c] = pos[c];
     x.updates++;
     return 1;
@@ -4518,12 +4546,20 @@ extern "C" void vk_xr_capture(VkCommandBuffer cb, VkImage window, VkExtent2D ext
     if (head && x.stale < 3) {
         std::lock_guard<std::mutex> lk(x.frame_mu);
         d = x.drawn;
-        if (x.scene_new) {   // the camera update this picture was drawn from: the one whose place the scene's camera had
-            double best = 1e30;
+        // (the scene this present's picture shows: the newest seen at or before its value; none yet (0): the last seen, as before)
+        const uint64_t pv = vk_replay_value_now();   // (the present's own value while do_present records it: the replay's counter)
+        const Xr::Sighting *own = nullptr;
+        if (pv)
+            for (const auto &s : x.sight)
+                if (s.used && s.value <= pv && (!own || s.value > own->value)) own = &s;
+        const double *at = own ? own->at : x.scene_at;
+        const bool matched = own ? true : x.scene_new;
+        double best = 1e30;
+        if (matched) {   // the camera update this picture was drawn from: the one whose place the scene's camera had
             for (const auto &g : x.given) {
                 if (!g.used) continue;
                 double e2 = 0;
-                for (int c = 0; c < 3; c++) e2 += (g.at[c] - x.scene_at[c]) * (g.at[c] - x.scene_at[c]);
+                for (int c = 0; c < 3; c++) e2 += (g.at[c] - at[c]) * (g.at[c] - at[c]);
                 if (e2 < best) best = e2, d = g.d;
             }
             x.scene_new = false;
@@ -4732,6 +4768,9 @@ extern "C" int vk_xr_planes(float planes[2]) {
 
 extern "C" int vk_xr_active(void) { return xr().ok && xr().timeline; }
 extern "C" int vk_xr_headset(void) { return xr().ok; }
+// ((Triforce VR) Stereo Balanced or Accurate: two pictures a frame, each eye its own (vk_main.cpp threaded_choice: Threaded rendering off
+// with them)
+extern "C" int vk_xr_stereo_eyes_apart(void) { return stereo_balanced() || stereo_accurate(); }
 extern "C" int vk_xr_grips(void) { return xr().grip_held.load(); }
 extern "C" void vk_xr_grab_hands(int hands) { xr().grab_hands.store(hands & 3); }
 extern "C" void vk_xr_head_worn(int what) { xr().head_worn.store(what); }

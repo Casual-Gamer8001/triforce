@@ -6293,6 +6293,7 @@ bool run_submit(const uint64_t* handles, int n, uint64_t value, uint64_t queue, 
     // ((Triforce VR) Stereo Balanced: the frame before's camera moved onto this picture's eye, the eyes being drawn in turn)
     const float xr_prev = vk_xr_balanced_prev_shift();
     if (xr_prev != 0.0f) xr_eye.d = xr_prev, xr_eye.prev_only = true, xr_eye.on = true, xr_swaps_reset();
+    if (xr_hold_on()) xr_swaps_reset(), xr_hold_swapping = false;   // ((Triforce VR) this submission's held cameras' copies, afresh
     for (; cb < n; cb++, p = nullptr) {
         if (!handles[cb]) continue;
         stop = replay_handle(cmd, p ? p : reinterpret_cast<const uint8_t*>(handles[cb]), may_stop);
@@ -6310,7 +6311,7 @@ bool run_submit(const uint64_t* handles, int n, uint64_t value, uint64_t queue, 
         VkCommandBuffer c2 = rec_cur->cmd;
         for (int k = 0; k < n; k++)
             if (handles[k]) replay(c2, again, reinterpret_cast<const uint8_t*>(handles[k]));
-        second_eye = false, xr_eye.on = false;
+        second_eye = false, xr_eye.on = false, xr_hold_swapping = false;
         if (xr_probe_on()) xr_probe_walk_end();
         end_pass(rec_cur->cmd);
         vk_xr_second_eye(rec_cur->cmd, 0);
@@ -10923,7 +10924,10 @@ void run_job(Job& j) {
             // stopped work goes on or RX_VK_PRESENT_WAIT_MS (8) have passed
             static const int wait_ms = getenv("RX_VK_PRESENT_WAIT_MS") ? std::max(0, atoi(getenv("RX_VK_PRESENT_WAIT_MS"))) : 8;
             static int64_t resumed_at_present = -1;
-            if (wait_ms && blocked_n.load() && st_resumed == resumed_at_present) {
+            // ((Triforce VR) not with a headset: the jobs behind the present are the next frame's, and its scene replayed before
+            // this present overwrote VR's eye pictures and depth (kept one each) before the present took them: Accurate's flashing,
+            // its eyes from two frames, the sideways jumps with Threaded rendering)
+            if (wait_ms && blocked_n.load() && st_resumed == resumed_at_present && !vk_xr_active()) {
                 const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(wait_ms);
                 st_present_waits++;
                 while (blocked_n.load() && st_resumed == resumed_at_present) {
@@ -11036,7 +11040,15 @@ void replay_thread_main() {
         }
         if (blocked_n.load()) {   // (stopped ones: on now when another thread waits for the replay, or stopped too long)
             if (!have && drain_waiters.load() > 0) drain(2);   // (the jobs before its wait done)
-            else if (std::chrono::steady_clock::now() >= blocked_since + std::chrono::milliseconds(hold_ms())) drain(3);
+            // ((Triforce) with a job in hand only after ten times as long: that job may be the very signal the stopped work waits
+            // for, behind a slow frame's replay (a headset's two eyes, a heavy scene: 90-200 ms). Made to go past it there, that work
+            // read the memory as submitted, before the game wrote its frame's camera, lighting and foliage into it: 1 frame in 4
+            // with Threaded rendering in VR (the scene a camera update back, lit from another, foliage flickering). Idle (no job),
+            // hold_ms as before: a load that waits for work only a present makes go still goes on)
+            else if (const auto now = std::chrono::steady_clock::now();
+                     now >= blocked_since + std::chrono::milliseconds(hold_ms()) &&
+                     (!have || now >= blocked_since + std::chrono::milliseconds(10 * (int64_t)hold_ms())))
+                drain(3);
         }
         if (!have) {
             update_blocked();
@@ -11944,3 +11956,8 @@ __attribute__((visibility("default")))
 int mkwvk_invalidate_quick(uint64_t gpu, uint64_t size) {
     return mkwvk::invalidate_quick(gpu, size);
 }
+// ((Triforce VR) the submission being replayed now (and the present being made, in do_present), on one counter: a scene's camera
+// seen in the replay is matched to the present it belongs to (vk_xr.cpp vk_xr_scene_camera, vk_xr_capture), with the render thread
+// a frame behind the game too
+extern "C" uint64_t vk_replay_value_now(void) { return mkwvk::rec_value_now; }
+extern "C" int vk_replay_async_on(void) { return mkwvk::async_on() ? 1 : 0; }   // ((Triforce VR) the render thread on: vk_draw.cpp xr_hold_on

@@ -136,6 +136,16 @@ void xr_probe_walk_end();
 extern XrEyeCam xr_eye;
 bool mirror_draw_reflected(const NvnState& s);
 bool xr_is_camera(uint64_t addr);
+// ((Triforce VR) Threaded rendering: a scene camera block (0x230 bytes) or its view (12 floats) older than the newest used, the newest
+// put in its place: true when it was
+extern "C" uint64_t vk_replay_value_now(void);   // (vk_replay.cpp: the submission being replayed)
+bool xr_hold_on();   // (VR with the render thread)
+int64_t xr_cam_frame_of(const float* v);   // (a camera view's update: vk_xr_camera_frame, -1 none)
+bool xr_cam_hold_fix(uint64_t addr, float* cam, float* replaced = nullptr);   // (replaced: the block it had, when it was put back)
+void xr_hold_note(const float* from, const float* to);   // (copies of from's matrices in other ranges made to's: xr_swap_copies)
+extern bool xr_hold_swapping;
+bool xr_live_sub_now();   // (VR with the render thread: uniform ranges read live, xr_cam_hold_fix)   // (the scene's own walk swaps such copies: a camera was held this submission)
+bool xr_cam_hold_view(float* view);
 /// ((Scout, 11-26) right-handed Link) his mirrored center bones' frames as published by the game side (host/oot_right_handed.c
 /// mirror_frames_publish): live while it publishes; an effect's emitter frame (head: the first 48 words of its vertex c14,
 /// three copies of a 4x4 by rows) that is one of them gets the reflection of the game's own frame in to (16 words)

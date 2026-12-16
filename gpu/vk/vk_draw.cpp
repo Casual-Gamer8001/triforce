@@ -6440,6 +6440,20 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
                 }
             }
         }
+        // ((Triforce VR) Threaded rendering: the scene's own walk's camera never older than the newest used (xr_cam_hold_fix)
+        if (!xr_eye.on && xr_hold_on() && xr_is_camera(u.addr) && stream_reserve(n, align)) {
+            float cam[0x230 / 4], was[0x230 / 4];
+            if (memory_read_as_submitted(u.addr, cam, sizeof cam) && xr_cam_hold_fix(u.addr, cam, was)) {
+                xr_hold_note(was, cam), xr_hold_swapping = true;   // (its copies elsewhere (foliage's, effects') made the held one's too)
+                uint64_t base = ub_overlay(u.addr, n, cur->mapped, stream_alloc, align);
+                if (base == UINT64_MAX && (base = stream_alloc(n, align)) != UINT64_MAX)
+                    memory_read_as_submitted(u.addr, cur->mapped + base, n);
+                if (base != UINT64_MAX) {
+                    std::memcpy(cur->mapped + base, cam, std::min<uint64_t>(n, sizeof cam));
+                    return {cur->stream, base, n};
+                }
+            }
+        }
         // ((Triforce VR) the other eye's walk: a range holding a scene camera one copy (the overlay's when the stream's updates
         // touch it, else as submitted) with that camera moved to the eye (xr_eye_shift)
         if (xr_eye.on && xr_is_camera(u.addr) && stream_reserve(n, align)) {
@@ -6448,7 +6462,10 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
                 memory_read_as_submitted(u.addr, cur->mapped + base, n);
             float cam[0x230 / 4];   // (the whole block moved, then as much of it as the draw binds put in its copy)
             if (base != UINT64_MAX && memory_read_as_submitted(u.addr, cam, sizeof cam)) {
+                float was[0x230 / 4];
+                const bool held = xr_cam_hold_fix(u.addr, cam, was);   // ((Triforce VR) the same camera as the left eye's walk took
                 xr_eye_shift(cam);
+                if (held) xr_hold_note(was, cam);   // (copies still the older camera's: to this eye's too)
                 std::memcpy(cur->mapped + base, cam, std::min<uint64_t>(n, sizeof cam));
                 xr_eye.hits++;
                 if (xr_probe_on()) xr_probe_ubo(ub_prog_key, st.nvn_stage, index, u.addr, n, true);
@@ -6457,7 +6474,26 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         }
         // ((Triforce VR) and any other range holding a copy of a scene camera's matrices (an effect's, a billboard's): a copy with
         // them moved too, when it has one)
-        if (xr_eye.on && xr_n_swaps && n <= 0x10000 && stream_reserve(n, align)) {
+        // ((Triforce VR) with the render thread, every uniform range read live: the game has finished writing its frame by the replay,
+        // and a copy as handed over was by turns from before it wrote the frame's camera, lighting and foliage (the scene a camera
+        // update back, lit from another, a smoky unlit frame: xr_cam_hold_fix). The other eye's moved copies of the camera made in
+        // them as below
+        if (xr_live_sub_now() && n <= 0x10000 && stream_reserve(n, align)) {
+            uint64_t base = ub_overlay(u.addr, n, cur->mapped, stream_alloc, align);
+            if (base != UINT64_MAX) return {cur->stream, base, n};
+            static thread_local std::vector<float> lv;
+            const uint64_t words = n / 4;
+            lv.resize((size_t)words);
+            if (host->gpu_read(u.addr, lv.data(), words * 4)) {
+                if ((xr_eye.on || xr_hold_swapping) && xr_n_swaps) xr_swap_copies(lv.data(), words * 4);
+                if ((base = stream_alloc(n, align)) != UINT64_MAX) {
+                    std::memcpy(cur->mapped + base, lv.data(), words * 4);
+                    if (n > words * 4) std::memset(cur->mapped + base + words * 4, 0, n - words * 4);
+                    return {cur->stream, base, n};
+                }
+            }
+        }
+        if ((xr_eye.on || xr_hold_swapping) && xr_n_swaps && n <= 0x10000 && stream_reserve(n, align)) {
             xr_fix_slot = ub_prog_key * 0x9E3779B97F4A7C15ull ^ ((uint64_t)st.nvn_stage << 8) ^ (uint64_t)index;
             static thread_local std::vector<float> scan;
             const uint64_t words = n / 4;
@@ -14417,6 +14453,7 @@ static Texture* xr_keep_scene_depth(VkCommandBuffer cmd, Texture* out, uint32_t 
     if (vk_xr_depth_wanted() && temporal_xr_scene(out, level, view, &depth, &w, &h)) {
         full_barrier(cmd);   // (the scene's draws into its depth, before the copy reads it)
         vk_xr_keep_depth(cmd, depth, w, h);
+        xr_cam_hold_view(view);   // ((Triforce VR) the scene as drawn: the camera put in its place when it was older
         vk_xr_scene_camera(view);
         // (a compute pipeline and push descriptors of VR's own: the next draw or dispatch sets all of its again)
         last_dyn_valid = false, last_desc_valid = false, last_vb_valid = false, last_pipeline = VK_NULL_HANDLE;
@@ -19234,6 +19271,47 @@ bool xr_is_camera(uint64_t addr) {
         if (l < 0.98f || l > 1.02f) return false;
     }
     return c[0x120 / 4] >= 320.0f && c[0x124 / 4] >= 180.0f;   // (a target of a scene's size)
+}
+/// ((Triforce VR) Threaded rendering with a headset: the scene camera put right in both eyes' walks, its copies elsewhere with it
+/// (xr_hold_note), and as the scene the headset is told (xr_cam_hold_view): xr_cam_hold_fix below. Unthreaded, nothing changes
+extern "C" int vk_replay_async_on(void);
+bool xr_live_sub_now() { return xr_hold_on(); }
+static float xr_fresh_from[12], xr_fresh_to[12];   // (the last camera put right: its stale view and the fresh one, for the scene's)
+static bool xr_fresh_any = false;
+bool xr_hold_on() { return vk_xr_active() && vk_replay_async_on(); }
+int64_t xr_cam_frame_of(const float* v) {
+    double at[3];   // (its place: -R^T t, as vk_xr_scene_camera)
+    for (int c = 0; c < 3; c++) at[c] = -((double)v[c] * v[3] + (double)v[4 + c] * v[7] + (double)v[8 + c] * v[11]);
+    return std::isfinite(at[0]) && std::isfinite(at[1]) && std::isfinite(at[2]) ? vk_xr_camera_frame(at) : -1;
+}
+bool xr_hold_swapping = false;
+void xr_swap_note(const float* from, const float* to, int n);
+void xr_hold_note(const float* from, const float* to) {   // (the view-projection, the view, the inverse view, the frame before's two)
+    xr_swap_note(from + 0x30 / 4, to + 0x30 / 4, 16), xr_swap_note(from, to, 12), xr_swap_note(from + 0xb0 / 4, to + 0xb0 / 4, 12);
+    xr_swap_note(from + 0x150 / 4 + 0x30 / 4, to + 0x150 / 4 + 0x30 / 4, 16), xr_swap_note(from + 0x150 / 4, to + 0x150 / 4, 12);
+}
+/// The game's scene camera block is two, used by turns, and the game writes a frame's into its one after it handed the frame's
+/// submission over (before the GPU may run it: the submission waits for the game's signal). The render thread's copy as submitted
+/// was then by turns the frame's or the last that used that block, one to three camera updates before as the game made one or two a
+/// frame (1 frame in 4 at Kokiri Forest: the scenes stepped back, Accurate's eyes from two updates, the foliage's lighting from a
+/// stale camera). So the camera read live is taken when it is one to three updates newer than the copy: the block is written again
+/// only two frames on, after the frame between has run, and the render thread is a frame behind at most
+bool xr_cam_hold_fix(uint64_t addr, float* cam, float* replaced) {
+    if (!xr_hold_on()) return false;
+    float live[0x230 / 4];
+    const int64_t fs = xr_cam_frame_of(cam);
+    if (fs < 0 || !host->gpu_read(addr, live, sizeof live)) return false;
+    const int64_t fl = xr_cam_frame_of(live);
+    if (fl <= fs || fl > fs + 3) return false;
+    if (replaced) std::memcpy(replaced, cam, sizeof live);
+    std::memcpy(xr_fresh_from, cam, sizeof xr_fresh_from), std::memcpy(xr_fresh_to, live, sizeof xr_fresh_to), xr_fresh_any = true;
+    std::memcpy(cam, live, sizeof live);
+    return true;
+}
+bool xr_cam_hold_view(float* view) {
+    if (!xr_hold_on() || !xr_fresh_any || std::memcmp(view, xr_fresh_from, sizeof xr_fresh_from)) return false;
+    std::memcpy(view, xr_fresh_to, sizeof xr_fresh_to);
+    return true;
 }
 /// (Triforce VR) a camera block moved xr_eye.d metres along its own right: the view's translation (0x00), the view-projection
 /// made again (0x30 = projection 0x70 times the view), the inverse view's place (0xb0)
