@@ -864,6 +864,9 @@ struct MkwVkRadialMenu {
     void (*game_state)(uint64_t heap_lo, uint64_t heap_hi, uint64_t image_lo, uint64_t image_hi, int link_updating);
     /* ((Triforce) the N64 menu is open over the game's pause menu: the pause pages' D-pad and C button puts are its own */
     int (*n64_over_pause)(void);
+    /* ((Triforce) the folder (the host's path) of the save slot the save_slot call that follows is for: its C buttons kept in it,
+       beside its progress.sav, written with each save */
+    void (*save_dir)(const char *dir);
 };
 
 /* the DLL's one export: null when Vulkan is not usable (the executable then falls back to WebGPU) */

@@ -499,7 +499,23 @@ void hos_radial_save_slot(const char *guest, int writing) {
     const char *p = guest ? strstr(guest, "slot_") : NULL;
     if (!p || p[5] < '0' || p[5] > '9' || p[6] < '0' || p[6] > '9' || strcmp(p + 7, "/progress.sav")) return;
     const MkwVkRadialMenu *w = rx_radial_menu();
-    if (w && w->save_slot) w->save_slot((p[5] - '0') * 10 + (p[6] - '0'), writing);
+    if (!w) return;
+    if (w->save_dir) {   /* (the slot's own folder: its C buttons kept beside its progress.sav) */
+        int hos_fs_save_root(char *out, size_t cap);   /* (host/nn_fs.c) */
+        char root[1024];
+        if (hos_fs_save_root(root, sizeof root)) {
+            char dir[1100];
+            snprintf(dir, sizeof dir, "%s\\slot_%c%c", root, p[5], p[6]);
+#ifndef _WIN32
+            for (char *q = dir; *q; q++)   /* (nn_fs.c writes Windows separators) */
+                if (*q == '\\') *q = '/';
+#endif
+            w->save_dir(dir);
+        }
+    }
+    hos_log("radial: save slot %c%c's progress %s: its button assignments %s", p[5], p[6], writing ? "written" : "read",
+            writing ? "written into its folder" : "taken from its folder");
+    if (w->save_slot) w->save_slot((p[5] - '0') * 10 + (p[6] - '0'), writing);
 }
 
 void hos_radial_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {

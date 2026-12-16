@@ -521,96 +521,53 @@ bool arrow_key(const char *k) {
 }
 // (each age its own four: [0] the child's, [1] the adult's. With no file yet the adult's down holds the bombs, as the N64's
 // C-down did)
-// ((Triforce) each save its own D-pad and C buttons: the save slot the game last loaded (save:/slot_0N/progress.sav, host/
-// nn_fs.c through radial_menu_save_slot), its files beside the shared ones ("..._slotNN.txt"); a slot with none of its own yet
-// starts empty (the defaults). -1: no save loaded yet, the shared files
+// ((Triforce) each save its own D-pad and C buttons: one file in its save slot's folder (save:/slot_NN/Saved_Button_Assignments.txt,
+// the folder from the host: radial_menu_save_dir), written at each save of it, read when it is loaded. A slot with no such file, a
+// new game, and before any save is loaded: all empty, nothing on any button. g_save_slot: the save played now (-1 none yet)
 std::atomic<int> g_save_slot{-1};
-std::string slot_path(const char *base, int slot) {
-    std::string p = base;
-    if (slot < 0) return p;
-    const size_t dot = p.rfind(".txt");
-    char tag[16];
-    snprintf(tag, sizeof tag, "_slot%02d", slot);
-    return dot == std::string::npos ? p + tag : p.substr(0, dot) + tag + p.substr(dot);
-}
-FILE *slot_open(const char *base) {   // (the save's own; the shared only before a save is loaded)
-    const int slot = g_save_slot.load();
-    return fopen(slot >= 0 ? slot_path(base, slot).c_str() : base, "rb");
-}
-std::mutex g_dpad_mu;
-std::string g_dpad[2][4];
-int g_dpad_for = -2;   // (the save slot g_dpad was read for; -2 none yet)
+std::mutex g_dpad_mu, g_cbtn_mu;   // (both taken together, in that order: buttons_load, the puts, buttons_save_to)
+std::string g_dpad[2][4];          // (each age its own: [0] the child's, [1] the adult's)
+std::string g_cbtn[2][3];          // ((Triforce) the R Stick Mode's C buttons, directions 4, 5, 6 (C-left, C-right, C-down))
+int g_buttons_for = -2;            // (the save slot they were read for; -2 none yet)
 int dpad_age() { return radial_menu_child() ? 0 : 1; }
-void dpad_load() {
-    {
-        std::lock_guard<std::mutex> lk(g_dpad_mu);
-        const int slot = g_save_slot.load();
-        if (g_dpad_for == slot) return;
-        g_dpad_for = slot;
-        for (auto &age : g_dpad)
-            for (auto &k : age) k.clear();
-        FILE *f = slot_open(menu_radial_dpad_path());
-        if (!f) {
-            g_dpad[1][2] = "Bomb";
-            return;
-        }
-        char line[128];
-        int n = 0;
-        for (; n < 8 && fgets(line, sizeof line, f); n++) {
-            line[strcspn(line, "\r\n")] = 0;
-            const char *k = key_of(line);   // (a key no item has: none)
-            g_dpad[n / 4][n % 4] = k ? k : "";
-        }
-        fclose(f);
-        if (n <= 4) g_dpad[1][2] = "Bomb";   // (a file of one set, from before the ages kept their own: the child's)
-    }
+std::mutex g_dirs_mu;
+std::string g_dir_next, g_slot_dir[100];
+std::string buttons_file(int slot) {
+    std::lock_guard<std::mutex> lk(g_dirs_mu);
+    return slot >= 0 && slot < 100 && !g_slot_dir[slot].empty() ? g_slot_dir[slot] + "/Saved_Button_Assignments.txt" : std::string();
 }
-void dpad_save_to(int slot) {   // (written whole beside it and put in its place; the caller holds g_dpad_mu)
-    const std::string path = slot_path(menu_radial_dpad_path(), slot), fresh = path + ".new";
+// (the file: the D-pad's eight, the child's four then the adult's, then the C buttons' six, the child's three then the adult's;
+// "-" an empty one)
+void buttons_load() {
+    std::scoped_lock lk(g_dpad_mu, g_cbtn_mu);
+    const int slot = g_save_slot.load();
+    if (g_buttons_for == slot) return;
+    g_buttons_for = slot;
+    for (auto &age : g_dpad)
+        for (auto &k : age) k.clear();
+    for (auto &age : g_cbtn)
+        for (auto &k : age) k.clear();
+    const std::string path = buttons_file(slot);
+    FILE *f = path.empty() ? nullptr : fopen(path.c_str(), "rb");
+    if (!f) return;
+    char line[128];
+    for (int n = 0; n < 14 && fgets(line, sizeof line, f); n++) {
+        line[strcspn(line, "\r\n")] = 0;
+        const char *k = key_of(line);   // (a key no item has: none)
+        (n < 8 ? g_dpad[n / 4][n % 4] : g_cbtn[(n - 8) / 3][(n - 8) % 3]) = k ? k : "";
+    }
+    fclose(f);
+}
+void dpad_load() { buttons_load(); }
+void cbtn_load() { buttons_load(); }
+void buttons_save_to(int slot) {   // (written whole beside it and put in its place; the caller holds g_dpad_mu and g_cbtn_mu)
+    const std::string path = buttons_file(slot);
+    if (path.empty()) return;
+    const std::string fresh = path + ".new";
     FILE *f = fopen(fresh.c_str(), "wb");
     if (!f) return;
     bool ok = true;
     for (int n = 0; n < 8; n++) ok = fprintf(f, "%s\n", g_dpad[n / 4][n % 4].empty() ? "-" : g_dpad[n / 4][n % 4].c_str()) > 0 && ok;
-    if (fclose(f) == 0 && ok) {
-        remove(path.c_str());
-        if (rename(fresh.c_str(), path.c_str()) == 0) return;
-    }
-    remove(fresh.c_str());
-}
-void dpad_save() { dpad_save_to(g_save_slot.load()); }
-// ((Triforce) the R Stick Mode's C buttons, directions 4, 5, 6 (C-left, C-right, C-down): each age its own three, in a file of
-// their own beside the D-pad's; with no file yet the adult's C-down holds the bombs, as the N64's did; put and swapped among
-// themselves as the D-pad's directions are)
-std::mutex g_cbtn_mu;
-std::string g_cbtn[2][3];
-int g_cbtn_for = -2;
-void cbtn_load() {
-    {
-        std::lock_guard<std::mutex> lk(g_cbtn_mu);
-        const int slot = g_save_slot.load();
-        if (g_cbtn_for == slot) return;
-        g_cbtn_for = slot;
-        for (auto &age : g_cbtn)
-            for (auto &k : age) k.clear();
-        FILE *f = slot_open(menu_radial_cbtn_path());
-        if (!f) {
-            g_cbtn[1][2] = "Bomb";
-            return;
-        }
-        char line[128];
-        for (int n = 0; n < 6 && fgets(line, sizeof line, f); n++) {
-            line[strcspn(line, "\r\n")] = 0;
-            const char *k = key_of(line);
-            g_cbtn[n / 3][n % 3] = k ? k : "";
-        }
-        fclose(f);
-    }
-}
-void cbtn_save_to(int slot) {   // (the caller holds g_cbtn_mu)
-    const std::string path = slot_path(menu_radial_cbtn_path(), slot), fresh = path + ".new";
-    FILE *f = fopen(fresh.c_str(), "wb");
-    if (!f) return;
-    bool ok = true;
     for (int n = 0; n < 6; n++) ok = fprintf(f, "%s\n", g_cbtn[n / 3][n % 3].empty() ? "-" : g_cbtn[n / 3][n % 3].c_str()) > 0 && ok;
     if (fclose(f) == 0 && ok) {
         remove(path.c_str());
@@ -618,17 +575,17 @@ void cbtn_save_to(int slot) {   // (the caller holds g_cbtn_mu)
     }
     remove(fresh.c_str());
 }
-void cbtn_save() { cbtn_save_to(g_save_slot.load()); }
+void buttons_save() { buttons_save_to(g_save_slot.load()); }
 bool cbtn_put(int c, const char *key) {
     if (!menu_rstick_c()) return false;
     cbtn_load();
     const int age = radial_menu_child() ? 0 : 1;
-    std::lock_guard<std::mutex> lk(g_cbtn_mu);
+    std::scoped_lock lk(g_dpad_mu, g_cbtn_mu);
     std::string *set = g_cbtn[age];
     for (int d = 0; key && d < 3; d++)
         if (d != c && (set[d] == key || (arrow_key(key) && arrow_key(set[d].c_str())))) set[d] = set[c];
     set[c] = key ? key : "";
-    cbtn_save();
+    buttons_save();
     return true;
 }
 // (an item on one direction of Link's age's alone: put where another direction had it, the two swap (what this one held goes
@@ -648,7 +605,7 @@ bool dpad_put(int dir, const char *key) {
     for (int d = 0; key && d < 7; d++)
         if (d != dir && open_dir(d) && (at(d) == key || (arrow_key(key) && arrow_key(at(d).c_str())))) at(d) = was;
     at(dir) = key ? key : "";
-    dpad_save(), cbtn_save();
+    buttons_save();
     return true;
 }
 std::string dpad_key(int dir) {
@@ -1670,16 +1627,21 @@ int64_t radial_menu_start_ns(void) { return g_start_ns.load(); }
 
 // ((Triforce) the game opened save slot N's progress (host/nn_fs.c): read, a save loaded: its own D-pad and C buttons from now
 // on; written, a save made: those in play kept as that slot's
+void radial_menu_save_dir(const char *dir) {
+    std::lock_guard<std::mutex> lk(g_dirs_mu);
+    g_dir_next = dir ? dir : "";
+}
 void radial_menu_save_slot(int slot, int writing) {
     if (slot < 0 || slot > 99) return;
-    if (writing) {
-        dpad_load(), cbtn_load();
-        {
-            std::lock_guard<std::mutex> lk(g_dpad_mu);
-            dpad_save_to(slot);
-        }
-        std::lock_guard<std::mutex> lk(g_cbtn_mu);
-        cbtn_save_to(slot);
+    {
+        std::lock_guard<std::mutex> lk(g_dirs_mu);
+        if (!g_dir_next.empty()) g_slot_dir[slot] = g_dir_next, g_dir_next.clear();
+    }
+    if (writing) {   // (the buttons now in play are this save's: written into its folder, and this slot the one played from here)
+        buttons_load();
+        std::scoped_lock lk(g_dpad_mu, g_cbtn_mu);
+        buttons_save_to(slot);
+        g_save_slot.store(slot), g_buttons_for = slot;
         return;
     }
     g_save_slot.store(slot);
@@ -1742,7 +1704,8 @@ const MkwVkRadialMenu *radial_menu_table(void) {
                                 radial_menu_open, menu_item_overlay, radial_menu_dpad_equip,
                                 radial_menu_menu_page, radial_menu_dpad_put_item, radial_menu_dpad_gear,
                                 radial_menu_dpad_mode, radial_menu_gear_member, radial_menu_gear_equip, radial_menu_navi_advice,
-                                radial_menu_save_slot, radial_menu_hud_moves, radial_menu_game_state, radial_menu_n64_over_pause};
+                                radial_menu_save_slot, radial_menu_hud_moves, radial_menu_game_state, radial_menu_n64_over_pause,
+                                radial_menu_save_dir};
     static std::once_flag guarded;
     std::call_once(guarded, [] { mkwvk::guard_radial_menu(t); });
     return &t;
