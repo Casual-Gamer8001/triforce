@@ -11313,8 +11313,8 @@ static void draw_n64_map(ui::Ctx& c, int picked) {
                 if (item_shown(i)) return i;
             return -1;
         };
-        const auto to_items = [&](int near) {
-            const int i = item_from(near, -1) >= 0 ? item_from(near, -1) : item_from(near, 1);
+        const auto to_items = [&](int row) {
+            const int i = item_from(row, -1) >= 0 ? item_from(row, -1) : item_from(row, 1);
             if (i >= 0) map_col = 1, map_item = i;
             return i >= 0;
         };
