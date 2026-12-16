@@ -6442,6 +6442,7 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         }
         // ((Triforce VR) Threaded rendering: the scene's own walk's camera never older than the newest used (xr_cam_hold_fix)
         if (!xr_eye.on && xr_hold_on() && xr_is_camera(u.addr) && stream_reserve(n, align)) {
+            xr_live_note();   // (a scene's submission: its uniforms read live from here, xr_live_sub_now)
             float cam[0x230 / 4], was[0x230 / 4];
             if (memory_read_as_submitted(u.addr, cam, sizeof cam) && xr_cam_hold_fix(u.addr, cam, was)) {
                 xr_hold_note(was, cam), xr_hold_swapping = true;   // (its copies elsewhere (foliage's, effects') made the held one's too)
@@ -6474,7 +6475,8 @@ VkDescriptorBufferInfo uniform_range(const NvnState& s, const Stage& st, uint32_
         }
         // ((Triforce VR) and any other range holding a copy of a scene camera's matrices (an effect's, a billboard's): a copy with
         // them moved too, when it has one)
-        // ((Triforce VR) with the render thread, every uniform range read live: the game has finished writing its frame by the replay,
+        // ((Triforce VR) with the render thread, a scene's submission's uniform ranges read live from its camera on (not the menus' or
+        // the HUD's own, whose single blocks the game rewrites for the next frame at once): the game has finished writing its frame by the replay,
         // and a copy as handed over was by turns from before it wrote the frame's camera, lighting and foliage (the scene a camera
         // update back, lit from another, a smoky unlit frame: xr_cam_hold_fix). The other eye's moved copies of the camera made in
         // them as below
@@ -19275,10 +19277,14 @@ bool xr_is_camera(uint64_t addr) {
 /// ((Triforce VR) Threaded rendering with a headset: the scene camera put right in both eyes' walks, its copies elsewhere with it
 /// (xr_hold_note), and as the scene the headset is told (xr_cam_hold_view): xr_cam_hold_fix below. Unthreaded, nothing changes
 extern "C" int vk_replay_async_on(void);
-bool xr_live_sub_now() { return xr_hold_on(); }
+static uint64_t xr_live_value = 0;   // (the submission the scene's camera was bound in: its uniforms read live from there)
+bool xr_live_sub_now() { return xr_live_value && xr_live_value == vk_replay_value_now() && xr_hold_on(); }
+void xr_live_note() { xr_live_value = vk_replay_value_now(); }
 static float xr_fresh_from[12], xr_fresh_to[12];   // (the last camera put right: its stale view and the fresh one, for the scene's)
 static bool xr_fresh_any = false;
-bool xr_hold_on() { return vk_xr_active() && vk_replay_async_on(); }
+// ((Triforce VR) Stereo Balanced and Accurate alone, whose eyes' pictures need it (with the render thread, which is off for them now:
+// vk_main.cpp threaded_choice); Performant's one picture runs on the frames as handed over (its HUD in the scene's submission)
+bool xr_hold_on() { return vk_xr_active() && vk_replay_async_on() && vk_xr_stereo_eyes_apart(); }
 int64_t xr_cam_frame_of(const float* v) {
     double at[3];   // (its place: -R^T t, as vk_xr_scene_camera)
     for (int c = 0; c < 3; c++) at[c] = -((double)v[c] * v[3] + (double)v[4 + c] * v[7] + (double)v[8 + c] * v[11]);

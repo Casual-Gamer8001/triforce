@@ -144,7 +144,8 @@ int64_t xr_cam_frame_of(const float* v);   // (a camera view's update: vk_xr_cam
 bool xr_cam_hold_fix(uint64_t addr, float* cam, float* replaced = nullptr);   // (replaced: the block it had, when it was put back)
 void xr_hold_note(const float* from, const float* to);   // (copies of from's matrices in other ranges made to's: xr_swap_copies)
 extern bool xr_hold_swapping;
-bool xr_live_sub_now();   // (VR with the render thread: uniform ranges read live, xr_cam_hold_fix)   // (the scene's own walk swaps such copies: a camera was held this submission)
+bool xr_live_sub_now();
+void xr_live_note();   // (this submission binds the scene's camera)   // (VR with the render thread, a scene's submission: uniform ranges read live, xr_cam_hold_fix)   // (the scene's own walk swaps such copies: a camera was held this submission)
 bool xr_cam_hold_view(float* view);
 /// ((Scout, 11-26) right-handed Link) his mirrored center bones' frames as published by the game side (host/oot_right_handed.c
 /// mirror_frames_publish): live while it publishes; an effect's emitter frame (head: the first 48 words of its vertex c14,

@@ -286,12 +286,11 @@ const threaded::Choice& threaded_choice() {
     static const threaded::Choice choice = [] {
         menu_init();
         const int env = threaded::from_env(getenv("RX_VK_THREADED"));
-        // ((Triforce VR) with a headset and Stereo Balanced or Accurate, Off whatever the row says (vk_xr.h vk_xr_stereo_eyes_apart):
-        // their two pictures a frame still flash now and then with the render thread (a frame's memory as handed over, before the
-        // game wrote all of it: vk_draw.cpp xr_cam_hold_fix). Performant runs with it. Read at the start: a change of the stereo row
-        // applies at the next start
-        const bool vr = env < 0 && vk_xr_headset() && vk_xr_stereo_eyes_apart();
-        if (vr) logf("vk: Threaded rendering off with a VR headset in Stereo Balanced or Accurate (RX_VK_THREADED overrides)");
+        // ((Triforce VR) with a headset, Off whatever the row says (vk_xr.h vk_xr_headset): the pictures flash now and then with the
+        // render thread, in every stereo mode (a frame's memory as handed over, before the game wrote all of it: vk_draw.cpp
+        // xr_cam_hold_fix). Without one (flat play, VR's fall back to the window) as the row says
+        const bool vr = env < 0 && vk_xr_headset();
+        if (vr) logf("vk: Threaded rendering off with a VR headset (RX_VK_THREADED overrides)");
         const int setting = env >= 0 ? env : vr ? threaded::OFF : opts.threaded_rendering;
         const unsigned cores = setting == threaded::AUTO ? process_physical_cores() : 0;
         const char* capture = getenv("RX_VK_CAPTURE");
