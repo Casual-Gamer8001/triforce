@@ -634,8 +634,9 @@ bool bag_held(const std::string &k) {
         if (flag((std::string("IsGet.Item_") + bag + "_" + size).c_str())) return true;
     return false;
 }
-// (the direction's item: 1 owned and Link's age's (*value the variant owned best), 2 not usable now (not owned, or the other
-// age's): shown gray, by the owned one's icon or else the item's own; 0 none or no item's key)
+// (the direction's item: 1 owned and Link's age's (*value the variant owned best), 2 not owned, or the other age's: shown gray,
+// by the owned one's icon or else the item's own, and used all the same (*value that variant, or the item's own: the N64's
+// glitches that put such an item on a button kept possible); 0 none or no item's key)
 int dpad_item(int dir, const char **value, const char **icon, const char **label) {
     const std::string k = dpad_key(dir);
     *value = nullptr;
@@ -647,17 +648,14 @@ int dpad_item(int dir, const char **value, const char **icon, const char **label
             const Var *vars = (pass == 0) == child ? kSlots[slot].child : kSlots[slot].adult;
             for (int v = 0; v < 4 && vars[v].alt[0]; v++) {
                 if (k != vars[v].alt[0]) continue;
-                if (const char *owned_value = variant(&vars[v], icon, label)) {
-                    if (pass == 0) return *value = owned_value, 1;
-                    return 2;
-                }
+                if (const char *owned_value = variant(&vars[v], icon, label)) return *value = owned_value, pass == 0 ? 1 : 2;
                 if (pass == 0 && bag_held(k))
                     if (const Item *it = item_of(vars[v].alt[0])) return *value = it->value, *icon = it->name, *label = it->label, 1;
                 if (!any) any = item_of(vars[v].alt[0]);
             }
         }
     if (!any) return 0;
-    *icon = any->own == OWN_BOTTLE ? kBottle[0][1] : any->name, *label = any->label;
+    *icon = any->own == OWN_BOTTLE ? kBottle[0][1] : any->name, *label = any->label, *value = any->value;
     return 2;
 }
 constexpr int kDpadBit[4] = {13, 14, 15, 12};   // (the game's pad: Up, Right, Down, Left)
@@ -1552,7 +1550,7 @@ void radial_menu_external_used(int kind, int slot) {
 const char *radial_menu_dpad_equip(int dir) {
     if (dir < 0 || dir > 6) return NULL;   // (4..6 the C buttons')
     const char *value, *icon, *label;
-    return dpad_item(dir, &value, &icon, &label) == 1 ? value : NULL;
+    return dpad_item(dir, &value, &icon, &label) ? value : NULL;   // (not owned or the other age's too)
 }
 
 const char *radial_menu_dpad_gear(int dir, const char **member) {
