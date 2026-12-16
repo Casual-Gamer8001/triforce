@@ -6,17 +6,17 @@ LayoutMsg/PlusMenu_00.msbt	Pa_System_00-Pa_SystemController_00-Pa_BtnZL_00-T_Gui
 LayoutMsg/PlusMenu_00.msbt	Pa_System_00-Pa_SystemController_00-Pa_BtnZR_00-T_IconR_00	[U+F6C3]
 LayoutMsg/PlusMenu_00.msbt	Pa_System_00-Pa_SystemController_00-Pa_BtnL_00-T_IconL_00	[U+F6C0]
 LayoutMsg/PlusMenu_00.msbt	Pa_System_00-Pa_SystemController_00-Pa_BtnR_00-T_IconR_00	[U+F6C1]
-LayoutMsg/PlusMenu_00.msbt	Pa_System_00-Pa_SystemController_00-Pa_BtnMinus_00-T_IconL_00	[U+F6C5]
+LayoutMsg/PlusMenu_00.msbt	Pa_System_00-Pa_SystemController_00-Pa_BtnMinus_00-T_IconL_00	[U+F6C9]
 LayoutMsg/PlusMenu_00.msbt	Pa_System_00-Pa_SystemController_00-Pa_BtnMinus_00-T_GuideL_00	Open Map (Hold)
 LayoutMsg/PlusMenu_00.msbt	Pa_System_00-Pa_SystemController_00-Pa_BtnA_00-T_IconR_00	[U+F6C6]
 LayoutMsg/PlusMenu_00.msbt	Pa_System_00-Pa_SystemController_00-Pa_BtnB_00-T_IconR_00	[U+F6C7]
 LayoutMsg/PlusMenu_00.msbt	Pa_System_00-Pa_SystemController_00-Pa_BtnX_00-T_IconR_00	[U+F6C2]
-LayoutMsg/PlusMenu_00.msbt	Jump	Draw: Grip Behind Shoulder
+LayoutMsg/PlusMenu_00.msbt	Jump	D-Pad: Hold, Push Right Stick
 LayoutMsg/PlusMenu_00.msbt	Pa_System_00-Pa_SystemController_00-Pa_BtnY_00-T_IconR_00	[U+F6C4]
 LayoutMsg/PlusMenu_00.msbt	Pa_System_00-Pa_SystemController_00-T_GuideBtnRStick_00	Jump (Press)
-LayoutMsg/PlusMenu_00.msbt	Pa_System_00-Pa_SystemController_00-Pa_BtnPlus_00-T_IconR_00	[U+F6C5]
+LayoutMsg/PlusMenu_00.msbt	Pa_System_00-Pa_SystemController_00-Pa_BtnPlus_00-T_IconR_00	[U+F6C9]
 LayoutMsg/PlusMenu_00.msbt	Pa_System_00-Pa_SystemController_00-Pa_BtnPlus_00-T_GuideR_00	Open Menu (Tap)
-LayoutMsg/PlusMenu_00.msbt	Pa_System_00-Pa_SystemController_00-Pa_BtnY_00-T_GuideR_00	Attack: Swing Sword
+LayoutMsg/PlusMenu_00.msbt	Pa_System_00-Pa_SystemController_00-Pa_BtnY_00-T_GuideR_00	Sword: Grip Behind Shoulder, Swing or [B]
 LayoutMsg/PlusMenu_00.msbt	Pa_System_00-Pa_SystemController_00-Pa_BtnUp_00-T_IconL_00	[U+F6CC]
 LayoutMsg/PlusMenu_00.msbt	Pa_System_00-Pa_SystemController_00-Pa_BtnUp_00-T_GuideL_00	Mask: Grip Head, Lens: Nod
 LayoutMsg/PlusMenu_00.msbt	Pa_System_00-Pa_SystemController_00-Pa_BtnLeft_00-T_IconL_00	[U+F6CC]

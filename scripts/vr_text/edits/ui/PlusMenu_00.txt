@@ -53,7 +53,7 @@ Target: Offhand Trigger
 
 === Pa_System_00-Pa_SystemController_00-Pa_BtnMinus_00-T_IconL_00 ===
 [VR]
-[U+F6C5]
+[U+F6C9]
 
 [VR2]
 
@@ -93,7 +93,7 @@ Open Map (Hold)
 
 === Jump ===
 [VR]
-Draw: Grip Behind Shoulder
+D-Pad: Hold, Push Right Stick
 
 [VR2]
 
@@ -133,7 +133,7 @@ Item: Grip Low Behind Back
 
 === Pa_System_00-Pa_SystemController_00-Pa_BtnPlus_00-T_IconR_00 ===
 [VR]
-[U+F6C5]
+[U+F6C9]
 
 [VR2]
 
@@ -149,10 +149,10 @@ Open Menu (Tap)
 
 === Pa_System_00-Pa_SystemController_00-Pa_BtnY_00-T_GuideR_00 ===
 [VR]
-Attack: Swing Sword
+Sword: Grip Behind Shoulder, Swing
 
 [VR2]
-
+Sword: Grip Behind Shoulder, Swing or [B]
 
 
 === Pa_System_00-Pa_SystemController_00-Pa_BtnUp_00-T_IconL_00 ===

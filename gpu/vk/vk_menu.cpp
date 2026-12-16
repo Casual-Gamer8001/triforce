@@ -2530,6 +2530,24 @@ constexpr char kNetTeleport[] = "Teleport to";
 int net_tp_id = 0;
 bool net_seed_armed = false;
 std::string net_seed_why;   // (why Get it did nothing, until the row is left)
+// ((Triforce VR) the Control Scheme row's help: every other controller's, and the Steam Frame's (vr_scheme_help)
+constexpr char kVrSchemeHelp[] =
+    "How the hand controllers play. Y is the Menu in both (tap; hold for the map), and holding X makes the right stick the "
+    "D-pad. Standard: the controls of a gamepad, with motion aiming and sword play: A and B as labelled, B swings the sword, "
+    "the grips are ZL and ZR, the triggers L and R; the left stick's click sprints, the right stick's jumps. A grip behind "
+    "your shoulder draws the sword in that hand, one low behind your back raises the shield while held. Full Gesture: Link's "
+    "moves from your own: draw from behind your shoulder, pull items from low behind your back, grip in the open to raise "
+    "the shield, swing to slash, pull back the bow, point to aim. The D-pad's own items are gestures; an Assignable D-pad "
+    "readies its item without using it.";
+constexpr char kVrSchemeHelpFrame[] =
+    "How the Steam Frame's controllers play. Y is the Menu in both (tap; hold for the map), and a tap of X switches between "
+    "DPad1 and DPad2, two sets of the Assignable D-pad's items. Standard: full controller support: A and B as labelled, B "
+    "swings the sword, the D-pad and both sticks, the grips ZL and ZR, the triggers L and R; the left stick's click "
+    "sprints, the right stick's jumps. Light gestures: a grip behind your shoulder draws the sword in that hand, one low "
+    "behind your back raises the shield while held. Full Gesture: Link's moves from your own: draw from behind your "
+    "shoulder, pull items from low behind your back, grip in the open to raise the shield, swing to slash, pull back the "
+    "bow, point to aim. The D-pad's own items are gestures; an Assignable D-pad readies its item without using it.";
+
 Row rows[] = {
     // ---- Display ----
     MENU_HEADING(TAB_DISPLAY, "Screen"),
@@ -3245,18 +3263,13 @@ Row rows[] = {
      "Lets a figure give its reward every time instead of once a day. Pick it again in Scan amiibo for each scan.",
      nullptr, false, true},
     // ((Triforce VR) the VR Controls page: Link's body, then the hand controllers' swings and pointing
-    {TAB_VRPAGE, "Control Scheme", &opts.vr_scheme, 0, 1, 1, tx_vr_scheme,
-     "How the hand controllers play. Standard: the controls of a gamepad, with motion aiming and sword play: the grips are ZL "
-     "and ZR, the triggers L and R, the buttons where the controllers have them; the left stick's click sprints, the right "
-     "stick's jumps. A grip behind your shoulder draws the sword in that hand, one low behind your back raises the shield "
-     "while held. Full Gesture: Link's moves from your own: draw from behind your shoulder, pull items from low behind your "
-     "back, grip in the open to raise the shield, swing to slash, pull back the bow, point to aim.", nullptr, false, true, -1,
-     false, "vr_control_scheme"},
+    {TAB_VRPAGE, "Control Scheme", &opts.vr_scheme, 0, 1, 1, tx_vr_scheme, kVrSchemeHelp, nullptr, false, true, -1, false,
+     "vr_control_scheme"},   // ((Triforce VR) its help: vr_scheme_help, the Steam Frame's or every other controller's
     {TAB_VRPAGE, "DPad Gestures", &opts.vr_dpad_gestures, 0, 1, 1, tx_enabled,
      "Standard: the hands' gestures for the D-pad's items. Ocarina: hands together at your mouth. Navi: cover your ears. "
      "Boots: the jolt of a jump, both hands thrown upward. Mask: a grip drawn from your scalp down over your face. Lens of "
      "Truth: a hard nod, as if dropping goggles from your hair to your eyes. Remove head items by shaking your head no, in "
-     "disgust. Disabled: D-pad gestures off (use an alternative Item menu overlay to reach the D-pad's items).", nullptr,
+     "disgust. Disabled: D-pad gestures off (hold X and push the right stick for the D-pad).", nullptr,
      false, true, -1, false,
      "vr_dpad_gestures"},
     MENU_HEADING(TAB_VRPAGE, "Camera"),
@@ -6589,7 +6602,17 @@ void draw_tune_bar(ui::Ctx& c) {
 /// L and R at their ends), the rows in the list's column (SystemOption_00 and its rows' layouts: a row 1836 x 136 units, 170
 /// apart, its name 840 left of the list's middle, its value's plate 820 x 116 at 500 right of it, the cursor round the
 /// value), the caption plate at the right with what the selected row is, the guides at the foot
+// ((Triforce VR) the Control Scheme row's help for the controllers in hand: the Steam Frame's, or every other's
+void vr_scheme_help() {
+    static Row *row = [] {
+        for (Row &r : rows)
+            if (r.value == &opts.vr_scheme) return &r;
+        return (Row *)nullptr;
+    }();
+    if (row) row->help = vk_xr_pad_buttons() ? kVrSchemeHelpFrame : kVrSchemeHelp;
+}
 void draw_options(ui::Ctx& c) {
+    vr_scheme_help();
     merged_sync();   // ((Triforce, options_version 7) as menu_tick: the merged rows as the saved values are now)
     const float s = c.s, hh = banner_h(c);
     header_layer(c, true);   // ((Triforce, 11-19) over the Full panel inside the game's Options screen: draw_menu)

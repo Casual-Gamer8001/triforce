@@ -2247,7 +2247,8 @@ def prompts_key(out, romfs=None):
         stamp = None
     # (each file under a name that does not depend on where the tools are installed)
     files = [("nx2/" + n, os.path.join(HERE, n))
-             for n in ("prompt_assets.py", "prompt_draw.py", "prompt_faces.py", "prompt_requirements.txt", "prompt_keys.py")]
+             for n in ("prompt_assets.py", "prompt_draw.py", "prompt_faces.py", "prompt_requirements.txt", "prompt_keys.py",
+                       "prompt_vr.py")]   # ((Triforce VR) the hand controllers' icons and their MAP too
     labels = "third_party/fonts/libertinus/LibertinusSans-Bold.ttf"
     files.append((labels, os.path.join(ROOT, *labels.split("/"))))
     # ((Triforce, 11-21, IO-43) what reads the drawn files in the game, and which release these tools are)

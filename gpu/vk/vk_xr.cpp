@@ -120,7 +120,7 @@ struct Drawn {
 
 struct Xr {
     bool tried = false, ok = false;
-    bool psvr2 = false;   // the headset is a PSVR2 (its system name): its Options cannot reach OpenXR, so L3+R3 are its Menu
+    bool psvr2 = false;   // the headset is a PSVR2 (its system name)
     std::vector<const char *> pad_exts;   // the controllers' interaction profile extensions the runtime has (enabled)
     // ((Triforce VR) XR_EXT_hand_tracking (and its data source: hands from the controller only) for every finger of controllers
     // that sense each one (Index, Frame); the functions once the instance has them
@@ -2033,9 +2033,6 @@ struct Controls {
             rt_log("vr: every controller's bindings were refused: no hand controllers");
             return;
         }
-        // (SteamVR presents the PSVR2 Sense controllers as Touch ones, but its remapping of the Touch left Menu to the
-        // Sense's right Options does not reach OpenXR, whose input is "menu", not "application_menu": both sticks clicked are
-        // its Menu)
         XrSessionActionSetsAttachInfo at{XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO};
         at.countActionSets = 1, at.actionSets = &set;
         r = x.xrAttachSessionActionSets(session, &at);
