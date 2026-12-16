@@ -1061,6 +1061,7 @@ struct Menus {
     int n64_by = 0;            // (the shoulder it was opened with, 1 L, 2 R: held for the game while it is open, its bar paused)
     uint64_t n64_pending = 0;  // (a shoulder's tap, until the game's bar opens for it)
     uint64_t n64_next = 0;
+    uint64_t n64_turned_at = 0;   // ((Triforce) the last turn of the box: no other till its turning (0.35 s, vk_menu.cpp draw_n64_box) is done
     bool n64_shut_wait = false;   // ((Triforce) shut over the pause menu: not again until the pause menu has gone
     uint64_t n64_tap_next = 0;    // (the next L or R tap that turns the game's page to ours)
     int n64_tab[2] = {-1, -1};    // (Quest Status's and the Map's cursors: -1 the left tab, -2 the right)
@@ -1277,6 +1278,8 @@ int radial_menu_pad(uint64_t *buttons, int32_t left[2], int32_t right[2], int wa
         const int used_slot = quest ? 100 + kN64Agony : gear ? 100 + cur : cur;
         // (the page turned, onto the tab of the new page's edge it came in by; the sound of the way it turned)
         const auto turn = [&](bool to_left) {
+            if (w.n64_turned_at && now - w.n64_turned_at < 380000000ull) return;   // (still turning: the press dropped)
+            w.n64_turned_at = now;
             w.n64_page = to_left ? (page + 1) % 4 : (page + 3) % 4;
             cur_of(w.n64_page) = to_left ? -2 : -1;
             radial_menu_nav_sound(to_left ? 5 : 6);
