@@ -132,7 +132,26 @@ void oot_hold_link_yaw(uint64_t actor, double yaw) {
    each of its updates: oot_fp_yaw), so the third person camera is behind him when it ends and forward is his ---- */
 static volatile int g_flat_fp;
 static volatile int32_t g_fp_look[2];
-void oot_fp(int on) { g_flat_fp = on; }
+static volatile int g_fp_fresh;   /* (turned on again: begun anew, the way he faces now) */
+/* (a projectile's first person (host/radial_menu_game.c fp_hold): the view not eased back level, begun where the aim's last
+   looked; the aim's view, kept by aim_fp_camera) */
+static volatile int g_fp_keep;
+void oot_fp_keep(int on) { g_fp_keep = on; }
+static volatile double g_aim_yaw, g_aim_pitch;
+static volatile uint64_t g_aim_at;
+/* (the first person view's height in degrees, up positive, while it was shown in the last 200 ms: the aim steered there as it
+   begins, host/radial_menu_game.c) */
+static volatile double g_fp_pitch_deg;
+static volatile uint64_t g_fp_pitch_at;
+int oot_fp_pitch(double *deg) {
+    if (now_ns() - g_fp_pitch_at > 200000000ull) return 0;
+    *deg = g_fp_pitch_deg;
+    return 1;
+}
+void oot_fp(int on) {
+    if (on && !g_flat_fp) g_fp_fresh = 1;
+    g_flat_fp = on;
+}
 void oot_fp_look(int32_t x, int32_t y) { g_fp_look[0] = x, g_fp_look[1] = y; }
 static volatile double g_fp_yaw_deg, g_fp_view0_deg;   /* (the view's yaw; the game camera's own way when it began) */
 static volatile unsigned g_fp_begun;                     /* (counts each beginning) */
@@ -153,8 +172,13 @@ static void flat_fp_camera(Ctx *c) {
     double pos[3], at[3];
     for (int i = 0; i < 3; i++) pos[i] = reg_d(c, i), at[i] = reg_d(c, 3 + i);
     const uint64_t now = now_ns();
-    if (!started || now - t_last > 500000000ull) {   /* (begun: the way he faces; the game camera's own way then) */
+    /* (a projectile's first person on again: after its aim, where the aim looked; off but a moment (the projectile's use from it),
+       where it looked) */
+    if (g_fp_fresh && g_fp_keep && started && now - t_last < 500000000ull && !(g_aim_at > t_last)) g_fp_fresh = 0;
+    if (!started || g_fp_fresh || now - t_last > 500000000ull) {
+        g_fp_fresh = 0;   /* (begun: the way he faces; the game camera's own way then) */
         yaw = atan2(rot[2], rot[0]), pitch = 0;
+        if (g_fp_keep && now - g_aim_at < 500000000ull) yaw = g_aim_yaw, pitch = fmax(-1.2, fmin(1.2, g_aim_pitch));
         const double cx = at[0] - pos[0], cz = at[2] - pos[2];
         g_fp_view0_deg = atan2(cx, cz) * 180 / M_PI, g_fp_begun++;
         started = 1, t_last = now;
@@ -164,7 +188,7 @@ static void flat_fp_camera(Ctx *c) {
     const double lx = g_fp_look[0] / 32767.0, ly = g_fp_look[1] / 32767.0;
     if (fabs(lx) > 0.15) yaw = wrap_pi(yaw - lx * 2.1 * dt);   /* (some 120 degrees a second at the stick's edge) */
     if (fabs(ly) > 0.15) pitch = fmax(-1.2, fmin(1.2, pitch - ly * 1.6 * dt));
-    else pitch -= copysign(fmin(2.62 * dt, fabs(pitch) * (1 - exp(-6.0 * dt))), pitch);   /* (let go: back level) */
+    else if (!g_fp_keep) pitch -= copysign(fmin(2.62 * dt, fabs(pitch) * (1 - exp(-6.0 * dt))), pitch);   /* (let go: back level) */
     const double fx = sin(yaw), fz = cos(yaw), cp = cos(pitch);
     const int child = oot_game_childhood();
     const double up = child ? 0.97 : 1.43, ahead = child ? 0.12 : 0.16;   /* (his eyes) */
@@ -177,6 +201,7 @@ static void flat_fp_camera(Ctx *c) {
         for (int i = 0; i < 3; i++) set_s(c, up_reg[i], upv[i]);
     }
     g_fp_yaw_deg = yaw * 180 / M_PI;
+    g_fp_pitch_deg = pitch * 180 / M_PI, g_fp_pitch_at = now_ns();
     if (oot_game_paused()) return;
     oot_hide_link(actor);
     oot_hold_link_yaw(actor, yaw);
@@ -199,6 +224,7 @@ static void aim_fp_camera(Ctx *c) {
     const double up = child ? 0.97 : 1.43, ahead = child ? 0.12 : 0.16;
     const double eye[3] = {feet[0] + ahead * d[0] / h, feet[1] + up, feet[2] + ahead * d[2] / h};
     for (int i = 0; i < 3; i++) set_d(c, i, eye[i]), set_d(c, 3 + i, eye[i] + d[i]);
+    g_aim_yaw = atan2(d[0], d[2]), g_aim_pitch = asin(fmax(-1.0, fmin(1.0, d[1] / n))), g_aim_at = now_ns();
     if (!oot_game_paused()) oot_hide_link(actor);
 }
 
@@ -271,15 +297,15 @@ int oot_aim_mode(void) {
    state: nx2/oot_patches.py patch_camera) ---- */
 int oot_camera_owned(Ctx *c) { return g_flat_fp || (g_aim_fp && oot_scene_camera(c->x[19]) == 1); }
 void hos_oot_camera(Ctx *c) {
-    if (g_flat_fp) {
-        flat_fp_camera(c);
-        return;
-    }
     const int sc = oot_scene_camera(c->x[19]);
-    if (sc == 1) {
+    if (sc == 1) {   /* (the game's own view, before first person's: the aim's while it is steered) */
         double v[3], n = 0;
         for (int i = 0; i < 3; i++) v[i] = reg_d(c, 3 + i) - reg_d(c, i), n += v[i] * v[i];
         if (n > 1e-9) g_view_up = asin(fmax(-1, fmin(1, v[1] / sqrt(n)))) * 180 / M_PI, g_view_at = now_ns();
+    }
+    if (g_flat_fp) {
+        flat_fp_camera(c);
+        return;
     }
     if (sc != 2) oot_hold_facing_now();
     if (g_aim_fp && sc == 1) aim_fp_camera(c);
