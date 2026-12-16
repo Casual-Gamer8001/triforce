@@ -9110,7 +9110,7 @@ void draw_ach_notice(ui::Ctx& c) {
 }
 
 // ((Triforce VR) started on the flat screen: how VR is started, at the top for kVrTipMs from the first frame of the game
-constexpr int64_t kVrTipMs = 15000;
+constexpr int64_t kVrTipMs = 5000;
 constexpr char kVrTip[] = "If you were intending to launch with VR, double check the VR Server provider was launched BEFORE starting "
                           "the game to launch with VR mode.";
 int64_t vr_tip_at = 0;
