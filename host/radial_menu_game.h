@@ -10,6 +10,9 @@
 /* nn_hid.c npad_states, the game's thread: the radial menus' part of a pad read (buttons, stick[0..1] left, [2..3] right). It
    reads the game and queues what is to change in it */
 void hos_radial_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]);
+/* ((Triforce) the game's item bar (its carousel) shown: a D-pad press puts its middle item on that direction, a right stick flick
+   on a C button, as the pause menu's Items page does (before the carousel's wheel presses: host/nn_hid.c) */
+void hos_radial_bar_pad(uint64_t *buttons, int32_t stick[4]);
 /* hos_main.c, at Link's update under the debug tools' lock: what the pad read queued made through the game's own setters */
 void hos_radial_player(Ctx *c);
 /* host/oot_menu.c: the pause menu's focus handler's screen and pane (its page, for the D-pad's puts), and a screen's update

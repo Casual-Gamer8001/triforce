@@ -2205,6 +2205,7 @@ static void npad_states(Ctx *c) {
         {   /* ((Triforce) the item carousel's presses (item_choice_buttons), by the L and R the game is given: a Toggle's second
                press closes the row in this report, with no press in it. After the toggles, so none latches them */
             const int item_row = item_row_live && (buttons & ((1ULL << B_L) | (1ULL << B_R))) != 0;
+            hos_radial_bar_pad(&buttons, stick);   /* ((Triforce) the item bar's puts on the D-pad and C buttons, before the wheel's presses */
             buttons |= item_choice_buttons(item_row, item_row && item_mouse_live, hos_now_ns());
         }
         hos_radial_pad_read(c, &buttons, stick);   /* ((Triforce) the radial menus and the Assignable D-Pad: radial_menu_game.c) */

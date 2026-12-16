@@ -526,6 +526,60 @@ void hos_radial_save_slot(const char *guest, int writing) {
     if (w->save_slot) w->save_slot((p[5] - '0') * 10 + (p[6] - '0'), writing);
 }
 
+/* ((Triforce) the game's item bar (the R button's carousel, Item menu overlay's Item Bar): its middle item as host/oot_menu.c
+   bar_item finds it each frame the carousel runs, and where its picture is (the layout's units) */
+int64_t hos_now_ns(void);
+static SRWLOCK bar_lock = SRWLOCK_INIT;
+static char bar_name[48];
+static float bar_x, bar_y;
+static volatile int64_t bar_at;
+void hos_radial_bar_item(const char *name, float x, float y) {
+    AcquireSRWLockExclusive(&bar_lock);
+    snprintf(bar_name, sizeof bar_name, "%s", name);
+    bar_x = x, bar_y = y;
+    ReleaseSRWLockExclusive(&bar_lock);
+    __atomic_store_n(&bar_at, hos_now_ns(), __ATOMIC_RELEASE);
+}
+static int bar_shown(void) {
+    const int64_t at = __atomic_load_n(&bar_at, __ATOMIC_ACQUIRE);
+    return at && hos_now_ns() - at < 150000000LL;
+}
+static void bar_put(const MkwVkRadialMenu *w, int dir) {
+    char name[48];
+    float x, y;
+    AcquireSRWLockExclusive(&bar_lock);
+    snprintf(name, sizeof name, "%s", bar_name), x = bar_x, y = bar_y;
+    ReleaseSRWLockExclusive(&bar_lock);
+    if (name[0]) w->dpad_put_item(dir, name, 1, x, y);
+}
+void hos_radial_bar_pad(uint64_t *buttons, int32_t stick[4]) {
+    static uint64_t was;
+    static int flicked;
+    const uint64_t pressed = *buttons & ~was;
+    was = *buttons;
+    const MkwVkRadialMenu *w = rx_radial_menu();
+    if (!w || hos_input_movie_active() || !bar_shown()) {
+        flicked = 0;
+        return;
+    }
+    if (w->dpad_mode()) {   /* (the D-pad's directions: the carousel turned by the left stick alone meanwhile) */
+        static const int bits[4] = {13, 14, 15, 12};
+        for (int d = 0; d < 4; d++)
+            if (pressed >> bits[d] & 1) bar_put(w, d);
+        *buttons &= ~(0xfull << 12);
+    }
+    if (rstick_c()) {   /* (a flick of the right stick left, right or down: C-left, C-right, C-down) */
+        const double sx = stick[2] / 32767.0, sy = stick[3] / 32767.0, m = sx * sx + sy * sy;
+        if (m < 0.3 * 0.3) flicked = 0;
+        else if (!flicked && m > 0.7 * 0.7) {
+            flicked = 1;
+            const int d = fabs(sx) > fabs(sy) ? (sx < 0 ? 4 : 5) : (sy < 0 ? 6 : -1);
+            if (d >= 0) bar_put(w, d);
+        }
+        stick[2] = stick[3] = 0;
+    }
+}
+
 void hos_radial_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
     (void)c;
     const MkwVkRadialMenu *w = rx_radial_menu();
@@ -567,6 +621,7 @@ void hos_radial_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
         if (!paused) __atomic_store_n(&menu_page, -1, __ATOMIC_RELEASE), page = -1;
         if (page < 0 || page > 3) page = -1;
         w->menu_page(page == 0 ? 3 : page == 3 ? 4 : page);   /* ((Triforce) System 4: the N64 menu's back */
+        if (page < 0 && bar_shown()) w->menu_page(2);   /* ((Triforce) the item bar: the D-pad's and C buttons' items shown, as the Items page's */   /* ((Triforce) the item bar: the D-pad's and C buttons' items shown, as the Items page's */
         if (page == 3) page = -1;
         /* ((Triforce) the N64 menu over the pause menu: the D-pad and the right stick are its own, its cursor's item put */
         if (w->n64_over_pause && w->n64_over_pause()) page = -1;

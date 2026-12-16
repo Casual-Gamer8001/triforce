@@ -129,6 +129,7 @@ static void autoload_menu(uint64_t screen, uint64_t vt) {
    mouse in the game's menus, keyboard and pads only) */
 #include <windows.h>
 #include <ctype.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -671,8 +672,44 @@ int hos_mouse_wheel_take(void);   /* (display.c) */
    Windows and Linux alike (Linux has no carousel wheel: display_sdl.c's hos_mouse_wheel_take gives none) */
 void hos_mouse_item_choice_shown(void);   /* (host/nn_hid.c) */
 void hos_mouse_item_wheel(int notches);   /* (host/nn_hid.c) */
+/* ((Triforce) the carousel's item at its middle, for the D-pad's and C buttons' puts (host/radial_menu_game.c hos_radial_bar_item):
+   its list (screen+0x40: +0x58 its cells' count, +0x60 the cells), each cell its item's name (+136: the actor's, as the pause
+   menu's pages name them) and its picture's place (+0x58 its box, +0x18 its layout, +0x100 the root pane, its global matrix at
+   +0x28: x m[9], y m[10], in the layout's units from the screen's middle); the one nearest the middle. A bottle by its place
+   among the bottles shown left of it, as the Items page numbers them (BottleA...) */
+void hos_radial_bar_item(const char *name, float x, float y);   /* (host/radial_menu_game.c) */
+static void bar_item(uint64_t screen) {
+    const uint64_t list = peek64(screen + 0x40), cells = list ? peek64(list + 0x60) : 0;
+    uint32_t n = 0;
+    if (!cells || !peek(list + 0x58, &n, 4) || !n || n > 32) return;
+    char names[32][48];
+    float xs[32], ys[32];
+    int best = -1;
+    for (uint32_t i = 0; i < n; i++) {
+        const uint64_t cell = peek64(cells + 8ull * i), box = cell ? peek64(cell + 0x58) : 0, layout = box ? peek64(box + 0x18) : 0;
+        const uint64_t root = layout ? peek64(layout + 0x100) : 0;
+        float m[12];
+        names[i][0] = 0, xs[i] = 1e9f;
+        if (!root || !peek(root + 0x28, m, sizeof m) || !(m[9] == m[9])) continue;
+        if (text_at(peek64(cell + 136), names[i], sizeof names[i]) != names[i]) names[i][0] = 0;
+        xs[i] = m[9], ys[i] = m[10];
+        if (names[i][0] && (best < 0 || fabsf(xs[i]) < fabsf(xs[best]))) best = (int)i;
+    }
+    if (best < 0 || fabsf(xs[best]) > 230.0f) return;
+    char name[48];
+    snprintf(name, sizeof name, "%s", names[best]);
+    if (!strncmp(name, "Item_Bottle", 11)) {
+        int left = 0;
+        for (uint32_t i = 0; i < n; i++) left += !strncmp(names[i], "Item_Bottle", 11) && xs[i] < xs[best];
+        if (left > 4) return;
+        snprintf(name, sizeof name, "Bottle%c", 'A' + left);
+    }
+    hos_radial_bar_item(name, xs[best], ys[best]);
+}
 static void item_choice_seen(uint64_t screen) {
-    if (peek64(screen) == ITEM_CHOICE_VTABLE) hos_mouse_item_choice_shown();
+    if (peek64(screen) != ITEM_CHOICE_VTABLE) return;
+    hos_mouse_item_choice_shown();
+    bar_item(screen);
 }
 static void item_choice_tick(void) {
     const int wheel = hos_mouse_wheel_take();
