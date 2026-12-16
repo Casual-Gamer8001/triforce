@@ -20,6 +20,7 @@
 #define XR_USE_GRAPHICS_API_VULKAN
 #include "xr_port.h"
 #include "vr_server.h"   // ((Triforce VR) VR on by a VR server running at the start
+#include "radial_menu.h"
 
 #include "../../third_party/openxr/include/openxr/openxr.h"
 #include "../../third_party/openxr/include/openxr/openxr_platform.h"
@@ -1755,7 +1756,10 @@ struct Controls {
     enum { JUMP = 43 };
     // ((Triforce VR) the B the gestures press (a grip let go: put away; the ocarina's end): the game's own B, not the Sword
     // button's (host/oot_sword_button.c, through vr_pad_read)
-    enum { GAME_B = 44, GAME_A = 45 };   // (GAME_A: a bomb's or a Bombchu's drop, its grip let go: the game's own A)
+    enum { GAME_B = 44, GAME_A = 45 };
+    // ((Triforce VR) the modifier's D-pad (X held, the right stick): 46 left, 47 up, 48 right, 49 down; vr_pad_read makes them
+    // the game's D-pad after it has taken the gestures')
+    enum { MOD_DPAD = 46 };   // (GAME_A: a bomb's or a Bombchu's drop, its grip let go: the game's own A)
     // ((Triforce VR) Standard: each grip's start, kept until let go: 0 in the open (ZL, ZR), 1 behind the shoulder (the sword's
     // draw), 2 low behind the back (the shield, raised while held); -1 not held. std_drawn: that shoulder grip has drawn
     int std_zone[2] = {-1, -1};
@@ -1781,9 +1785,12 @@ struct Controls {
     bool trigger_on[2]{}, squeeze_on[2]{};
     uint64_t menu_down = 0, plus_until = 0, minus_until = 0;   // plat_now_ns
     bool minus_sent = false;
-    static constexpr uint64_t click_wait_ns = 80000000ull;
-    bool combo_latch = false;   // (stick_menu) both sticks clicked together, until both are let go
-    uint64_t click_since = 0;   // (stick_menu) one stick clicked alone since (plat_now_ns)
+    // ((Triforce VR) the left's lower face button (X): held, the modifier (the right stick its D-pad); on the Steam Frame's
+    // controllers a tap swaps DPad1 and DPad2. mod_used: the stick pressed a direction while held; mod_dir that direction;
+    // rs_quiet: the right stick kept from play until it is back near the middle; x_tap_until: a lone tap's X in menus
+    bool mod_down = false, mod_used = false, rs_quiet = false;
+    int mod_dir = -1;
+    uint64_t x_tap_until = 0;
     bool index_pad = false;     // the runtime's controllers are Index ones (log_profile)
     // the swing: the sword hand's grip positions over the last frames (plat_now_ns). A swing starts once the speed is past
     // swing_on (VR_SWING_SPEED), at least refractory_ns after the last one started (a swing's follow-through is
@@ -2117,17 +2124,7 @@ struct Controls {
         // Standard's with its DPad Gestures row Enabled
         const bool gestures = !simple || strcmp(cfg_value("VR_DPAD_GESTURES"), "off") != 0;
         const bool click_l = on(session, click, hand[0]), click_r = on(session, click, hand[1]);
-        bool click_x = click_l || click_r;
-        const bool stick_menu = x.psvr2 || index_pad;   // (no Menu button the game can read: both sticks clicked are the Menu)
-        if (stick_menu) {   // both clicked together are its Menu (below): one alone is X once held click_wait_ns; held both, none until both are up
-            const bool combo = click_l && click_r;
-            if (combo) combo_latch = true;
-            else if (!click_l && !click_r) combo_latch = false;
-            if ((click_l != click_r) && !combo_latch) {
-                if (!click_since) click_since = now;
-            } else click_since = 0;
-            click_x = click_since && now - click_since >= click_wait_ns;
-        }
+        const bool click_x = click_l || click_r;
         bool squeezed_before[2] = {squeeze_on[0], squeeze_on[1]}, triggered_before[2] = {trigger_on[0], trigger_on[1]};
         for (int h = 0; h < 2; h++) {   // pressed past 0.6, released under 0.4
             const float t = value(session, trigger, hand[h]), s = value(session, squeeze, hand[h]);
@@ -2169,8 +2166,8 @@ struct Controls {
             // menus, pauses and events (and this menu over play): a pad's buttons as labelled, the triggers L and R, the grips
             // ZL and ZR, each stick's click its own
             set_bit(A, on(session, a, XR_NULL_PATH)), set_bit(B, on(session, b, XR_NULL_PATH));
-            set_bit(X, on(session, xb, XR_NULL_PATH)), set_bit(Y, on(session, yb, XR_NULL_PATH));
-            set_bit(STICK_L, click_l && !combo_latch), set_bit(STICK_R, click_r && !combo_latch);
+            set_bit(X, now < x_tap_until);
+            set_bit(STICK_L, click_l), set_bit(STICK_R, click_r);
             set_bit(L, trigger_on[0]), set_bit(R, trigger_on[1]);
             set_bit(ZL, squeeze_on[0]), set_bit(ZR, squeeze_on[1]);
         } else {
@@ -2178,14 +2175,10 @@ struct Controls {
             // controllers have them; the right click alone jumps (JUMP: X, or B with the game's Swap Jump Controls), the left is
             // the pad's left stick click, the sprint's (host/oot_sprint.c takes it as Sprint button Left stick click, whatever
             // that row says, while VR plays Standard)
-            // ((Triforce VR) the face buttons: X and Y the twins of A and B (a hand controller's two on each hand), but in Standard
-            // on the Steam Frame's controllers, a gamepad's four on the right: A, B, X and Y as labelled there
-            const bool pad4 = simple && x.frame_pad.load();
-            set_bit(A, on(session, a, XR_NULL_PATH) || (!pad4 && on(session, xb, XR_NULL_PATH)));
-            set_bit(B, on(session, b, XR_NULL_PATH) || (!pad4 && on(session, yb, XR_NULL_PATH)));
-            set_bit(Y, pad4 && on(session, yb, XR_NULL_PATH));
+            // ((Triforce VR) the face buttons: A and B as labelled; Y the Menu and X the modifier (below)
+            set_bit(A, on(session, a, XR_NULL_PATH)), set_bit(B, on(session, b, XR_NULL_PATH));
             // ((Triforce VR) both schemes: the left click the sprint's (STICK_L), the right the jump (Full Gesture's X)
-            set_bit(X, (click_x && click_r && !simple) || (pad4 && on(session, xb, XR_NULL_PATH)));
+            set_bit(X, click_x && click_r && !simple);
             set_bit(JUMP, simple && click_x && click_r);
             set_bit(STICK_L, click_x && click_l);
             // the triggers L and R: the game's item bars; ((Triforce VR) the Biggoron's Sword out: not the other hand's, which the
@@ -2193,8 +2186,9 @@ struct Controls {
             const int no_trig = x.weapon_out.load() && x.two_handed_sword.load() ? 1 - sword_hand_now() : -1;
             set_bit(L, trigger_on[0] && no_trig != 0), set_bit(R, trigger_on[1] && no_trig != 1);
         }
-        // the Menu (Index and PSVR2: both sticks clicked): a tap is Plus for a moment at its release, a second's hold Minus for a moment then
-        if (on(session, menu, XR_NULL_PATH) || (stick_menu && combo_latch)) {
+        // ((Triforce VR) the Menu: Y (the left's upper face button; a controller's own Menu is not read, some runtimes keep it):
+        // a tap is Plus for a moment at its release, a second's hold Minus for a moment then
+        if (on(session, yb, XR_NULL_PATH)) {
             if (!menu_down) menu_down = now, minus_sent = false;
             if (!minus_sent && now - menu_down >= hold_ns) minus_until = now + press_ns, minus_sent = true, rt_trace("vr: Menu held: Minus");
         } else if (menu_down) {
@@ -2209,6 +2203,29 @@ struct Controls {
             XrActionStateVector2f st{XR_TYPE_ACTION_STATE_VECTOR2F};
             if (XR_SUCCEEDED(x.xrGetActionStateVector2f(session, &gi, &st)) && st.isActive)
                 sticks[h][0] = st.currentState.x, sticks[h][1] = st.currentState.y;
+        }
+        {   // ((Triforce VR) X: the Steam Frame's controllers (a D-pad of their own): a tap swaps DPad1 and DPad2. Others: held,
+            // the right stick is the D-pad (MOD_DPAD + its direction, the game's D-pad in vr_pad_read, not a gesture's), kept
+            // from play until back near the middle; a lone tap in menus is X
+            const bool xd = on(session, xb, XR_NULL_PATH), frame = x.frame_pad.load();
+            const float sx = sticks[1][0], sy = sticks[1][1], m2 = sx * sx + sy * sy;
+            if (xd && !mod_down) mod_used = false, mod_dir = -1;
+            if (frame) {
+                if (!xd && mod_down) radial_menu_dpad_set_swap();
+                mod_dir = -1;
+            } else if (xd) {
+                if (mod_dir >= 0 && m2 < 0.4f * 0.4f) mod_dir = -1;
+                if (mod_dir < 0 && m2 > 0.6f * 0.6f)
+                    mod_dir = std::fabs(sx) > std::fabs(sy) ? (sx < 0 ? LEFT : RIGHT) : (sy > 0 ? UP : DOWN), mod_used = true;
+                rs_quiet = true;
+            } else {
+                if (mod_down && !mod_used && !in_play) x_tap_until = now + press_ns;
+                mod_dir = -1;
+            }
+            mod_down = xd;
+            if (mod_dir >= 0) set_bit(MOD_DPAD + mod_dir - LEFT, true);
+            if (rs_quiet && !xd && m2 < 0.3f * 0.3f) rs_quiet = false;
+            if (rs_quiet) sticks[1][0] = sticks[1][1] = 0.0f;
         }
         const bool ocarina = x.ocarina.load();
         if (now >= dpad_from && now < dpad_until) set_bit(dpad_bit, true);

@@ -17,6 +17,7 @@
 #include "vk_internal.h"
 #include "item_names.h"
 #include "radial_menu.h"
+#include "vk_xr.h"
 #include "vk_api.h"
 #include "renderer_guard.h"   // (the table's functions behind cxx_escape's Entry)
 
@@ -526,7 +527,9 @@ bool arrow_key(const char *k) {
 // new game, and before any save is loaded: all empty, nothing on any button. g_save_slot: the save played now (-1 none yet)
 std::atomic<int> g_save_slot{-1};
 std::mutex g_dpad_mu, g_cbtn_mu;   // (both taken together, in that order: buttons_load, the puts, buttons_save_to)
-std::string g_dpad[2][4];          // (each age its own: [0] the child's, [1] the adult's)
+std::string g_dpad_sets[2][2][4];  // (each age its own: [.][0] the child's, [.][1] the adult's; [1] DPad2, the Steam Frame's)
+std::atomic<int> g_dpad_set{0};    // ((Triforce VR) the set used: 1 DPad2 (radial_menu_dpad_set_swap), with the Frame's alone
+int dpad_set_now() { return g_dpad_set.load() && vk_xr_head_active() && vk_xr_pad_buttons() ? 1 : 0; }
 std::string g_cbtn[2][3];          // ((Triforce) the R Stick Mode's C buttons, directions 4, 5, 6 (C-left, C-right, C-down))
 int g_buttons_for = -2;            // (the save slot they were read for; -2 none yet)
 int dpad_age() { return radial_menu_child() ? 0 : 1; }
@@ -536,25 +539,26 @@ std::string buttons_file(int slot) {
     std::lock_guard<std::mutex> lk(g_dirs_mu);
     return slot >= 0 && slot < 100 && !g_slot_dir[slot].empty() ? g_slot_dir[slot] + "/Saved_Button_Assignments.txt" : std::string();
 }
-// (the file: the D-pad's eight, the child's four then the adult's, then the C buttons' six, the child's three then the adult's;
-// "-" an empty one)
+// (the file: the D-pad's eight, the child's four then the adult's, then the C buttons' six, the child's three then the adult's,
+// then DPad2's eight as the D-pad's; "-" an empty one)
 void buttons_load() {
     std::scoped_lock lk(g_dpad_mu, g_cbtn_mu);
     const int slot = g_save_slot.load();
     if (g_buttons_for == slot) return;
     g_buttons_for = slot;
-    for (auto &age : g_dpad)
-        for (auto &k : age) k.clear();
+    for (auto &set : g_dpad_sets)
+        for (auto &age : set)
+            for (auto &k : age) k.clear();
     for (auto &age : g_cbtn)
         for (auto &k : age) k.clear();
     const std::string path = buttons_file(slot);
     FILE *f = path.empty() ? nullptr : fopen(path.c_str(), "rb");
     if (!f) return;
     char line[128];
-    for (int n = 0; n < 14 && fgets(line, sizeof line, f); n++) {
+    for (int n = 0; n < 22 && fgets(line, sizeof line, f); n++) {
         line[strcspn(line, "\r\n")] = 0;
         const char *k = key_of(line);   // (a key no item has: none)
-        (n < 8 ? g_dpad[n / 4][n % 4] : g_cbtn[(n - 8) / 3][(n - 8) % 3]) = k ? k : "";
+        (n < 8 ? g_dpad_sets[0][n / 4][n % 4] : n < 14 ? g_cbtn[(n - 8) / 3][(n - 8) % 3] : g_dpad_sets[1][(n - 14) / 4][(n - 14) % 4]) = k ? k : "";
     }
     fclose(f);
 }
@@ -567,8 +571,10 @@ void buttons_save_to(int slot) {   // (written whole beside it and put in its pl
     FILE *f = fopen(fresh.c_str(), "wb");
     if (!f) return;
     bool ok = true;
-    for (int n = 0; n < 8; n++) ok = fprintf(f, "%s\n", g_dpad[n / 4][n % 4].empty() ? "-" : g_dpad[n / 4][n % 4].c_str()) > 0 && ok;
-    for (int n = 0; n < 6; n++) ok = fprintf(f, "%s\n", g_cbtn[n / 3][n % 3].empty() ? "-" : g_cbtn[n / 3][n % 3].c_str()) > 0 && ok;
+    const auto line = [&](const std::string &k) { ok = fprintf(f, "%s\n", k.empty() ? "-" : k.c_str()) > 0 && ok; };
+    for (int n = 0; n < 8; n++) line(g_dpad_sets[0][n / 4][n % 4]);
+    for (int n = 0; n < 6; n++) line(g_cbtn[n / 3][n % 3]);
+    for (int n = 0; n < 8; n++) line(g_dpad_sets[1][n / 4][n % 4]);
     if (fclose(f) == 0 && ok) {
         remove(path.c_str());
         if (rename(fresh.c_str(), path.c_str()) == 0) return;
@@ -600,7 +606,7 @@ bool dpad_put(int dir, const char *key) {
     dpad_load(), cbtn_load();
     const int age = dpad_age();
     std::scoped_lock lk(g_dpad_mu, g_cbtn_mu);
-    const auto at = [&](int d) -> std::string & { return d >= 4 ? g_cbtn[age][d - 4] : g_dpad[age][d]; };
+    const auto at = [&](int d) -> std::string & { return d >= 4 ? g_cbtn[age][d - 4] : g_dpad_sets[dpad_set_now()][age][d]; };
     const std::string was = at(dir);
     for (int d = 0; key && d < 7; d++)
         if (d != dir && open_dir(d) && (at(d) == key || (arrow_key(key) && arrow_key(at(d).c_str())))) at(d) = was;
@@ -617,7 +623,7 @@ std::string dpad_key(int dir) {
     dpad_load();
     const int age = dpad_age();
     std::lock_guard<std::mutex> lk(g_dpad_mu);
-    return g_dpad[age][dir];
+    return g_dpad_sets[dpad_set_now()][age][dir];
 }
 // (the N64's bag glitches kept possible: the bombs and bombchus with a bomb bag, the bow and its arrows with a quiver, are the
 // D-pad's to use without the item itself got; the game decides what then happens)
@@ -709,6 +715,13 @@ const char *n64_value(int cell, const char **icon, const char **label, int *gray
     return variant(&(child ? kN64[cell].adult : kN64[cell].child)[idx[cur]], icon, label);
 }
 }   // namespace
+
+void radial_menu_dpad_set_swap(void) {
+    if (!vk_xr_head_active() || !vk_xr_pad_buttons()) return;
+    const int now = g_dpad_set.load() ^ 1;
+    g_dpad_set.store(now);
+    mkwvk::logf("radial: DPad%d", now + 1);
+}
 
 int radial_menu_n64_cell(int cell, RadialMenuSlot *out) {
     memset(out, 0, sizeof *out);

@@ -855,6 +855,11 @@ void vr_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
         *buttons &= ~(lock | split | jump | game_b | game_a);
     }
     g_vr_dpad = *buttons & ~before & (0xfull << 12);   /* ((Triforce VR) the D-pad the hands' gestures press: the game's own */
+    {   /* ((Triforce VR) X held and the right stick (vk_xr.cpp bits 46..49: left, up, right, down): the D-pad, an Assignable
+           D-Pad's too */
+        const uint64_t mod = *buttons >> 46 & 0xf;
+        *buttons = (*buttons & ~(0xfull << 46)) | mod << 12;
+    }
     oot_pad_read(buttons, stick, !(x->pad_buttons && x->pad_buttons()) && !pad_last());   /* (the hand controllers: N64's notes) */
     if (x->combo_want) {   /* ((Triforce VR) the gesture-chosen slash: Link's combo counter (component 107 +0x177c: n-1 plays CutSn next,
                               5 its finisher) set at each read for up to 200 ms, until that slash begins (the game puts it back to the

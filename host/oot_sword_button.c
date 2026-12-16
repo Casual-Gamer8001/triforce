@@ -49,13 +49,9 @@ static int readable(uint64_t a, uint64_t n) {
 /* the row: the menu's once the renderer answers, the options file's before, the test switch over both */
 static int setting(void) {
     static int env = -2, file = -1;
-    /* ((Triforce VR) never in Full Gesture (its hands swing the sword); Standard always B (a hand controller's two face buttons
-       are the other's twins), but on the Steam Frame's controllers, a gamepad's four on the right: the row honoured there */
-    int vr_simplified_sprint(void), vr_session_pad_buttons(void);
-    if (vr_session_on()) {
-        if (!vr_simplified_sprint()) return 0;
-        if (!vr_session_pad_buttons()) return 1;
-    }
+    /* ((Triforce VR) never in Full Gesture (its hands swing the sword); Standard always B, every controller (Y is the Menu) */
+    int vr_simplified_sprint(void);
+    if (vr_session_on()) return vr_simplified_sprint() ? 1 : 0;
     if (env == -2) {
         const char *e = getenv("HOS_SWORD_BUTTON");
         env = !e ? -1 : !strcmp(e, "b") ? 1 : 0;

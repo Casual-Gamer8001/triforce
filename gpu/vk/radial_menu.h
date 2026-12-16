@@ -92,6 +92,9 @@ const struct MkwVkRadialMenu *radial_menu_table(void);
 // The Assignable D-Pad row (vk_menu.cpp, with the Radial menus row on): 0 off (the game's own D-pad), 1 three slots and Navi
 // (up: Navi, as the game's right), 2 four slots
 int radial_menu_dpad_mode(void);
+// ((Triforce VR) the Steam Frame's controllers: a second set of the D-pad's four (DPad2), X's tap swaps which is used and shown
+// (vk_xr.cpp); any other pad, DPad1 always
+void radial_menu_dpad_set_swap(void);
 // The D-pad's items (with an Assignable D-Pad): an item slot or a gear on each D-pad direction (0 up, clockwise), put there by
 // a D-pad press while a radial menu is open (on the slot the stick points at; a direction is never emptied) or on the pause
 // menu's Items and Equipment pages, kept in triforce_radial_dpad.txt beside the options file. In play a direction's press uses

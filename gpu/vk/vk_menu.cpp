@@ -4529,7 +4529,7 @@ bool row_shown(int i) {
            (rows[i].value != &opts.vr_dpad_gestures || opts.vr_scheme == 0) && (rows[i].value != &opts.walk_scale || opts.walk_key != 0) &&
            (rows[i].value != &opts.mic_gain || opts.mic != 0) &&   // ((Triforce) the Microphone gain with a microphone chosen)
            (rows[i].value != &opts.rstick_mode || !vk_xr_head_active()) &&
-           (rows[i].value != &opts.radial_dpad || !vk_xr_head_active() || vk_xr_pad_buttons()) &&
+           (rows[i].value != &opts.sword_button || !vk_xr_head_active()) &&   // ((Triforce VR) the scheme's: Standard B, Full Gesture none
            (rows[i].value != &opts.aim_view || menu_rstick_c()) &&   // ((Triforce) with the C buttons alone
            (rows[i].value != &opts.ess_turn || menu_rstick_c()) &&
            // ((Triforce) HUD placement on a 16:9 or wider picture (host/hos_wide_ui.c leaves a narrower one), Custom's rows with it)
@@ -16052,9 +16052,8 @@ int menu_item_overlay() { return std::clamp(mkwvk::opts.radial_menus, 0, 1); }  
 int menu_n64_menu() { return mkwvk::opts.menu_1998 != 0; }   // ((Triforce) the Menu 1998 row
 // (Triforce) the Controls tab's Dpad row (radial_menu.h: 1 three slots and Navi, 2 four slots; the row's 2 Assignable, 3
 // Assignable+Navi; 0 Default and 1 Off none of ours): its own, with or without the radial menus; with R Stick Mode C
-// Buttons either Assignable is four slots (Navi is above the C buttons); never in a headset (the game's own)
+// Buttons either Assignable is four slots (Navi is above the C buttons); in a headset too (X and the right stick its D-pad)
 int radial_menu_dpad_mode(void) {
-    if (vk_xr_head_active() && !vk_xr_pad_buttons()) return 0;   // ((Triforce VR) the Steam Frame's controllers have a D-pad
     const int row = std::clamp(mkwvk::opts.radial_dpad, 0, 3), mode = row == 2 ? 2 : row == 3 ? 1 : 0;
     return mode && mkwvk::opts.rstick_mode == 1 ? 2 : mode;
 }

@@ -32,10 +32,8 @@
 
 int rx_option(int id, int otherwise);
 int hos_ini_option(const char *key, int otherwise);
-int vr_session_on(void), vr_session_pad_buttons(void);
-/* ((Triforce VR) the Dpad row's own D-pad in play: not in a VR session, but for controllers with a D-pad (the Steam Frame's) */
-static int dpad_rows_on(void) { return !vr_session_on() || vr_session_pad_buttons(); }
-/* ((Triforce VR) Full Gesture (a Steam Frame's D-pad): a direction's item put on ZR, not used: the hands' gesture uses it */
+int vr_session_on(void);
+/* ((Triforce VR) Full Gesture: a direction's item put on ZR, not used (a favourites bar): the hands' gesture uses it */
 static int fg_dpad_assign_only(void) {
     int vr_simplified_sprint(void);
     return vr_session_on() && !vr_simplified_sprint();
@@ -52,16 +50,16 @@ int hos_rstick_c(void) { return rstick_c(); }   /* (host/oot_shield_button.c too
 int hos_dpad_navi(void) {
     static int file = -1;
     if (file < 0) file = hos_ini_option("dpad", 0);
-    return rx_option(HOS_OPT_DPAD, file) == 3 && dpad_rows_on();
+    return rx_option(HOS_OPT_DPAD, file) == 3;
 }
 /* ((Triforce) the game's own Navi (its D-pad's right) kept, moved where she shows: C-up, or the Assignable+Navi D-pad's up */
 static int navi_kept(void) { return rstick_c() || hos_dpad_navi(); }
-/* ((Triforce) the Dpad row's Off: no D-pad in play, neither the game's nor the Assignable one, none drawn, none pressed; never
-   in a VR headset but the Steam Frame's (the game's own, Navi's on it) */
+/* ((Triforce) the Dpad row's Off: no D-pad in play, neither the game's nor the Assignable one, none drawn, none pressed (a VR
+   hand's gestures still the game's own) */
 int hos_dpad_off(void) {
     static int file = -1;
     if (file < 0) file = hos_ini_option("dpad", 0);
-    return rx_option(HOS_OPT_DPAD, file) == 1 && dpad_rows_on();
+    return rx_option(HOS_OPT_DPAD, file) == 1;
 }
 
 const MkwVkRadialMenu *rx_radial_menu(void);   /* (rx_backend.c) */
