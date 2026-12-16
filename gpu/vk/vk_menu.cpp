@@ -3419,6 +3419,7 @@ Row rows[] = {
     {TAB_NETPLAY, kNetName, nullptr, 0, 0, 0, nullptr, "Your name, as the other players see it. Change it any time, in a session too."},
     {TAB_NETPLAY, "Friendly Fire", &opts.np_friendly_fire, 0, 1, 1, tx_onoff,
      "Whether players' attacks hurt each other. The host's choice: in another's session, theirs shows here.", hn_np_friendly_fire, false, true, -1, false, "np_friendly_fire"},
+    {TAB_NETPLAY, kNpReviveRow, nullptr, 0, 0, 0, nullptr, "What happens when a player falls: how long they stay down, and their fairy."},
     {TAB_NETPLAY, kNpEnemyRow, nullptr, 0, 0, 0, nullptr, "How much tougher, harder hitting and faster enemies are with more players."},
     MENU_HEADING(TAB_NP_ENEMY, "General"),
     {TAB_NP_ENEMY, "Modifier Logic", &opts.np_enemy_logic, 0, 1, 1, tx_np_logic,
@@ -3502,7 +3503,6 @@ Row rows[] = {
     {TAB_NP_ONE, "Speed Modifier", &np_one_none[4], 0, 1000, 5, tx_np_scale, "How much faster it moves and attacks, by Speed Scale's way. The host's choice: in another's session, theirs shows here."},
     {TAB_NP_ONE, "Speed Scale", &np_one_none[5], 0, 2, 1, tx_np_scale_mode, "How Speed Modifier counts the players in the map. The host's choice: in another's session, theirs shows here.",
      hn_np_scale_mode},
-    {TAB_NETPLAY, kNpReviveRow, nullptr, 0, 0, 0, nullptr, "What happens when a player falls: how long they stay down, and their fairy."},
     {TAB_NP_REVIVE, "Bleedout Timer", &opts.np_bleedout, -1, 2000, 1, tx_np_bleedout,
      "How long a fallen player stays down before their game over comes anyway. No timer: as long as they like. Instant: the "
      "game's own game over at once. The host's choice: in another's session, theirs shows here.", nullptr, false, true, -1, false,
