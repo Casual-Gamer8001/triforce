@@ -417,7 +417,8 @@ static float model_scale(Ctx *c, uint64_t model) {
     return isfinite(s) ? (float)s : 0;
 }
 static volatile int weapon_drawn;   /* (the sword out, as hide_back_items last asked) */
-static void armor_caps_find(Ctx *c, const uint64_t *actors, int n);   /* (below, by cap_hide) */
+static void armor_caps_find(Ctx *c, uint64_t list, const uint64_t *actors, int n);   /* (below, by cap_hide) */
+static volatile int64_t armor_gone_at;
 static void hide_back_items(Ctx *c, uint64_t link, int first_person) {
     static uint64_t found[WORN_MAX];
     static int n, hidden[WORN_MAX], logs, any_hidden;
@@ -426,7 +427,8 @@ static void hide_back_items(Ctx *c, uint64_t link, int first_person) {
     if (!first_person && !any_hidden) return;   /* (not first person and nothing of ours hidden: no walk, nothing to do) */
     if (!TryAcquireSRWLockExclusive(&lock)) return;
     const int64_t now = hos_now_ns();
-    if (now - walked_at > 2000000000LL) {
+    /* (a tunic just gone: the next one looked for every 0.1 s for 3 s, its cap soon hidden too) */
+    if (now - walked_at > (now - armor_gone_at < 3000000000LL ? 100000000LL : 2000000000LL)) {
         walked_at = now;
         const uint64_t list = plausible(link + 0x1b0, 8) ? recomp_load64(c, link + 0x1b0) : 0;
         uint64_t got[WORN_MAX];
@@ -444,7 +446,7 @@ static void hide_back_items(Ctx *c, uint64_t link, int first_person) {
         }
         int changed = m != n;
         for (int i = 0; !changed && i < m; i++) changed = got[i] != found[i];
-        armor_caps_find(c, got, m);
+        armor_caps_find(c, list, got, m);
         if (changed) {
             for (int i = 0; i < m; i++) hidden[i] = -1;
             memcpy(found, got, sizeof got[0] * m), n = m;
@@ -512,54 +514,100 @@ static void ob_unlock(void) {
 }
 
 /* ((Triforce VR) the Goron or Zora tunic worn (an actor of its own over his model): its cap's physics bones (Ph_Cap_1..7)
-   and its model's origin, for cap_hide; looked for at each walk of what he carries (hide_back_items) */
-static struct { uint64_t world[7], origin; } armor_cap;
-static void armor_caps_find(Ctx *c, const uint64_t *actors, int n) {
+   and its model's origin, for cap_hide; looked for at each walk of what he carries (hide_back_items). With them what shows
+   the tunic is still there (its place in his list, its model, each bone's part), asked before every write: a tunic changed in
+   the menu is deleted at once, its memory given to something else */
+static struct {
+    uint64_t world[7], part[7], inst[7];   /* (part: where the part's instance is read from) */
+    uint32_t id[7];
+    uint64_t origin, actor, slot, model;
+} armor_cap;
+static SRWLOCK armor_lock = SRWLOCK_INIT;
+static volatile int64_t armor_gone_at;   /* (when the tunic was last seen gone: its successor looked for often a while) */
+static int armor_cap_there(Ctx *c) {
+    if (!plausible(armor_cap.slot, 8) || recomp_load64(c, armor_cap.slot) != armor_cap.actor || !plausible(armor_cap.actor, 0x330) ||
+        recomp_load64(c, armor_cap.actor) != 0x84b45e18ULL || oot_call(c, 0x80994de0ULL, armor_cap.actor, 0, 0, 0) != armor_cap.model)
+        return 0;
+    for (int n = 0; n < 7; n++) {
+        if (!armor_cap.world[n]) continue;
+        const uint64_t inst = armor_cap.inst[n];
+        if (!plausible(armor_cap.part[n], 8) || recomp_load64(c, armor_cap.part[n]) != inst || !plausible(inst, 0x300)) return 0;
+        const uint64_t bones = recomp_load64(c, inst + 0xf8);
+        if (!plausible(bones + 0x20, 8) || !plausible(armor_cap.world[n], 64) ||
+            recomp_load64(c, bones + 0x20) + (uint64_t)(int16_t)(armor_cap.id[n] >> 16) * 64 != armor_cap.world[n])
+            return 0;
+    }
+    return 1;
+}
+static void armor_caps_find(Ctx *c, uint64_t list, const uint64_t *actors, int n) {
+    AcquireSRWLockExclusive(&armor_lock);
     memset(&armor_cap, 0, sizeof armor_cap);
     char name[48];
     for (int i = 0; i < n; i++) {
-        if (!plausible(actors[i], 0x40) || !actor_name(c, actors[i], name) || strncmp(name, "Armor_Adult_", 12) ||
+        if (!plausible(actors[i], 0x330) || !actor_name(c, actors[i], name) || strncmp(name, "Armor_Adult_", 12) ||
             (strncmp(name + 12, "Goron", 5) && strncmp(name + 12, "Zora", 4)))
             continue;
         const uint64_t model = oot_call(c, 0x80994de0ULL, actors[i], 0, 0, 0);
         if (!plausible(model, 0x30)) continue;
+        uint64_t slot = 0;
+        for (int k = 0; k < 1024 && !slot; k++)
+            if (recomp_load64(c, list + (uint64_t)k * 0x60 + 0x40) == actors[i]) slot = list + (uint64_t)k * 0x60 + 0x40;
+        if (!slot) continue;
         for (int k = 0; k < 7; k++) {
             char bone[16];
             uint32_t id;
             snprintf(bone, sizeof bone, "Ph_Cap_%d", k + 1);
             if (!bone_id(c, model, bone, &id)) continue;
-            uint64_t inst = recomp_load64(c, recomp_load64(c, model + 0x28) + (int16_t)(id & 0xffff) * 8);
-            inst = recomp_load64(c, inst);
-            const uint64_t w = recomp_load64(c, recomp_load64(c, inst + 0xf8) + 0x20) + (uint64_t)(int16_t)(id >> 16) * 64;
-            if (plausible(w, 64) && plausible(inst + 0x2d0, 12)) armor_cap.world[k] = w, armor_cap.origin = inst + 0x2d0;
+            const uint64_t parts = recomp_load64(c, model + 0x28) + (int16_t)(id & 0xffff) * 8;
+            const uint64_t part = plausible(parts, 8) ? recomp_load64(c, parts) : 0;
+            const uint64_t inst = plausible(part, 8) ? recomp_load64(c, part) : 0;
+            const uint64_t bones = plausible(inst, 0x300) ? recomp_load64(c, inst + 0xf8) : 0;
+            if (!plausible(bones + 0x20, 8)) continue;
+            const uint64_t w = recomp_load64(c, bones + 0x20) + (uint64_t)(int16_t)(id >> 16) * 64;
+            if (!plausible(w, 64)) continue;
+            armor_cap.world[k] = w, armor_cap.part[k] = part, armor_cap.inst[k] = inst, armor_cap.id[k] = id;
+            armor_cap.origin = inst + 0x2d0;
         }
-        return;
+        armor_cap.actor = actors[i], armor_cap.slot = slot, armor_cap.model = model;
+        break;
     }
+    ReleaseSRWLockExclusive(&armor_lock);
 }
 /* ((Triforce VR) his cap in first person with his head hidden: its physics bones (Ph_Cap_1..7, which the head's own bone does
    not carry) given the head's world entry, shrunk and sunk, so the cap goes with it and the tunic of the same meshes stays.
    After his skeleton's world pass, as the things he holds are placed (mirror_attach) */
 static void cap_hide(Ctx *c) {
     if (!ob.valid || !vr_first_person_now() || !body_arms() || !plausible(ob.world[OB_HEAD], 64)) return;
+    /* (the cache still Link's, as the arms' hook asks: never write a freed model) */
+    if (!plausible(ob.actor, 0x330) || recomp_load64(c, ob.actor) != 0x84b45e18ULL || oot_call(c, 0x80994de0ULL, ob.actor, 0, 0, 0) != ob.model) return;
     uint32_t head[16];
     for (int k = 0; k < 16; k++) head[k] = recomp_load32(c, ob.world[OB_HEAD] + (uint64_t)k * 4);
     for (int n = 0; n < 7; n++)
         if (ob.cap_world[n] && plausible(ob.cap_world[n], 64))
             for (int k = 0; k < 16; k++) recomp_store32_sp(c, ob.cap_world[n] + (uint64_t)k * 4, head[k]);
     /* (the tunic's cap the same, its place moved from his model's origin to the tunic's) */
-    if (!armor_cap.origin || !plausible(armor_cap.origin, 12) || !plausible(ob.origin, 12)) return;
-    float at[3];
-    for (int k = 0; k < 3; k++) {
-        float hp;
-        memcpy(&hp, &head[12 + k], 4);
-        at[k] = (float)(hp + ld_f(c, ob.origin + (uint64_t)k * 4) - ld_f(c, armor_cap.origin + (uint64_t)k * 4));
+    if (!TryAcquireSRWLockExclusive(&armor_lock)) return;
+    if (armor_cap.origin && !armor_cap_there(c)) {
+        memset(&armor_cap, 0, sizeof armor_cap);
+        armor_gone_at = hos_now_ns();
+        static int logs;
+        if (logs < 20) logs++, hos_log("vr: body: the tunic he wore is gone: its cap let go, the next one looked for");
     }
-    for (int n = 0; n < 7; n++)
-        if (armor_cap.world[n] && plausible(armor_cap.world[n], 64)) {
-            for (int k = 0; k < 12; k++) recomp_store32_sp(c, armor_cap.world[n] + (uint64_t)k * 4, head[k]);
-            for (int k = 0; k < 3; k++) st_f(c, armor_cap.world[n] + 48 + (uint64_t)k * 4, at[k]);
-            recomp_store32_sp(c, armor_cap.world[n] + 60, head[15]);
+    if (armor_cap.origin && plausible(ob.origin, 12)) {
+        float at[3];
+        for (int k = 0; k < 3; k++) {
+            float hp;
+            memcpy(&hp, &head[12 + k], 4);
+            at[k] = (float)(hp + ld_f(c, ob.origin + (uint64_t)k * 4) - ld_f(c, armor_cap.origin + (uint64_t)k * 4));
         }
+        for (int n = 0; n < 7; n++)
+            if (armor_cap.world[n]) {
+                for (int k = 0; k < 12; k++) recomp_store32_sp(c, armor_cap.world[n] + (uint64_t)k * 4, head[k]);
+                for (int k = 0; k < 3; k++) st_f(c, armor_cap.world[n] + 48 + (uint64_t)k * 4, at[k]);
+                recomp_store32_sp(c, armor_cap.world[n] + 60, head[15]);
+            }
+    }
+    ReleaseSRWLockExclusive(&armor_lock);
 }
 
 /* ((Triforce VR) the trade item last placed in his hand, and when (vr_body_held_quest) */
