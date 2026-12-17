@@ -202,7 +202,7 @@ enum MenuTab {
     TAB_NP_ONE = TAB_NP_REVIVE + 1,   // ((Triforce) one named enemy's or boss's own rows (np_one_open): from Enemy or Boss Settings
     TAB_NP_MINI = TAB_NP_ONE + 1,     // ((Triforce) NetPlay's Mini-Boss Settings
     TAB_MECH = TAB_NP_MINI + 1,         // ((Triforce) Gameplay's Enhancements: the Mechanics page
-    TAB_1998 = TAB_MECH + 1,          // ((Triforce) the Mechanics page's 1998 Features page: a page in a page (kSubPages' tab)
+    TAB_1998 = TAB_MECH + 1,          // ((Triforce) Gameplay's Enhancements: the 1998 Features page
     TAB_HIDDEN = TAB_1998 + 1    // ((Triforce, options_version 7) saved values a merged row stands for: never shown, merged_rows.h)
 };
 /// (a slot for every tab and page that shows rows: tab_selected, and the rows' scrolling, scroll_at and its kin)
@@ -273,7 +273,7 @@ constexpr SubPage kSubPages[] = {
     {TAB_NP_REVIVE, TAB_NETPLAY, kNpReviveRow, kNpReviveRow},
     {TAB_NP_ONE, TAB_NETPLAY, "", ""},   // ((Triforce) opened by a named row, not by its name: np_one_open; titled by its target
     {TAB_MECH, TAB_GAMEPLAY, kMechRow, kMechRow},
-    {TAB_1998, TAB_MECH, k1998Row, k1998Row},
+    {TAB_1998, TAB_GAMEPLAY, k1998Row, k1998Row},
     {TAB_VRPAGE, TAB_CONTROLS, "VR Controls", "VR Controls"},   // ((Triforce VR) its rows: the hand controllers'
     {TAB_3DPAGE, TAB_DISPLAY, "3D Settings", "3D Settings"},    // ((Triforce VR) Display's 3D Style: flat screen 3D's
     {TAB_VRSET, TAB_DISPLAY, "VR Settings", "VR Settings"},     // ((Triforce VR) Display's 3D Style: the headset's view
@@ -3337,13 +3337,13 @@ Row rows[] = {
     MENU_HEADING(TAB_GAMEPLAY, "Enhancements"),
     {TAB_GAMEPLAY, kMechRow, nullptr, 0, 0, 0, nullptr,   // (opens the TAB_MECH page: kSubPages)
      "General gameplay settings that do not belong to a single category."},
+    {TAB_GAMEPLAY, k1998Row, nullptr, 0, 0, 0, nullptr,   // (opens the TAB_1998 page: kSubPages)
+     "N64 Restoration Settings."},
     MENU_HEADING(TAB_MECH, "Mechanics"),
     {TAB_MECH, "Item Menu Overlay", &opts.radial_menus, 0, 1, 1, tx_item_overlay,   // ((Triforce) radial_menu.cpp
      "The quick inventory menu on L and R.", hn_item_overlay, false, true, -1, false, "item_menu_overlay"},
     {TAB_MECH, "Right handed Link", &opts.right_handed, 0, 1, 1, tx_onoff,
      "Which hand Link holds his sword in.", hn_right_handed, false, true},
-    {TAB_MECH, k1998Row, nullptr, 0, 0, 0, nullptr,   // (opens the TAB_1998 page: kSubPages)
-     "N64 Restoration Settings."},
     MENU_HEADING(TAB_1998, "1998 Features"),
     {TAB_1998, "N64 Menu", &opts.menu_1998, 0, 1, 1, tx_onoff,   // ((Triforce) radial_menu.cpp: the N64 menu on Start
      "Replaces the in-game menu with a recreation of the N64 Start menu.", hn_menu_1998, false, true, -1, false, "menu_1998"},
