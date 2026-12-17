@@ -895,6 +895,17 @@ static void vr_turn(int32_t *rx) {
         return;
     }
     if (!turn_on) turn_w = atan2(base_s, base_c), turn_on = 1;
+    {   /* ((Triforce VR) not while he swings (a sword, a stick, the hammer and its lift after: Cut..., a charge): he is not turned
+           till it ends (turn_link), so the view would leave him facing the old way for the next swing */
+        char st[48];
+        oot_link_state_at(st, 0x244);
+        if (!strncmp(st, "Cut", 3) || !strcmp(st, "ChargeWait") || !strncmp(st, "ChargeAttack", 12)) {
+            const MkwVkXr *x = xr();
+            if (x && x->turning) x->turning(0.0f);   /* (the Turn vignette off) */
+            *rx = 0;
+            return;
+        }
+    }
     {   /* ((Triforce VR) locked on (his lock-on component, 43, its +0x108 2 or 3): the turn follows the way he faces, which the
            game keeps on what he is locked on to, so he circles it and the view with him; the head still looks around */
         const uint64_t actor = player(), comps = actor ? rd_ptr(actor + 0x270) : 0, c43 = comps ? rd_ptr(comps + 43 * 8) : 0;
@@ -1074,10 +1085,18 @@ static void turn_link(const double ahead[3]) {
            ((Triforce VR) nor in the Z stance (LockOn...): the game faces him to what he is locked on to, so he circles it) */
         char st[48];
         oot_link_state_at(st, 0x244);
-        if (!strncmp(st, "Cut", 3) || !strcmp(st, "ChargeWait") || !strncmp(st, "ChargeAttack", 12)) return;
-        if (!strncmp(st, "LockOn", 6)) {
-            fp_at = now_ns();
+        if (!strncmp(st, "Cut", 3) || !strcmp(st, "ChargeWait") || !strncmp(st, "ChargeAttack", 12)) {
+            fp_at = now_ns();   /* ((Triforce VR) still his: the right stick's turn kept through it (vr_turn lets it go 1 s after) */
             return;
+        }
+        if (!strncmp(st, "LockOn", 6)) {   /* ((Triforce VR) locked on to something (component 43's +0x108 2 or 3, as vr_turn reads it);
+                                              the stance an attack leaves him in with nothing to face, his to turn as standing */
+            const uint64_t comps = rd_ptr(actor + 0x270), c43 = comps ? rd_ptr(comps + 43 * 8) : 0;
+            int32_t lock = 0;
+            if (c43 && rd(c43 + 0x108, &lock, 4) && (lock == 2 || lock == 3)) {
+                fp_at = now_ns();
+                return;
+            }
         }
     }
     const int straight = now_ns() - run_at < 100000000ull;   /* running straight ahead: that way */
@@ -1089,6 +1108,17 @@ static void turn_link(const double ahead[3]) {
         if (x && x->body_dir && x->body_dir(d)) s_want = d[0], c_want = d[1];
     }
     const float s = (float)(straight ? run_s : s_want), co = (float)(straight ? run_c : c_want);
+    {   /* ((Triforce VR) not walking (the stick's own steering): turned as first person on a flat screen turns him, the game's own
+           yaws too (component 107's, his actor's rotation), so an action from there (a hammer's slam) starts the way he faces,
+           not the way the game last turned him */
+        char st[48];
+        oot_link_state_at(st, 0x244);
+        if (strncmp(st, "Move", 4) && strncmp(st, "Walk", 4) && strncmp(st, "Run", 3) && strncmp(st, "Dash", 4)) {
+            oot_hold_link_yaw(actor, atan2(s, co));
+            fp_at = now_ns();
+            return;
+        }
+    }
     if (!oot_face_link(actor, s, co)) return;
     fp_at = now_ns();
 }
