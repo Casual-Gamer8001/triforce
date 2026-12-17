@@ -15840,8 +15840,9 @@ void draw_overlays(uint32_t w, uint32_t h, const Showing& s, ImDrawList* under) 
             } else {
                 if (dpad) draw_radial_dpad(rc, true);   // (the D-pad drawn over the HUD's: crisp over the blur of a radial menu)
                 else if (page) {
-                    if (radial_menu_dpad_mode()) draw_radial_dpad(rc, true, s.pause_page);
-                    if (menu_rstick_c()) draw_c_buttons(rc, s.pause_page);
+                    const int at = s.pause_page == 5 ? 0 : s.pause_page;   // ((Triforce) 5: the item bar, the HUD's places
+                    if (radial_menu_dpad_mode()) draw_radial_dpad(rc, true, at);
+                    if (menu_rstick_c()) draw_c_buttons(rc, at);
                 }
                 if (s.cbtn || (s.wheel && menu_rstick_c())) draw_c_buttons(rc);   // ((Triforce) the item menus' flights to C, the radials' too)
             }
