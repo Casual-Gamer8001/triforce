@@ -346,6 +346,7 @@ struct Options {
     int vr_swing_speed = 230;   // a sword swing's hand speed, cm a second (100 to 500)
     int vr_charge_reach = 35;   // how far out from the head a swing must leave the hand to hold the charge, cm (25 to 70)
     int vr_hud_size = 100;      // the HUD panel's width, cm a metre away (40 to 200)
+    int vr_server = 0;          // ((Triforce VR) Preferred VR Server: 0 Auto, else kVrServers' (vk_menu.cpp), told to vk_xr.cpp by host/hos_main.c
     int vr_start = 1;           // ((Triforce VR) the 3D Style's Start in VR row: 0 Off, VR never started (host/hos_main.c vr_start_switch)
     int vr_scheme = 1;          // the VR hand controllers' control scheme: 0 Standard, 1 Full Gesture (vk_xr.cpp)
     int vr_dpad_gestures = 0;   // (Triforce VR) Standard's D-pad gestures (ocarina, Navi, boots, masks, Lens): 0 Enabled, 1 Disabled

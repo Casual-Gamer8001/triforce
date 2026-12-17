@@ -429,6 +429,12 @@ void split(std::string &s, std::vector<const char *> &out) {
 
 // ((Triforce VR) VR on by a VR server running as the game starts (vr_server.h), decided when the instance is made
 extern "C" int vk_xr_row_on(void) { return vr_server_running(); }
+/// ((Triforce VR) Preferred VR Server (vk_menu.cpp kVrServers): the kind to try first, -1 Auto. From host/hos_main.c (HOS_VR_SERVER):
+/// the options are read after the runtime is chosen
+static int preferred_server() {
+    char v[8];
+    return plat_getenv("HOS_VR_SERVER", v, sizeof v) ? std::clamp(atoi(v), 0, 3) - 1 : -1;
+}
 
 #ifdef _WIN32
 namespace {
@@ -465,8 +471,11 @@ std::vector<std::pair<std::string, std::string>> windows_runtimes() {
         }
         RegCloseKey(key);
     }
-    for (int k = 0; k < 3; k++) {
-        if (!runs[k]) continue;
+    const int first = preferred_server();   // ((Triforce VR) the chosen one before the rest, which follow as they did
+    if (first >= 0 && !runs[first]) rt_log("vr: the preferred %s does not run: as Auto", kinds[first].name);
+    for (int n = first >= 0 ? -1 : 0; n < 3; n++) {
+        const int k = n < 0 ? first : n;
+        if (!runs[k] || n == first) continue;
         bool found = false;
         for (const std::string &m : listed) {
             std::string low = m;
@@ -497,6 +506,8 @@ bool running_runtime(std::string &manifest, std::string &who) {
     if (!proc) return false;
     long best_pid = 0;
     int best_kind = -1;
+    const int first = preferred_server();   // ((Triforce VR) the chosen one before the rest
+    const auto rank = [first](int k) { return k == first ? -1 : k; };
     while (dirent *e = readdir(proc)) {
         char *end;
         const long pid = strtol(e->d_name, &end, 10);
@@ -509,11 +520,12 @@ bool running_runtime(std::string &manifest, std::string &who) {
         }
         comm[strcspn(comm, "\n")] = 0;
         for (int k = 0; k < (int)(sizeof kinds / sizeof kinds[0]); k++)
-            if (!strcmp(comm, kinds[k].comm) && (best_kind < 0 || k < best_kind || (k == best_kind && pid < best_pid)))
+            if (!strcmp(comm, kinds[k].comm) && (best_kind < 0 || rank(k) < rank(best_kind) || (k == best_kind && pid < best_pid)))
                 best_kind = k, best_pid = pid;
     }
     closedir(proc);
     if (best_kind < 0) return false;
+    if (first >= 0 && best_kind != first) rt_log("vr: the preferred %s does not run: as Auto", kinds[first].name);
     const Kind &k = kinds[best_kind];
     who = k.name;
     char link[64], exe[1024];

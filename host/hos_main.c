@@ -54,9 +54,20 @@ const char *hos_version(void) { return HOOKSHOT_VERSION; }   /* (discord_rpc.c's
 #endif
 
 /* ((Triforce VR) the 3D Style's Start in VR row Off (vr_start=0): VR never started, as HOS_VR=0 (gpu/vk/vr_server.h); a HOS_VR
-   of the player's own kept. Before anything asks vr_server_running */
+   of the player's own kept. Before anything asks vr_server_running. And its Preferred VR Server (vr_server), told to
+   gpu/vk/vk_xr.cpp, which chooses the runtime before the options are read there: HOS_VR_SERVER, the player's own kept */
 static void vr_start_switch(void) {
     int hos_ini_option(const char *key, int otherwise);
+    const int server = hos_ini_option("vr_server", 0);
+    if (server > 0 && server < 4 && !getenv("HOS_VR_SERVER")) {
+        char v[] = "HOS_VR_SERVER=0";
+        v[sizeof v - 2] = (char)('0' + server);
+#ifdef _WIN32
+        _putenv(v);
+#else
+        setenv("HOS_VR_SERVER", v + sizeof v - 2, 0);
+#endif
+    }
     if (getenv("HOS_VR") || hos_ini_option("vr_start", 1)) return;
 #ifdef _WIN32
     _putenv("HOS_VR=0");

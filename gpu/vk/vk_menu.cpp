@@ -314,6 +314,13 @@ const char* tx_framegen(int v) {
     return framegen_rows::row_label(label, sizeof label, fsr4fg::version());
 }
 const char* tx_onoff(int v) { return v ? "On" : "Off"; }
+// ((Triforce VR) Preferred VR Server's choices, in the order vk_xr.cpp's kinds are tried (windows_runtimes, running_runtime)
+#ifdef _WIN32
+constexpr const char* kVrServers[] = {"Auto", "Virtual Desktop", "Meta (Link)", "SteamVR / ALVR"};
+#else
+constexpr const char* kVrServers[] = {"Auto", "WiVRn", "Monado", "SteamVR / ALVR"};
+#endif
+const char* tx_vr_server(int v) { return kVrServers[v >= 0 && v < 4 ? v : 0]; }
 const char* tx_ocarina_notes(int v) { return v ? "N64" : "The game's option"; }
 // (Triforce VR) the VR tab's values
 const char* tx_vr_view(int v) { return v ? "Immersive" : "Theater"; }
@@ -2586,6 +2593,9 @@ Row rows[] = {
     {TAB_DISPLAY, "Start in VR", &opts.vr_start, 0, 1, 1, tx_onoff,   // ((Triforce VR) host/hos_main.c vr_start_switch
      "Whether the game starts in VR when a VR server runs. Off: the flat screen always, with no VR notice at the start. "
      "Needs a restart.", nullptr, true, true, -1, false, "vr_start"},
+    {TAB_DISPLAY, "Preferred VR Server", &opts.vr_server, 0, 3, 1, tx_vr_server,   // ((Triforce VR) with Start in VR on
+     "Which VR server to use when more than one is running. If the one chosen isn't running, another "
+     "that is gets used, as with Auto. Needs a restart.", nullptr, true, true, -1, false, "vr_server"},
     {TAB_DISPLAY, "3D Settings", nullptr, 0, 0, 0, nullptr,   // ((Triforce VR) opens the 3D Settings page, the TAB_3DPAGE rows)
      "Flat Screen 3D: general non-VR 3D settings."},
     {TAB_DISPLAY, "VR Settings", nullptr, 0, 0, 0, nullptr,   // ((Triforce VR) opens the VR Settings page, the TAB_VRSET rows)
@@ -4541,6 +4551,7 @@ bool row_shown(int i) {
            (rows[i].value != &opts.sprint_mode || opts.sprint_button != 0) && (rows[i].value != &opts.shield_crouch || opts.shield_button != 0) &&
            (rows[i].tab != TAB_NETPLAY || net_row_shown(rows[i])) &&   // ((Triforce) the Server Type's rows alone
            np_page_row_shown(rows[i]) &&   // ((Triforce) Enemy and Boss Settings by their Modifier Logic
+           (rows[i].value != &opts.vr_server || opts.vr_start != 0) &&   // ((Triforce VR) with Start in VR on
            (rows[i].value != &opts.vr_cutscenes || (opts.vr_view && !opts.vr_camera)) &&   // ((Triforce VR) Full Dive's alone
            (rows[i].value != &opts.vr_dpad_gestures || opts.vr_scheme == 0) && (rows[i].value != &opts.walk_scale || opts.walk_key != 0) &&
            (rows[i].value != &opts.mic_gain || opts.mic != 0) &&   // ((Triforce) the Microphone gain with a microphone chosen)
