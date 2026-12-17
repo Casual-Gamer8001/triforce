@@ -3336,14 +3336,14 @@ Row rows[] = {
     // ((Triforce) the gameplay features: how Link plays (host/oot_*.c, gpu/vk/radial_menu.cpp)
     MENU_HEADING(TAB_GAMEPLAY, "Enhancements"),
     {TAB_GAMEPLAY, kMechRow, nullptr, 0, 0, 0, nullptr,   // (opens the TAB_MECH page: kSubPages)
-     "How Link plays: his menus, his hands and the N64's ways."},
+     "General gameplay settings that do not belong to a single category."},
     MENU_HEADING(TAB_MECH, "Mechanics"),
     {TAB_MECH, "Item Menu Overlay", &opts.radial_menus, 0, 1, 1, tx_item_overlay,   // ((Triforce) radial_menu.cpp
      "The quick inventory menu on L and R.", hn_item_overlay, false, true, -1, false, "item_menu_overlay"},
     {TAB_MECH, "Right handed Link", &opts.right_handed, 0, 1, 1, tx_onoff,
      "Which hand Link holds his sword in.", hn_right_handed, false, true},
     {TAB_MECH, k1998Row, nullptr, 0, 0, 0, nullptr,   // (opens the TAB_1998 page: kSubPages)
-     "The N64 version's menus, controls and moves."},
+     "N64 Restoration Settings."},
     MENU_HEADING(TAB_1998, "1998 Features"),
     {TAB_1998, "N64 Menu", &opts.menu_1998, 0, 1, 1, tx_onoff,   // ((Triforce) radial_menu.cpp: the N64 menu on Start
      "Replaces the in-game menu with a recreation of the N64 Start menu.", hn_menu_1998, false, true, -1, false, "menu_1998"},
