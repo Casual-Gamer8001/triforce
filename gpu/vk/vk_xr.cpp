@@ -4944,16 +4944,16 @@ extern "C" int vk_xr_body_dir(double dir[2]) {
         // 25 cm off it), 35 degrees at most; on top of the turn above, the whole kept within 80 degrees of the head's way
         double hx[2], hz[2], reach[2];
         for (int h = 0; h < 2; h++) hx[h] = g[h].p[0] - head.p[0], hz[h] = g[h].p[2] - head.p[2], reach[h] = std::sqrt(hx[h] * hx[h] + hz[h] * hz[h]);
-        const int far = reach[1] > reach[0] ? 1 : 0, near = 1 - far;
-        if (reach[far] > 1e-3) {
-            const double ux = hx[far] / reach[far], uz = hz[far] / reach[far];
-            const double off_line = std::fabs(ux * hz[near] - uz * hx[near]);
-            const double twist = std::clamp((reach[far] - reach[near] - 0.15) / 0.30, 0.0, 1.0) * std::clamp(1.0 - off_line / 0.25, 0.0, 1.0);
+        const int reaching = reach[1] > reach[0] ? 1 : 0, other = 1 - reaching;
+        if (reach[reaching] > 1e-3) {
+            const double ux = hx[reaching] / reach[reaching], uz = hz[reaching] / reach[reaching];
+            const double off_line = std::fabs(ux * hz[other] - uz * hx[other]);
+            const double twist = std::clamp((reach[reaching] - reach[other] - 0.15) / 0.30, 0.0, 1.0) * std::clamp(1.0 - off_line / 0.25, 0.0, 1.0);
             static const float rightward[3] = {1, 0, 0};
             float hr[3];
             rotate(head.q, rightward, hr);
             const double right_sign = fx * hr[2] - fz * hr[0] > 0 ? 1.0 : -1.0;   // (the turn's sign toward the head's right)
-            want += (far == 1 ? -right_sign : right_sign) * twist * 0.6109;     // (the right hand far: turned left)
+            want += (reaching == 1 ? -right_sign : right_sign) * twist * 0.6109;     // (the right hand far: turned left)
         }
         want = std::clamp(want, -1.3963, 1.3963);   // (80 degrees)
     }
