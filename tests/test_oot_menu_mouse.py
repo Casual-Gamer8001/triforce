@@ -1003,7 +1003,7 @@ class OotMenuMouseTests(unittest.TestCase):
         menu = (ROOT / "host" / "oot_menu.c").read_text(encoding="utf-8")
         seen = menu[menu.index("static void item_choice_seen(uint64_t screen) {"):]
         seen = seen[:seen.index("\n}\n")]
-        self.assertIn("    if (peek64(screen) == ITEM_CHOICE_VTABLE) hos_mouse_item_choice_shown();", seen)
+        self.assertIn("    if (peek64(screen) != ITEM_CHOICE_VTABLE) return;\n    hos_mouse_item_choice_shown();", seen)
         self.assertNotIn("_WIN32", seen)
 
 
