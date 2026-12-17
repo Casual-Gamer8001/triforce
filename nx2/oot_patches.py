@@ -293,6 +293,30 @@ def patch_roll_query(source):
     return source, 1
 
 
+# (Triforce) the aims' own turn this update, in degrees (f_80643e70 the yaw's, f_80643ac0 the pitch's: s0 back, which the
+# bow's, the hookshot's... aim adds to its angle; the player camera's turn does not come through them): the first person
+# view's or VR's pointer's, host/oot_first_person.c
+AIM_STEP_HOOKS = (("void f_80643e70(Ctx *__restrict A64_NOESC c) {\n", "hos_oot_aim_yaw_step"),
+                  ("void f_80643ac0(Ctx *__restrict A64_NOESC c) {\n", "hos_oot_aim_pitch_step"))
+
+
+def patch_aim_step(source):
+    """(source, the hooks in it: made here or before)"""
+    sites = 0
+    for head, fn in AIM_STEP_HOOKS:
+        call = "    if (%s(c)) return;\n" % fn
+        if head + call in source:
+            sites += 1
+            continue
+        if source.count(head) != 1:
+            continue
+        source = source.replace(head, head + call, 1)
+        if "extern int %s(Ctx *c);" % fn not in source:
+            source = source.replace('#include "a64.h"\n', '#include "a64.h"\nextern int %s(Ctx *c);\n' % fn, 1)
+        sites += 1
+    return source, sites
+
+
 # (Triforce) the Ledge Jump row (host/oot_ledge_jump.c): Link's AI's child switch, f_8076cf90 (x0 the node, w1 the child), where
 # a fall is asked for
 LEDGE_HOOKS = (("void f_8076cf90(Ctx *__restrict A64_NOESC c) {\n", "hos_oot_ledge_jump"),)
@@ -2926,6 +2950,7 @@ def apply(gen, *, protect_hearts=False, required=False):
     lock_sites = 0   # ((Triforce VR) patch_lock_button: f_80608d00
     roll_sites = 0   # ((Triforce) patch_roll_query: f_8081c350
     frame_sites = 0   # ((Triforce) patch_netplay_frame: f_83b6e300
+    aim_step_sites = 0   # ((Triforce) patch_aim_step: f_80643e70, f_80643ac0
     ledge_sites = 0   # ((Triforce) patch_ledge_jump: f_8076cf90
     world_sites = 0   # ((Triforce VR) patch_world_pass: the mirrored animation's hook, in f_81501400
     anim_sites = 0   # ((Triforce VR) patch_after_anim: the late bone pass's calls with the arms' hook, 5 in the supported build)
@@ -3085,6 +3110,10 @@ def apply(gen, *, protect_hearts=False, required=False):
             out, n = patch_vr_screens(out)
             if n:
                 print("oot_patches: VR's screen hooks at %d node(s) in %s" % (n, os.path.basename(path)))
+            out, n = patch_aim_step(out)
+            if n:
+                aim_step_sites += n
+                print("oot_patches: the aim step hooks at %d place(s) in %s" % (n, os.path.basename(path)))
             out, n = patch_throw_velocity(out)
             if n:
                 throw_sites += n
@@ -3395,6 +3424,8 @@ def apply(gen, *, protect_hearts=False, required=False):
         print("oot_patches: WARNING: the ocarina hint's icons hook was found in %d places, not 1" % ocarina_keys_sites)
     if protect_hearts and option_label_sites != 1:
         print("oot_patches: WARNING: the options' label hook was found in %d places, not 1" % option_label_sites)
+    if protect_hearts and aim_step_sites != len(AIM_STEP_HOOKS):
+        print("oot_patches: WARNING: the aim step's hooks were found in %d places, not %d" % (aim_step_sites, len(AIM_STEP_HOOKS)))
     if protect_hearts and throw_sites != 1:
         print("oot_patches: WARNING: the throw's speed hook was found in %d places, not 1" % throw_sites)
     if protect_hearts and strafe_sites != len(STRAFE_HOOKS):

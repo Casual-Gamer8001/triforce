@@ -148,12 +148,55 @@ int oot_fp_pitch(double *deg) {
     *deg = g_fp_pitch_deg;
     return 1;
 }
+/* the degrees an aim turns by in an update (nx2/oot_patches.py patch_aim_step: f_80643e70 the yaw's, f_80643ac0 the pitch's, down
+   positive: the stick's rate times the time, which the bow's, the hookshot's... aim adds to its angle; the player camera's turn
+   does not come through them): the ones asked for in their place, each given once, so a lagging frame's several updates do not
+   add them up */
+static volatile float g_step[2];
+static volatile int g_step_ready[2];
+static volatile uint64_t g_step_at, g_step_taken;
+static volatile unsigned g_step_count;
+int oot_aim_step(double yaw_deg, double pitch_deg) {
+    g_step[0] = (float)yaw_deg, g_step[1] = (float)pitch_deg, g_step_at = now_ns();
+    __atomic_store_n(&g_step_ready[0], 1, __ATOMIC_RELEASE), __atomic_store_n(&g_step_ready[1], 1, __ATOMIC_RELEASE);
+    return now_ns() - g_step_taken < 150000000ull;
+}
+static int aim_step(Ctx *c, int k) {
+    if (!g_step_at || now_ns() - g_step_at > 150000000ull) return 0;
+    const int give = __atomic_exchange_n(&g_step_ready[k], 0, __ATOMIC_ACQ_REL);
+    set_s(c, 0, give ? g_step[k] : 0.0f);
+    if (give && !k) g_step_taken = now_ns(), g_step_count++;
+    return 1;
+}
+int hos_oot_aim_yaw_step(Ctx *c) { return aim_step(c, 0); }
+int hos_oot_aim_pitch_step(Ctx *c) { return aim_step(c, 1); }
+/* (an aim begun from first person: turned to where that looked, by the gameplay camera's own ray (the aim's) at each update, a
+   few updates at most once the game takes the turns: a height past the aim's own limits is not waited for) */
+static volatile int g_aim_to;
+static volatile double g_aim_to_yaw, g_aim_to_up;
+static volatile uint64_t g_aim_to_end;
+static volatile unsigned g_aim_to_count;
+static volatile double g_fp_yaw_deg;
+int oot_aim_to_view(void) {
+    if (now_ns() - g_fp_pitch_at > 200000000ull) return 0;
+    g_aim_to_yaw = g_fp_yaw_deg, g_aim_to_up = g_fp_pitch_deg;
+    g_aim_to_end = now_ns() + 700000000ull, g_aim_to_count = g_step_count;
+    return g_aim_to = 1;
+}
+int oot_aim_to_busy(void) { return g_aim_to && now_ns() < g_aim_to_end; }
+static void aim_to_update(const double v[3], double l) {
+    if (!g_aim_to) return;
+    const double yaw = remainder(g_aim_to_yaw - atan2(v[0], v[2]) * 180 / M_PI, 360.0);
+    const double up = g_aim_to_up - asin(fmax(-1, fmin(1, v[1] / l))) * 180 / M_PI;
+    if (now_ns() > g_aim_to_end || (fabs(yaw) < 0.2 && fabs(up) < 0.2) || g_step_count - g_aim_to_count >= 6) g_aim_to = 0, g_step_at = 0;
+    else oot_aim_step(yaw, -up);
+}
 void oot_fp(int on) {
     if (on && !g_flat_fp) g_fp_fresh = 1;
     g_flat_fp = on;
 }
 void oot_fp_look(int32_t x, int32_t y) { g_fp_look[0] = x, g_fp_look[1] = y; }
-static volatile double g_fp_yaw_deg, g_fp_view0_deg;   /* (the view's yaw; the game camera's own way when it began) */
+static volatile double g_fp_view0_deg;   /* (the game camera's own way when it began) */
 static volatile unsigned g_fp_begun;                     /* (counts each beginning) */
 int oot_fp_yaw(double *yaw_deg, double *view0_deg, unsigned *begun) {
     if (!g_flat_fp || !g_fp_begun) return 0;
@@ -301,7 +344,10 @@ void hos_oot_camera(Ctx *c) {
     if (sc == 1) {   /* (the game's own view, before first person's: the aim's while it is steered) */
         double v[3], n = 0;
         for (int i = 0; i < 3; i++) v[i] = reg_d(c, 3 + i) - reg_d(c, i), n += v[i] * v[i];
-        if (n > 1e-9) g_view_up = asin(fmax(-1, fmin(1, v[1] / sqrt(n)))) * 180 / M_PI, g_view_at = now_ns();
+        if (n > 1e-9) {
+            g_view_up = asin(fmax(-1, fmin(1, v[1] / sqrt(n)))) * 180 / M_PI, g_view_at = now_ns();
+            aim_to_update(v, sqrt(n));
+        }
     }
     if (g_flat_fp) {
         flat_fp_camera(c);

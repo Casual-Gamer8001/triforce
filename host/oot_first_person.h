@@ -16,6 +16,11 @@ void oot_aim_fp(int on);   /* (the Aim view row's First person) */
 void oot_hold_facing(int on);
 void oot_hold_facing_now(void);
 int oot_view_up(double *deg);
+/* (the game's aim turned by this many degrees at its next update, in place of the stick's turn; 1 when it takes them so (it
+   took one in the last 150 ms)). oot_aim_to_view: the aim beginning turned to where first person looked, oot_aim_to_busy till then */
+int oot_aim_step(double yaw_deg, double pitch_deg);
+int oot_aim_to_view(void);
+int oot_aim_to_busy(void);
 int oot_aim_mode(void);   /* (Link aims a ranged item now) */
 int oot_aim_boomerang(void);   /* (the item on his button is the boomerang) */
 

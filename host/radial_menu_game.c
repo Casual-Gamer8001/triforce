@@ -494,6 +494,7 @@ static int aims_value(const char *v) {
    the game's view) keeps first person once its aim ends (fp_hold), as the N64's: another projectile used from there stays
    in it, any other action or ZL ends it; ZL let go with the projectile still held has it again) */
 static int fp_hold;
+static int dpad_proj;   /* (a projectile used from the D-pad, its direction still held) */
 static int fp_aim_row(void) {
     static int file = -1;
     if (file < 0) file = hos_ini_option("aim_view", 1);
@@ -672,9 +673,10 @@ void hos_radial_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
                 if (!((pressed & ~gesture) >> item_bits[d] & 1)) continue;
                 const char *member = NULL, *item = w->dpad_equip(d), *gear = item ? NULL : w->dpad_gear(d, &member);
                 fp_hold = aims_fp(item);
-                if (flat_fp) {   /* (in first person: it ends; an item that aims used, nothing else) */
+                if (flat_fp) {   /* (in first person: it ends; an item that aims used, nothing else; a projectile's stays in it) */
                     void oot_fp(int on);
-                    flat_fp = 0, oot_fp(0);
+                    flat_fp = 0;
+                    if (!fp_hold) oot_fp(0);
                     if (!aims_value(item)) break;
                 }
                 if (gear) act_put(ACT_GEAR, member, gear);
@@ -695,7 +697,8 @@ void hos_radial_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
                 if (!held && use_reads > 9) use_dir = -1;
             }
         }
-    } else use_dir = -1;
+        dpad_proj = held && use_dir >= 0 && aims_fp(w->dpad_equip(use_dir));
+    } else use_dir = -1, dpad_proj = 0;
     /* ((Triforce) R Stick Mode C Buttons, in play (the D-pad's own: no menu, conversation or cutscene; swimming and on the horse
        too), not in a VR session (its right stick turns the view): the right stick is not the game's; held left, right or down
        its C button's item is used as a D-pad direction's is (radial_menu.h's 4, 5, 6: one put on ZR, ZR held while the stick
@@ -716,6 +719,8 @@ void hos_radial_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
     const uint64_t act_mask = 0x3f0ull | 0xf000ull;
     const uint64_t raw = *buttons & act_mask & ~(use_dir >= 0 ? 1ull << 9 : 0), raw_new = raw & ~raw_was;
     raw_was = raw;
+    static int64_t call_off;   /* (an aim called off by C-up, since when; 0 none) */
+    int oot_aim_mode(void), oot_aim_to_view(void), oot_aim_to_busy(void);
     if (rstick_c() && !open && !paused && !oot_data_event(&mem) && player && !vr_session_on()) {
         char st[48];
         oot_link_state_at(st, 0x244);
@@ -733,13 +738,22 @@ void hos_radial_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
             const double ux = mine[0] / 32767.0, uy = mine[1] / 32767.0;
             const int any = !scripted && ux * ux + uy * uy >= 0.5 * 0.5, up = any && fabs(uy) >= fabs(ux) && uy > 0;
             const uint64_t face = *buttons & 0xfull;   /* (A, B, X, Y: the eaten ones are off already) */
-            if (flat_fp && (scripted || (any && !any_was) || face || raw_new || zl)) {
+            const int d_new = !any || any_was ? -1 : fabs(ux) > fabs(uy) ? (ux < 0 ? 4 : 5) : (uy < 0 ? 6 : -1);
+            const int swap = d_new >= 0 && !scripted && !face && !raw_new && !zl && aims_fp(w->dpad_equip(d_new));
+            if (flat_fp && swap) {   /* (a projectile's C button: that one taken out, first person kept) */
+                flat_fp = 0, fp_hold = 1;
+            } else if (flat_fp && (scripted || (any && !any_was) || face || raw_new || zl)) {
                 flat_fp = 0, oot_fp(0), fp_hold = 0;
                 eat |= face, *buttons &= ~face;
                 if (any) {   /* (the C button that ended it: not its item too, unless that aims) */
                     const int d = fabs(ux) > fabs(uy) ? (ux < 0 ? 4 : 5) : (uy < 0 ? 6 : -1);
                     stick_eat = d < 0 || !aims_value(w->dpad_equip(d));
                 }
+            } else if (!flat_fp && up && !up_was && (fp_hold || (oot_aim_mode() && fp_aim_row()))) {
+                /* (C-up with a projectile in use: first person ends, and a held aim is called off, not shot: put away (B) with
+                   its button (ZR) still held, then let go; that button's direction not again until pressed anew) */
+                fp_hold = 0, oot_fp(0);
+                if (oot_aim_mode()) call_off = hos_now_ns();
             } else if (!flat_fp && up && !up_was) {
                 up_navi = hos_navi_has_advice();
                 if (!up_navi && !guarding) flat_fp = 1, fp_hold = 0, oot_fp(1);   /* (not with the shield up) */
@@ -763,7 +777,7 @@ void hos_radial_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
         const int shielding = hos_shield_right_stick(own);
         /* (aiming a ranged item: standing, the left stick is the game's right (the aim, Link still); with ZL held, the left
            stick's sideways his (a strafe) and its up and down the game's right stick's (the aim's), back level when let go) */
-        int oot_aim_mode(void), oot_aim_boomerang(void), oot_view_up(double *deg);
+        int oot_aim_boomerang(void), oot_view_up(double *deg);
         void oot_hold_facing(int on);
         /* (ZL before the Shield button's lock-on split takes it from the buttons: zl) */
         const int aim = !scripted && !shielding && oot_aim_mode(), zl_aim = aim && zl;
@@ -774,7 +788,7 @@ void hos_radial_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
         /* (the Aim view row's First person: aiming without ZL looks from his eyes, host/oot_first_person.c; the boomerang the game's view.
            Its up and down inverted, with ZL too: back looks up) */
         void oot_aim_fp(int on);
-        const int fp_aim = aim && fp_aim_row() && !oot_aim_boomerang() && !pulled;
+        const int fp_aim = aim && fp_aim_row() && !oot_aim_boomerang() && !pulled && !call_off;
         oot_aim_fp(fp_aim && !zl_aim);
         const double sx = own[0] / 32767.0, sy = own[1] / 32767.0, m = sx * sx + sy * sy;
         if (stick_eat && m < 0.5 * 0.5) stick_eat = 0;
@@ -825,32 +839,27 @@ void hos_radial_pad_read(Ctx *c, uint64_t *buttons, int32_t stick[4]) {
         }
         {   /* (first person kept: ended by another action or ZL, unless the projectile is still held; back once ZL is let go
                with it held. Between the item's use and its aim the view stays at his eyes; once the aim ends, first person) */
-            const int proj_held = c_dir >= 0 && now_dir == c_dir && aims_fp(w->dpad_equip(c_dir));
+            const int proj_held = !call_off && (dpad_proj || (c_dir >= 0 && now_dir == c_dir && aims_fp(w->dpad_equip(c_dir))));
             if (raw_new && !proj_held) fp_hold = 0;
             if (zl && !proj_held) fp_hold = 0;
             if (proj_held && !zl && !pulled) fp_hold = 1;
-            /* (the aim begun from first person: the view kept at his eyes where it looked, the game's aim steered to its height
-               meanwhile (its own begins level), then the aim's view; 0.7 s at most) */
+            /* (the aim begun from first person: turned at once to where that looked (its own begins level), the view kept at his
+               eyes there meanwhile, then the aim's: host/oot_first_person.c oot_aim_to_view) */
             static int aim_seen, steer;
-            static double steer_to;
-            static int64_t steer_until;
-            int oot_fp_pitch(double *deg);
             if (!aim || zl) aim_seen = 0, steer = 0;
-            else if (!aim_seen) {
-                aim_seen = 1;
-                steer = fp_hold && fp_aim && oot_fp_pitch(&steer_to);
-                steer_until = t + 700000000;
-            }
-            double up = 0;
-            if (steer && (t > steer_until || !oot_view_up(&up) || fabs(steer_to - up) < 1.0)) steer = 0;
-            if (steer) {
-                const double d = steer_to - up, push = copysign(fmax(0.25, fmin(1.0, fabs(d) / 10.0)), d);
-                stick[2] = 0, stick[3] = (int32_t)(push * 32767);
-                oot_aim_fp(0);
-            }
+            else if (!aim_seen) aim_seen = 1, steer = fp_hold && fp_aim && oot_aim_to_view();
+            if (steer && !oot_aim_to_busy()) steer = 0;
+            if (steer) stick[2] = stick[3] = 0, oot_aim_fp(0);
             const int gap = (fp_hold && !aim && !zl && !shielding) || steer;
             if (gap && !aim && c_dir < 0 && use_dir < 0) flat_fp = 1;
             oot_fp_keep(fp_hold), oot_fp(gap);
+            if (call_off) {
+                const int64_t since = t - call_off;
+                if (since < 400000000) *buttons = (*buttons & ~0xfull) | 1ull << 9 | (since < 120000000 ? 2 : 0);
+                else if (c_dir < 0 && use_dir < 0) call_off = 0;
+                else *buttons &= ~(1ull << 9);
+                if (since >= 400000000) c_dir = use_dir = -1;
+            }
         }
     c_done:;
     } else {

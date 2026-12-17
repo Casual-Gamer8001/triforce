@@ -1173,12 +1173,15 @@ static double steer_aim(const MkwVkXr *x, const double d[3], uint64_t state, con
                 if (n > 1e-3) for (int i = 0; i < 3; i++) t[i] = v[i] / n;
             }
         }
-        const int pitch_set = pose && !hookshot && set_aim(state, t);
         if (hookshot) hook_aim_want(t, d);   /* ((Triforce VR) its camera set straight to the pointer */
         const double yaw_err = wrap_pi(atan2(t[0], t[2]) - atan2(d[0], d[2])) * 180 / M_PI;
         const double up_err = (asin(fmax(-1, fmin(1, t[1]))) - asin(fmax(-1, fmin(1, d[1])))) * 180 / M_PI;
 #define STICK_PUSH(e) (fabs(e) < kStickDead ? 0 : copysign(fmax(kStickLeast, fmin(1, fabs(e) / kStickFull)), (e)))
-        const double sx = STICK_PUSH(-yaw_err);
+        /* ((Triforce VR) the aim turned onto the pointer at once (host/oot_first_person.c oot_aim_step), where the game's aim takes
+           its turns so; else (the boomerang's, an item out and not aimed yet) by the stick, the pitch set */
+        const int stepped = oot_aim_step(yaw_err, -up_err);
+        const int pitch_set = stepped || (pose && !hookshot && set_aim(state, t));
+        const double sx = stepped ? 0 : STICK_PUSH(-yaw_err);
         /* (out of the aiming pose (the boomerang, the hookshot held) the aim is the third-person camera's, whose up and down go
            the other way from the aiming pose's) */
         const double sy = pitch_set ? 0 : STICK_PUSH(pose ? -up_err : up_err);
