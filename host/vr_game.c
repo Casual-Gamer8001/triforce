@@ -1142,6 +1142,7 @@ static int set_aim(uint64_t state, const double t[3]) {
     if (!state || !poke(state + 0xa384, &target, 4) || !poke(state + 0xa38c, &target, 4) || !poke(state + 0x1178, &target, 4)) return 0;
     return 1;
 }
+static void hook_aim_want(const double t[3], const double d[3]);
 /* (the degrees the game's aim is still off the pointer, -1 when it is not steered onto one) */
 static double steer_aim(const MkwVkXr *x, const double d[3], uint64_t state, const double pos[3]) {
     /* ((Triforce VR) not in Immersive (third person): there the right stick aims, as on a gamepad) */
@@ -1173,6 +1174,7 @@ static double steer_aim(const MkwVkXr *x, const double d[3], uint64_t state, con
             }
         }
         const int pitch_set = pose && !hookshot && set_aim(state, t);
+        if (hookshot) hook_aim_want(t, d);   /* ((Triforce VR) its camera set straight to the pointer */
         const double yaw_err = wrap_pi(atan2(t[0], t[2]) - atan2(d[0], d[2])) * 180 / M_PI;
         const double up_err = (asin(fmax(-1, fmin(1, t[1]))) - asin(fmax(-1, fmin(1, d[1])))) * 180 / M_PI;
 #define STICK_PUSH(e) (fabs(e) < kStickDead ? 0 : copysign(fmax(kStickLeast, fmin(1, fabs(e) / kStickFull)), (e)))
@@ -1185,6 +1187,34 @@ static double steer_aim(const MkwVkXr *x, const double d[3], uint64_t state, con
         __atomic_store_n(&stick_aim_at, now_ns(), __ATOMIC_RELEASE);
         return fmax(fabs(yaw_err), pitch_set ? 0.0 : fabs(up_err));
     }
+}
+
+/* ((Triforce VR) the hookshot aimed by setting its camera (host/mouse_native.c hos_mouse_camera): steer_aim finds how far the
+   game's camera ray is off the pointer, and the angles the camera had at the update that made that ray, so the angles wanted
+   are absolute (the same however many of the game's updates run before the next ray: a lagging frame's several updates do not
+   add the turn up, as the stick's push did, nor overshoot and shake the hookshot in the hand). Pitch rises as the view tilts
+   down, yaw falls as it turns right (host/mouse_native.c) */
+static volatile float hook_yaw_was, hook_pitch_was;   /* (the camera's at its last update, as the ray was made from) */
+static volatile float hook_yaw_want, hook_pitch_want;
+static volatile uint64_t hook_want_at, hook_was_at;
+static int hook_camera(uint64_t cam, float *yaw, float *pitch) {
+    (void)cam;
+    const uint64_t t = now_ns();
+    int set = 0;
+    if (hook_want_at && t - hook_want_at < 150000000ull) *yaw = hook_yaw_want, *pitch = hook_pitch_want, set = 1;
+    hook_yaw_was = *yaw, hook_pitch_was = *pitch, hook_was_at = t;
+    return set;
+}
+static void hook_aim_want(const double t[3], const double d[3]) {
+    extern int (*hos_camera_aim)(uint64_t cam, float *yaw, float *pitch);   /* (host/mouse_native.c) */
+    hos_camera_aim = hook_camera;
+    if (!hook_was_at || now_ns() - hook_was_at > 150000000ull) return;
+    const double yaw_off = wrap_pi(atan2(t[0], t[2]) - atan2(d[0], d[2])) * 180 / M_PI;   /* (the pointer's way from the ray's) */
+    const double up_off = (asin(fmax(-1, fmin(1, t[1]))) - asin(fmax(-1, fmin(1, d[1])))) * 180 / M_PI;
+    float y = (float)(hook_yaw_was + yaw_off);
+    while (y > 180.0f) y -= 360.0f;
+    while (y < -180.0f) y += 360.0f;
+    hook_yaw_want = y, hook_pitch_want = (float)(hook_pitch_was - up_off), hook_want_at = now_ns();
 }
 
 static volatile double step_seconds = -1;   /* (nn_vi.c realtime_step: the seconds the next update steps, -1 the game's own) */

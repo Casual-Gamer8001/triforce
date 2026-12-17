@@ -223,6 +223,7 @@ static int settling(void) {
     return 0;
 }
 
+int (*hos_camera_aim)(uint64_t cam, float *yaw, float *pitch);   /* (its yaw and pitch at each update: 1 when it set them) */
 void hos_mouse_camera(uint64_t cam) {
     if (!cam) return;
     camera_state_note(cam);
@@ -242,6 +243,15 @@ void hos_mouse_camera(uint64_t cam) {
             while (y < -180.0f) y += 360.0f;
             putf(cam + YAW_AT, y);
             target_ok = 0;   /* (the mouse starts again from it) */
+        }
+    }
+    {   /* (an aim's own angles for the camera (VR's hookshot: host/vr_game.c), set where it registers it) */
+        float y = getf(cam + YAW_AT), p = getf(cam + PITCH_AT);
+        if (hos_camera_aim && looks_like_camera(cam) && hos_camera_aim(cam, &y, &p)) {
+            const float lo = getf(cam + LIMITS_AT), hi = getf(cam + LIMITS_AT + 4);
+            p = p < lo ? lo : p > hi ? hi : p;
+            putf(cam + YAW_AT, y), putf(cam + PITCH_AT, p);
+            target_ok = 0;
         }
     }
     {   /* ((Triforce) the R Stick Mode C buttons' follow camera, the N64's: the view eased round behind Link (host/oot_camera_follow.c) */
