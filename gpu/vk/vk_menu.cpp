@@ -3254,16 +3254,10 @@ Row rows[] = {
      "When your PC can't hold 60 fps: Per frame slows the game down with it, like the console; Real time keeps it at "
      "full speed.",
      hn_speed},
-    {TAB_GAMEPLAY, "Text speed", &opts.text_speed, 0, 3, 1, tx_text_speed,
-     "How fast dialogue and messages appear.", hn_text_speed},
     // (Triforce: host/oot_fov.c, the camera's angle as the game builds its projection; taken at once)
     {TAB_GAMEPLAY, "Field of view", &opts.fov, 50, 150, 5, tx_fov,
      "How wide the camera's view is while you play, the same on any screen shape. Cutscenes keep their own.", nullptr,
      false, true},
-    // (Triforce: host/oot_damage.c, Link's life as the game writes it after a hit; taken at once)
-    {TAB_GAMEPLAY, "Damage taken", &opts.damage_taken, 0, 3, 1, tx_damage_taken,
-     "How much of Link's hearts each hit takes. Healing is unchanged.",
-     nullptr, false, true},
     // (Triforce: host/oot_autosave.c, the save requests of a crossing answered "not queued"; taken at once. ((12-06) The
     // Gameplay tab's: saving is the game's own rule; the rows that act on a press are System's Saves and Problems)
     {TAB_GAMEPLAY, "Autosave", &opts.autosave, 0, 1, 1, tx_onoff,
@@ -3339,13 +3333,18 @@ Row rows[] = {
      "General gameplay settings that do not belong to a single category."},
     {TAB_GAMEPLAY, k1998Row, nullptr, 0, 0, 0, nullptr,   // (opens the TAB_1998 page: kSubPages)
      "N64 Restoration Settings."},
-    MENU_HEADING(TAB_MECH, "Mechanics"),
+    MENU_HEADING(TAB_MECH, "General"),
     {TAB_MECH, "Item Menu Overlay", &opts.radial_menus, 0, 1, 1, tx_item_overlay,   // ((Triforce) radial_menu.cpp
      "The quick inventory menu on L and R.", hn_item_overlay, false, true, -1, false, "item_menu_overlay"},
     {TAB_MECH, "Right handed Link", &opts.right_handed, 0, 1, 1, tx_onoff,
      "Which hand Link holds his sword in.", hn_right_handed, false, true},
     {TAB_MECH, kDifficultyRow, nullptr, 0, 0, 0, nullptr,   // (opens the TAB_DIFFICULTY page: kSubPages; shown once it has rows)
      "How hard the game is."},
+    MENU_HEADING(TAB_DIFFICULTY, "Difficulty"),
+    // (Triforce: host/oot_damage.c, Link's life as the game writes it after a hit; taken at once)
+    {TAB_DIFFICULTY, "Hurt Scaling", &opts.damage_taken, 0, 3, 1, tx_damage_taken,
+     "How much of Link's hearts each hit takes. Healing is unchanged.",
+     nullptr, false, true, -1, false, "damage_taken"},
     MENU_HEADING(TAB_FASTQ, "Skips"),
     // (Triforce: host/oot_autoload.c, the title's list and the file select pressed through as benchmark mode does; read once,
     // when the title's list first shows, so a change is the next start's)
@@ -3356,25 +3355,30 @@ Row rows[] = {
     {TAB_FASTQ, "Opening", &opts.skip_opening, 0, 1, 1, tx_onoff,
      "A new game starts without the opening movie and Navi waking Link. Later cutscenes play as usual.",
      nullptr, false, true, -1, false, "skip_opening"},
+    MENU_HEADING(TAB_FASTQ, "Speedups"),
+    {TAB_FASTQ, "Text speed", &opts.text_speed, 0, 3, 1, tx_text_speed,
+     "How fast dialogue and messages appear.", hn_text_speed, false, true, -1, false, "text_speed"},
     MENU_HEADING(TAB_1998, "1998 Features"),
     {TAB_1998, "N64 Menu", &opts.menu_1998, 0, 1, 1, tx_onoff,   // ((Triforce) radial_menu.cpp: the N64 menu on Start
      "Replaces the in-game menu with a recreation of the N64 Start menu.", hn_menu_1998, false, true, -1, false, "menu_1998"},
+    MENU_HEADING(TAB_1998, "Mechanics"),
     {TAB_1998, "Auto Ledge Jump", &opts.ledge_jump, 0, 1, 1, tx_onoff,   // ((Triforce) host/oot_ledge_jump.c)
      "Whether running off a ledge jumps.", hn_ledge_jump, false, true, -1, false, "ledge_jump"},
     {TAB_1998, "ESS Turning", &opts.ess_turn, 0, 1, 1, tx_onoff,   // ((Triforce) host/oot_ess.c
      "A light push of the left stick turns Link in place.", hn_ess_turn, false, true, -1, false, "ess_turn"},
-    {TAB_1998, "Projectile Aim Style", &opts.aim_view, 0, 1, 1, tx_aim_view,   // ((Triforce) host/oot_first_person.c aim_fp_camera)
-     "How Link aims a ranged item with the C Buttons.", hn_aim_view, false, true, -1, false, "aim_view"},
-    {TAB_1998, "DPad Mode", &opts.radial_dpad, 0, 3, 1, tx_radial_dpad,   // ((Triforce) radial_menu.cpp)
-     "What the D-pad does.", hn_radial_dpad, false, true, -1, false, "dpad"},
-    {TAB_1998, "R Stick Mode", &opts.rstick_mode, 0, 1, 1, tx_rstick_mode,
-     "What the right stick does. Not active in VR.", hn_rstick_mode, false, true},
     {TAB_1998, "Sword Button", &opts.sword_button, 0, 1, 1, tx_sword_button,   // ((Triforce) host/oot_sword_button.c
      "The button that draws and swings the sword.", hn_sword_button, false, true, -1, false, "sword_button"},
     {TAB_1998, "Target/Shield", &opts.shield_button, 0, 1, 1, tx_target_shield,   // ((Triforce) host/oot_shield_button.c)
      "A dedicated shield button.", hn_n64_shield, false, true, -1, false, "shield_button"},
     {TAB_1998, "Shield crouch", &opts.shield_crouch, 0, 1, 1, tx_onoff,
      "With Target/Shield Separated: how Link stands behind his shield.", hn_shield_crouch, false, true},
+    {TAB_1998, "Projectile Aim Style", &opts.aim_view, 0, 1, 1, tx_aim_view,   // ((Triforce) host/oot_first_person.c aim_fp_camera)
+     "How Link aims a ranged item with the C Buttons.", hn_aim_view, false, true, -1, false, "aim_view"},
+    MENU_HEADING(TAB_1998, "Item Slots"),
+    {TAB_1998, "DPad Mode", &opts.radial_dpad, 0, 3, 1, tx_radial_dpad,   // ((Triforce) radial_menu.cpp)
+     "What the D-pad does.", hn_radial_dpad, false, true, -1, false, "dpad"},
+    {TAB_1998, "R Stick Mode", &opts.rstick_mode, 0, 1, 1, tx_rstick_mode,
+     "What the right stick does. Not active in VR.", hn_rstick_mode, false, true},
     // (Triforce, after NX2navi's Cheats tab: the cheats of the mods' cheat files, a row each once the host has named them)
     MENU_HEADING(TAB_GAMEPLAY, "Mod cheats"),   // (kModCheatHeading)
     MOD_CHEAT_ROWS8(0) MOD_CHEAT_ROWS8(8) MOD_CHEAT_ROWS8(16) MOD_CHEAT_ROWS8(24) MOD_CHEAT_ROWS8(32) MOD_CHEAT_ROWS8(40)
