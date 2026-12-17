@@ -79,7 +79,8 @@ extern "C" void menu_vr_recommended(uint32_t w, uint32_t h, int steamvr);   // (
     X(xrLocateViews) X(xrLocateSpace) X(xrStringToPath) X(xrPathToString) X(xrCreateActionSet) X(xrCreateAction)   \
     X(xrSuggestInteractionProfileBindings) X(xrAttachSessionActionSets) X(xrSyncActions) X(xrGetActionStateBoolean)  \
     X(xrGetActionStateFloat) X(xrGetActionStateVector2f) X(xrCreateActionSpace) X(xrGetCurrentInteractionProfile)    \
-    X(xrApplyHapticFeedback) X(xrStopHapticFeedback) X(xrEnumerateViewConfigurationViews)
+    X(xrApplyHapticFeedback) X(xrStopHapticFeedback) X(xrEnumerateViewConfigurationViews)    \
+    X(xrGetViewConfigurationProperties)
 
 // Tangents of a lens's four edges (left and down negative), as OpenXR's angles are
 struct Lens {
@@ -3321,6 +3322,9 @@ void run(void *) {
     uint64_t shown = 0, frames = 0, copies = 0, tracked_frames = 0;
     Drawn shown_drawn;   // what the picture in the swapchain was drawn from
     uint64_t last_log = plat_now_ns();
+    Lens own_lens[2]{};   // ((Triforce VR) each eye's own lens, as the runtime last gave it, and its angles
+    XrFovf own_fov[2]{};
+    bool own_known = false;
     for (;;) {
         XrEventDataBuffer ev{XR_TYPE_EVENT_DATA_BUFFER};
         bool quit = false;
@@ -3420,6 +3424,9 @@ void run(void *) {
                 static bool eyes_said;   // ((Triforce VR) once a session's start: what the runtime gives for each eye, so a
                 if (!eyes_said) {        // headset's own (Quest over Link's asymmetric lenses ...) can be told from a log
                     eyes_said = true;
+                    XrViewConfigurationProperties vp{XR_TYPE_VIEW_CONFIGURATION_PROPERTIES};
+                    const bool asked = XR_SUCCEEDED(x.xrGetViewConfigurationProperties(x.instance, x.system, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, &vp));
+                    rt_log("vr: the runtime takes a lens other than its own: %s", !asked ? "not said" : vp.fovMutable ? "yes" : "no");
                     const float deg = 57.29578f;
                     for (int e = 0; e < 2; e++) {
                         const XrView &v = views[e];
@@ -3434,6 +3441,10 @@ void run(void *) {
                            ipd, ipd > 0.04f && ipd < 0.09f ? "taken" : "not taken: 0.064 kept", std::atan(eyes.l) * deg,
                            std::atan(eyes.r) * deg, std::atan(eyes.u) * deg, std::atan(eyes.d) * deg);
                 }
+                for (int e = 0; e < 2; e++)
+                    own_lens[e] = {std::tan(views[e].fov.angleLeft), std::tan(views[e].fov.angleRight), std::tan(views[e].fov.angleUp), std::tan(views[e].fov.angleDown)},
+                    own_fov[e] = views[e].fov;
+                own_known = true;
                 std::lock_guard<std::mutex> lk(x.head_mu);
                 x.eyes = eyes;
                 if (ipd > 0.04f && ipd < 0.09f) x.ipd = ipd;
@@ -3606,6 +3617,26 @@ void run(void *) {
             v.fov.angleUp = std::atan(shown_drawn.lens.u), v.fov.angleDown = std::atan(shown_drawn.lens.d);
             v.subImage.swapchain = swapchain;
             v.subImage.imageRect = {{shown_drawn.stereo && e ? (int32_t)x.width : 0, 0}, {(int32_t)x.width, (int32_t)x.height}};
+            // ((Triforce VR) the part of the picture the eye's own lens covers, told with that lens: the picture is drawn
+            // centred and wider than either eye's, and a runtime may show a picture by the eye's own lens whatever lens it is told
+            // (XrViewConfigurationProperties fovMutable), which put each eye's middle outward: the eyes crossed, seen over
+            // Oculus Link. HOS_VR_WHOLE_PICTURE=1: the whole picture with its own lens, as before)
+            static const bool whole = getenv("HOS_VR_WHOLE_PICTURE") && atoi(getenv("HOS_VR_WHOLE_PICTURE"));
+            const Lens &pic = shown_drawn.lens, &eye = own_lens[e];
+            const float w = pic.r - pic.l, h = pic.u - pic.d;
+            if (!whole && own_known && w > 0 && h > 0) {
+                const float edge[4] = {(eye.l - pic.l) / w, (eye.r - pic.l) / w, (pic.u - eye.u) / h, (pic.u - eye.d) / h};
+                if (edge[0] > -0.002f && edge[1] < 1.002f && edge[2] > -0.002f && edge[3] < 1.002f && edge[1] - edge[0] > 0.1f && edge[3] - edge[2] > 0.1f) {
+                    int32_t px[4];
+                    for (int k = 0; k < 4; k++) {
+                        const int32_t most = (int32_t)(k < 2 ? x.width : x.height);
+                        px[k] = std::clamp((int32_t)std::lround(edge[k] * most), 0, most);
+                    }
+                    v.subImage.imageRect.offset.x += px[0], v.subImage.imageRect.offset.y = px[2];
+                    v.subImage.imageRect.extent = {px[1] - px[0], px[3] - px[2]};
+                    v.fov = own_fov[e];
+                }
+            }
         }
         {   // ((Triforce VR) once a session, and again when the stereo kind changes: what each eye is told it is shown, beside
             // the runtime's own above (a picture told at the wrong place shows as the eyes crossed or too far apart)
@@ -3616,12 +3647,12 @@ void run(void *) {
                 const float deg = 57.29578f;
                 for (int e = 0; e < 2; e++)
                     rt_log("vr: told the %s eye (%s): at %.4f %.4f %.4f m, turned %.4f %.4f %.4f %.4f; lens left %.1f right %.1f "
-                           "up %.1f down %.1f deg; its picture at x %d, %dx%d", e ? "right" : "left",
+                           "up %.1f down %.1f deg; its picture at %d %d, %dx%d", e ? "right" : "left",
                            !shown_drawn.stereo ? "one picture to both" : shown_drawn.eye < 0 ? "depth stereo" : "eyes drawn apart",
                            pv[e].pose.position.x, pv[e].pose.position.y, pv[e].pose.position.z, pv[e].pose.orientation.x,
                            pv[e].pose.orientation.y, pv[e].pose.orientation.z, pv[e].pose.orientation.w,
                            pv[e].fov.angleLeft * deg, pv[e].fov.angleRight * deg, pv[e].fov.angleUp * deg,
-                           pv[e].fov.angleDown * deg, (int)pv[e].subImage.imageRect.offset.x,
+                           pv[e].fov.angleDown * deg, (int)pv[e].subImage.imageRect.offset.x, (int)pv[e].subImage.imageRect.offset.y,
                            (int)pv[e].subImage.imageRect.extent.width, (int)pv[e].subImage.imageRect.extent.height);
             }
         }
