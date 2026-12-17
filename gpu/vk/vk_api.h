@@ -645,7 +645,11 @@ typedef struct MkwVkHost {
 enum { HOS_MAP_WHERE, HOS_MAP_VISITED, HOS_MAP_DUNGEON_ITEMS,
        HOS_MAP_KEY,     /* (a chest of the dungeon Link is in opened, live (its placement's decimal id in text): 1, 0 not, -1 not known) */
        HOS_MAP_LINK,    /* (Link's place and facing into text, "x y z fx fz": 1, 0 not known) */
-       HOS_MAP_ENTRANCE };   /* (the way into his room he last came through, and his facing then, as HOS_MAP_LINK: 1, 0 none) */
+       HOS_MAP_ENTRANCE,   /* (the way into his room he last came through, and his facing then, as HOS_MAP_LINK: 1, 0 none) */
+       HOS_MAP_OTHERS,     /* (other players and where they are, a line each: "number TAB name TAB map TAB its name TAB", then
+                              "x y z fx fz" when they are in our map and seen, else nothing: how many, 0 none or playing alone) */
+       HOS_MAP_POINTER };  /* (the free mouse over the page, "x y width height" of the window: 1, 0 none. Asked while the page is
+                              in front: a captured mouse is let go meanwhile) */
 /* ((Triforce) NetPlay's official co-op server: the address and port Global starts with, and its Restore Default Server row's */
 #define HOS_NETPLAY_DEFAULT_ADDRESS "43.224.183.18"
 #define HOS_NETPLAY_DEFAULT_PORT "27620"

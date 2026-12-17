@@ -2351,6 +2351,34 @@ int hos_netplay_peer_pose(int id, float pos[3], float rot[9], int *age, int64_t 
     return has;
 }
 
+/* the Map page's other players (host/oot_map.c hos_oot_map_others): each one whose map is known, with their place when it is ours
+   and they were seen there in the last 5 s */
+static int map_others(char *text, int capacity) {
+    int hos_oot_area_name(const char *map, char *out, size_t cap);
+    if (InterlockedCompareExchange(&state, 0, 0) != HOS_NETPLAY_IN_LOBBY) return 0;
+    char here[96] = "", ours[96] = "";
+    if (hos_oot_discord_map(here, sizeof here) && here[0]) np_place(here, ours, sizeof ours);
+    const int64_t now = hos_now_ns();
+    int n = 0, at = 0;
+    AcquireSRWLockShared(&peers_lock);
+    for (int id = 1; id <= NP_MAX_PLAYERS; id++) {
+        const Peer *e = &peers[id];
+        if (id == my_id || !e->in || !e->where_known || !e->map[0]) continue;
+        char name[NP_NAME + 1], area[96] = "", theirs[96] = "", pose[96] = "", line[400];
+        snprintf(name, sizeof name, "%s", e->name[0] ? e->name : "Player");
+        for (char *p = name; *p; p++) if ((unsigned char)*p < 32) *p = ' ';
+        if (!hos_oot_area_name(e->map, area, sizeof area)) snprintf(area, sizeof area, "%s", e->map);
+        np_place(e->map, theirs, sizeof theirs);
+        if (ours[0] && !strcmp(ours, theirs) && e->poses && e->appeared && now - e->pose_at < 5000000000LL)
+            snprintf(pose, sizeof pose, "%.3f %.3f %.3f %.4f %.4f", e->pos[0], e->pos[1], e->pos[2], e->rot[2], e->rot[8]);
+        const int len = snprintf(line, sizeof line, "%d\t%s\t%s\t%s\t%s\n", id, name, e->map, area, pose);
+        if (len <= 0 || len >= (int)sizeof line || at + len >= capacity) continue;
+        memcpy(text + at, line, (size_t)len + 1), at += len, n++;
+    }
+    ReleaseSRWLockShared(&peers_lock);
+    return n;
+}
+
 static void ensure_loaded(void) {
     if (!InterlockedCompareExchange(&loaded, 1, 1)) {
         AcquireSRWLockExclusive(&lock);
@@ -2367,6 +2395,8 @@ static void auto_connect_set(int on) {
 
 /* host/netplay_puppet.c, the game's thread, each frame: once, at the start, connected again when the player left it connected */
 void hos_netplay_autoconnect(void) {
+    extern int (*hos_oot_map_others)(char *text, int capacity);   /* (host/oot_map.c) */
+    hos_oot_map_others = map_others;
     static int done;
     if (done) return;
     done = 1;

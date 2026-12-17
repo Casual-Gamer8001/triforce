@@ -11187,6 +11187,123 @@ static ImTextureData* map_arrow(bool yellow) {
     }
     return gold;
 }
+/// ((Triforce) other players on the Map page (host->map_query HOS_MAP_OTHERS): each their own colour, by their number; Link's is the
+/// yellow one, the way in the red
+static constexpr uint8_t kOtherRgb[8][3] = {{80, 160, 255}, {80, 220, 100}, {190, 110, 255}, {255, 130, 210},
+                                            {70, 225, 225}, {255, 140, 50}, {235, 235, 235}, {150, 190, 90}};
+static ImU32 other_color(int id) {
+    const uint8_t* k = kOtherRgb[(unsigned)(id - 1) % 8];
+    return ui::rgba(k[0], k[1], k[2], 255);
+}
+static ImTextureData* other_arrow(int id) {   // (the red arrow's picture, its red made theirs)
+    static ImTextureData* made[8] = {};
+    const unsigned at = (unsigned)(id - 1) % 8;
+    ImTextureData* t = made[at] ? nullptr : map_arrow(false);
+    if (made[at] || !t || t->Status != ImTextureStatus_OK || !t->GetPixels()) return made[at];
+    ImTextureData* m = made[at] = IM_NEW(ImTextureData)();
+    m->Create(ImTextureFormat_RGBA32, t->Width, t->Height);
+    m->UseColors = true;
+    const uint8_t* from = (const uint8_t*)t->GetPixels();
+    uint8_t* to = (uint8_t*)m->GetPixels();
+    for (size_t i = 0, n = (size_t)t->Width * t->Height; i < n; i++) {
+        const uint8_t* q = from + 4 * i;
+        const float w = std::clamp((q[0] - q[1] - 30) / 60.0f, 0.0f, 1.0f), l = std::min(1.0f, q[0] / 225.0f);   // (how red; its light)
+        for (int k = 0; k < 3; k++) to[4 * i + k] = (uint8_t)(q[k] + w * (kOtherRgb[at][k] * l - q[k]));
+        to[4 * i + 3] = q[3];
+    }
+    ImGui::RegisterUserTexture(m);
+    return m;
+}
+struct MapOther {
+    int id = 0;
+    std::string name, map, area;
+    bool seen = false;
+    float at[5] = {};
+};
+static std::string map_place_of(const std::string& map) {   // (a map's name without its age or state)
+    std::string s = map;
+    for (bool cut = true; cut;) {
+        cut = false;
+        for (const char* e : {"_Child", "_Adult", "_Alternative", "_MQ"})
+            if (const size_t n = strlen(e); s.size() > n && !s.compare(s.size() - n, n, e)) s.resize(s.size() - n), cut = true;
+    }
+    return s;
+}
+/// (the place of the world's map a map is in: a dungeon's door, its own for a place on it; "" none)
+static const char* map_world_of(const std::string& base) {
+    static const char* const in[][2] = {
+        {"InsideTheDekuTree", "KokiriForest"}, {"DodongoCavern", "DeathMountainTrail"}, {"InsideJabuJabuBelly", "ZoraFountain"},
+        {"ForestTemple", "SacredForestMeadow"}, {"FireTemple", "DeathMountainCrater"}, {"WaterTemple", "LakeHylia"},
+        {"ShadowTemple", "Graveyard"}, {"SpiritTemple", "DesertColossus"}, {"BottomOfTheWell", "KakarikoVillage"},
+        {"IceCavern", "ZoraFountain"}, {"GerudoTrainingGround", "GerudoFortress"}, {"InsideGanonCastle", "GanonCastle"},
+        {"CrumblingGanonCastle", "GanonCastle"}, {"GohmaStage", "KokiriForest"}, {"DodongoStage", "DeathMountainTrail"},
+        {"BarinadeStage", "ZoraFountain"}, {"BigOctoStage", "ZoraFountain"}, {"PhantomGanonStage", "SacredForestMeadow"},
+        {"VolvagiaStage", "DeathMountainCrater"}, {"MorphaStage", "LakeHylia"}, {"DarkLinkStage", "LakeHylia"},
+        {"BongoBongoStage", "Graveyard"}, {"TwinrovaStage", "DesertColossus"}, {"GanondorfStage", "GanonCastle"},
+        {"GanonStage", "GanonCastle"}, {"FinalBattleField", "GanonCastle"}};
+    for (const auto& i : in)
+        if (base == i[0]) return i[1];
+    return nullptr;
+}
+static const std::vector<MapOther>& map_others() {   // (asked ten times a second while the page shows)
+    static std::vector<MapOther> list;
+    static int64_t at = 0;
+    if (prof_now() - at < 100000000LL) return list;
+    at = prof_now(), list.clear();
+    static char text[8192];
+    if (!host || !host->map_query || host->map_query(HOS_MAP_OTHERS, text, (int)sizeof text) <= 0) return list;
+    for (const char* p = text; *p;) {
+        const char* end = strchr(p, '\n');
+        const std::string line(p, end ? (size_t)(end - p) : strlen(p));
+        p = end ? end + 1 : p + line.size();
+        std::string f[5];
+        size_t from = 0;
+        for (int i = 0; i < 5; i++) {
+            const size_t tab = i < 4 ? line.find('\t', from) : std::string::npos;
+            f[i] = line.substr(from, tab == std::string::npos ? tab : tab - from);
+            if (tab == std::string::npos) break;
+            from = tab + 1;
+        }
+        MapOther o;
+        o.id = atoi(f[0].c_str()), o.name = f[1], o.map = f[2], o.area = f[3];
+        o.seen = sscanf(f[4].c_str(), "%f %f %f %f %f", &o.at[0], &o.at[1], &o.at[2], &o.at[3], &o.at[4]) == 5;
+        if (o.id > 0) list.push_back(std::move(o));
+    }
+    return list;
+}
+/// (the free mouse over the page in front, once it has moved there: hovering players' marks)
+static bool map_mouse(ui::Ctx& c, ImVec2* out) {
+    static int64_t seen = 0;
+    static int x0 = 0, y0 = 0;
+    static bool moved = false;
+    char text[64] = "";
+    int x, y, w, h, ix, iy;
+    if (!n64_front || n64_turning || host->map_query(HOS_MAP_POINTER, text, (int)sizeof text) != 1 || sscanf(text, "%d %d %d %d", &x, &y, &w, &h) != 4)
+        return false;
+    const int64_t now = prof_now();
+    if (now - seen > 300000000LL) moved = false, x0 = x, y0 = y;
+    seen = now;
+    if (std::abs(x - x0) + std::abs(y - y0) > 3) moved = true;
+    menu_hit::to_image(x, y, w, h, (int)c.w, (int)c.h, &ix, &iy);
+    *out = ImVec2((float)ix, (float)iy);
+    return moved;
+}
+/// (names by the mouse, a line each in its player's colour, kept on the page)
+static void map_tooltip(ui::Ctx& c, const N64Geom& g, ImVec2 at, const std::vector<const MapOther*>& who) {
+    ImFont* font = c.f.strong ? c.f.strong : c.f.body;
+    if (!font || who.empty()) return;
+    const float u = g.u, px = 18 * u, row = 21 * u, pad = 7 * u;
+    float w = 0;
+    for (const MapOther* o : who) w = std::max(w, ui::size_of(font, px, o->name.c_str()).x);
+    const float bw = w + 2 * pad, bh = row * who.size() + 2 * pad - (row - px);
+    ImVec2 a(at.x + 14 * u, at.y + 14 * u);
+    if (a.x + bw > g.B.x) a.x = at.x - 10 * u - bw;
+    if (a.y + bh > g.B.y) a.y = at.y - 10 * u - bh;
+    c.d->AddRectFilled(a, ImVec2(a.x + bw, a.y + bh), ui::rgba(12, 14, 22, 235), 5 * u);
+    c.d->AddRect(a, ImVec2(a.x + bw, a.y + bh), ui::rgba(235, 235, 235, 160), 5 * u, 0, 1.2f * u);
+    for (size_t i = 0; i < who.size(); i++)
+        c.d->AddText(font, px, ImVec2(a.x + pad, a.y + pad + row * i), other_color(who[i]->id), who[i]->name.c_str());
+}
 /// ((Triforce) a dungeon floor's button (n64_art 9, sandy yellow), and it blue (the floor shown: its light kept, the Map's blue)
 static ImTextureData* map_floor_button(bool blue) {
     ImTextureData* t = n64_art(9);
@@ -11377,6 +11494,13 @@ static void draw_n64_map(ui::Ctx& c, int picked) {
         snprintf(t.file, sizeof t.file, "UI/CustomTex/Map/%s/%s.bntx.zs", sub.c_str(), name.c_str()), snprintf(t.tex, sizeof t.tex, "%s", name.c_str());
         return t;
     };
+    // ((Triforce) other players: their marks, and those under the mouse, named by it
+    static const std::vector<MapOther> nobody;
+    const std::vector<MapOther>& others = age ? map_others() : nobody;
+    std::vector<const MapOther*> under;
+    int under_at = -1;
+    ImVec2 mouse(0, 0);
+    const bool mouse_on = !others.empty() && map_mouse(c, &mouse);
     // (outside, or in a place of no map of its own: the world's map, the N64's way: a point on each place visited (the game's
     // IsVisitLocation.<place>), where Link is the one that pulses; up and down go round the visited ones, their name below)
     struct WorldPlace {
@@ -11485,19 +11609,52 @@ static void draw_n64_map(ui::Ctx& c, int picked) {
             if (ImTextureData* edge = rim_open ? nullptr : map_cloud(99))
                 grid_image(c.d, edge->GetTexRef(), f0, f1, ImVec2(0, v0), ImVec2(1, v1), 16, 10, false, ui::rgba(236, 228, 210, 255));
             const float pulse = 0.5f + 0.5f * std::sin(prof_now() / 1e9f * 6.0f);
-            for (int i = 0; i < kPlaces; i++) {   // (blue, where Link is pulsing; the cursor's ringed in yellow)
+            std::vector<const MapOther*> in[kPlaces];   // ((Triforce) the other players in each place or its dungeon)
+            for (const MapOther& o : others) {
+                const std::string base = map_place_of(o.map);
+                const char* world = map_world_of(base);
+                for (int i = 0; i < kPlaces; i++)
+                    if (base == places[i].key || (world && !strcmp(world, places[i].key))) in[i].push_back(&o);
+            }
+            for (int i = 0; i < kPlaces; i++) {   // (blue, purple with other players there, where Link is pulsing; the cursor's ringed in yellow)
                 if (!seen[i]) continue;
                 const ImVec2 p(a.x + places[i].u * w, a.y + places[i].v * h);
                 const bool here = here_key == places[i].key;
                 const float r = (here ? 6.0f + 2.0f * pulse : 5.0f) * u;
                 c.d->AddCircleFilled(ImVec2(p.x + 1.5f * u, p.y + 1.5f * u), r, ui::rgba(0, 0, 0, 150), 20);
-                c.d->AddCircleFilled(p, r, ui::rgba(70, 140, 245, 255), 20);
-                c.d->AddCircle(p, r, ui::rgba(15, 30, 70, 255), 20, 1.2f * u);
+                c.d->AddCircleFilled(p, r, in[i].empty() ? ui::rgba(70, 140, 245, 255) : ui::rgba(170, 70, 240, 255), 20);
+                c.d->AddCircle(p, r, in[i].empty() ? ui::rgba(15, 30, 70, 255) : ui::rgba(50, 10, 80, 255), 20, 1.2f * u);
+                if (mouse_on && std::hypot(mouse.x - p.x, mouse.y - p.y) < 11 * u) under = in[i], under_at = i;
                 if (i == cursor && in_field) c.d->AddCircle(p, r + 5 * u, ui::kGoldHi, 24, 2.2f * u);
+            }
+            if (ImFont* lf = c.f.strong ? c.f.strong : c.f.body; lf && !others.empty()) {   // ((Triforce) the players, each with where they
+                // are, at the bottom left: those of the place pointed at first and lit, the rest then dimmed
+                const int at_place = under_at >= 0 ? under_at : in_field ? cursor : -1;
+                std::vector<const MapOther*> rows;
+                size_t lit = 0;
+                if (at_place >= 0 && seen[at_place]) rows = in[at_place], lit = rows.size();
+                for (const MapOther& o : others)
+                    if (std::find(rows.begin(), rows.begin() + lit, &o) == rows.begin() + lit) rows.push_back(&o);
+                const size_t most = 7, shown_n = rows.size() > most ? most - 1 : rows.size(), lines = std::min(rows.size(), most);
+                const float px = 14 * u, row = 16 * u, pad = 6 * u;
+                std::vector<std::string> text;
+                float lw = 0;
+                for (size_t i = 0; i < shown_n; i++) text.push_back(rows[i]->name + " - " + rows[i]->area);
+                if (lines > shown_n) text.push_back("+" + std::to_string(rows.size() - shown_n) + " more");
+                for (const std::string& t : text) lw = std::max(lw, ui::size_of(lf, px, t.c_str()).x);
+                const ImVec2 b1(P(40, 0).x + lw + 12 * u + 2 * pad, P(0, 370).y), b0(P(40, 0).x, b1.y - row * lines - 2 * pad);
+                c.d->AddRectFilled(b0, b1, ui::rgba(12, 14, 22, 190), 5 * u);
+                for (size_t i = 0; i < text.size(); i++) {
+                    const bool dim = lit && i >= lit;
+                    const ImVec2 t0(b0.x + pad, b0.y + pad + row * i);
+                    if (i < shown_n) c.d->AddCircleFilled(ImVec2(t0.x + 4 * u, t0.y + px * 0.55f), 4 * u, other_color(rows[i]->id), 14);
+                    c.d->AddText(lf, px, ImVec2(t0.x + 12 * u, t0.y), dim ? ui::rgba(160, 160, 165, 255) : ui::rgba(245, 245, 245, 255), text[i].c_str());
+                }
             }
         }
         layer(7);
         if (in_field && cursor >= 0 && seen[cursor]) n64_name(c, g, places[cursor].name, true);
+        if (mouse_on) map_tooltip(c, g, mouse, under);
     } else if (age && (!floors.empty() || bare_dungeon)) {
         layer(8);   // ((Triforce) the dungeon's frame under all, the menu frame over all (after the floors' list))
         {   // (the dungeon's name in its frame's top strip)
@@ -11593,6 +11750,13 @@ static void draw_n64_map(ui::Ctx& c, int picked) {
             if (k && host->map_query(HOS_MAP_ENTRANCE, way_text, (int)sizeof way_text) == 1 &&
                 sscanf(way_text, "%f %f %f %f %f", &way[0], &way[1], &way[2], &way[3], &way[4]) == 5 && map_level_of(md, way[1]) == level)
                 map_arrow_at(c.d, map_arrow(false), at(way[0], way[2]), 12 * u, way[3], way[4]);
+            if (k)
+                for (const MapOther& o : others) {   // ((Triforce) the other players on this floor, under Link's own)
+                    if (!o.seen || map_level_of(md, o.at[1]) != level) continue;
+                    const ImVec2 p = at(o.at[0], o.at[2]);
+                    if (ImTextureData* t = other_arrow(o.id)) map_arrow_at(c.d, t, p, 14 * u, o.at[3], o.at[4]);
+                    if (mouse_on && std::hypot(mouse.x - p.x, mouse.y - p.y) < 13 * u) under.push_back(&o);
+                }
             if (k && link_level == level) map_arrow_at(c.d, map_arrow(true), at(link[0], link[2]), 14 * u, link[3], link[4]);
         }
         ImFont* font = c.f.strong ? c.f.strong : c.f.body;   // (the floors, the highest at the top, each on its button: the shown one blue
@@ -11629,10 +11793,17 @@ static void draw_n64_map(ui::Ctx& c, int picked) {
                             break;
                         }
                 c.d->AddText(font, px, at, ui::rgba(0, 0, 0, 255), floors[k].c_str());
+                int dots = 0;   // ((Triforce) the other players on it: a dot each in their colour along the button's bottom)
+                for (const MapOther& o : others)
+                    if (const MapDungeon* md = o.seen ? map_dungeon(place) : nullptr; md && map_level_of(md, o.at[1]) == lv && dots < 7) {
+                        const ImVec2 q(x - bw + (9 + 9 * dots++) * u, my + bh - 2 * u);
+                        c.d->AddCircleFilled(q, 4 * u, ui::rgba(0, 0, 0, 200), 14), c.d->AddCircleFilled(q, 3 * u, other_color(o.id), 14);
+                    }
             }
         }
         }
         layer(7);
+        if (mouse_on) map_tooltip(c, g, mouse, under);
     }
     else layer(7);
     n64_frame(c, g, -1, "MAP", ui::rgba(0xb7, 0x71, 0x73, 255));

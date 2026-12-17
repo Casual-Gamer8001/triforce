@@ -43,6 +43,11 @@ static volatile LONG mouse_dx, mouse_dy, mouse_captured;
 /* ((Triforce) nn_hid.c, the item carousel's steps: captured at this moment (mouse_stick's capture is its last tick's: Esc lets
    the mouse go between two) */
 int hos_mouse_captured_now(void) { return mouse_captured != 0; }
+/* ((Triforce) the N64 menu's Map page in front, with other players to point at: the mouse let go this long from now, its capture
+   back after (free_mouse, on the window's thread)) */
+static volatile int64_t free_until;
+void hos_mouse_free_for(int64_t ns) { __atomic_store_n(&free_until, hos_now_ns() + ns, __ATOMIC_RELEASE); }
+static int free_now(void) { return hos_now_ns() < __atomic_load_n(&free_until, __ATOMIC_ACQUIRE); }
 int hos_mouse_take(int32_t *dx, int32_t *dy) {
     *dx = InterlockedExchange(&mouse_dx, 0);
     *dy = InterlockedExchange(&mouse_dy, 0);
@@ -297,6 +302,16 @@ void hos_window_close(void) { __atomic_store_n(&close_asked, 1, __ATOMIC_RELEASE
 /* the menu opened: the mouse let go (its capture kept for later); closed: the capture back, if the window still has the focus */
 static int captured_before_menu;
 void hos_input_clear_toggles(void);   /* ((Triforce) 11-24: host/nn_hid.c, hold-to-toggle's latches) */
+static void free_mouse(void) {
+    static int had;
+    const int on = free_now() && !menu_open;
+    if (on && mouse_captured) had = 1, mouse_capture(0);
+    else if (!on && had) {
+        had = 0;
+        if (!menu_open && hos_posix_window[0]) mouse_capture(1);
+        else if (menu_open) captured_before_menu = 1;
+    }
+}
 static void menu_mouse(int open) {
     if (open == menu_open) return;
     menu_open = open;
@@ -500,7 +515,7 @@ void hos_display_loop(void) {
                     InterlockedOr(&ptr_held, (LONG)sdl_button_bit(e.button));
                     gm_mouse_used();
                     if (menu_open) InterlockedOr(&ptr_pressed, (LONG)sdl_button_bit(e.button));   /* (the menu's click) */
-                    else if (renderer && !mouse_captured) mouse_capture(1);
+                    else if (renderer && !mouse_captured && !free_now()) mouse_capture(1);
                     break;
                 case HOS_SDL_EV_MOUSE_UP:
                     ptr_x = (LONG)e.x, ptr_y = (LONG)e.y;
@@ -527,6 +542,7 @@ void hos_display_loop(void) {
         if (asked >= 0) set_fullscreen(asked);
         const int menu = __atomic_exchange_n(&menu_asked, -1, __ATOMIC_ACQ_REL);
         if (menu >= 0) menu_mouse(menu);
+        free_mouse();
         {   /* (text input follows the menu's want: SDL sends text events only then) */
             const int want = menu_open && rx_option(HOS_OPT_TEXT_WANTED, 0);
             if (want != text_on) text_on = want, hos_sdl_text_input(window, want);

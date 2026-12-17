@@ -168,6 +168,9 @@ void hos_oot_map_tick(void) {
     ReleaseSRWLockExclusive(&came_lock);
 }
 
+/* other players for the page, from whoever knows of any (host/netplay.c sets it); none without */
+int (*hos_oot_map_others)(char *text, int capacity);
+
 int hos_oot_map_query(int op, char *text, int capacity) {
     if (!text || capacity <= 0) return op == HOS_MAP_WHERE ? 0 : -1;
     switch (op) {
@@ -196,6 +199,16 @@ int hos_oot_map_query(int op, char *text, int capacity) {
         if (known) snprintf(text, (size_t)capacity, "%.3f %.3f %.3f %.4f %.4f", came[0], came[1], came[2], came[3], came[4]);
         ReleaseSRWLockExclusive(&came_lock);
         return known;
+    }
+    case HOS_MAP_OTHERS: text[0] = 0; return hos_oot_map_others ? hos_oot_map_others(text, capacity) : 0;
+    case HOS_MAP_POINTER: {
+        int hos_mouse_pointer(MkwVkPointer *out);   /* (host/display.c, host/posix/display_sdl.c) */
+        void hos_mouse_free_for(int64_t ns);
+        MkwVkPointer p;
+        hos_mouse_free_for(250000000LL);
+        if (!hos_mouse_pointer(&p)) return 0;
+        snprintf(text, (size_t)capacity, "%d %d %d %d", p.x, p.y, p.width, p.height);
+        return 1;
     }
     default: return -1;
     }
