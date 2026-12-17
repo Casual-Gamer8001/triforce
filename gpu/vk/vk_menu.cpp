@@ -203,7 +203,9 @@ enum MenuTab {
     TAB_NP_MINI = TAB_NP_ONE + 1,     // ((Triforce) NetPlay's Mini-Boss Settings
     TAB_MECH = TAB_NP_MINI + 1,         // ((Triforce) Gameplay's Enhancements: the Mechanics page
     TAB_1998 = TAB_MECH + 1,          // ((Triforce) Gameplay's Enhancements: the 1998 Features page
-    TAB_HIDDEN = TAB_1998 + 1    // ((Triforce, options_version 7) saved values a merged row stands for: never shown, merged_rows.h)
+    TAB_FASTQ = TAB_1998 + 1,         // ((Triforce) Gameplay's Enhancements: the FasterQuest page
+    TAB_DIFFICULTY = TAB_FASTQ + 1,   // ((Triforce) the Mechanics page's Difficulty page: a page in a page; its row hidden while it has none
+    TAB_HIDDEN = TAB_DIFFICULTY + 1    // ((Triforce, options_version 7) saved values a merged row stands for: never shown, merged_rows.h)
 };
 /// (a slot for every tab and page that shows rows: tab_selected, and the rows' scrolling, scroll_at and its kin)
 constexpr int kTabSlots = TAB_HIDDEN;
@@ -252,6 +254,8 @@ constexpr char kNpMiniRow[] = "Mini-Boss Settings";
 constexpr char kNpReviveRow[] = "Revival Settings";   // ((Triforce) the Graphics tab's row that opens the DLSS 5 page)
 constexpr char kMechRow[] = "Mechanics";
 constexpr char k1998Row[] = "1998 Features";
+constexpr char kFastQRow[] = "FasterQuest";
+constexpr char kDifficultyRow[] = "Difficulty";
 struct SubPage {
     MenuTab page, tab;   // (tab: the tab or the page it opens from, Back's way)
     const char* row;     // (the row that opens it, on tab)
@@ -274,6 +278,8 @@ constexpr SubPage kSubPages[] = {
     {TAB_NP_ONE, TAB_NETPLAY, "", ""},   // ((Triforce) opened by a named row, not by its name: np_one_open; titled by its target
     {TAB_MECH, TAB_GAMEPLAY, kMechRow, kMechRow},
     {TAB_1998, TAB_GAMEPLAY, k1998Row, k1998Row},
+    {TAB_FASTQ, TAB_GAMEPLAY, kFastQRow, kFastQRow},
+    {TAB_DIFFICULTY, TAB_MECH, kDifficultyRow, kDifficultyRow},
     {TAB_VRPAGE, TAB_CONTROLS, "VR Controls", "VR Controls"},   // ((Triforce VR) its rows: the hand controllers'
     {TAB_3DPAGE, TAB_DISPLAY, "3D Settings", "3D Settings"},    // ((Triforce VR) Display's 3D Style: flat screen 3D's
     {TAB_VRSET, TAB_DISPLAY, "VR Settings", "VR Settings"},     // ((Triforce VR) Display's 3D Style: the headset's view
@@ -3262,14 +3268,6 @@ Row rows[] = {
     // Gameplay tab's: saving is the game's own rule; the rows that act on a press are System's Saves and Problems)
     {TAB_GAMEPLAY, "Autosave", &opts.autosave, 0, 1, 1, tx_onoff,
      "Saves for you as you go from one area to another. Saving from the pause menu always works.", nullptr, false, true},
-    // (Triforce: host/oot_autoload.c, the title's list and the file select pressed through as benchmark mode does; read once,
-    // when the title's list first shows, so a change is the next start's)
-    {TAB_GAMEPLAY, "Skip title screen", &opts.skip_title, 0, 1, 1, tx_onoff,
-     "Starts straight into your newest save, unless you press a button first. From the next start.", nullptr, false, true},
-    // (Triforce: host/oot_opening.c, the opening's two movies not started; for a new game started with it on)
-    {TAB_GAMEPLAY, "Skip opening", &opts.skip_opening, 0, 1, 1, tx_onoff,
-     "A new game starts without the opening movie and Navi waking Link. Later cutscenes play as usual.",
-     nullptr, false, true},
     MENU_HEADING(TAB_GAMEPLAY, "Achievements"),
     // ((Triforce) 11-23, his "can we move [achievements] to a more pronounced place for people to find (and disable or
     // enable)": a group of their own, the tab's first. The list's page (host/achievements.c's list; shown once the host has
@@ -3335,6 +3333,8 @@ Row rows[] = {
      "point, lower it if below.", nullptr, false, true, -1, false, "vr_aim_tilt"},
     // ((Triforce) the gameplay features: how Link plays (host/oot_*.c, gpu/vk/radial_menu.cpp)
     MENU_HEADING(TAB_GAMEPLAY, "Enhancements"),
+    {TAB_GAMEPLAY, kFastQRow, nullptr, 0, 0, 0, nullptr,   // (opens the TAB_FASTQ page: kSubPages)
+     "Ways to get through the game faster."},
     {TAB_GAMEPLAY, kMechRow, nullptr, 0, 0, 0, nullptr,   // (opens the TAB_MECH page: kSubPages)
      "General gameplay settings that do not belong to a single category."},
     {TAB_GAMEPLAY, k1998Row, nullptr, 0, 0, 0, nullptr,   // (opens the TAB_1998 page: kSubPages)
@@ -3344,6 +3344,18 @@ Row rows[] = {
      "The quick inventory menu on L and R.", hn_item_overlay, false, true, -1, false, "item_menu_overlay"},
     {TAB_MECH, "Right handed Link", &opts.right_handed, 0, 1, 1, tx_onoff,
      "Which hand Link holds his sword in.", hn_right_handed, false, true},
+    {TAB_MECH, kDifficultyRow, nullptr, 0, 0, 0, nullptr,   // (opens the TAB_DIFFICULTY page: kSubPages; shown once it has rows)
+     "How hard the game is."},
+    MENU_HEADING(TAB_FASTQ, "Skips"),
+    // (Triforce: host/oot_autoload.c, the title's list and the file select pressed through as benchmark mode does; read once,
+    // when the title's list first shows, so a change is the next start's)
+    {TAB_FASTQ, "Title Screen", &opts.skip_title, 0, 1, 1, tx_onoff,
+     "Starts straight into your newest save, unless you press a button first. From the next start.", nullptr, false, true, -1, false,
+     "skip_title_screen"},
+    // (Triforce: host/oot_opening.c, the opening's two movies not started; for a new game started with it on)
+    {TAB_FASTQ, "Opening", &opts.skip_opening, 0, 1, 1, tx_onoff,
+     "A new game starts without the opening movie and Navi waking Link. Later cutscenes play as usual.",
+     nullptr, false, true, -1, false, "skip_opening"},
     MENU_HEADING(TAB_1998, "1998 Features"),
     {TAB_1998, "N64 Menu", &opts.menu_1998, 0, 1, 1, tx_onoff,   // ((Triforce) radial_menu.cpp: the N64 menu on Start
      "Replaces the in-game menu with a recreation of the N64 Start menu.", hn_menu_1998, false, true, -1, false, "menu_1998"},
@@ -5770,8 +5782,8 @@ int scrolled_to[kTabSlots];
     for (int& s : scrolled_to) s = -1;
     return true;
 }();
-static_assert(kTabSlots == 29, "a slot for each tab ((Triforce) NetPlay's too), the Motion page, ((Triforce VR)) the three VR pages, the Controls page, the Remembered page, the Simulated turf page and "
-                               "the pages of kSubPages after it ((Triforce, 12-08) the Ray tracing page, the DLSS 5 page, then NetPlay's Enemy, Boss and Revival Settings, one named enemy's and Mini-Boss Settings, then Mechanics and 1998 Features)");
+static_assert(kTabSlots == 31, "a slot for each tab ((Triforce) NetPlay's too), the Motion page, ((Triforce VR)) the three VR pages, the Controls page, the Remembered page, the Simulated turf page and "
+                               "the pages of kSubPages after it ((Triforce, 12-08) the Ray tracing page, the DLSS 5 page, then NetPlay's Enemy, Boss and Revival Settings, one named enemy's and Mini-Boss Settings, then Mechanics, 1998 Features, FasterQuest and Difficulty)");
 float scroll_want[kTabSlots];   // (where scroll_at is going: the wheel moves it, a new selection too)
 // ((Triforce) the page slider: the scroll bar beside a list (scroll_bar), taken by the mouse. The owner: "I want you to make
 // that accessible for mouse. So when a player clicks that, it should be able to move up or down. How a normal touch slider
@@ -13796,7 +13808,7 @@ static void bridge_fill(int i, MkwVkSetting* out) {
     static const char* const tabs[] = {"display", "graphics", "performance", "audio", "controls", "gameplay", "system", "netplay", "debug",
                                        "motion", "controls", "display", "display",   // ((Triforce VR) VR Controls, 3D Settings, VR Settings
                                        "controls", "graphics", "graphics", "display", "display", "audio", "controls", "graphics", "graphics",
-                                       "netplay", "netplay", "netplay", "netplay", "netplay", "gameplay", "gameplay", "hidden"};   // ((Triforce) NetPlay's Enemy, Boss and Revival Settings, one named
+                                       "netplay", "netplay", "netplay", "netplay", "netplay", "gameplay", "gameplay", "gameplay", "gameplay", "hidden"};   // ((Triforce) NetPlay's Enemy, Boss and Revival Settings, one named
     static_assert(sizeof tabs / sizeof tabs[0] == TAB_HIDDEN + 1, "a name for each MenuTab");
     const Row& r = rows[i];
     *out = MkwVkSetting{};

@@ -191,7 +191,7 @@ def main():
           "the sounds or the tab step do not take the Remembered page as Graphics")
     # ((Triforce, 11-24) the Simulated turf page's slot after it; ((12-06)) a slot for every tab and page, kTabSlots)
     for arr in ("int tab_selected[kTabSlots]", "float scroll_at[kTabSlots];", "int wheel_rows[kTabSlots];",
-                "int scrolled_to[kTabSlots];", "float scroll_want[kTabSlots];", "static_assert(kTabSlots == 29,",   # ((Triforce) and the Ray tracing and DLSS 5 pages
+                "int scrolled_to[kTabSlots];", "float scroll_want[kTabSlots];", "static_assert(kTabSlots == 31,",   # ((Triforce) and the Ray tracing and DLSS 5 pages
                 "constexpr int kTabSlots = TAB_HIDDEN;"):
         check(arr in menu, "a slot array has no slot for the Remembered page: %s" % arr)
 
