@@ -201,7 +201,9 @@ enum MenuTab {
     TAB_NP_REVIVE = TAB_NP_BOSS + 1,  // ((Triforce) NetPlay's Revival Settings: the bleedout and the fairy's rows
     TAB_NP_ONE = TAB_NP_REVIVE + 1,   // ((Triforce) one named enemy's or boss's own rows (np_one_open): from Enemy or Boss Settings
     TAB_NP_MINI = TAB_NP_ONE + 1,     // ((Triforce) NetPlay's Mini-Boss Settings
-    TAB_HIDDEN = TAB_NP_MINI + 1    // ((Triforce, options_version 7) saved values a merged row stands for: never shown, merged_rows.h)
+    TAB_MECH = TAB_NP_MINI + 1,         // ((Triforce) Gameplay's Enhancements: the Mechanics page
+    TAB_1998 = TAB_MECH + 1,          // ((Triforce) the Mechanics page's 1998 Features page: a page in a page (kSubPages' tab)
+    TAB_HIDDEN = TAB_1998 + 1    // ((Triforce, options_version 7) saved values a merged row stands for: never shown, merged_rows.h)
 };
 /// (a slot for every tab and page that shows rows: tab_selected, and the rows' scrolling, scroll_at and its kin)
 constexpr int kTabSlots = TAB_HIDDEN;
@@ -248,8 +250,10 @@ constexpr char kNpEnemyRow[] = "Enemy Settings";   // ((Triforce) NetPlay's two 
 constexpr char kNpBossRow[] = "Boss Settings";
 constexpr char kNpMiniRow[] = "Mini-Boss Settings";
 constexpr char kNpReviveRow[] = "Revival Settings";   // ((Triforce) the Graphics tab's row that opens the DLSS 5 page)
+constexpr char kMechRow[] = "Mechanics";
+constexpr char k1998Row[] = "1998 Features";
 struct SubPage {
-    MenuTab page, tab;
+    MenuTab page, tab;   // (tab: the tab or the page it opens from, Back's way)
     const char* row;     // (the row that opens it, on tab)
     const char* title;   // (its name where a page's is shown: the tuning bar)
 };
@@ -268,6 +272,8 @@ constexpr SubPage kSubPages[] = {
     {TAB_NP_MINI, TAB_NETPLAY, kNpMiniRow, kNpMiniRow},
     {TAB_NP_REVIVE, TAB_NETPLAY, kNpReviveRow, kNpReviveRow},
     {TAB_NP_ONE, TAB_NETPLAY, "", ""},   // ((Triforce) opened by a named row, not by its name: np_one_open; titled by its target
+    {TAB_MECH, TAB_GAMEPLAY, kMechRow, kMechRow},
+    {TAB_1998, TAB_MECH, k1998Row, k1998Row},
     {TAB_VRPAGE, TAB_CONTROLS, "VR Controls", "VR Controls"},   // ((Triforce VR) its rows: the hand controllers'
     {TAB_3DPAGE, TAB_DISPLAY, "3D Settings", "3D Settings"},    // ((Triforce VR) Display's 3D Style: flat screen 3D's
     {TAB_VRSET, TAB_DISPLAY, "VR Settings", "VR Settings"},     // ((Triforce VR) Display's 3D Style: the headset's view
@@ -275,9 +281,20 @@ constexpr SubPage kSubPages[] = {
 /// The strip's tab a tab or page is shown under: a page's tab (the Controls page's rows, TAB_PAGE: Controls), else itself
 int strip_tab(int t) {
     if (t == TAB_PAGE) return TAB_CONTROLS;
+    for (int up = 0; up < 8; up++) {   // (a page in a page: up to the strip's tab)
+        int to = t;
+        for (const SubPage& p : kSubPages)
+            if (p.page == t) to = p.tab;
+        if (to == t) return t;
+        t = to;
+    }
+    return t;
+}
+/// The tab or page a page opens from (Back's way): one up, the strip's tab from a tab's own page
+int parent_tab(int t) {
     for (const SubPage& p : kSubPages)
         if (p.page == t) return p.tab;
-    return t;
+    return strip_tab(t);
 }
 /// Whether t is one of kSubPages' pages (Back leaves it for its tab)
 bool is_sub_page(int t) {
@@ -399,7 +416,6 @@ const char* tx_cm(int v) { return tx_unit(v, "%d cm"); }
 const char* tx_cm_signed(int v) { return tx_unit(v, "%+d cm"); }
 const char* tx_cm_s(int v) { return tx_unit(v, "%d cm/s"); }
 // ((Triforce) the Dpad row: Off none, Assignable its four directions your own, Assignable+Navi up kept Navi's with three)
-const char* tx_ledge_jump(int v) { return v ? "Auto" : "Off"; }
 // ((Triforce, 12-12) NetPlay's scaling sliders: a setting in hundredths, shown as 1.50; and the Enemy and Boss Scale rows' modes)
 const char* tx_np_scale(int v) {
     static char b[16];
@@ -1732,7 +1748,8 @@ const char* tx_volume(int v) { return v ? tx_percent(v) : "Muted"; }
 const char* tx_menu_sounds(int v) { return v ? tx_percent(v) : "Off"; }   // (Triforce: the Menu sounds row)
 const char* tx_sprint(int v) { return v == 1 ? "Left stick click" : v == 2 ? "B" : "Off"; }
 const char* tx_sprint_mode(int v) { return v ? "Hold" : "Toggle"; }
-const char* tx_sword_button(int v) { return v ? "B" : "Y"; }
+const char* tx_sword_button(int v) { return v ? "Put Away" : "Y"; }
+const char* tx_target_shield(int v) { return v ? "Separated" : "Combined"; }
 const char* tx_rstick_mode(int v) { return v ? "C Buttons" : "Camera"; }
 MENU_HINTS(hn_view3d, 0, "The plain picture: the standard way to play.",
            "A 3D picture for movie theater style red and blue glasses.",
@@ -1783,7 +1800,8 @@ MENU_HINTS(hn_radial_dpad, 0, "The remake's own D-pad shortcuts.", "Disables the
            "Four assignable D-pad slots, which work with the alternative inventory overlays.",
            "Used without the C Buttons, gives Navi's slot back on D-pad up, making the D-pad a non-destructive extension of the "
            "N64's C buttons.")
-MENU_HINTS(hn_sword_button, 0, "The game's default.", "As on the N64, with a cooldown and a Put Away prompt.")
+MENU_HINTS(hn_sword_button, 0, "The game's default.",
+           "As on the N64, replaces the put away button with Sword operation which typically puts it on B, and provides the cooldown and put away prompt on A.")
 MENU_HINTS(hn_ocarina_notes, 0, "The buttons the game's own Ocarina controls option sets.",
            "The right stick's four directions and A, as on the N64's C buttons. Any controller, on the screen or in VR.")
 const char* tx_camera_follow(int v) {   // ((Triforce, 12-04) the Camera follows again row)
@@ -3092,8 +3110,6 @@ Row rows[] = {
     {TAB_CONTROLS, "Sprint mode", &opts.sprint_mode, 0, 1, 1, tx_sprint_mode,
      "Toggle: press to start sprinting, press again or stop to end it. Hold: sprint while the button is held.",
      nullptr, false, true},
-    {TAB_CONTROLS, "Sword button", &opts.sword_button, 0, 1, 1, tx_sword_button,
-     "The button that draws and swings the sword.", hn_sword_button, false, true},
     // ((Triforce, 12-06) Hold to toggle opens the TAB_TOGGLES page, a row for each button)
     {TAB_CONTROLS, kTogglesRow, nullptr, 0, 0, 0, nullptr,   // (opens the TAB_TOGGLES page: kSubPages)
      "For any button you choose, one press holds it down and the next lets go: for when holding a button is hard."},
@@ -3318,27 +3334,35 @@ Row rows[] = {
      "Motion: how far below the controller's own pointing line your aim goes. Raise it if the aim sits above where you "
      "point, lower it if below.", nullptr, false, true, -1, false, "vr_aim_tilt"},
     // ((Triforce) the gameplay features: how Link plays (host/oot_*.c, gpu/vk/radial_menu.cpp)
-    MENU_HEADING(TAB_GAMEPLAY, "Mechanics"),
-    {TAB_GAMEPLAY, "Menu 1998", &opts.menu_1998, 0, 1, 1, tx_onoff,   // ((Triforce) radial_menu.cpp: the N64 menu on Start
-     "Replaces the in-game menu with a recreation of the N64 Start menu.", hn_menu_1998, false, true, -1, false, "menu_1998"},
-    {TAB_GAMEPLAY, "Item menu overlay", &opts.radial_menus, 0, 1, 1, tx_item_overlay,   // ((Triforce) radial_menu.cpp
-     "The quick inventory menu on L and R.", hn_item_overlay, false, true},
-    {TAB_GAMEPLAY, "Projectile Aim Style", &opts.aim_view, 0, 1, 1, tx_aim_view,   // ((Triforce) host/oot_first_person.c aim_fp_camera)
-     "How Link aims a ranged item with the C Buttons.", hn_aim_view, false, true, -1, false, "aim_view"},
-    {TAB_GAMEPLAY, "ESS Turning", &opts.ess_turn, 0, 1, 1, tx_onoff,   // ((Triforce) host/oot_ess.c
-     "A light push of the left stick turns Link in place.", hn_ess_turn, false, true, -1, false, "ess_turn"},
-    {TAB_GAMEPLAY, "Right handed Link", &opts.right_handed, 0, 1, 1, tx_onoff,
+    MENU_HEADING(TAB_GAMEPLAY, "Enhancements"),
+    {TAB_GAMEPLAY, kMechRow, nullptr, 0, 0, 0, nullptr,   // (opens the TAB_MECH page: kSubPages)
+     "How Link plays: his menus, his hands and the N64's ways."},
+    MENU_HEADING(TAB_MECH, "Mechanics"),
+    {TAB_MECH, "Item Menu Overlay", &opts.radial_menus, 0, 1, 1, tx_item_overlay,   // ((Triforce) radial_menu.cpp
+     "The quick inventory menu on L and R.", hn_item_overlay, false, true, -1, false, "item_menu_overlay"},
+    {TAB_MECH, "Right handed Link", &opts.right_handed, 0, 1, 1, tx_onoff,
      "Which hand Link holds his sword in.", hn_right_handed, false, true},
-    {TAB_GAMEPLAY, "Ledge Jump", &opts.ledge_jump, 0, 1, 1, tx_ledge_jump,   // ((Triforce) host/oot_ledge_jump.c)
-     "Whether running off a ledge jumps.", hn_ledge_jump, false, true},
-    {TAB_GAMEPLAY, "N64 Shield", &opts.shield_button, 0, 1, 1, tx_onoff,   // ((Triforce) host/oot_shield_button.c)
-     "A dedicated shield button.", hn_n64_shield, false, true},
-    {TAB_GAMEPLAY, "Shield crouch", &opts.shield_crouch, 0, 1, 1, tx_onoff,
-     "With N64 Shield on: how Link stands behind his shield.", hn_shield_crouch, false, true},
-    {TAB_GAMEPLAY, "R Stick Mode", &opts.rstick_mode, 0, 1, 1, tx_rstick_mode,
-     "What the right stick does. Not active in VR.", hn_rstick_mode, false, true},
-    {TAB_GAMEPLAY, "DPad Mode", &opts.radial_dpad, 0, 3, 1, tx_radial_dpad,   // ((Triforce) radial_menu.cpp)
+    {TAB_MECH, k1998Row, nullptr, 0, 0, 0, nullptr,   // (opens the TAB_1998 page: kSubPages)
+     "The N64 version's menus, controls and moves."},
+    MENU_HEADING(TAB_1998, "1998 Features"),
+    {TAB_1998, "N64 Menu", &opts.menu_1998, 0, 1, 1, tx_onoff,   // ((Triforce) radial_menu.cpp: the N64 menu on Start
+     "Replaces the in-game menu with a recreation of the N64 Start menu.", hn_menu_1998, false, true, -1, false, "menu_1998"},
+    {TAB_1998, "Auto Ledge Jump", &opts.ledge_jump, 0, 1, 1, tx_onoff,   // ((Triforce) host/oot_ledge_jump.c)
+     "Whether running off a ledge jumps.", hn_ledge_jump, false, true, -1, false, "ledge_jump"},
+    {TAB_1998, "ESS Turning", &opts.ess_turn, 0, 1, 1, tx_onoff,   // ((Triforce) host/oot_ess.c
+     "A light push of the left stick turns Link in place.", hn_ess_turn, false, true, -1, false, "ess_turn"},
+    {TAB_1998, "Projectile Aim Style", &opts.aim_view, 0, 1, 1, tx_aim_view,   // ((Triforce) host/oot_first_person.c aim_fp_camera)
+     "How Link aims a ranged item with the C Buttons.", hn_aim_view, false, true, -1, false, "aim_view"},
+    {TAB_1998, "DPad Mode", &opts.radial_dpad, 0, 3, 1, tx_radial_dpad,   // ((Triforce) radial_menu.cpp)
      "What the D-pad does.", hn_radial_dpad, false, true, -1, false, "dpad"},
+    {TAB_1998, "R Stick Mode", &opts.rstick_mode, 0, 1, 1, tx_rstick_mode,
+     "What the right stick does. Not active in VR.", hn_rstick_mode, false, true},
+    {TAB_1998, "Sword Button", &opts.sword_button, 0, 1, 1, tx_sword_button,   // ((Triforce) host/oot_sword_button.c
+     "The button that draws and swings the sword.", hn_sword_button, false, true, -1, false, "sword_button"},
+    {TAB_1998, "Target/Shield", &opts.shield_button, 0, 1, 1, tx_target_shield,   // ((Triforce) host/oot_shield_button.c)
+     "A dedicated shield button.", hn_n64_shield, false, true, -1, false, "shield_button"},
+    {TAB_1998, "Shield crouch", &opts.shield_crouch, 0, 1, 1, tx_onoff,
+     "With Target/Shield Separated: how Link stands behind his shield.", hn_shield_crouch, false, true},
     // (Triforce, after NX2navi's Cheats tab: the cheats of the mods' cheat files, a row each once the host has named them)
     MENU_HEADING(TAB_GAMEPLAY, "Mod cheats"),   // (kModCheatHeading)
     MOD_CHEAT_ROWS8(0) MOD_CHEAT_ROWS8(8) MOD_CHEAT_ROWS8(16) MOD_CHEAT_ROWS8(24) MOD_CHEAT_ROWS8(32) MOD_CHEAT_ROWS8(40)
@@ -4706,7 +4730,6 @@ const char* ini_key(const Row& r) {
         {"Frame generation", "frame_generation_method"}, {"Aspect ratio", "ultrawide"}, {"HUD position", "ultrawide_hud"},
         // ((Triforce, 12-06) "Fullscreen screen" until the options' rework: host/display.c and the launcher read the key)
         {"Fullscreen monitor", "fullscreen_screen"},
-        {"N64 Shield", "shield_button"},   // ((Triforce) the Shield button row until it went under Mechanics
         {"Menu sides", "ultrawide_menus"}, {"Paper white", "hdr_paper_white"}, {"Peak brightness", "hdr_peak_brightness"},
         {"UI brightness", "renodx_ui_brightness"}, {"Tonemapper", "renodx_tonemapper"}, {"Gamma correction", "renodx_gamma_correction"},
         {"Color space", "renodx_color_space"}, {"Exposure", "renodx_exposure"}, {"Middle gray", "renodx_midgray"},
@@ -5747,8 +5770,8 @@ int scrolled_to[kTabSlots];
     for (int& s : scrolled_to) s = -1;
     return true;
 }();
-static_assert(kTabSlots == 27, "a slot for each tab ((Triforce) NetPlay's too), the Motion page, ((Triforce VR)) the three VR pages, the Controls page, the Remembered page, the Simulated turf page and "
-                               "the pages of kSubPages after it ((Triforce, 12-08) the Ray tracing page, the DLSS 5 page, then NetPlay's Enemy, Boss and Revival Settings, one named enemy's and Mini-Boss Settings)");
+static_assert(kTabSlots == 29, "a slot for each tab ((Triforce) NetPlay's too), the Motion page, ((Triforce VR)) the three VR pages, the Controls page, the Remembered page, the Simulated turf page and "
+                               "the pages of kSubPages after it ((Triforce, 12-08) the Ray tracing page, the DLSS 5 page, then NetPlay's Enemy, Boss and Revival Settings, one named enemy's and Mini-Boss Settings, then Mechanics and 1998 Features)");
 float scroll_want[kTabSlots];   // (where scroll_at is going: the wheel moves it, a new selection too)
 // ((Triforce) the page slider: the scroll bar beside a list (scroll_bar), taken by the mouse. The owner: "I want you to make
 // that accessible for mouse. So when a player clicks that, it should be able to move up or down. How a normal touch slider
@@ -13773,7 +13796,7 @@ static void bridge_fill(int i, MkwVkSetting* out) {
     static const char* const tabs[] = {"display", "graphics", "performance", "audio", "controls", "gameplay", "system", "netplay", "debug",
                                        "motion", "controls", "display", "display",   // ((Triforce VR) VR Controls, 3D Settings, VR Settings
                                        "controls", "graphics", "graphics", "display", "display", "audio", "controls", "graphics", "graphics",
-                                       "netplay", "netplay", "netplay", "netplay", "netplay", "hidden"};   // ((Triforce) NetPlay's Enemy, Boss and Revival Settings, one named
+                                       "netplay", "netplay", "netplay", "netplay", "netplay", "gameplay", "gameplay", "hidden"};   // ((Triforce) NetPlay's Enemy, Boss and Revival Settings, one named
     static_assert(sizeof tabs / sizeof tabs[0] == TAB_HIDDEN + 1, "a name for each MenuTab");
     const Row& r = rows[i];
     *out = MkwVkSetting{};
@@ -15591,7 +15614,7 @@ void menu_tick() {
         if (press[5] && cur_tab == TAB_NP_ONE)
             cur_tab = np_target_kind(np_one_t) == NP_TGT_BOSS ? TAB_NP_BOSS : np_target_kind(np_one_t) == NP_TGT_MINI ? TAB_NP_MINI : TAB_NP_ENEMY,
             press[5] = false, changed = true;
-        else if (press[5] && is_sub_page(cur_tab)) cur_tab = strip_tab(cur_tab), press[5] = false, changed = true;
+        else if (press[5] && is_sub_page(cur_tab)) cur_tab = parent_tab(cur_tab), press[5] = false, changed = true;
         if (press[5] && pending) pending = nullptr, changed = true;   // (a Restart or Quit waiting for its second press: cancelled)
         else if (press[5] && ask_first()) {}   // (Apply's question first, then the restart question: ((Triforce, 11-26)) ask_first)
         else if (press[5]) open_now = false;

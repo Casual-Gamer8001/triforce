@@ -298,9 +298,9 @@ struct Options {
         }
     } np_tgt;
     int np_server_type = 0;        // (Triforce) NetPlay's Server Type: 0 Global (a server's address), 1 Self Host (this PC, a code)
-    int ledge_jump = 1;      // (Triforce) 0 Off (the game's own), 1 Auto: running off a ledge jumps (host/oot_ledge_jump.c)
+    int ledge_jump = 0;      // (Triforce) 0 Off (the game's own), 1 On: running off a ledge jumps (host/oot_ledge_jump.c)
     int sprint_mode = 0;     // 0 toggle (a press starts it, the next ends it), 1 hold
-    int sword_button = 0;    // (Triforce) the sword's button: 0 Y, the game's; 1 B (host/oot_sword_button.c)
+    int sword_button = 0;    // (Triforce) the sword's button: 0 Y, the game's; 1 Put Away, B or X (host/oot_sword_button.c)
     int shield_button = 0;   // (Triforce) the shield's button: 0 none, 1 ZR (host/oot_shield_button.c)
     int shield_crouch = 0;   // (Triforce) with it ZR: the shield alone crouches, 0 off, 1 on (host/oot_shield_button.c)
     int ess_turn = 1;        // (Triforce) with R Stick Mode C Buttons: 1 the left stick's smallest push turns Link in steps (host/oot_ess.c)

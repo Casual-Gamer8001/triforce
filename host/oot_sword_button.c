@@ -1,4 +1,6 @@
-/* (Triforce) The Sword button row (0 Y, the game's own; 1 B; HOS_SWORD_BUTTON=y|b over it). B: in free play
+/* (Triforce) The Sword Button row (0 Y, the game's own; 1 Put Away; HOS_SWORD_BUTTON=y|b over it). Put Away: the game's
+   put-away button, B, or X with its Swap Jump Controls (the jump then on B; a VR session keeps B), is the sword's. Below, B
+   is that button. In free play
    (oot_game_free_play: not paused, no conversation or cutscene, Link in no scripted state) a press of B is the game's Y,
    the sword's button: its draw, its swings, its charge; Y's own press does nothing there. B's own put-away goes to A,
    when A has nothing else to do: no action of A's (talk, check, open, pick up...), Link standing (Wait: his combat
@@ -32,6 +34,7 @@ int oot_game_poke(uint64_t a, const void *from, size_t n);
 
 #define PAD_A (1ull << 0)   /* HidNpadButton */
 #define PAD_B (1ull << 1)
+#define PAD_X (1ull << 2)
 #define PAD_Y (1ull << 3)
 #define ACT_PUT_IN 19
 #define TEXT_PUT_AWAY_FILE 0x83d94debULL   /* (main's strings: "LayoutMsg/CtrlGuide_00", "PutAway") */
@@ -61,7 +64,13 @@ static int setting(void) {
     return rx_option(HOS_OPT_SWORD_BUTTON, file) == 1;
 }
 
-int hos_sword_button_b(void) { return setting(); }   /* (host/oot_shield_button.c: the crouch's stab) */
+/* the game's put-away button, the one the sword takes: X with the game's Swap Jump Controls (host/hos_main.c reads it), else B */
+static uint64_t put_away_pad(void) {
+    extern volatile int hos_oot_jump_swapped;
+    return !vr_session_on() && __atomic_load_n(&hos_oot_jump_swapped, __ATOMIC_RELAXED) > 0 ? PAD_X : PAD_B;
+}
+/* the button the sword is on with the row's Put Away, 0 with Y (host/oot_shield_button.c: the crouch's stab) */
+uint64_t hos_sword_button_pad(void) { return setting() ? put_away_pad() : 0; }
 
 static int log_on(void) {
     static int on = -1;
@@ -194,30 +203,30 @@ void hos_oot_sword_pad(uint64_t *buttons) {
     mirror_side_slash();
     static uint64_t last;
     static int b_mine, a_mine, y_kept;   /* the press now held is the sword's (B), the put-away's (A), kept from the game (Y) */
-    const uint64_t now = *buttons;
+    const uint64_t now = *buttons, put = put_away_pad();
     if (!setting()) {
         b_mine = a_mine = y_kept = 0, last = now;
         return;
     }
     int vr_game_b_raw(void);   /* ((Triforce VR) a gesture's B (a grip let go: put away): the game's own, never the sword's */
-    if (now & ~last & PAD_B) {
+    if (now & ~last & put) {
         char st[48];
         link_state(st);
         b_mine = oot_game_free_play() && !no_swing(st) && !vr_game_b_raw();
-        if (log_on()) hos_log("sword button: B %s (Link's state %s)", b_mine ? "as Y" : "left to the game", st[0] ? st : "-");
+        if (log_on()) hos_log("sword button: %s %s (Link's state %s)", put == PAD_X ? "X" : "B", b_mine ? "as Y" : "left to the game", st[0] ? st : "-");
     }
     if (now & ~last & PAD_A) {
         int vr_game_a_raw(void);
-        a_mine = !(now & PAD_B) && oot_game_free_play() && put_away_ready() && !vr_game_a_raw();
-        if (log_on() && a_mine) hos_log("sword button: A puts away (B)");
+        a_mine = !(now & put) && oot_game_free_play() && put_away_ready() && !vr_game_a_raw();
+        if (log_on() && a_mine) hos_log("sword button: A puts away (%s)", put == PAD_X ? "X" : "B");
     }
     if (now & ~last & PAD_Y) y_kept = !vr_session_on() && oot_game_free_play();
-    if (!(now & PAD_B)) b_mine = 0;
+    if (!(now & put)) b_mine = 0;
     if (!(now & PAD_Y)) y_kept = 0;
     if (!(now & PAD_A)) a_mine = 0;
     last = now;
     uint64_t out = y_kept ? now & ~PAD_Y : now;
-    if (b_mine) out = (out & ~PAD_B) | PAD_Y;
-    if (a_mine) out = (out & ~PAD_A) | PAD_B;
+    if (b_mine) out = (out & ~put) | PAD_Y;
+    if (a_mine) out = (out & ~PAD_A) | put;
     *buttons = out;
 }

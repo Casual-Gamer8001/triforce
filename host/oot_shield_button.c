@@ -52,7 +52,7 @@ int vr_session_on(void);
 #define PAD_ZL (1ull << 8)
 #define STAB_NS 600000000ull
 #define ROLL_NS 250000000LL   /* (the standing roll's window: the roll asked for until it starts, or this long) */
-int hos_sword_button_b(void);   /* host/oot_sword_button.c */
+uint64_t hos_sword_button_pad(void);   /* host/oot_sword_button.c */
 #define PAD_ZR (1ull << 9)
 void oot_zl_split(int on);   /* host/oot_pad.c */
 void oot_lock_button(int held);
@@ -537,7 +537,7 @@ void hos_oot_shield_pad(uint64_t *buttons, int32_t stick[4]) {
     {   /* (crouched: the sword's presses stabs, from the first until the attack is over) */
         static int begun;
         static char attack_state[24];
-        const uint64_t t = (uint64_t)hos_now_ns(), attack = PAD_Y | (hos_sword_button_b() ? PAD_B : 0);
+        const uint64_t t = (uint64_t)hos_now_ns(), attack = PAD_Y | hos_sword_button_pad();
         const uint64_t c107 = oot_link_c107(), actor = c107 ? ld64(c107 + 0x18) : 0;
         if (crouch && (fresh & attack) && !stab_until && readable(actor + 0x31c, 12))
             stab_until = t + STAB_NS, begun = 0, memcpy(g_stab_at, GP(actor + 0x31c), sizeof g_stab_at);
@@ -596,10 +596,10 @@ void hos_oot_shield_pad(uint64_t *buttons, int32_t stick[4]) {
         if (g_roll_until && t >= g_roll_until) g_roll_until = 0;
         if (g_roll_until) stick[0] = g_roll_stick[0], stick[1] = g_roll_stick[1];
     }
-    if (crouch) {   /* (crouched: no jump, X or B with the game's Swap Jump Controls; not B where it is the Sword button's stab) */
+    if (crouch) {   /* (crouched: no jump, X or B with the game's Swap Jump Controls; not where it is the Sword Button's stab) */
         extern volatile int hos_oot_jump_swapped;
-        const int swapped = hos_oot_jump_swapped > 0;
-        if (!(swapped && hos_sword_button_b())) *buttons &= ~(swapped ? PAD_B : 1ull << 2);
+        const uint64_t jump = hos_oot_jump_swapped > 0 ? PAD_B : 1ull << 2;
+        if (!(jump & hos_sword_button_pad())) *buttons &= ~jump;
     }
     shield_clip(crouch);
     g_guard_alone = guard, g_lock_alone = lock, g_crouch = crouch, g_stab_hold = stab;

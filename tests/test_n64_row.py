@@ -170,7 +170,7 @@ def main():
                     "else if (press[7] && n64_action(r)) n64_act(n64_action(r)), changed = true;",   # ((11-22) its press the sound's)
                     "else if (press[7] && !r.value && can_bind()) page = 1"],
              "menu_tick: Remembered settings and the page's actions are not taken before a row with no value opens the Controls page")
-    for need in ("if (press[5] && is_sub_page(cur_tab)) cur_tab = strip_tab(cur_tab), press[5] = false, changed = true;",
+    for need in ("if (press[5] && is_sub_page(cur_tab)) cur_tab = parent_tab(cur_tab), press[5] = false, changed = true;",
                  "if ((tab_left || tab_right) && is_sub_page(cur_tab)) cur_tab = strip_tab(cur_tab);"):
         check(need in tick, "menu_tick: %s is gone" % need)
     check('{TAB_MOTION, TAB_CONTROLS, "Motion", ' in menu, "kSubPages: the Motion page is not under Controls")
@@ -191,7 +191,7 @@ def main():
           "the sounds or the tab step do not take the Remembered page as Graphics")
     # ((Triforce, 11-24) the Simulated turf page's slot after it; ((12-06)) a slot for every tab and page, kTabSlots)
     for arr in ("int tab_selected[kTabSlots]", "float scroll_at[kTabSlots];", "int wheel_rows[kTabSlots];",
-                "int scrolled_to[kTabSlots];", "float scroll_want[kTabSlots];", "static_assert(kTabSlots == 21,",   # ((Triforce) and the Ray tracing and DLSS 5 pages
+                "int scrolled_to[kTabSlots];", "float scroll_want[kTabSlots];", "static_assert(kTabSlots == 29,",   # ((Triforce) and the Ray tracing and DLSS 5 pages
                 "constexpr int kTabSlots = TAB_HIDDEN;"):
         check(arr in menu, "a slot array has no slot for the Remembered page: %s" % arr)
 
