@@ -10149,10 +10149,14 @@ std::atomic<bool> wheel_worker{false};
 std::mutex wheel_icons_mu;   // (the worker's walk and the render thread's adds)
 
 void wheel_decode() {
-    // ((Triforce) the last file's archive kept, and its icons taken first: one unpacking for all of a file's)
+    // ((Triforce) the last file's archive kept, and its icons taken first: one unpacking for all of a file's; a slow one (the game's
+    // 65 MB common, ~1 s) kept aside while others are read, and all kept 5 s after the last icon for more)
     std::string open_file;
-    mkwvk::game_tex::Bntx archive;
-    bool archive_ok = false;
+    mkwvk::game_tex::Bntx archive, big_archive;
+    std::string big;
+    bool archive_ok = false, open_slow = false;
+    const auto ms = [] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
+    double t_last = ms();
     for (;;) {
         WheelIcon* todo = nullptr;
         {
@@ -10160,14 +10164,24 @@ void wheel_decode() {
             for (WheelIcon& ic : wheel_icons)
                 if (ic.state.load(std::memory_order_acquire) == 0 && (!todo || (ic.file == open_file && todo->file != open_file))) todo = &ic;
         }
-        if (!todo) break;
+        if (!todo) {   // ((Triforce) the archive kept a while for more of its icons (the game's 65 MB common one: ~1 s an unpacking)
+            if (ms() - t_last > 5000) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            continue;
+        }
         if (todo->file != open_file) {
+            const double t0 = ms();
+            if (big.empty() && archive_ok && open_slow) big = open_file, std::swap(big_archive, archive);   // (a slow one kept aside meanwhile)
             open_file = todo->file;
-            size_t n = 0;
-            uint8_t* bntx = game_asset_load(todo->file.c_str(), &n);
-            archive = mkwvk::game_tex::Bntx();
-            archive_ok = bntx && archive.parse(std::vector<unsigned char>(bntx, bntx + n));
-            free(bntx);
+            if (open_file == big) std::swap(big_archive, archive), big.clear(), archive_ok = open_slow = true;
+            else {
+                size_t n = 0;
+                uint8_t* bntx = game_asset_load(todo->file.c_str(), &n);
+                archive = mkwvk::game_tex::Bntx();
+                archive_ok = bntx && archive.parse(std::vector<unsigned char>(bntx, bntx + n));
+                free(bntx);
+                open_slow = ms() - t0 > 300;
+            }
         }
         int ok = 0;
         const mkwvk::game_tex::Bntx::Entry* e = archive_ok ? archive.find(todo->tex.c_str()) : nullptr;
@@ -10202,6 +10216,7 @@ void wheel_decode() {
             }
         if (!ok) logf("radial menus: icon %s of %s not decoded", todo->tex.c_str(), todo->file.c_str());
         todo->state.store(ok ? 1 : 2, std::memory_order_release);
+        t_last = ms();
     }
     wheel_worker.store(false, std::memory_order_release);
 }
@@ -11647,6 +11662,14 @@ static bool n64_ready(ui::Ctx& c) {
     draw_n64_map(w, -1);
     n64_front = true, n64_defer = false, n64_tab_hover = -1;
     return ready = wheel_waiting == 0;
+}
+/// ((Triforce) in play with Menu 1998, once a second: its pages drawn unseen (n64_ready), so their icons are read before Start
+static int64_t n64_warm_at = 0;
+static bool n64_warm_due() { return menu_n64_menu() && radial_menu_hud_play() && prof_now() - n64_warm_at > 1000000000LL; }
+static void n64_warm(ui::Ctx& c) {
+    if (!n64_warm_due()) return;
+    n64_warm_at = prof_now();
+    if (n64_art_ready()) n64_ready(c);
 }
 /// ((Triforce) the N64 menu: its four pages on the box's walls, Select Item in front, Equipment on its left, Quest Status behind,
 /// the Map on its right; ZL and ZR turn the box a quarter (0.35 s, eased). The page in front and those either side of it show,
@@ -15758,6 +15781,7 @@ void draw_overlays(uint32_t w, uint32_t h, const Showing& s, ImDrawList* under) 
     }
     ui::Ctx c = menu_ctx(w, h);
     prebake(c);   // (the menu's glyphs at this size, before it opens: no hitch then)
+    if (!s.start && !s.open && !s.wheel) n64_warm(c);
     if (s.start) {   // (under the menu, in the overlay's own fonts)
         ui::Ctx sc = ui_ctx(w, h);
         draw_startup(sc);
@@ -15904,9 +15928,10 @@ void menu_record(VkCommandBuffer cmd, uint32_t index, uint32_t w, uint32_t h) {
     if (!s.start && !s.fps && !s.open && !s.note && !s.game_tab && !s.mods_row && !s.bench_on && !s.earned && !s.vr_tip && !s.net_note && !s.navi && !s.found && !s.net_down && !s.net_fairies && !s.wheel && !s.dpad && !s.cbtn && s.pause_page <= 0 && !s.grab && !s.backdrop) {   // (nothing shows: no ImGui frame, no render pass)
         // (but a new window size or Menu size since the last bake: one frame with nothing drawn that bakes the menu's glyphs
         // and measures its page for the new size, so the next open has no hitch whatever was resized while nothing showed)
-        if (prebake_needed(w, h) && ui::begin(w, h)) {
+        if ((prebake_needed(w, h) || n64_warm_due()) && ui::begin(w, h)) {
             ui::Ctx c = menu_ctx(w, h);
             prebake(c);
+            n64_warm(c);
             ::mkwvk::rec::boundary(::mkwvk::rec::B_DIRECT);   // (Dear ImGui records into cmd directly, its backend through its own pointers: what this thread recorded through vk_work.h reaches cmd first)
             ui::record(cmd, index, w, h);
             return;

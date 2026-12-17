@@ -1037,6 +1037,9 @@ struct Menus {
     int64_t n64_back_start = 0;   // (Start's press it was flipped under: a new one opens the front again)
     bool n64_leaving = false;     // (shut, still drawn: its fade out once play is back (radial_menu_n64_leaving)
     int64_t n64_leave_at = 0;
+    uint64_t n64_open_at = 0;     // ((Triforce) its open: A, B and Start not taken till its fade in is done
+    bool n64_st_block = false;    // ((Triforce) a Start while it shuts: kept from the game till let go, not a new open
+    uint64_t n64_start_at = 0;    // ((Triforce) the Start in play that opens it, till the game's pause menu comes (1 s at most)
 };
 Menus &menus() {
     static Menus w;
@@ -1158,8 +1161,15 @@ int radial_menu_pad(uint64_t *buttons, int32_t left[2], int32_t right[2], int wa
         const bool a_press = a && !w.n64_a_was, b_press = b && !w.n64_b_was, l_press = l && !w.n64_l_was, r_press = r && !w.n64_r_was;
         const bool st_press = st && !w.n64_st_was;
         w.n64_a_was = a, w.n64_b_was = b, w.n64_l_was = l, w.n64_r_was = r, w.n64_st_was = st;
-        if (st_press && !w.n64_open && in_play())   // (not on the title or its menus: no save's play behind them to hold)
-            g_start_ns.store(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+        // ((Triforce) Start pressed while it shuts (the game's pause menu going, or its fade out): no new open till it is gone;
+        // or again while it opens, before the game's pause menu has come: not a shut of it
+        const bool opening = !pause && w.n64_start_at && now - w.n64_start_at < 1000000000ull;
+        const bool shutting = (pause && w.n64_shut_wait) || (!pause && w.n64_leaving) || opening;
+        if (st_press && shutting) w.n64_st_block = true;
+        if (!st) w.n64_st_block = false;
+        if (w.n64_st_block) *buttons &= ~(1ull << kPlus);
+        if (st_press && !w.n64_open && !w.n64_st_block && in_play())   // (not on the title or its menus: no save's play behind them to hold)
+            w.n64_start_at = now, g_start_ns.store(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
         if (!pause) {
             if (w.n64_open) w.closed_at = now;
             w.n64_open = 0, w.n64_shut_wait = false;   // (n64_back kept: the Options screen over the pause menu, chosen on its back)
@@ -1189,7 +1199,7 @@ int radial_menu_pad(uint64_t *buttons, int32_t left[2], int32_t right[2], int wa
         if (!w.n64_open) {
             w.dpad_was = 0, w.n64_flick = -1;
             if (w.n64_shut_wait) return 0;
-            w.n64_open = 1, w.n64_dir = -1, w.n64_tap_next = now + 150000000ull;
+            w.n64_open = 1, w.n64_dir = -1, w.n64_tap_next = now + 150000000ull, w.n64_open_at = now, w.n64_start_at = 0;
             w.n64_leaving = false, g_n64_fade_out_ns.store(0), g_n64_closing.store(0), g_n64_left_back.store(0);
             g_n64_pause.store(1);
             if (w.n64_back && g_start_ns.load() == w.n64_back_start) {   // (back from the Options: on the back still, unflipped)
@@ -1199,6 +1209,11 @@ int radial_menu_pad(uint64_t *buttons, int32_t left[2], int32_t right[2], int wa
             }
             w.n64_back = false, g_n64_back_ns.store(0);
             radial_menu_nav_sound(7);
+            *buttons = 0;
+            left[0] = left[1] = right[0] = right[1] = 0;
+            return 1;
+        }
+        if (now - w.n64_open_at < (uint64_t)kN64FadeNs && (a_press || b_press || st_press)) {   // ((Triforce) still opening: not shut or flipped
             *buttons = 0;
             left[0] = left[1] = right[0] = right[1] = 0;
             return 1;
