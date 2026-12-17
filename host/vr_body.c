@@ -156,6 +156,7 @@ static struct {
     uint32_t id[OB_N];
     uint64_t slot[OB_N], world[OB_N];
     uint64_t neck_world;   /* (the head's parent, Neck: its world entry, for sinking the head; 0 if none) */
+    uint64_t spine_world;  /* ((Triforce VR) his chest (the highest Spine_ bone): its world entry, the view's tilt; 0 if none */
     uint32_t weap_id[2];   /* ((Triforce VR) Weapon_L, Weapon_R: what his hands hold hangs from them; weap_slot 0 if none */
     uint64_t weap_slot[2], weap_world[2];
     uint64_t cap_world[7];   /* ((Triforce VR) the cap's physics bones Ph_Cap_1..7: their world entries, 0 for one not found */
@@ -215,6 +216,17 @@ static void pose_cache(Ctx *c, uint64_t actor) {
         inst = recomp_load64(c, inst);
         const uint64_t w = recomp_load64(c, recomp_load64(c, inst + 0xf8) + 0x20) + (uint64_t)(int16_t)(nid >> 16) * 64;
         if (plausible(w, 64)) ob.neck_world = w;
+    }
+    ob.spine_world = 0;
+    for (int n = 6; ok && n >= 0 && !ob.spine_world; n--) {   /* (the chest: the highest spine bone there is) */
+        char name[16];
+        uint32_t sid;
+        snprintf(name, sizeof name, n ? "Spine_%d" : "Spine", n);
+        if (!bone_id(c, model, name, &sid) || !bone_slot(c, model, sid)) continue;
+        uint64_t inst = recomp_load64(c, recomp_load64(c, model + 0x28) + (int16_t)(sid & 0xffff) * 8);
+        inst = recomp_load64(c, inst);
+        const uint64_t w = recomp_load64(c, recomp_load64(c, inst + 0xf8) + 0x20) + (uint64_t)(int16_t)(sid >> 16) * 64;
+        if (plausible(w, 64)) ob.spine_world = w, hos_log("vr: body: the chest's bone for the view's tilt: %s", name);
     }
     ob.valid = ok;
     hos_log("vr: body: Link %#llx, model %#llx: %s%s", (unsigned long long)actor, (unsigned long long)model,
@@ -742,7 +754,10 @@ int vr_body_arm_joints(float p[2][3][3], int ok[2]) {
 int vr_body_sword_right(void) { return vr_sword_right(); }
 
 static volatile double neck_height;
+static volatile double neck_rel[3];   /* ((Triforce VR) his neck from his feet, in the world's axes: first person's eyes on it */
 static volatile int64_t neck_at;
+static double spine_rot[9];   /* ((Triforce VR) his chest's rotation in the world, by rows, unit columns (spine_at) */
+static volatile int64_t spine_at;
 /* ((Triforce VR) vr_game.c: Link as his movement update found him, 0 before (the game's own pointer to him is filled later at a
    start from a file) */
 uint64_t vr_body_link(void) { return ob.valid ? ob.actor : 0; }
@@ -779,6 +794,16 @@ int vr_body_neck_height(double *height) {
     if (!neck_at || hos_now_ns() - neck_at > 200000000LL) return 0;
     *height = neck_height;
     return isfinite(*height);
+}
+int vr_body_spine(double r[9]) {
+    if (!spine_at || hos_now_ns() - spine_at > 200000000LL) return 0;
+    memcpy(r, spine_rot, sizeof spine_rot);
+    return 1;
+}
+int vr_body_neck(double rel[3]) {
+    if (!neck_at || hos_now_ns() - neck_at > 200000000LL) return 0;
+    for (int i = 0; i < 3; i++) rel[i] = neck_rel[i];
+    return isfinite(rel[0]) && isfinite(rel[1]) && isfinite(rel[2]) && fabs(rel[0]) < 3 && fabs(rel[1]) < 3 && fabs(rel[2]) < 3;
 }
 
 /* ---- ((Triforce VR) the fingers: on a hand that holds nothing, Finger_A (the thumb) to Finger_E (the little finger), three
@@ -1248,7 +1273,20 @@ void hos_oot_after_anim(Ctx *c) {
         Xf nk;
         xf_load(c, ob.neck_world, &nk);
         neck_height = nk.m[1][3] + ld_f(c, ob.origin + 4) - ld_f(c, ob.actor + 0x31c + 4);
+        for (int i = 0; i < 3; i++) neck_rel[i] = nk.m[i][3] + ld_f(c, ob.origin + 4 * i) - ld_f(c, ob.actor + 0x31c + 4 * i);
         neck_at = hos_now_ns();
+    }
+    if (ob.spine_world) {   /* ((Triforce VR) his chest's turn: first person's view tilts with his body (a backflip, a lean) */
+        Xf sp;
+        xf_load(c, ob.spine_world, &sp);
+        double r[9];
+        int good = 1;
+        for (int k = 0; k < 3; k++) {
+            const double n = sqrt(sp.m[0][k] * sp.m[0][k] + sp.m[1][k] * sp.m[1][k] + sp.m[2][k] * sp.m[2][k]);
+            if (!(n > 1e-6) || !isfinite(n)) good = 0;
+            for (int i = 0; i < 3; i++) r[i * 3 + k] = good ? sp.m[i][k] / n : 0;
+        }
+        if (good) memcpy(spine_rot, r, sizeof r), spine_at = hos_now_ns();
     }
     if (!arms) {
         ob_unlock();

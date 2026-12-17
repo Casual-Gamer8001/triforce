@@ -249,6 +249,106 @@ static uint64_t head_camera;   /* x19 of the update the head's view was put on (
 static double base_s, base_c;   /* (below: the game's own camera's level way) */
 static double head_s, head_c;   /* (below: the head's view's level way, set by turn_link at head_at) */
 static volatile uint64_t head_at;
+/* ((Triforce VR) first person's view tilted with his chest (vk_xr_body_tilt) through a backflip (BackFlip) alone, so it turns
+   the view over with him, held to it exactly, eased in and out over 0.1 s (a stance's lean never tilts it): its pitch and roll off
+   where it rests while he stands (Wait), in his own facing's frame (its twist about his up left out); by rows, in the world.
+   g_tilt_on 0: none */
+static double g_tilt[9];
+static int g_tilt_on;
+static void q_of(const double r[9], double q[4]) {   /* (x, y, z, w of a rotation by rows) */
+    const double t = r[0] + r[4] + r[8];
+    if (t > 0) {
+        const double s = sqrt(t + 1.0) * 2;
+        q[3] = 0.25 * s, q[0] = (r[7] - r[5]) / s, q[1] = (r[2] - r[6]) / s, q[2] = (r[3] - r[1]) / s;
+    } else if (r[0] > r[4] && r[0] > r[8]) {
+        const double s = sqrt(1.0 + r[0] - r[4] - r[8]) * 2;
+        q[3] = (r[7] - r[5]) / s, q[0] = 0.25 * s, q[1] = (r[1] + r[3]) / s, q[2] = (r[2] + r[6]) / s;
+    } else if (r[4] > r[8]) {
+        const double s = sqrt(1.0 + r[4] - r[0] - r[8]) * 2;
+        q[3] = (r[2] - r[6]) / s, q[0] = (r[1] + r[3]) / s, q[1] = 0.25 * s, q[2] = (r[5] + r[7]) / s;
+    } else {
+        const double s = sqrt(1.0 + r[8] - r[0] - r[4]) * 2;
+        q[3] = (r[3] - r[1]) / s, q[0] = (r[2] + r[6]) / s, q[1] = (r[5] + r[7]) / s, q[2] = 0.25 * s;
+    }
+}
+static void q_mul(const double a[4], const double b[4], double o[4]) {
+    const double x = a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], y = a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+                 z = a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], w = a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2];
+    o[0] = x, o[1] = y, o[2] = z, o[3] = w;
+}
+static int q_norm(double q[4]) {
+    const double n = sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+    if (!(n > 1e-9)) return 0;
+    for (int i = 0; i < 4; i++) q[i] /= n;
+    return 1;
+}
+static void q_mat(const double q[4], double r[9]) {
+    const double x = q[0], y = q[1], z = q[2], w = q[3];
+    r[0] = 1 - 2 * (y * y + z * z), r[1] = 2 * (x * y - z * w), r[2] = 2 * (x * z + y * w);
+    r[3] = 2 * (x * y + z * w), r[4] = 1 - 2 * (x * x + z * z), r[5] = 2 * (y * z - x * w);
+    r[6] = 2 * (x * z - y * w), r[7] = 2 * (y * z + x * w), r[8] = 1 - 2 * (x * x + y * y);
+}
+static void body_tilt(double bx, double bz, int child, int resting, int flipping) {
+    double sp[9];
+    if (!vr_body_spine(sp)) {
+        g_tilt_on = 0;
+        return;
+    }
+    /* (his facing's frame by columns: right (bz, 0, -bx), up, forward (bx, 0, bz)) */
+    const double F[9] = {bz, 0, bx, 0, 1, 0, -bx, 0, bz};
+    double L[9];   /* (the chest in his frame: F^T sp) */
+    for (int i = 0; i < 3; i++)
+        for (int k = 0; k < 3; k++) L[i * 3 + k] = F[0 * 3 + i] * sp[0 * 3 + k] + F[1 * 3 + i] * sp[1 * 3 + k] + F[2 * 3 + i] * sp[2 * 3 + k];
+    double q[4];
+    q_of(L, q);
+    if (!q_norm(q)) return;
+    static double rest[2][4];
+    static int have[2];
+    if (resting) {
+        if (!have[child]) memcpy(rest[child], q, sizeof q), have[child] = 1;
+        else {
+            const double sgn = rest[child][0] * q[0] + rest[child][1] * q[1] + rest[child][2] * q[2] + rest[child][3] * q[3] < 0 ? -1 : 1;
+            for (int i = 0; i < 4; i++) rest[child][i] += 0.05 * (sgn * q[i] - rest[child][i]);
+            q_norm(rest[child]);
+        }
+    }
+    if (!have[child]) {
+        g_tilt_on = 0;
+        return;
+    }
+    const double inv[4] = {-rest[child][0], -rest[child][1], -rest[child][2], rest[child][3]};
+    double d[4], tw[4] = {0, 0, 0, 1}, sw[4];
+    q_mul(q, inv, d);   /* (the chest's turn since its rest, in his frame) */
+    {   /* (its twist about his up taken out: the swing alone) */
+        double t[4] = {0, d[1], 0, d[3]};
+        if (q_norm(t)) memcpy(tw, t, sizeof t);
+        const double tinv[4] = {0, -tw[1], 0, tw[3]};
+        q_mul(d, tinv, sw);
+        q_norm(sw);
+    }
+    static double strength;
+    static uint64_t at;
+    const uint64_t t = now_ns();
+    const double dt = at ? (t - at) / 1e9 : 0;
+    at = t;
+    strength += ((flipping ? 1.0 : 0.0) - strength) * (dt > 0 && dt < 0.5 ? 1.0 - exp(-dt / 0.1) : 1.0);
+    if (strength < 0.005) {
+        g_tilt_on = 0;
+        return;
+    }
+    double part[4];   /* (the swing by its strength: toward none) */
+    if (sw[3] < 0) for (int i = 0; i < 4; i++) sw[i] = -sw[i];
+    for (int i = 0; i < 4; i++) part[i] = strength * sw[i] + (1 - strength) * (i == 3 ? 1.0 : 0.0);
+    if (!q_norm(part)) return;
+    double S[9], FS[9];
+    q_mat(part, S);
+    for (int i = 0; i < 3; i++)   /* (into the world: F S F^T) */
+        for (int k2 = 0; k2 < 3; k2++) FS[i * 3 + k2] = F[i * 3 + 0] * S[0 * 3 + k2] + F[i * 3 + 1] * S[1 * 3 + k2] + F[i * 3 + 2] * S[2 * 3 + k2];
+    for (int i = 0; i < 3; i++)
+        for (int k2 = 0; k2 < 3; k2++) g_tilt[i * 3 + k2] = FS[i * 3 + 0] * F[k2 * 3 + 0] + FS[i * 3 + 1] * F[k2 * 3 + 1] + FS[i * 3 + 2] * F[k2 * 3 + 2];
+    g_tilt_on = 1;
+}
+
 static int first_person_eye(double eye[3]) {
     if (strcmp(cfg_value("VR_CAMERA"), "first")) return 0;
     const uint64_t actor = player();
@@ -291,10 +391,45 @@ static int first_person_eye(double eye[3]) {
         crawl_fwd += (crawl_target - crawl_fwd) * (dt > 0 && dt < 0.5 ? 1.0 - exp(-dt / 0.1) : 1.0);
         crawl_ahead = crawl_fwd;
     }
+    /* ((Triforce VR) on his neck: its move from where it rests while he stands (Wait), in his own facing's axes, put on the eyes,
+       so a lean, a stumble, a crouch or a crawl carries the view as it carries his head (the headset still turns it). Until
+       that rest is seen, the crouch's drop and the crawl's reach above. No rolling in VR (host/oot_shield_button.c
+       hos_oot_roll_query): its turn over would turn the view over */
+    double neck[3], move[3] = {0, 0, 0};
+    g_tilt_on = 0;
+    if (vr_body_neck(neck)) {
+        double bx = m[2], bz = m[8];
+        const double bn = sqrt(bx * bx + bz * bz);
+        if (bn > 1e-4) bx /= bn, bz /= bn;
+        else bx = fx, bz = fz;
+        const double f = neck[0] * bx + neck[2] * bz, r = -neck[0] * bz + neck[2] * bx, u = neck[1];
+        static double rest[2][3];
+        static int have_rest[2];
+        char state[48];
+        oot_link_state_at(state, 0x244);
+        body_tilt(bx, bz, child, !strcmp(state, "Wait"), !strcmp(state, "BackFlip"));
+        if (!strcmp(state, "Wait")) {
+            if (!have_rest[child]) rest[child][0] = f, rest[child][1] = r, rest[child][2] = u, have_rest[child] = 1;
+            else rest[child][0] += 0.05 * (f - rest[child][0]), rest[child][1] += 0.05 * (r - rest[child][1]), rest[child][2] += 0.05 * (u - rest[child][2]);
+        }
+        if (have_rest[child]) {
+            static double eased[3];
+            static uint64_t at;
+            const uint64_t t = now_ns();
+            const double dt = at ? (t - at) / 1e9 : 0;
+            at = t;
+            const double want[3] = {f - rest[child][0], r - rest[child][1], u - rest[child][2]};
+            const double k = dt > 0 && dt < 0.5 ? 1.0 - exp(-dt / 0.03) : 1.0;   /* (a frame's jitter off, not his motion) */
+            for (int i = 0; i < 3; i++) eased[i] += (want[i] - eased[i]) * k;
+            move[0] = eased[0] * bx - eased[1] * bz, move[1] = eased[2], move[2] = eased[0] * bz + eased[1] * bx;
+            /* (the neck has the crouch and the crawl; the eyes a little over the neck's top, not at his chin) */
+            up = (child ? 1.00 : 1.48) + cfg_int("VR_EYE_UP") / 100.0, crawl_ahead = 0;
+        }
+    }
     const double ahead = (child ? 0.12 : 0.16) + cfg_int("VR_EYE_FORWARD") / 100.0 + crawl_ahead, side = cfg_int("VR_EYE_SIDE") / 100.0;
-    eye[0] = feet[0] + ahead * fx - side * fz;   /* his right: (-fz, 0, fx) */
-    eye[1] = feet[1] + up;
-    eye[2] = feet[2] + ahead * fz + side * fx;
+    eye[0] = feet[0] + ahead * fx - side * fz + move[0];   /* his right: (-fz, 0, fx) */
+    eye[1] = feet[1] + up + move[1];
+    eye[2] = feet[2] + ahead * fz + side * fx + move[2];
     /* (VR_BODY arms: he stays drawn, his arms on the controllers and his head hidden by vr_body.c; hidden: all of him) */
     if (strcmp(cfg_value("VR_BODY"), "arms") && !oot_paused()) oot_hide_link(actor);   /* ((Triforce VR) whole in the menus) */
     return 1;
@@ -946,7 +1081,14 @@ static void turn_link(const double ahead[3]) {
         }
     }
     const int straight = now_ns() - run_at < 100000000ull;   /* running straight ahead: that way */
-    const float s = (float)(straight ? run_s : head_s), co = (float)(straight ? run_c : head_c);
+    double s_want = head_s, c_want = head_c;
+    {   /* ((Triforce VR) his body faces between the head and the hands (vk_xr_body_dir): a reach to a side turns his shoulders,
+           the head's own turn is the neck's */
+        const MkwVkXr *x = xr();
+        double d[2];
+        if (x && x->body_dir && x->body_dir(d)) s_want = d[0], c_want = d[1];
+    }
+    const float s = (float)(straight ? run_s : s_want), co = (float)(straight ? run_c : c_want);
     if (!oot_face_link(actor, s, co)) return;
     fp_at = now_ns();
 }
@@ -1202,6 +1344,7 @@ void hos_vr_camera(Ctx *c) {
         }
     }
     x->update_step(step_seconds < 0 ? -1 : update_seconds());
+    if (x->body_tilt) x->body_tilt(fp_eye && g_tilt_on ? g_tilt : NULL);   /* ((Triforce VR) the view tilted with his chest */
     if (!x->camera(pos, at, up, fp_eye)) return;
     for (int i = 0; i < 3; i++) set_d(c, i, pos[i]), set_d(c, 3 + i, at[i]), set_s(c, up_reg[i], up[i]);
     memcpy(out_pos[k], pos, sizeof pos), memcpy(out_at[k], at, sizeof at), have_out[k] = 1;

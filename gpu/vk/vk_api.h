@@ -835,6 +835,8 @@ typedef struct MkwVkXr {
                                    ocarina controls play on them; else the ocarina is N64's (host/vr_game.c ocarina_notes) */
     int (*sling_held)(void);   /* (Triforce VR, 31) 1 while the slingshot's stone or the bow's string is in the other hand's grip
                                   (host/vr_body.c sling_pouch, bow_string) */
+    void (*body_tilt)(const double m[9]);   /* (Triforce VR) first person's view tilted with Link's chest (world, by rows); NULL none */
+    int (*body_dir)(double dir[2]);   /* (Triforce VR) the way Link's body faces (world x, z): the head's, turned toward the hands */
 } MkwVkXr;
 
 /* ((Triforce, version 27) the radial menus and the Assignable D-Pad (gpu/vk/radial_menu.h has what each does): the pad read's L

@@ -344,8 +344,14 @@ void hos_oot_stab_hold(Ctx *c) {
 
 /* ((Triforce) f_8081c350, the game's roll test (x0 the actor; w2 bit 0 forces it past its A check): Link's, in the standing
    roll's window, run forced; the window closed once it says yes (w0 1: the roll starts) */
+int vr_session_on(void);
 int hos_oot_roll_query(Ctx *c) {
     static __thread int inside;
+    /* ((Triforce VR) never in a VR session: first person's eyes are on his neck, which a roll turns over (the sprint is the run) */
+    if (!inside && c->x[0] && vr_session_on() && c->x[0] == oot_link_actor()) {
+        c->x[0] = 0;
+        return 1;
+    }
     if (inside || !g_roll_until || !c->x[0] || c->x[0] != oot_link_actor()) return 0;
     const A64Fn fn = a64_lookup(0x8081c350ULL);
     if (!fn) return 0;

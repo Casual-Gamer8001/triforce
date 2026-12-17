@@ -184,6 +184,8 @@ struct Xr {
     // pointed aim (vr_game.c vk_xr_aim_freeze): the view's base yaw held where it was while the controller steers the
     // game's aim (else the view would turn with the aim it chases); the yaw now (cur) for the controller's ray
     bool aim_freeze = false, frozen_ok = false;
+    double body_tilt[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};   // ((Triforce VR) vk_xr_body_tilt (frame_mu): first person's view tilted with Link's chest
+    bool body_tilt_on = false;
     int turn = 0;   // Stereo Balanced: the eye the next camera update draws from (frame_mu)
     // the last camera updates' pictures to be (frame_mu), with the camera's place in the world each gave, and the place
     // the last scene was drawn from (vk_xr_scene_camera): a picture is matched to its own update by the nearest
@@ -1631,6 +1633,11 @@ void window_left_eye(VkCommandBuffer cb, VkImage window, VkExtent2D extent, VkFo
 // view; false without the depth (the head's view then shows the one picture to both eyes)
 bool eyes_from(VkCommandBuffer cb, const float shift[2], const float planes[2]);
 
+// ((Triforce VR) the eyes' distance's share (VR_DEPTH percent), less on Link's own eyes (first person: vk_xr_camera's in_place):
+// a little narrower than the player's, a smaller face, so his body is not small beside the view
+std::atomic<bool> g_fp_eyes{false};
+constexpr float kFpEyes = 0.9f;
+float depth_strength() { return 0.01f * (float)cfg_int("VR_DEPTH") * (g_fp_eyes.load(std::memory_order_relaxed) ? kFpEyes : 1.0f); }
 bool make_eyes(VkCommandBuffer cb, const Drawn &d) {
     Xr &x = xr();
     float planes[2];
@@ -1639,7 +1646,7 @@ bool make_eyes(VkCommandBuffer cb, const Drawn &d) {
         return false;
     }
     const float tan_x = d.lens.r * d.scale;   // the game's lens: x_ndc = view x / (z tan_x)
-    const float strength = 0.01f * (float)cfg_int("VR_DEPTH");
+    const float strength = depth_strength();
     float shift[2];
     for (int e = 0; e < 2; e++) shift[e] = (e ? 0.5f : -0.5f) * d.ipd * strength / tan_x;   // the left eye to the left
     if (!eyes_from(cb, shift, planes)) return false;
@@ -4266,25 +4273,33 @@ extern "C" int vk_xr_camera(double pos[3], double at[3], float up[3], int in_pla
     static const float ahead[3] = {0, 0, -1}, upward[3] = {0, 1, 0}, rightward[3] = {1, 0, 0};
     float hf[3], hu[3], hr[3];
     rotate(head.q, ahead, hf), rotate(head.q, upward, hu), rotate(head.q, rightward, hr);
-    if (in_place) {   // ((Triforce VR) Link's eyes: the view stays on them wherever the headset is, turned by it alone; the base
-                      // moved back by the headset's place, so the hands (vk_xr_hands) keep theirs about the head)
-        double place[3];
+    g_fp_eyes.store(in_place != 0, std::memory_order_relaxed);
+    double neck_off[3] = {0, 0, 0}, place[3] = {0, 0, 0}, tilt[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    bool tilted = false;
+    if (in_place) {
+        std::lock_guard<std::mutex> lk(x.frame_mu);
+        if ((tilted = x.body_tilt_on)) std::memcpy(tilt, x.body_tilt, sizeof tilt);
+    }
+    if (in_place) {   // ((Triforce VR) Link's eyes: the view stays on them wherever the headset is, turned by it alone (its
+                      // place, height too, never moves it off his head); the base moved back by the headset's place, so the
+                      // hands (vk_xr_hands) keep theirs about the head
         world(head.p, place);
         for (int c = 0; c < 3; c++) pos[c] -= place[c];
-        static double stand;
-        static uint64_t stand_at;
-        const uint64_t now = plat_now_ns();
-        const double dt = stand_at && now > stand_at ? (now - stand_at) * 1e-9 : 0;
-        if (!stand_at || head.p[1] > stand) stand = head.p[1];
-        else if (dt < 0.5) stand += (head.p[1] - stand) * (1.0 - std::exp(-dt / 30.0));   // 30 s to settle after sitting down
-        stand_at = now;
-        pos[1] -= std::fmin(stand - head.p[1], 0.75);   // m, the eyes stay over the feet for young Link
+        // ((Triforce VR) a neck: a look down brings the eyes forward and down (9 cm and 9 cm at 45 degrees), a look up takes them
+        // back and a little up (9 cm and 3 cm), by the sine of the pitch; level, none
+        const double level = std::sqrt((double)hf[0] * hf[0] + (double)hf[2] * hf[2]);
+        if (level > 1e-4) {
+            const double k = std::clamp(-hf[1] / std::sqrt(0.5), -1.4, 1.4);   // (1 at 45 degrees down, -1 at 45 up)
+            const double fwd = 0.09 * k, rise = k > 0 ? -0.09 * k : -0.03 * k;
+            const float d[3] = {(float)(fwd * hf[0] / level), (float)rise, (float)(fwd * hf[2] / level)};
+            world(d, neck_off);
+        }
     }
     // Stereo Balanced: this picture from one eye, the other the next (eyes in turn): the head moved half the eyes'
     // distance (VR_DEPTH percent of it, as depth stereo's) to that eye's side, the game's camera with it
     int eye = -1;
     if (stereo_accurate()) {   // the left eye's place; the renderer's second pass moves the camera on to the right's
-        const float shift = ipd * 0.01f * (float)cfg_int("VR_DEPTH");
+        const float shift = ipd * depth_strength();
         for (int c = 0; c < 3; c++) head.p[c] -= 0.5f * shift * hr[c];
         x.acc_shift.store(shift, std::memory_order_relaxed);
         eye = 0;
@@ -4295,14 +4310,24 @@ extern "C" int vk_xr_camera(double pos[3], double at[3], float up[3], int in_pla
             if (step > 0) x.turn = step < 0.006 ? 1 : 0;   // the held update draws the right eye
             eye = x.turn, x.turn ^= 1;
         }
-        const float strength = 0.01f * (float)cfg_int("VR_DEPTH");
+        const float strength = depth_strength();
         for (int c = 0; c < 3; c++) head.p[c] += (eye ? 0.5f : -0.5f) * ipd * strength * hr[c];
     }
     double wf[3], wu[3], wp[3], wr[3];
     world(hf, wf), world(hu, wu), world(head.p, wp), world(hr, wr);
     double base[3] = {pos[0], pos[1], pos[2]};
+    if (tilted) {   // ((Triforce VR) his chest's tilt on the head's axes and on the eyes' offsets from his head (the neck, an eye's side)
+        const auto turn3 = [&](double v[3]) {
+            const double o[3] = {tilt[0] * v[0] + tilt[1] * v[1] + tilt[2] * v[2], tilt[3] * v[0] + tilt[4] * v[1] + tilt[5] * v[2],
+                                 tilt[6] * v[0] + tilt[7] * v[1] + tilt[8] * v[2]};
+            v[0] = o[0], v[1] = o[1], v[2] = o[2];
+        };
+        double off[3] = {wp[0] - place[0] + neck_off[0], wp[1] - place[1] + neck_off[1], wp[2] - place[2] + neck_off[2]};
+        turn3(wf), turn3(wu), turn3(wr), turn3(off);
+        for (int c = 0; c < 3; c++) wp[c] = place[c] + off[c], neck_off[c] = 0;
+    }
     for (int c = 0; c < 3; c++) {
-        pos[c] += wp[c];
+        pos[c] += wp[c] + neck_off[c];
         at[c] = pos[c] + wf[c] * reach;
         up[c] = (float)wu[c];
     }
@@ -4475,7 +4500,7 @@ extern "C" float vk_xr_balanced_prev_shift(void) {
         return 0.0f;
     std::lock_guard<std::mutex> lk(x.frame_mu);
     if (x.drawn.eye < 0) return 0.0f;
-    const float shift = x.drawn.ipd * 0.01f * (float)cfg_int("VR_DEPTH");
+    const float shift = x.drawn.ipd * depth_strength();
     return x.drawn.eye == 1 ? shift : -shift;
 }
 
@@ -4824,6 +4849,88 @@ extern "C" int vk_xr_sling_held(void) { return g_sling_grip.load() ? 1 : 0; }
 extern "C" int vk_xr_pad_buttons(void) { return xr().frame_pad.load() ? 1 : 0; }
 extern "C" int vk_xr_last_pull(void) { return plat_now_ns() - g_pull_last_at.load() < 10000000000ull ? g_pull_last.load() : -1; }
 
+// ((Triforce VR) host/vr_game.c: first person's view tilted with Link's chest (world, by rows), NULL none
+extern "C" void vk_xr_body_tilt(const double m[9]) {
+    Xr &x = xr();
+    std::lock_guard<std::mutex> lk(x.frame_mu);
+    x.body_tilt_on = m != nullptr;
+    if (m) std::memcpy(x.body_tilt, m, sizeof x.body_tilt);
+}
+// ((Triforce VR) the way Link's body faces (world x, z): the head's level way turned toward the hands' middle by a share of how
+// far that is off it (from the head, level), the share less the further out (a reach far to a side is the arms', not the
+// shoulders'): 16 degrees for 30 off, 26 for 60, 29 for 90 and past; none for hands near the head's line (within 10 cm, full
+// from 25 cm) or not both tracked. Eased over 0.12 s. 0 when the head is not tracked
+extern "C" int vk_xr_body_dir(double dir[2]) {
+    Xr &x = xr();
+    if (!x.ok || !x.running.load(std::memory_order_relaxed)) return 0;
+    Pose head, g[2];
+    bool ok[2];
+    {
+        std::lock_guard<std::mutex> lk(x.head_mu);
+        if (!x.have_head) return 0;
+        head = x.head;
+    }
+    {
+        std::lock_guard<std::mutex> lk(x.hands_mu);
+        const bool fresh = x.hands_at && plat_now_ns() - x.hands_at < 250000000ull;
+        for (int h = 0; h < 2; h++) g[h] = x.grip[h], ok[h] = fresh && x.grip_ok[h];
+    }
+    double bx, bz;
+    {
+        std::lock_guard<std::mutex> lk(x.frame_mu);
+        if (!x.frame_on || !x.drawn.tracked) return 0;
+        bx = x.drawn.bx, bz = x.drawn.bz;
+    }
+    static const float ahead[3] = {0, 0, -1};
+    float hf[3];
+    rotate(head.q, ahead, hf);
+    double fx = hf[0], fz = hf[2];
+    const double fl = std::sqrt(fx * fx + fz * fz);
+    if (!(fl > 1e-3)) return 0;
+    fx /= fl, fz /= fl;
+    double want = 0;
+    if (ok[0] && ok[1]) {
+        const double vx = 0.5 * (g[0].p[0] + g[1].p[0]) - head.p[0], vz = 0.5 * (g[0].p[2] + g[1].p[2]) - head.p[2];
+        const double vl = std::sqrt(vx * vx + vz * vz);
+        const double a = std::clamp(std::atan2(fx * vz - fz * vx, fx * vx + fz * vz), -1.5707963267948966, 1.5707963267948966);   // (to 90 degrees)
+        const double w = std::clamp((vl - 0.10) / 0.15, 0.0, 1.0);
+        want = w * 0.65 * a * (1 - std::fabs(a) / 3.141592653589793);
+        // ((Triforce VR) the shoulders' twist: one hand reaching far, the other near and close to the line from the face out to
+        // it (a stretch pulls that shoulder forward, the other back with it): the body turned away from the far hand's side, by
+        // how much further it reaches (from 15 cm, all of it at 45 cm) and how close the near hand is to that line (none past
+        // 25 cm off it), 35 degrees at most; on top of the turn above, the whole kept within 80 degrees of the head's way
+        double hx[2], hz[2], reach[2];
+        for (int h = 0; h < 2; h++) hx[h] = g[h].p[0] - head.p[0], hz[h] = g[h].p[2] - head.p[2], reach[h] = std::sqrt(hx[h] * hx[h] + hz[h] * hz[h]);
+        const int far = reach[1] > reach[0] ? 1 : 0, near = 1 - far;
+        if (reach[far] > 1e-3) {
+            const double ux = hx[far] / reach[far], uz = hz[far] / reach[far];
+            const double off_line = std::fabs(ux * hz[near] - uz * hx[near]);
+            const double twist = std::clamp((reach[far] - reach[near] - 0.15) / 0.30, 0.0, 1.0) * std::clamp(1.0 - off_line / 0.25, 0.0, 1.0);
+            static const float rightward[3] = {1, 0, 0};
+            float hr[3];
+            rotate(head.q, rightward, hr);
+            const double right_sign = fx * hr[2] - fz * hr[0] > 0 ? 1.0 : -1.0;   // (the turn's sign toward the head's right)
+            want += (far == 1 ? -right_sign : right_sign) * twist * 0.6109;     // (the right hand far: turned left)
+        }
+        want = std::clamp(want, -1.3963, 1.3963);   // (80 degrees)
+    }
+    static double eased;
+    static uint64_t at;
+    const uint64_t now = plat_now_ns();
+    const double dt = at && now > at ? (now - at) * 1e-9 : 0;
+    at = now;
+    eased += (want - eased) * (dt > 0 && dt < 0.5 ? 1.0 - std::exp(-dt / 0.12) : 1.0);
+    const double c = std::cos(eased), sn = std::sin(eased);
+    const float t[3] = {(float)(fx * c - fz * sn), 0, (float)(fx * sn + fz * c)};
+    const double axes[3][3] = {{bz, 0, -bx}, {0, 1, 0}, {bx, 0, bz}};
+    double w3[3];
+    for (int k = 0; k < 3; k++) w3[k] = axes[0][k] * t[0] + axes[1][k] * t[1] + axes[2][k] * t[2];
+    const double n = std::sqrt(w3[0] * w3[0] + w3[2] * w3[2]);
+    if (!(n > 1e-6)) return 0;
+    dir[0] = w3[0] / n, dir[1] = w3[2] / n;
+    return 1;
+}
+
 extern "C" const MkwVkXr *vk_xr_table(void) {
     static const MkwVkXr t = {
         vk_xr_cfg, vk_xr_head_active, vk_xr_camera, vk_xr_lens, vk_xr_holds_time, vk_xr_update_step, vk_xr_pad,
@@ -4832,7 +4939,8 @@ extern "C" const MkwVkXr *vk_xr_table(void) {
         vk_xr_active, vk_xr_head_worn, vk_xr_hud_hidden, vk_xr_carrying, vk_xr_head_request, vk_xr_item_menu,
         vk_xr_item_pick, vk_xr_grips, vk_xr_grab_hands, vk_xr_two_handed_sword, vk_xr_arms_own, vk_xr_game_paused,
         vk_xr_rumble, vk_xr_turning, vk_xr_combo_want, vk_xr_airborne, vk_xr_item_shape, vk_xr_hand_bones,
-        vk_xr_phys_shapes, vk_xr_fingers, vk_xr_held_by, vk_xr_last_pull, vk_xr_throw_at, vk_xr_throw_speed, vk_xr_pad_buttons, vk_xr_sling_held};
+        vk_xr_phys_shapes, vk_xr_fingers, vk_xr_held_by, vk_xr_last_pull, vk_xr_throw_at, vk_xr_throw_speed, vk_xr_pad_buttons, vk_xr_sling_held,
+        vk_xr_body_tilt, vk_xr_body_dir};
     return &t;
 }
 

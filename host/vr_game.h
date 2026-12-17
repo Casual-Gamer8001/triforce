@@ -53,6 +53,8 @@ int vr_game_showing_item(void);
 uint64_t vr_body_link(void);
 /* vr_body.c: 1 and his neck's height over his feet (metres) as the late bone pass last posed it, while that was a moment ago */
 int vr_body_neck_height(double *height);
+int vr_body_neck(double rel[3]);
+int vr_body_spine(double r[9]);   /* ((Triforce VR) his chest's rotation in the world, by rows */   /* ((Triforce VR) his neck from his feet, world axes, metres */
 /* vr_body.c: each controller's arm (0 left, 1 right) as last posed, in the game's world: shoulder, elbow, wrist; ok[] the
    arms posed a moment ago; 0 neither */
 int vr_body_arm_joints(float p[2][3][3], int ok[2]);
