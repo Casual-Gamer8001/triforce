@@ -2275,6 +2275,11 @@ static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components
         int hos_oot_death_probe_event(char out[80]);
         char ev[80];
         if (hos_oot_death_probe_event(ev)) oot_start_event(c, actor, 1, ev, says, sizeof says), hos_log("death probe: asked for %s: %s", ev, says);
+        int hos_netplay_boss_movie(char out[80]);   /* ((Triforce, 12-17) NetPlay: a boss's intro movie, its owner's intro playing */
+        if (hos_netplay_boss_movie(ev)) oot_start_event(c, actor, 1, ev, says, sizeof says), hos_log("netplay: bosses: the intro movie %s: %s", ev, says);
+        int hos_netplay_boss_flag(char out[80]);    /* (and its fight's flags, raised once our copy follows its owner's fight) */
+        if (hos_netplay_boss_flag(ev))
+            hos_log("netplay: bosses: %s: %s", ev, oot_flag_set(c, 1, oot_name_hash(ev, strlen(ev)), 1) ? "raised" : "not in the save data");
 #if defined(_WIN32) || defined(__linux__)
         {   /* (a revive: a Fairy in a bottle (theirs, or one of their slots set to it for the while), the game over let run (its
                fairy revives him), the slot put back as it was once he is up) */

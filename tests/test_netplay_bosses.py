@@ -23,6 +23,9 @@ death is given once, a boss is never deleted from outside, a part not while a bo
 dropped.
 The rest is read from the source: the switch (read once, on unless 0), the enemy filter's order, the parts' keys and
 walk, lifeless bosses followed, the network's GROUP slot, its order after HERE and its filters, the protocol's additions.
+(12-17, Amber's #3) The table's intro movie (Gohma's Dm_Deku_BossIn, past her door's flag, a player's own flag) and the rules'
+follow: a copy takes its owner's verbs once its owner's boss is in its fight (no wait, no event), its own intro played or not;
+the movie is due while its owner plays its intro, our Link past the door, the copy neither in its own intro nor following.
 
     python -I -B tests/test_netplay_bosses.py [--cc gcc]
 """
@@ -236,12 +239,24 @@ static void minion_sets(void) {
     CHECK(npb_minion_of(npb_spawn_key(SCENE, ARM, 0)) < 0 || (npb_spawn_key(SCENE, ARM, 0) >> 48) == 0xa5e7);
 }
 
+/* (12-17, Amber's #3: a boss's intro movie, the flag its room's door sets and its fight's flags; none for a boss whose room has
+   no such flag known) */
+static void movies(void) {
+    const NpbIntro *in = npb_intro("Enemy_DungeonBoss_Gohma");
+    CHECK(in && !strcmp(in->movie, "Dm_Deku_BossIn") && !strcmp(in->in_room, "InsideTheDekuTree_BossArea_ShutIn") &&
+          !strcmp(in->battle[0], "InsideTheDekuTree_BossArea_ChangeENVForBoss") && !strcmp(in->battle[1], "Gohma_IsLightingForBattle"));
+    CHECK(!npb_intro("Enemy_DungeonBoss_Dodongo") && !npb_intro("Enemy_Gohma_Larva") && !npb_intro("Enemy_DungeonBoss_Gohma_Egg") &&
+          !npb_intro(NULL) && !npb_intro(""));
+}
+
 int main(void) {
     kinds();
     rules();
     groups();
     spawn_keys();
-    minion_sets();    printf("TABLE %d\n", failures);
+    minion_sets();
+    movies();
+    printf("TABLE %d\n", failures);
     return failures ? 1 : 0;
 }
 """
@@ -645,6 +660,33 @@ static void own_wake(void) {   /* (12-11 lab: a boss's copy that begins its own 
     CHECK(npm_own_anim(&own, KR, "C01-Enemy_DungeonBoss_Gohma-A-0", 100 * MS) == 0);
 }
 
+static void follows(void) {   /* (12-17, Amber's #3: a copy takes its owner's verbs once its owner's boss is in its fight, its own
+                                 intro played here or not; it is shown the intro movie while its owner's intro plays, past the door) */
+    CHECK(npm_boss_follows("Walk", 0) && npm_boss_follows("AttackWait", 0) && npm_boss_follows("Down_Start", 0) &&
+          npm_boss_follows("CeilingMove", 1) && npm_boss_follows("Climb_All", 0));
+    CHECK(!npm_boss_follows("Sleep", 0) && !npm_boss_follows("Pre_Battle_Ceiling_Wait", 1) && !npm_boss_follows("Pre_Battle_Ceiling_Find", 0) &&
+          !npm_boss_follows("C01-Enemy_DungeonBoss_Gohma-A-0", 1) && !npm_boss_follows("C03_00-Enemy_DungeonBoss_Gohma-A-0", 0));
+    CHECK(!npm_boss_follows("", 0) && npm_boss_follows("", 1) && !npm_boss_follows(NULL, 0) && npm_boss_follows(NULL, 1));
+    CHECK(npm_boss_movie_due("C01-Enemy_DungeonBoss_Gohma-A-0", 0, 0, 1) && npm_boss_movie_due("AS-C10-Dm_Test-A-0", 0, 0, 1));
+    CHECK(!npm_boss_movie_due("C01-Enemy_DungeonBoss_Gohma-A-0", 0, 0, 0) && !npm_boss_movie_due("C01-Enemy_DungeonBoss_Gohma-A-0", 1, 0, 1) &&
+          !npm_boss_movie_due("C01-Enemy_DungeonBoss_Gohma-A-0", 0, 1, 1) && !npm_boss_movie_due("Pre_Battle_Ceiling_Find", 0, 0, 1) &&
+          !npm_boss_movie_due("Walk", 0, 0, 1) && !npm_boss_movie_due("", 0, 0, 1) && !npm_boss_movie_due(NULL, 0, 0, 1));
+    /* (its owner's slot 0 as its samples said it: none before one came) */
+    char a[NPM_NAME];
+    static NpmObj none;
+    npm_owner_anim(&none, a);
+    CHECK(a[0] == 0 && !npm_boss_follows(a, 0));
+    a_copy(&cop, 1, KR, "Enemy_DungeonBoss_Gohma", 21);
+    sample_as(&cop, 1, KR, 21, 2, "C01-Enemy_DungeonBoss_Gohma-A-0", 50 * MS);
+    npm_owner_anim(obj(&cop, KR), a);
+    CHECK(!strcmp(a, "C01-Enemy_DungeonBoss_Gohma-A-0") && !npm_boss_follows(a, 1) && npm_boss_movie_due(a, 0, 0, 1));
+    sample_as(&cop, 1, KR, 21, 3, "Walk", 200 * MS);
+    npm_owner_anim(obj(&cop, KR), a);
+    CHECK(!strcmp(a, "Walk") && npm_boss_follows(a, 0) && !npm_boss_movie_due(a, 0, 0, 1));
+    npm_owner_anim(NULL, a);
+    CHECK(a[0] == 0);
+}
+
 static void plain_to_the_rules(void) {   /* (the minions and Dead Hand's hands: host/netplay_mobs.c never gives them; plain if given) */
     npm_reset(&own, SCENE, VARIANT, 1), own.bosses = 1;
     const Seen w[] = {seen(KR, "Enemy_DeadHand", rd(0.0f, 1, 10, 1)), seen(KA, "Enemy_DeadHand_Hand", rd(3.0f, 1, 5, 1)),
@@ -682,6 +724,7 @@ int main(void) {
     held_by_its_step();
     stuns();
     own_wake();
+    follows();
     plain_to_the_rules();
     group_dropped();
     printf("RULES %d\n", failures);
@@ -801,6 +844,28 @@ def check_source():
           "netplay_mobs.c: a copy's Life is published unchecked (not its actor, or gone)")
     check("if (!es || kind == NP_EV_OBJ_HERE || kind == NP_EV_OBJ_GROUP) return;" in sync, "netplay_mobs_sync.c: a GROUP relayed is taken")
     check("hos_" not in sync and "GP(" not in sync, "netplay_mobs_sync.c reaches the game or the host")
+
+    # (12-17, Amber's #3: the intro movie asked only past the boss door, whose flag is each player's own (shared, it shut the door on
+    # a player still outside: Squadala's issue 148); the copy follows once its owner's boss fights)
+    sync_list = (ROOT / "scripts" / "netplay" / "sync_list.py").read_text(encoding="utf-8")
+    per_player = sync_list[sync_list.index("PER_PLAYER = ("):]
+    per_player = per_player[:per_player.index("\n)\n")]
+    movies = block(bosses, "static inline const NpbIntro *npb_intro(const char *boss) {")
+    rooms = re.findall(r'\{"Enemy_\w+", "\w+", "(\w+)",', movies)
+    check(rooms and all('"%s"' % r in per_player for r in rooms), "netplay_bosses.h: a boss room's door flag is not a player's own")
+    movie = block(mobs, "static void boss_movie(const NpmObj *o, BossVerbs *b, const char *theirs, int64_t now) {")
+    check("npb_intro(o->name)" in movie and "oot_game_flag(in->in_room) == 1" in movie and "oot_game_free_play()" in movie and
+          "b->movie_tries >= BV_MOVIE_TRIES" in movie and "npm_boss_movie_due(theirs, b->intro, b->ready," in movie,
+          "netplay_mobs.c: the intro movie is asked unchecked (its room's flag, free play, its tries)")
+    lit = block(mobs, "static void boss_battle_flags(const NpmObj *o, BossVerbs *b) {")
+    check('getenv("HOS_NETPLAY_BOSS_LIGHT")' in lit and "oot_game_flag(in->in_room) != 1) return;" in lit and
+          "oot_game_flag(in->battle[k]) == 0" in lit and "else boss_battle_flags(o, b);" in mobs,
+          "netplay_mobs.c: a follower's battle flags are raised unchecked (its switch, past the door, down only, following)")
+    # (boss-x: a copy waiting while its owner's waits is left to its own AI, so our Link's look-up wakes it here)
+    waits = block(mobs, "static int boss_waits_here(const NpmShow *w, int64_t now) {")
+    check("sync.o[i].boss != NPB_ROOT || !npm_wait_anim(w->anim)" in waits and "if (!npm_wait_anim(own)) return 0;" in waits and
+          "npm_own_anim(&sync, w->key, own, now);" in waits and "if (!boss_waits_here(w, now)) {\n                    put_pose(c, w);" in mobs,
+          "netplay_mobs.c: a waiting boss copy is still held to its waiting owner's pose, or no longer told to the rules")
 
     # (the network: a slot of its own, cleared at JOINED, sent right after its HERE, never queued, never taken from another)
     check("#define OBJ_GROUP_MOST ((NP_MAX_PAYLOAD - 3 - sizeof(NpObjs)) / sizeof(NpObjGroup))" in net and

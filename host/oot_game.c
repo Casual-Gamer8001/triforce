@@ -79,6 +79,12 @@ int oot_game_childhood(void) {
     oot_data_flag(&m, "Sequence_IsChildhood", &child);
     return child;
 }
+/* (a Bool of the game data by its name: 1 set, 0 not, -1 none of that name, or no save's data yet) */
+int oot_game_flag(const char *name) {
+    const OotDataMem m = oot_data_host_mem();
+    int on = 0;
+    return name && oot_data_flag(&m, name, &on) ? on != 0 : -1;
+}
 /* (its three pause steps' flags) */
 int oot_game_paused(void) {
     const OotDataMem m = oot_data_host_mem();
