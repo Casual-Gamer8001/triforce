@@ -21,6 +21,7 @@ void oot_link_state_at(char out[48], uint32_t at);   /* (component 107's name at
 
 int oot_game_paused(void);
 int oot_game_childhood(void);
+int oot_game_flag(const char *name);   /* (a game data Bool by name: 1 set, 0 not, -1 none of that name or no save yet) */
 uint64_t oot_game_event(void);   /* (the event playing, 0 none) */
 void oot_game_event_name(uint64_t event, char out[64]);
 int oot_game_free_play(void);   /* (not paused, no event, Link not in a scripted state) */

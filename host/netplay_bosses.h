@@ -162,6 +162,26 @@ static inline int npb_pair(const char *name) {
     return name && npb_starts(name, "Enemy_MiddleBoss_Lizalfos") && !strstr(name, "_Dictionary") && !strstr(name, "_Haribote");
 }
 
+/* (12-17, Amber's #3) a boss's intro movie, NULL none known: the flow its own appear setting plays (Squadala's table, read from
+   the RomFS's Event/EventFlow and RSDB EventSetting: lichii/hook/coop_boss_scenes.cpp kBosses, GPL-3.0-or-later; Gohma's
+   InsideTheDekuTree_BossAppear plays Dm_Deku_BossIn, a timeline that moves no fight of its own), for another player's game to
+   play by its name while the boss's owner plays its intro; in_room the flag that player's own game sets once its Link is past
+   the boss door (a player's own: scripts/netplay/sync_list.py PER_PLAYER). A room with no such flag known has no movie here:
+   one asked of a Link still on the way in shut him out (Squadala's issue 148). battle: the flags the appear setting raises for
+   the fight in its own game (the room's battle light), which the movie alone leaves down: set in ours once it follows */
+typedef struct {
+    const char *boss, *movie, *in_room, *battle[2];
+} NpbIntro;
+static inline const NpbIntro *npb_intro(const char *boss) {
+    static const NpbIntro intros[] = {
+        {"Enemy_DungeonBoss_Gohma", "Dm_Deku_BossIn", "InsideTheDekuTree_BossArea_ShutIn",
+         {"InsideTheDekuTree_BossArea_ChangeENVForBoss", "Gohma_IsLightingForBattle"}},
+    };
+    for (size_t i = 0; boss && i < sizeof intros / sizeof *intros; i++)
+        if (!strcmp(boss, intros[i].boss)) return &intros[i];
+    return NULL;
+}
+
 /* the key of a part its boss's game made as it loaded, which has no placement hash (SceneSpawnId): FNV-1a 64 over its map's
    scene (np_scene_id, 4 bytes, the low first) and its name, each closed by a 0xff no name has, then its order among the parts
    of that name the map made (4 bytes, the low first), with the top bit set, as Squadala marks them. The same in every game

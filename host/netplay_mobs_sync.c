@@ -909,6 +909,18 @@ int npm_event_anim(const char *name) {
 
 int npm_wait_anim(const char *name) { return name && (!strcmp(name, "Sleep") || starts(name, "Pre_Battle_")); }
 
+void npm_owner_anim(const NpmObj *o, char out[NPM_NAME]) {
+    out[0] = 0;
+    if (o && o->rx_real && o->rx_last.anim_n && o->rx_last.anim_n < NPM_NAME) memcpy(out, o->rx_last.anim, o->rx_last.anim_n), out[o->rx_last.anim_n] = 0;
+}
+
+int npm_boss_follows(const char *owner, int intro) {
+    if (!owner || !owner[0]) return intro != 0;
+    return !npm_wait_anim(owner) && !npm_event_anim(owner);
+}
+
+int npm_boss_movie_due(const char *owner, int intro, int ready, int in_room) { return in_room && !intro && !ready && npm_event_anim(owner); }
+
 int npm_own_anim(NpmSync *s, uint64_t key, const char *anim, int64_t now) {
     const int i = npm_find(s, key);
     if (i < 0) return 0;

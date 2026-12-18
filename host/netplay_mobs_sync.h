@@ -284,6 +284,15 @@ int npm_stun_anim(const char *name, int boss);
    its own moves ("CeilingMove", "Climb_All"); one a boss waits for its fight in (Gohma's "Sleep", "Pre_Battle_...") */
 int npm_event_anim(const char *name);
 int npm_wait_anim(const char *name);
+/* (12-17) a copy's owner's slot 0 as its samples last said it ("" none taken yet) */
+void npm_owner_anim(const NpmObj *o, char out[NPM_NAME]);
+/* (12-17, Amber's #3) whether a boss copy whose owner's verbs come takes them now: once its owner's boss is in its fight (its
+   animation neither a wait for it nor an event's), its own intro played here or not; with none of its owner's known, once its
+   own intro played here (intro). So no intro of its own comes later in the fight, as one did the first time she climbed */
+int npm_boss_follows(const char *owner, int intro);
+/* whether a copy not following yet is shown its boss's intro movie now: its owner's boss plays its intro (an event's
+   animation), the copy played none of its own here, and our Link is in the boss's room (in_room: past its door) */
+int npm_boss_movie_due(const char *owner, int intro, int ready, int in_room);
 /* the notes since the last take, for the log (how many; cleared) */
 int npm_take_notes(NpmSync *s, char (*out)[NPM_NOTE], int cap);
 

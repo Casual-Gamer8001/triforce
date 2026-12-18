@@ -18,6 +18,9 @@ nx2/oot_patches.py the hooks, host/netplay_proto.h; no game).
   the network's, and empties both with a join or a map; the game's side runs each frame in a lobby out of the pause menu
   (HOS_NETPLAY_BOSS_VERBS=0: not), forgets its bosses with a new map or join, puts the owner's in between its own two
   "putting" calls, and stops playing the owner's animation on a copy that takes its verbs (after its own stun is read).
+  (12-17, Amber's #3) An owner's action whose verb the copy's own AI never asked goes in with node 0 after BV_NODE_WAIT_NS,
+  as the game's own node-less ask; a copy follows once its owner's boss is in its fight; the intro movie is asked at Link's
+  update (host/hos_main.c).
 """
 import argparse
 import os
@@ -246,12 +249,26 @@ def sources():
     play = mobs[mobs.index("static int put_play(Ctx *c, const NpmShow *w, int64_t now) {"):]
     check(play.index("npm_own_anim(&sync, w->key, now_name, now)") < play.index("if (boss_verbs_take(w->key)) {")
           < play.index("call(c, PLAY_FN, req, 0);"), "netplay_mobs.c: a copy taking verbs is played the owner's animation, or its stun is not read")
-    put = mobs[mobs.index("static int boss_put(Ctx *c, BossVerbs *b, const NpBossVerb *v) {"):]
+    put = mobs[mobs.index("static int boss_put(Ctx *c, BossVerbs *b, const NpBossVerb *v, int64_t now) {"):]
     put = put[:put.index("\n}\n")]
     check(put.count("hos_netplay_boss_verbs_putting(b->bsa);") == 2 and put.count("hos_netplay_boss_verbs_putting(0);") == 2 and
           put.count("call5(c, ") == 2, "netplay_mobs.c: an owner's change is put in outside the putting mark")
     check('getenv("HOS_NETPLAY_BOSS_VERBS")' in mobs and "#define BRAIN_VERB_FN 0x806933b0ULL" in mobs and
           "#define ACTION_VERB_FN 0x800e08f0ULL" in mobs, "netplay_mobs.c: the verbs' switch or functions")
+    # (12-17, Amber's #3: an action whose verb the copy's own AI never asked waits a moment for a node, then goes in with node 0,
+    # as the game's own node-less ask; a copy follows once its owner's boss fights; the intro movie asked at Link's update)
+    check("#define BV_NODE_WAIT_NS 500000000LL" in mobs and "if (!node && !b->node0) {" in put and
+          "if (now - b->node_since < BV_NODE_WAIT_NS) {" in put and "b->node0 = 1;" in put and
+          put.index("b->node0 = 1;") < put.index("memcpy(GP(verb_block + 0x58), &node, 8)"),
+          "netplay_mobs.c: an action with no node of the copy's own waits for good, or goes in at once with node 0")
+    vframe = mobs[mobs.index("static void boss_verbs_frame("):]
+    check("const int follows = npb_intro(o->name) ? npm_boss_follows(theirs, b->intro) : b->intro;" in vframe and
+          "if (b->seen && !event && follows) {" in vframe and "npm_owner_anim(o, theirs);" in vframe and
+          "boss_movie(o, b, theirs, now);" in vframe,
+          "netplay_mobs.c: a copy of a boss in the intro table does not follow its owner's fight, or any other boss no longer waits for its own intro")
+    main_c = (HOST / "hos_main.c").read_text(encoding="utf-8")
+    check("if (hos_netplay_boss_movie(ev)) oot_start_event(c, actor, 1, ev, says, sizeof says)" in main_c,
+          "hos_main.c: a boss's intro movie is not asked at Link's update")
 
 
 def main():
