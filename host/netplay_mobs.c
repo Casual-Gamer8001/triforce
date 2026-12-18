@@ -78,7 +78,7 @@
    refused). */
 #include "hos.h"
 #include "netplay_proto.h"
-#include "netplay_targets.h"
+#include "oot_targets.h"
 #include "netplay_mobs_sync.h"
 #include "netplay_mob_twins.h"
 #include <math.h>
@@ -1260,6 +1260,7 @@ uint32_t hos_netplay_audience(void);
 void hos_netplay_mobs_scale_set(const uint64_t *lives, const uint32_t *pct, const uint8_t *mul, size_t n);   /* host/netplay_mobs_hooks.c */
 void hos_netplay_mobs_scale_counts(uint32_t out[3]);
 void hos_oot_enemy_speed_set(const uint64_t *controllers, const uint32_t *percent, size_t n);   /* host/hos_main.c */
+void hos_oot_difficulty_lobby(void);   /* host/oot_difficulty.c */
 uint32_t hos_oot_enemy_speed_scaled(void);
 #define SCALED_MOST 96
 #define CCT_VTABLE 0x84c54f10ULL   /* (a character controller's, as host/hos_main.c finds Link's) */
@@ -1326,7 +1327,7 @@ static int boss_here;
 static int64_t boss_here_at;
 /* ((Triforce) each named enemy's and boss's DMG as the lobby has it now (0: its kind's own, none of its own), for the hit on our
    Link that it made (hos_netplay_attacker_pct, hook S) */
-static uint32_t tgt_dmg_pct[NP_TARGET_COUNT];
+static uint32_t tgt_dmg_pct[OOT_TARGET_COUNT];
 /* hook S, any thread: our Link's step's multiplier: the one of the named enemy his Life's hit record names (its handle's actor:
    the record's own id is left ~0 on his side, the handle's is right, 12-14), else pct, the category's */
 uint32_t hos_netplay_attacker_pct(uint64_t life, uint32_t pct) {
@@ -1341,7 +1342,7 @@ uint32_t hos_netplay_attacker_pct(uint64_t life, uint32_t pct) {
     for (; np && k + 1 < sizeof name && ok(np + k, 1) && (name[k] = *(const char *)GP(np + k)); k++) {}
     if (!np || !k) return pct;
     name[k] = 0;
-    const int t = np_target_of(name);
+    const int t = oot_target_of(name);
     const uint32_t own = t >= 0 ? __atomic_load_n(&tgt_dmg_pct[t], __ATOMIC_RELAXED) : 0;
     return own ? own : pct;
 }
@@ -1362,11 +1363,11 @@ static void scaling_frame(int event, int64_t now, int probe) {
     /* ((Triforce) the named enemies and bosses: each one's own HP, DMG and Speed modifiers where set (not Default), its kind's else
        (a mini-boss's: the mini-bosses' one set); counted by its kind's Scale rows, NetPlay's Difficulty page (its own modes unused) */
     int hos_netplay_lobby_targets(uint8_t *logic, uint8_t steps[][3], uint8_t modes[][3], uint8_t mini_steps[3], uint8_t mini_modes[3]);
-    static uint8_t tl, ts[NP_TARGET_COUNT][3], tm[NP_TARGET_COUNT][3], mss[3], mmd[3];
+    static uint8_t tl, ts[OOT_TARGET_COUNT][3], tm[OOT_TARGET_COUNT][3], mss[3], mmd[3];
     const int thave = have && hos_netplay_lobby_targets(&tl, ts, tm, mss, mmd);
     int awake_t = -1;   /* (the boss awake: its named entry, for the damage it deals) */
-    /* (a named one's kind's Scale row for its row r (NP_TGT_HP, _DMG, _SPEED)) */
-#define KIND_MODE(kind, r) ((kind) == NP_TGT_MINI ? mmd[r] : md[((kind) == NP_TGT_BOSS ? NP_PLAY_BOSS_HP : NP_PLAY_ENEMY_HP) + (r)])
+    /* (a named one's kind's Scale row for its row r (OOT_TGT_HP, _DMG, _SPEED)) */
+#define KIND_MODE(kind, r) ((kind) == OOT_TGT_MINI ? mmd[r] : md[((kind) == OOT_TGT_BOSS ? NP_PLAY_BOSS_HP : NP_PLAY_ENEMY_HP) + (r)])
     {   /* ((Triforce) the probe (HOS_DEATH_PROBE=1): who hit our Link, as his Life's hit record names them, at each fall of his life */
         static int probe_on = -1;
         static int32_t was = -1;
@@ -1386,7 +1387,7 @@ static void scaling_frame(int event, int64_t now, int probe) {
             hos_log("death probe: Link hit for %d (%d -> %d): attacker %s (handle %#llx id %u, present %u), kind %08x %08x, strength %08x, "
                     "named entry %d", (int)(was - now_life), (int)was, (int)now_life, a ? (name[0] ? name : "(no name)") : "none",
                     (unsigned long long)handle, rec[REC_HANDLE_ID], rec[REC_PRESENT], rec[REC_KIND], rec[REC_KIND + 1],
-                    rec[REC_STRENGTH], name[0] ? np_target_of(name) : -1);
+                    rec[REC_STRENGTH], name[0] ? oot_target_of(name) : -1);
             {   /* (the handle's actor whatever its id; the record's words) */
                 const uint64_t ha = handle && ok(handle + 0x40, 0x10) ? ld64(handle + 0x40) : 0, hn = ha && ok(ha + 0x20, 8) ? ld64(ha + 0x20) : 0;
                 char nm[64] = "";
@@ -1408,15 +1409,15 @@ static void scaling_frame(int event, int64_t now, int probe) {
         for (int i = 0; i < sync.n; i++) {
             const NpmObj *o = &sync.o[i];
             if (!o->actor || o->dead_at || o->away_until) continue;
-            if (o->boss == NPB_ROOT && o->r.anim[0] && !npm_wait_anim(o->r.anim)) boss_awake = 1, awake_t = np_target_of(o->name);
+            if (o->boss == NPB_ROOT && o->r.anim[0] && !npm_wait_anim(o->r.anim)) boss_awake = 1, awake_t = oot_target_of(o->name);
             const int boss = o->boss != NPB_NONE;
             uint32_t hp = boss ? hp_boss : hp_enemy, sp = row_pct(s[boss ? NP_PLAY_BOSS_SPEED : NP_PLAY_ENEMY_SPEED], md[boss ? NP_PLAY_BOSS_SPEED : NP_PLAY_ENEMY_SPEED], players);
             if (thave) {   /* (its own while its Use Override is On; a mini-boss's kind's one set else) */
-                const int t = np_target_of(o->name), kind = t >= 0 ? np_target_kind(t) : -1;
-                if (t >= 0 && (tm[t][NP_TGT_HP] & NP_TGT_OVERRIDE)) hp = row_pct(ts[t][NP_TGT_HP], KIND_MODE(kind, NP_TGT_HP), players);
-                else if (kind == NP_TGT_MINI) hp = row_pct(mss[NP_TGT_HP], mmd[NP_TGT_HP], players);
-                if (t >= 0 && (tm[t][NP_TGT_SPEED] & NP_TGT_OVERRIDE)) sp = row_pct(ts[t][NP_TGT_SPEED], KIND_MODE(kind, NP_TGT_SPEED), players);
-                else if (kind == NP_TGT_MINI) sp = row_pct(mss[NP_TGT_SPEED], mmd[NP_TGT_SPEED], players);
+                const int t = oot_target_of(o->name), kind = t >= 0 ? oot_target_kind(t) : -1;
+                if (t >= 0 && (tm[t][OOT_TGT_HP] & OOT_TGT_OVERRIDE)) hp = row_pct(ts[t][OOT_TGT_HP], KIND_MODE(kind, OOT_TGT_HP), players);
+                else if (kind == OOT_TGT_MINI) hp = row_pct(mss[OOT_TGT_HP], mmd[OOT_TGT_HP], players);
+                if (t >= 0 && (tm[t][OOT_TGT_SPEED] & OOT_TGT_OVERRIDE)) sp = row_pct(ts[t][OOT_TGT_SPEED], KIND_MODE(kind, OOT_TGT_SPEED), players);
+                else if (kind == OOT_TGT_MINI) sp = row_pct(mss[OOT_TGT_SPEED], mmd[OOT_TGT_SPEED], players);
             }
             if (o->role == NPM_OWNER && sp != 100 && nc < SCALED_MOST) {   /* (its speed: its controller's forward speed, scaled in host/hos_main.c) */
                 const uint64_t ctl = cct_of(o->actor);
@@ -1433,22 +1434,22 @@ static void scaling_frame(int event, int64_t now, int probe) {
         const int drow = boss_awake ? NP_PLAY_BOSS_DAMAGE : NP_PLAY_ENEMY_DAMAGE;
         uint32_t d = row_pct(s[drow], md[drow], players);
         if (thave && awake_t >= 0) {   /* (a boss or mini-boss awake: its own DMG while its Use Override is On, a mini-boss's kind's else) */
-            const int kind = np_target_kind(awake_t);
-            if (tm[awake_t][NP_TGT_DMG] & NP_TGT_OVERRIDE) d = row_pct(ts[awake_t][NP_TGT_DMG], KIND_MODE(kind, NP_TGT_DMG), players);
-            else if (kind == NP_TGT_MINI) d = row_pct(mss[NP_TGT_DMG], mmd[NP_TGT_DMG], players);
+            const int kind = oot_target_kind(awake_t);
+            if (tm[awake_t][OOT_TGT_DMG] & OOT_TGT_OVERRIDE) d = row_pct(ts[awake_t][OOT_TGT_DMG], KIND_MODE(kind, OOT_TGT_DMG), players);
+            else if (kind == OOT_TGT_MINI) d = row_pct(mss[OOT_TGT_DMG], mmd[OOT_TGT_DMG], players);
         }
-        for (int t = 0; t < NP_TARGET_COUNT; t++) {   /* (each named one's DMG, for the hit it makes on our Link: hook S) */
-            const int kind = np_target_kind(t);
+        for (int t = 0; t < OOT_TARGET_COUNT; t++) {   /* (each named one's DMG, for the hit it makes on our Link: hook S) */
+            const int kind = oot_target_kind(t);
             uint32_t own = 0;
-            if (thave && (tm[t][NP_TGT_DMG] & NP_TGT_OVERRIDE)) own = row_pct(ts[t][NP_TGT_DMG], KIND_MODE(kind, NP_TGT_DMG), players);
-            else if (thave && kind == NP_TGT_MINI) own = row_pct(mss[NP_TGT_DMG], mmd[NP_TGT_DMG], players);
+            if (thave && (tm[t][OOT_TGT_DMG] & OOT_TGT_OVERRIDE)) own = row_pct(ts[t][OOT_TGT_DMG], KIND_MODE(kind, OOT_TGT_DMG), players);
+            else if (thave && kind == OOT_TGT_MINI) own = row_pct(mss[OOT_TGT_DMG], mmd[OOT_TGT_DMG], players);
             __atomic_store_n(&tgt_dmg_pct[t], own, __ATOMIC_RELAXED);
         }
         const uint64_t link = oot_link_actor(), life = link ? component(link, 0x2b8) : 0;   /* (always: a named one's may differ) */
         if (life) lives[n] = life, pct[n] = d, mul[n] = 1, n++;
     }
     hos_netplay_mobs_scale_set(lives, pct, mul, (size_t)n);
-    hos_oot_enemy_speed_set(ctls, pcts, (size_t)nc);
+    if (have) hos_oot_difficulty_lobby(), hos_oot_enemy_speed_set(ctls, pcts, (size_t)nc);   /* (the Difficulty's own not applied meanwhile) */
     rates_frame(sped, sped_keys, sped_by, ns);
     static int64_t said;
     static uint8_t said_s[6], said_modes[6];
@@ -1682,7 +1683,7 @@ void hos_netplay_mobs_frame(Ctx *c, int event, int64_t map, uint32_t scene, unsi
             if (out.n_removes) hos_netplay_objs_out(session, NP_EV_OBJ_REMOVE, scene, variant, out.removes, (size_t)out.n_removes);
             if (out.boss_died[0]) {   /* ((Triforce) our boss beaten: its dungeon's clearing told to the whole lobby) */
                 void hos_netplay_say_cleared(int target);
-                const int t = np_target_of(out.boss_died);
+                const int t = oot_target_of(out.boss_died);
                 if (t >= 0) hos_netplay_say_cleared(t);
             }
             if (out.n_damages) hos_netplay_objs_out(session, NP_EV_OBJ_DAMAGE, scene, variant, out.damages, (size_t)out.n_damages);

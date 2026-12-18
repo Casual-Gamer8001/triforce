@@ -11781,9 +11781,9 @@ void fill_replay_table(MkwVkRenderer& t) {
         if (id == HOS_OPT_NP_BOSS_LOGIC) return opts.np_boss_logic;
         if (id == HOS_OPT_NP_MINI_LOGIC) return opts.np_mini_logic;
         if (id >= HOS_OPT_NP_MINI_SET && id < HOS_OPT_NP_MINI_SET + 6) return opts.np_mini_set[id - HOS_OPT_NP_MINI_SET];
-        if (id >= HOS_OPT_NP_TARGET_BASE && id < HOS_OPT_NP_TARGET_BASE + NP_TARGET_COUNT * 6)
-            return opts.np_tgt.v[(id - HOS_OPT_NP_TARGET_BASE) / 6][(id - HOS_OPT_NP_TARGET_BASE) % 6];
-        if (id >= HOS_OPT_NP_TARGET_ON_BASE && id < HOS_OPT_NP_TARGET_ON_BASE + NP_TARGET_COUNT) return opts.np_tgt.on[id - HOS_OPT_NP_TARGET_ON_BASE];
+        if (id >= HOS_OPT_NP_TARGET_BASE && id < HOS_OPT_NP_TARGET_BASE + OOT_TARGET_COUNT * 6)
+            return opts.df_tgt.v[(id - HOS_OPT_NP_TARGET_BASE) / 6][(id - HOS_OPT_NP_TARGET_BASE) % 6];
+        if (id >= HOS_OPT_NP_TARGET_ON_BASE && id < HOS_OPT_NP_TARGET_ON_BASE + OOT_TARGET_COUNT) return opts.df_tgt.on[id - HOS_OPT_NP_TARGET_ON_BASE];
         if (id == HOS_OPT_AIM_VIEW) return opts.aim_view;
         if (id == HOS_OPT_ESS_TURN) return opts.ess_turn;
         if (id == HOS_OPT_DISPLAY_CAP) return fps_cap::of_display(display_refresh_mhz());   // (Monitor's rate: host/nn_vi.c fps_max)

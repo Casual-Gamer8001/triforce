@@ -150,7 +150,7 @@ enum {
        Respawn). Relayed to the whole lobby; shown by those in its scene. Its player sends no poses meanwhile */
     NP_EV_FAIRY = 18,
     NP_EV_FAIRY_HEAL = 19,   /* (NpFairyHeal) */
-    /* the lobby's named enemies and bosses (host/netplay_targets.h), as its host set them: NpTargetsHead, then count NpTarget
+    /* the lobby's named enemies and bosses (host/oot_targets.h), as its host set them: NpTargetsHead, then count NpTarget
        (those of a kind whose Modifier Logic is Set Individual). Said with NP_EV_LOBBY_PLAY, by its host alone; a build of another
        table (its version) reads none of it */
     NP_EV_LOBBY_TARGETS = 20,
@@ -160,12 +160,12 @@ enum {
     /* a fallen player's fairy revive begun in their game (their own fairy, or one given): no payload. Relayed to the whole lobby;
        each other game in their map shows the game's revival fairy (Dm_Npc_RevivalFairy) on their puppet */
     NP_EV_REVIVING = 22,
-    /* a boss beaten in its owner's game: u8 its index in host/netplay_targets.h (version NP_TARGETS_VERSION), u32 the players
+    /* a boss beaten in its owner's game: u8 its index in host/oot_targets.h (version OOT_TARGETS_VERSION), u32 the players
        in its map then (bit 1 << id). Relayed to the whole lobby; each game tells "<boss> was defeated by <them>" */
     NP_EV_CLEARED = 23,
 };
 typedef struct {
-    uint8_t version;   /* (NP_TARGETS_VERSION) */
+    uint8_t version;   /* (OOT_TARGETS_VERSION) */
     uint8_t logic;     /* (bit 0: the enemies Set Individual, bit 1: the bosses, bit 2: the mini-bosses) */
     uint8_t count, spare;
     uint8_t mini_steps[3];   /* (version 2: the Mini-Boss Settings' one set (Apply to all), as an NpTarget's) */

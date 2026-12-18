@@ -263,7 +263,7 @@ ROW = r'''#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL:%d %s\n", __LINE__, #x); std::exit(1); } } while (0)
-enum MenuTab { TAB_AUDIO, TAB_SIM_TURF };   // (TAB_SIM_TURF: ini_row leaves its rows out of the file)
+enum MenuTab { TAB_AUDIO, TAB_SIM_TURF, TAB_DF_ONE };   // (TAB_SIM_TURF, TAB_DF_ONE: ini_row leaves their rows out of the file)
 @OPTIONS@
 static int output_choice(int v) { return v; }
 @ROW_STRUCT@;

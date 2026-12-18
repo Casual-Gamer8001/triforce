@@ -445,7 +445,7 @@ enum { HOS_OPT_NP_ENEMY_DMG_MODE = 4105, HOS_OPT_NP_ENEMY_SPEED_MODE = 4106, HOS
    600), its heal in quarter hearts (1 to 80) */
 enum { HOS_OPT_NP_BLEEDOUT = 4109, HOS_OPT_NP_FAIRY_RECHARGE = 4110, HOS_OPT_NP_FAIRY_HEAL = 4111 };
 /* ((Triforce) the Enemy and Boss Settings pages' Modifier Logic (0 Apply to all, 1 Set Individual), and each named enemy's and
-   boss's six rows (host/netplay_targets.h): HOS_OPT_NP_TARGET_BASE + target * 6 + k, k: HP hundredths, its mode, DMG, its mode,
+   boss's six rows (host/oot_targets.h): HOS_OPT_NP_TARGET_BASE + target * 6 + k, k: HP hundredths, its mode, DMG, its mode,
    Speed, its mode */
 enum { HOS_OPT_NP_ENEMY_LOGIC = 4112, HOS_OPT_NP_BOSS_LOGIC = 4113, HOS_OPT_NP_TARGET_BASE = 8192 };
 /* ((Triforce) each named enemy's and boss's Use Override (0 Off, 1 On): HOS_OPT_NP_TARGET_ON_BASE + target */
