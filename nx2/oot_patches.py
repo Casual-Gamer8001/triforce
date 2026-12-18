@@ -2550,7 +2550,7 @@ def patch_amiibo_uses(s):
     return s, 1
 
 
-# Movement speed (the Debug tab's tool, host/hos_main.c hos_oot_cct_speed): a character controller's forward speed (s0), on its
+# Movement speed (FasterQuest's row, host/hos_main.c hos_oot_cct_speed): a character controller's forward speed (s0), on its
 # way to *(controller+40)+472, which the physics step moves the body by with its collisions. The host scales it for Link's
 # controller while the tool is above 1x. Four places set it: f_809552f0, the move Link's own walk, run and swim go through (a
 # direction at x1, the speed in metres a frame), at its two uses of the setter, each right after it took the controller into
@@ -3496,7 +3496,7 @@ def apply(gen, *, protect_hearts=False, required=False):
         print("oot_patches: WARNING: the save request for the Autosave row was found at %d of 1 place" % autosave_sites)
     if protect_hearts and amiibo_sites != 1:   # (without it the Unlimited amiibo uses row does nothing: host/oot_amiibo_uses.c)
         print("oot_patches: WARNING: the amiibo's once-a-day check for the Unlimited amiibo uses row was found at %d of 1 place" % amiibo_sites)
-    if protect_hearts and speed_sites != len(SPEED_PLACES):   # (without them the Debug tab's Movement speed does nothing, or part)
+    if protect_hearts and speed_sites != len(SPEED_PLACES):   # (without them FasterQuest's Movement speed does nothing, or part)
         print("oot_patches: WARNING: the Movement speed tool's places were found %d times, not %d" % (speed_sites, len(SPEED_PLACES)))
     if protect_hearts and tex_ask_sites != 1:   # (without it the compaction may be asked for every frame: host/oot_tex_compact.c)
         print("oot_patches: WARNING: the texture compaction's ask was found at %d of 1 place" % tex_ask_sites)

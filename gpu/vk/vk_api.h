@@ -408,8 +408,8 @@ enum { HOS_OPT_NP_TINT_BYTE = 4121, HOS_OPT_NP_TINT_SAID };
    the story movie and Navi waking Link (host/oot_opening.c). HOS_OPT_SKIP_TITLE: its Skip title screen row, 1 the game's
    start is pressed through to the newest save (host/oot_autoload.c: read once, at the title). HOS_OPT_AUTOSAVE: its Autosave
    row, 1 the game's own, 0 the autosaves of going from one area to another are skipped (host/oot_autosave.c).
-   HOS_OPT_CHEAT_SPEED: the Debug tab's Movement speed tool, percent of Link's own speed, 100 to 300; 100 while the Debug
-   tools are off (host/hos_main.c hos_oot_cct_speed). HOS_OPT_AUDIO_OUTPUT: the Audio tab's Audio output row as it is now,
+   HOS_OPT_CHEAT_SPEED: FasterQuest's Movement speed row, percent of Link's own speed, 100 to 300 (host/hos_main.c
+   hos_oot_cct_speed; its name from the Debug tool it was). HOS_OPT_AUDIO_OUTPUT: the Audio tab's Audio output row as it is now,
    0 Auto, 1 Stereo, 2 5.1, 3 Mono: the layout is read from the file at the start (host/nn_audio.c au_menu_output), only
    Mono is asked for here, at each block mixed (audio_mono). HOS_OPT_MUTE_BACKGROUND: its Mute in background row, 1 no
    sound while another window has the focus (host/nn_audio.c master_volume). HOS_OPT_MIC_GAIN: its Microphone gain row,

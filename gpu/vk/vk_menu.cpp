@@ -1457,6 +1457,14 @@ const char* tx_custom_side(int v, bool height) {
 const char* tx_custom_width(int v) { return tx_custom_side(v, false); }
 const char* tx_custom_height(int v) { return tx_custom_side(v, true); }
 const char* tx_speed(int v) { return v ? "Real time" : "Per frame"; }
+// ((Triforce) FasterQuest's Movement speed (host/hos_main.c hos_oot_cct_speed): its choices, Link's own speed in percent
+constexpr int link_speeds[] = {100, 125, 150, 200, 300};
+constexpr int kLinkSpeeds = sizeof link_speeds / sizeof link_speeds[0];
+const char* tx_move_speed(int v) {
+    static const char* const t[] = {"1x", "1.25x", "1.5x", "2x", "3x"};
+    static_assert(sizeof t / sizeof t[0] == kLinkSpeeds, "a name for each speed");
+    return t[std::clamp(v, 0, kLinkSpeeds - 1)];
+}
 const char* tx_text_speed(int v) {
     static const char* t[] = {"Normal", "2x", "4x", "Instant"};
     if ((unsigned)v >= sizeof t / sizeof t[0]) return t[0];
@@ -3413,6 +3421,10 @@ Row rows[] = {
     MENU_HEADING(TAB_FASTQ, "Speedups"),
     {TAB_FASTQ, "Text speed", &opts.text_speed, 0, 3, 1, tx_text_speed,
      "How fast dialogue and messages appear.", hn_text_speed, false, true, -1, false, "text_speed"},
+    // (Triforce: host/hos_main.c hos_oot_cct_speed, the forward speed the game sets on Link's character controller while the
+    // player steers him)
+    {TAB_FASTQ, "Movement speed", &opts.move_speed, 0, kLinkSpeeds - 1, 1, tx_move_speed,
+     "How fast Link walks, runs and swims, as a multiple of his own speed.", nullptr, false, true, -1, false, "movement_speed"},
     MENU_HEADING(TAB_1998, "1998 Features"),
     {TAB_1998, "N64 Menu", &opts.menu_1998, 0, 1, 1, tx_onoff,   // ((Triforce) radial_menu.cpp: the N64 menu on Start
      "Replaces the in-game menu with a recreation of the N64 Start menu.", hn_menu_1998, false, true, -1, false, "menu_1998"},
@@ -3611,10 +3623,6 @@ Row rows[] = {
      "Swaps Link between child and adult and loads this place again at the other age (the Market where it has none).", nullptr, false, true, 9},
     {TAB_DEBUG, "Inventory", nullptr, 0, 0, 0, nullptr,
      "Opens the item editor: give or take equipment, items, upgrades and quest items, and change amounts.", nullptr, false, true, 10},
-    // (Triforce: host/hos_main.c hos_oot_cct_speed, the forward speed the game sets on Link's character controller; 1x at
-    // every start, and with the tools off)
-    {TAB_DEBUG, "Movement speed", nullptr, 0, 0, 0, nullptr,
-     "How fast Link walks, runs and swims, as a multiple of his own speed. Choose with Left or Right.", nullptr, false, true, 14},
     // (Triforce: the name pages, after NX2navi's flags by name, cutscene starter and amiibo. Nothing is read, listed or sent
     // until one is opened)
     {TAB_DEBUG, "Game flags", nullptr, 0, 0, 0, nullptr,
@@ -3967,11 +3975,6 @@ std::atomic<int> player_flight{-1};
 std::atomic<int> free_camera{0};
 std::atomic<int> cheat_action{0};
 std::atomic<int> link_age{-1};   // (the game side's report, OOT_CHEAT_AGE_ID: 0 child, 1 adult, -1 no save loaded)
-// ((Triforce) Movement speed: the choice, an index of link_speeds; the game side reads it in percent, HOS_OPT_CHEAT_SPEED)
-constexpr int link_speeds[] = {100, 125, 150, 200, 300};
-constexpr const char* link_speed_names[] = {"1x", "1.25x", "1.5x", "2x", "3x"};
-constexpr int kLinkSpeeds = sizeof link_speeds / sizeof link_speeds[0];
-std::atomic<int> link_speed{0};
 int clock_hour = 12;
 int pouch_item = 0;
 int pouch_delta = 1;
@@ -4093,7 +4096,7 @@ void choose_inventory_filter(int filter) {
     inventory_amount = false;
     inventory_reveal();
 }
-constexpr int kCheatRows = 15;   // (the debug tools' rows: Row::cheat 0 to 14; 11 to 13 Triforce's name pages, 14 Movement speed)
+constexpr int kCheatRows = 14;   // (the debug tools' rows: Row::cheat 0 to 13; 11 to 13 Triforce's name pages)
 /// A debug tool's value as its row shows it ("" an action: confirm does it)
 std::string cheat_value(int i) {
     char t[16];
@@ -4104,19 +4107,17 @@ std::string cheat_value(int i) {
     case 5: return pouch_items[pouch_item];
     case 6: return snprintf(t, sizeof t, "%+d", pouch_delta), t;
     case 7: return tx_onoff(free_camera.load());
-    case 14: return link_speed_names[std::clamp(link_speed.load(), 0, kLinkSpeeds - 1)];
     default: return "";
     }
 }
-/// The tools that choose with Left and Right (arrows at their value's ends): Set time, Inventory item, Change quantity,
-/// Movement speed
-bool cheat_chooses(int i) { return i == 4 || i == 5 || i == 6 || i == 14; }
+/// The tools that choose with Left and Right (arrows at their value's ends): Set time, Inventory item, Change quantity
+bool cheat_chooses(int i) { return i == 4 || i == 5 || i == 6; }
 /// Switch age as Kid | Adult, Link's age lit: once the game side has said it (a save loaded)
 bool age_shown(int i) { return i == 9 && link_age.load(std::memory_order_relaxed) >= 0; }
 /// What confirm does on a tool's row, for its prompt (nullptr: nothing)
 const char* cheat_confirm(int i) {
     static const char* const says[kCheatRows] = {"Toggle", "Toggle", "Apply", "Apply", "Set", nullptr, "Apply", "Toggle", "Open list",
-                                                 "Switch", "Open", "Open list", "Open list", "Open list", nullptr};
+                                                 "Switch", "Open", "Open list", "Open list", "Open list"};
     return i >= 0 && i < kCheatRows ? says[i] : nullptr;
 }
 constexpr int kRows = sizeof rows / sizeof rows[0];
@@ -6230,9 +6231,9 @@ std::string apply_line(ui::Ctx& c, float px, float width) {
 /// (hookshot) The Debug tab's order: the tools' rows by their group (Row::cheat), Up and Down walking them so; Inventory item
 /// and Change quantity are not shown (the Inventory page edits every amount)
 struct DebugGroup { const char* title; int from, to; };   // (debug_tools_order[from, to))
-// ((Triforce) Story & amiibo: the name pages' rows, after Player; Movement speed (14) with Player's)
-constexpr int debug_tools_order[] = {0, 1, 14, 9, 10, 11, 12, 13, 8, 2, 3, 7, 4};
-constexpr DebugGroup debug_groups[] = {{"Player", 0, 5}, {"Story & amiibo", 5, 8}, {"Travel", 8, 11}, {"Camera & world", 11, 13}};
+// ((Triforce) Story & amiibo: the name pages' rows, after Player
+constexpr int debug_tools_order[] = {0, 1, 9, 10, 11, 12, 13, 8, 2, 3, 7, 4};
+constexpr DebugGroup debug_groups[] = {{"Player", 0, 4}, {"Story & amiibo", 4, 7}, {"Travel", 7, 10}, {"Camera & world", 10, 12}};
 constexpr int kDebugGroups = sizeof debug_groups / sizeof debug_groups[0];
 /// (Triforce) The Debug tab's list from the top, drawn as every other tab's (draw_options: the same column, rows and headings):
 /// the Debug tools switch; while the tools are on, each group of them under its heading (a group with no row shown has
@@ -6523,7 +6524,7 @@ float row_value_cell(ui::Ctx& c, const Row& r, ImVec2 va, ImVec2 vb, bool select
             vm = halves_meet(va, vb);
         } else {
             static const char* const buttons[kCheatRows] = {"", "", "Mark", "Return", "", "", "", "", "Choose map", "Switch",
-                                                            "Edit items", "Open list", "Open list", "Choose file", ""};
+                                                            "Edit items", "Open list", "Open list", "Choose file"};
             const std::string v = cheat_value(r.cheat);
             if (cheat_chooses(r.cheat)) choice_cell(c, va, vb, v, selected, true, true);
             else action_cell(c, va, vb, v.empty() ? buttons[r.cheat] : v, selected, r.cheat == 9);   // (Switch age: none known yet)
@@ -13069,7 +13070,7 @@ int menu_heart_protection() {
 }
 int menu_player_flight() { return cheats_on() ? player_flight.load(std::memory_order_relaxed) : -1; }
 int menu_free_camera() { return cheats_on() ? free_camera.load(std::memory_order_relaxed) : 0; }
-int menu_link_speed() { return cheats_on() ? link_speeds[std::clamp(link_speed.load(std::memory_order_relaxed), 0, kLinkSpeeds - 1)] : 100; }
+int menu_link_speed() { return link_speeds[std::clamp(opts.move_speed, 0, kLinkSpeeds - 1)]; }
 /// (Triforce: with the Debug tools turned off meanwhile, what a tool asked and the game's side had not yet taken is dropped,
 /// as flight, the free camera and heart protection are put away: the game's side takes it at Link's update, not while paused)
 int menu_take_cheat_action() {
@@ -14069,10 +14070,6 @@ void cheat_press(int i, const bool* press, bool& changed) {
     }
     if (i == 5 && (press[3] || press[4])) {
         pouch_item = (pouch_item + kPouchItems + (press[4] ? 1 : -1)) % kPouchItems;
-        changed = true;
-    }
-    if (i == 14 && (press[3] || press[4])) {   // ((Triforce) Movement speed: it stops at 1x and at 3x)
-        link_speed.store(std::clamp(link_speed.load() + (press[4] ? 1 : -1), 0, kLinkSpeeds - 1));
         changed = true;
     }
     if (i == 6 && (press[3] || press[4])) {

@@ -42,13 +42,13 @@ def main():
     for name, tool in (("Game flags", 11), ("Cutscenes", 12), ("Scan amiibo", 13)):
         found = re.findall(r'\{(TAB_\w+), "%s", nullptr, 0, 0, 0, nullptr,\s*(?:"[^\n]*"\s*)+, nullptr, false, true, (\d+)\},' % name, rows)
         check(found == [("TAB_DEBUG", str(tool))], "the row %s is not one tool (%d) of the Debug tab: %s" % (name, tool, found))
-    check("constexpr int kCheatRows = 15;" in menu, "kCheatRows does not count the three rows (and Movement speed, 14, after them)")
+    check("constexpr int kCheatRows = 14;" in menu, "kCheatRows does not count the three rows (13 the last)")
     for table in re.findall(r"says\[kCheatRows\] = \{([^}]*)\}|buttons\[kCheatRows\] = \{([^}]*)\}", menu):
         entries = re.findall(r'"[^"]*"|nullptr', table[0] or table[1])
-        check(len(entries) == 15, "a table of the tools' words has %d entries, not 15" % len(entries))
+        check(len(entries) == 14, "a table of the tools' words has %d entries, not 14" % len(entries))
     # the tab's layout: every tool but the two the Inventory page replaced, once, each in one group
     order = [int(n) for n in re.search(r"constexpr int debug_tools_order\[\] = \{([^}]*)\};", menu).group(1).split(",")]
-    check(sorted(order) == [0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14], "the Debug tab's order does not have every tool once: %s" % order)
+    check(sorted(order) == [0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13], "the Debug tab's order does not have every tool once: %s" % order)
     groups = re.findall(r'\{"([^"]+)", (\d+), (\d+)\}', re.search(r"constexpr DebugGroup debug_groups\[\] = \{(.*?)\};", menu).group(1))
     at = 0
     for title, start, end in groups:

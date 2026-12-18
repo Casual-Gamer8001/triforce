@@ -451,7 +451,7 @@ class PlayRowsTest(unittest.TestCase):
         self.assertIn("const int on = rx_option(HOS_OPT_AUTOSAVE, 1) != 0;", body)
 
     def test_movement_speed(self):
-        """The Debug tab's Movement speed tool: its four calls, the host's limits, the menu's choices"""
+        """FasterQuest's Movement speed: its four calls, the host's limits, the row's choices (saved, Debug tools or not)"""
         lifted = (HEAD +
                   "void f_809552f0(Ctx *__restrict A64_NOESC c) {\n"
                   "L_80955424:;\n    c->x[0]=recomp_load64(c,c->x[8] + 8);\n    c->x[9] = 0x42700000ULL;\n"
@@ -469,7 +469,7 @@ class PlayRowsTest(unittest.TestCase):
         self.assertEqual(out.replace(frame, "").replace(second, "").replace(oot_patches.SPEED_DECL, ""), lifted)
         other = lifted.replace("c->x[8] + 8);", "c->x[8] + 16);").replace("f_80559df0", "f_80559e00").replace("c->x[0] + 8);", "c->x[0] + 16);")
         self.assertEqual(oot_patches.patch_cct_speed(other), (other, 0))
-        # (the host: Link's controller (none kept at 1x; only while the player steers, up to 15 m/s), or an enemy's NetPlay's scaling lists)
+        # (the host: Link's controller (none kept at 1x; only while the player steers, up to 15 m/s), or an enemy's the Difficulty lists)
         host = (ROOT / "host/hos_main.c").read_text(encoding="utf-8")
         speed = host[host.index("void hos_oot_cct_speed(Ctx *c, uint64_t controller, int per_second) {"):]
         speed = speed[:speed.index("\n}\n")]
@@ -484,9 +484,9 @@ class PlayRowsTest(unittest.TestCase):
         self.assertLess(player.index("if (percent > 100) {"), player.index("recomp_load64("))   # (1x: nothing of the game is read)
         menu = (ROOT / "gpu/vk/vk_menu.cpp").read_text(encoding="utf-8")
         self.assertIn("constexpr int link_speeds[] = {100, 125, 150, 200, 300};", menu)
-        self.assertIn("std::atomic<int> link_speed{0};", menu)                            # (1x at every start: never saved)
-        self.assertIn("int menu_link_speed() { return cheats_on() ? link_speeds[", menu)  # (and 1x with the tools off)
-        self.assertRegex(menu, r'\{TAB_DEBUG, "Movement speed", nullptr, 0, 0, 0, nullptr,\s*"[^"]*", nullptr, false, true, 14\},')
+        self.assertIn("int menu_link_speed() { return link_speeds[std::clamp(opts.move_speed, 0, kLinkSpeeds - 1)]; }", menu)   # (not the tools')
+        self.assertRegex(menu, r'\{TAB_FASTQ, "Movement speed", &opts\.move_speed, 0, kLinkSpeeds - 1, 1, tx_move_speed,\s*"[^"]*", nullptr, false, true, -1, false, "movement_speed"\},')
+        self.assertNotIn('{TAB_DEBUG, "Movement speed"', menu)
         self.assertIn("if (id == HOS_OPT_CHEAT_SPEED) return menu_link_speed();", (ROOT / "gpu/vk/vk_replay.cpp").read_text(encoding="utf-8"))
         self.assertTrue(200 <= api_options()["HOS_OPT_CHEAT_SPEED"] <= 239)
 

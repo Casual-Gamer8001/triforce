@@ -792,8 +792,8 @@ int hos_oot_is_player(Ctx *c, uint64_t actor) {
            recomp_load8(c, resource + 94) == 0;
 }
 
-/* ((Triforce) the Debug tab's Movement speed tool) Link's character controller and the tool's percent, as oot_player_speed
-   saw them at his last update (0: none, which it is at 1x and with the tools off) */
+/* ((Triforce) FasterQuest's Movement speed) Link's character controller and the row's percent, as oot_player_speed
+   saw them at his last update (0: none, which it is at 1x) */
 static uint64_t oot_speed_controller;
 static int oot_speed_percent = 100;
 /* ((Triforce) the Difficulty's Speed (host/oot_difficulty.c, NetPlay's lobby: host/netplay_mobs.c): the enemies' controllers sped
@@ -815,7 +815,7 @@ void hos_oot_enemy_speed_set(const uint64_t *controllers, const uint32_t *percen
 uint32_t hos_oot_enemy_speed_scaled(void) { return __atomic_load_n(&enemy_speed_scaled, __ATOMIC_RELAXED); }
 
 /* A character controller's forward speed being set (nx2/oot_patches.py patch_cct_speed: s0, in metres a second, or a frame
-   when per_second is 0): Link's is scaled by the tool while it is above 1x and the player steers him (a scene's walk, as the
+   when per_second is 0): Link's is scaled by the Movement speed row while it is above 1x and the player steers him (a scene's walk, as the
    one into a map, keeps its pace), and the physics step moves him by it with its collisions. Only speeds up to 15 m/s (his
    run is 4.5): a ledge climb sets some 55 for a frame, and scaled it threw him past the ledge. Every other controller, and
    Link's at 1x, as the game set it: the call returns at its first line */
@@ -2151,7 +2151,7 @@ static _Thread_local float flight_transform_yaw;
 static int64_t flight_player_seen;
 static int flight_event_playing;   /* ((Triforce) an event plays (a text box, a cutscene): no double-tap of Jump takes off then */
 
-/* ((Triforce) the Debug tab's Movement speed tool, HOS_OPT_CHEAT_SPEED in percent) Link's controller (vtable 0x84c54f10, the
+/* ((Triforce) FasterQuest's Movement speed, HOS_OPT_CHEAT_SPEED in percent) Link's controller (vtable 0x84c54f10, the
    one OneShotPhysicsCctChangePosition moves, found from his components as the flight finds it) and the percent, for
    hos_oot_cct_speed, which scales the forward speed the game sets on it. At 1x no controller is looked for and none is
    kept. (The controller's speed rate beside it, +476, is no use: the game sets it again before each step.) */
@@ -2169,7 +2169,7 @@ static void oot_player_speed(Ctx *c, uint64_t components) {
     }
     __atomic_store_n(&oot_speed_controller, controller, __ATOMIC_RELAXED);
     __atomic_store_n(&oot_speed_percent, percent, __ATOMIC_RELAXED);
-    if (percent != logged) hos_log("cheats: movement speed %d%%", percent);
+    if (percent != logged) hos_log("movement speed %d%%", percent);
     logged = percent;
 }
 
@@ -2338,7 +2338,7 @@ static void oot_update_player_cheats(Ctx *c, uint64_t actor, uint64_t components
     oot_achievements_tick(c, now);   /* ((Triforce) host/achievements.c) */
     oot_save_card_tick(c, now);      /* ((Triforce) host/save_files.c: this save file's card) */
     oot_discord_refresh(c, now);     /* ((Triforce) host/discord_rpc.c: a status of the player's that names the place) */
-    oot_player_speed(c, components);   /* ((Triforce) the Debug tab's Movement speed tool) */
+    oot_player_speed(c, components);   /* ((Triforce) FasterQuest's Movement speed) */
     {   /* ((Triforce) Gameplay's Difficulty: host/oot_difficulty.c) */
         void hos_oot_difficulty_frame(int event);
         const uint64_t events = oot_singleton(c, OOT_EVENTMGR_SLOT);

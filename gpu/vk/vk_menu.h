@@ -179,6 +179,7 @@ struct Options {
     // button and the next lets it go. Saved one by one (toggle_a .. toggle_zr); the host reads them as one mask
     // (HOS_OPT_HOLD_TOGGLE, 191: host/nn_hid.c npad_states)
     int toggle[10] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    int move_speed = 0;   // (Triforce) FasterQuest's Movement speed: 1x, 1.25x, 1.5x, 2x, 3x Link's own (host/hos_main.c hos_oot_cct_speed)
     int text_speed = 0;   // how fast dialogue prints: 0 the game's, 1 2x, 2 4x, 3 instant (host/nn_vi.c, nx2/oot_patches.py; HOS_TEXT_SPEED)
     int fov = 100;        // (Triforce) Field of view: the camera's vertical angle in play, percent of the game's own, 50 to 150 (host/oot_fov.c)
     int text_size = 0;    // (Triforce) Text size: the text of dialogue, Navi and signs, 0 the game's own, 1 110%, 2 125%, 3 150%, 4 175%
@@ -427,7 +428,7 @@ int menu_setting_set(const char* key, int value, MkwVkSetting* out);
 int menu_heart_protection();
 int menu_player_flight();
 int menu_free_camera();
-/// (Triforce) The Debug tab's Movement speed tool, percent of Link's own speed: 100 while the tools are off
+/// (Triforce) FasterQuest's Movement speed, percent of Link's own speed
 int menu_link_speed();
 int menu_take_cheat_action();
 /// (Triforce) What a row of the System tab asked the host to do since the last call: HOS_SHARE_* (vk_api.h), 0 nothing
