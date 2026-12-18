@@ -448,6 +448,8 @@ enum { HOS_OPT_NP_BLEEDOUT = 4109, HOS_OPT_NP_FAIRY_RECHARGE = 4110, HOS_OPT_NP_
    boss's six rows (host/netplay_targets.h): HOS_OPT_NP_TARGET_BASE + target * 6 + k, k: HP hundredths, its mode, DMG, its mode,
    Speed, its mode */
 enum { HOS_OPT_NP_ENEMY_LOGIC = 4112, HOS_OPT_NP_BOSS_LOGIC = 4113, HOS_OPT_NP_TARGET_BASE = 8192 };
+/* ((Triforce) each named enemy's and boss's Use Override (0 Off, 1 On): HOS_OPT_NP_TARGET_ON_BASE + target */
+enum { HOS_OPT_NP_TARGET_ON_BASE = 9216 };
 /* ((Triforce) the Mini-Boss Settings page: its Modifier Logic, and its one set (HP hundredths, its mode, DMG, its mode, Speed, its
    mode) */
 enum { HOS_OPT_NP_MINI_LOGIC = 4114, HOS_OPT_NP_MINI_SET = 4115 /* to 4120 */ };

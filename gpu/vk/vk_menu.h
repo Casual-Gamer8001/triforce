@@ -293,6 +293,7 @@ struct Options {
     // modes Add Per Player, 1)
     struct NpTargets {
         int v[NP_TARGET_COUNT][6]{};
+        int on[NP_TARGET_COUNT]{};   // (Use Override: its own modifiers used, its kind's General ones else)
         constexpr NpTargets() {
             for (int t = 0; t < NP_TARGET_COUNT; t++) v[t][1] = v[t][3] = v[t][5] = 1;
         }

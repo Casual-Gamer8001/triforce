@@ -111,6 +111,7 @@ enum { NP_TARGETS(NP_TGT_ENUM) NP_TARGET_COUNT };
 
 /* the rows of each: HP, DMG, Speed (NP_PLAY_* order within its kind), each a modifier and its scale */
 enum { NP_TGT_HP = 0, NP_TGT_DMG = 1, NP_TGT_SPEED = 2, NP_TGT_ROWS = 3 };
+#define NP_TGT_OVERRIDE 0x40   /* (an NpTarget's modes byte: its Use Override, its own modifiers used, its kind's else) */
 
 static inline int np_target_kind(int t) {
 #define NP_TGT_KIND(id, kind, name, pats) kind,

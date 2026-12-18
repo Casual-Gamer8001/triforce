@@ -683,11 +683,10 @@ static size_t objs_head(uint8_t *m, unsigned kind, uint32_t scene, uint8_t varia
 }
 
 /* the lobby's play from the NetPlay tab's Settings rows as they are now (the sliders' hundredths (0 to 1000 by 5) in twentieths) */
-/* our Enemy and Boss Settings' Modifier Logic and each named one's rows: the event's payload (its size) */
+/* each named one's rows (Modifier Logic is gone: every one sent, the logic byte all kinds; its own values taken while its Use Override
+   is On, NP_TGT_OVERRIDE, its kind's else: host/netplay_mobs.c): the event's payload (its size) */
 static size_t make_targets(uint8_t *out, size_t cap, uint8_t *logic, uint8_t steps[][3], uint8_t modes[][3], uint8_t ms[3], uint8_t mm[3]) {
-    const int le = rx_option(HOS_OPT_NP_ENEMY_LOGIC, hos_ini_option("np_enemy_logic", 0)) == 1,
-              lb = rx_option(HOS_OPT_NP_BOSS_LOGIC, hos_ini_option("np_boss_logic", 0)) == 1,
-              lm = rx_option(HOS_OPT_NP_MINI_LOGIC, hos_ini_option("np_mini_logic", 0)) == 1;
+    const int le = 1, lb = 1, lm = 1;
     NpTargetsHead h;
     memset(&h, 0, sizeof h), h.version = NP_TARGETS_VERSION, h.logic = (uint8_t)(le | lb << 1 | lm << 2);
     static const char *const mini_keys[6] = {"np_mini_hp", "np_mini_hp_mode", "np_mini_dmg", "np_mini_dmg_mode", "np_mini_speed", "np_mini_speed_mode"};
@@ -699,12 +698,13 @@ static size_t make_targets(uint8_t *out, size_t cap, uint8_t *logic, uint8_t ste
     }
     size_t n = sizeof h;
     for (int t = 0; t < NP_TARGET_COUNT; t++) {
-        NpTarget e = {(uint8_t)t, {0, 0, 0}, 0};
+        const uint8_t on = rx_option(HOS_OPT_NP_TARGET_ON_BASE + t, 0) == 1 ? NP_TGT_OVERRIDE : 0;
+        NpTarget e = {(uint8_t)t, {0, 0, 0}, on};
         for (int r = 0; r < 3; r++) {
             const int v = rx_option(HOS_OPT_NP_TARGET_BASE + t * 6 + r * 2, 0), m = rx_option(HOS_OPT_NP_TARGET_BASE + t * 6 + r * 2 + 1, 1);
             e.steps[r] = (uint8_t)(v <= 0 ? 0 : v >= 1000 ? NP_PLAY_STEPS_MOST : (v + 2) / 5);
             e.modes |= (uint8_t)((m >= 0 && m <= 2 ? m : 1) << (2 * r));
-            steps[t][r] = e.steps[r], modes[t][r] = (uint8_t)(m >= 0 && m <= 2 ? m : 1);
+            steps[t][r] = e.steps[r], modes[t][r] = (uint8_t)((m >= 0 && m <= 2 ? m : 1) | on);
         }
         const int wanted = h.logic >> np_target_kind(t) & 1;
         if (wanted && n + sizeof e <= cap) memcpy(out + n, &e, sizeof e), n += sizeof e, h.count++;
@@ -990,7 +990,7 @@ static int on_frame(uint8_t type, const uint8_t *p, size_t n) {   /* 0: the conn
                         for (int r = 0; r < 3; r++) {
                             const unsigned m = (e.modes >> (2 * r)) & 3u;
                             tgt_steps[e.target][r] = e.steps[r] <= NP_PLAY_STEPS_MOST ? e.steps[r] : 0;
-                            tgt_modes[e.target][r] = (uint8_t)(m <= 2 ? m : 1);
+                            tgt_modes[e.target][r] = (uint8_t)((m <= 2 ? m : 1) | (e.modes & NP_TGT_OVERRIDE));
                         }
                     }
                     tgt_have = 1;

@@ -193,25 +193,27 @@ def sources():
           "if (cur == rates[j].wrote) base = rates[j].base;" in mobs and "memcpy(GP(rates[j].slot + 0xd4), &rates[j].base, 4);" in mobs,
           "netplay_mobs.c: the enemies we run do not play their animations faster by their speed row, or keep it in our events")
     menu = (VK / "vk_menu.cpp").read_text(encoding="utf-8")
-    for tab, rows in (("TAB_NP_ENEMY", (("np_scaling", "np_enemy_hp_scale", "np_enemy_scale_mode", "np_enemy_scale_mode"),
+    at = -1
+    for tab, rows in (("TAB_DF_ENEMY", (("np_scaling", "np_enemy_hp_scale", "np_enemy_scale_mode", "np_enemy_scale_mode"),
                                          ("np_enemy_damage", "np_enemy_damage_scale", "np_enemy_dmg_mode", "np_enemy_damage_mode"),
                                          ("np_enemy_speed", "np_enemy_speed_scale", "np_enemy_speed_mode", "np_enemy_speed_mode"))),
-                      ("TAB_NP_BOSS", (("np_boss_hp", "np_boss_hp_scale", "np_boss_scale_mode", "np_boss_scale_mode"),
+                      ("TAB_DF_BOSS", (("np_boss_hp", "np_boss_hp_scale", "np_boss_scale_mode", "np_boss_scale_mode"),
                                         ("np_boss_damage", "np_boss_damage_scale", "np_boss_dmg_mode", "np_boss_damage_mode"),
                                         ("np_boss_speed", "np_boss_speed_scale", "np_boss_speed_mode", "np_boss_speed_mode")))):
-        at = -1
+        sat = -1
         for (field, key, mfield, mkey), (sname, mname) in zip(rows, (("HP Modifier", "HP Scale"), ("DMG Modifier", "DMG Scale"),
                                                                      ("Speed Modifier", "Speed Scale"))):
             slider = '{%s, "%s", &opts.%s, 0, 1000, 5, tx_np_scale,' % (tab, sname, field)
-            mode = '{%s, "%s", &opts.%s, 0, 2, 1, tx_np_scale_mode,' % (tab, mname, mfield)
-            check(slider in menu and '"%s"}' % key in menu and mode in menu and '"%s"}' % mkey in menu, "vk_menu.cpp: no %s %s / %s pair" % (tab, sname, mname))
-            check(at < menu.find(slider) < menu.find(mode), "vk_menu.cpp: %s's rows not in Amber's order (each slider, then its scale)" % tab)
-            at = menu.find(mode)
-    check('{TAB_NP_ENEMY, TAB_NETPLAY, kNpEnemyRow, kNpEnemyRow}' in menu and '{TAB_NP_BOSS, TAB_NETPLAY, kNpBossRow, kNpBossRow}' in menu,
-          "vk_menu.cpp: the Enemy and Boss Settings pages are not NetPlay's")
+            mode = '{TAB_NP_DIFF, "%s", &opts.%s, 0, 2, 1, tx_np_scale_mode,' % (mname, mfield)
+            check(slider in menu and '"%s"}' % key in menu and mode in menu and '"%s"}' % mkey in menu, "vk_menu.cpp: no %s %s / NetPlay %s" % (tab, sname, mname))
+            check(sat < menu.find(slider) and at < menu.find(mode), "vk_menu.cpp: %s's rows not in Amber's order (HP, DMG, Speed)" % tab)
+            sat, at = menu.find(slider), menu.find(mode)
+    check('{TAB_DF_ENEMY, TAB_DIFFICULTY, kDfEnemyRow, kDfEnemyRow}' in menu and '{TAB_DF_BOSS, TAB_DIFFICULTY, kDfBossRow, kDfBossRow}' in menu and
+          '{TAB_NP_DIFF, TAB_NETPLAY, kNpDiffRow, kNpDiffRow}' in menu,
+          "vk_menu.cpp: the Modifiers are not Gameplay's Difficulty pages, or the Scales not NetPlay's Difficulty page")
     api = (VK / "vk_api.h").read_text(encoding="utf-8")
-    check("HOS_OPT_NP_ENEMY_DAMAGE = 482" in api and "HOS_OPT_NP_BOSS_SPEED = 486" in api and "HOS_OPT_NP_ENEMY_SCALE_MODE = 487" in api and
-          "HOS_OPT_NP_BOSS_SCALE_MODE = 488" in api and "HOS_OPT_NP_ENEMY_DMG_MODE = 489" in api and "HOS_OPT_NP_BOSS_SPEED_MODE = 492" in api,
+    check("HOS_OPT_NP_ENEMY_DAMAGE = 4098" in api and "HOS_OPT_NP_BOSS_SPEED = 4102" in api and "HOS_OPT_NP_ENEMY_SCALE_MODE = 4103" in api and
+          "HOS_OPT_NP_BOSS_SCALE_MODE = 4104" in api and "HOS_OPT_NP_ENEMY_DMG_MODE = 4105" in api and "HOS_OPT_NP_BOSS_SPEED_MODE = 4108" in api,
           "vk_api.h: the rows' options")
     replay = (VK / "vk_replay.cpp").read_text(encoding="utf-8")
     for opt, field in (("HOS_OPT_NP_ENEMY_DAMAGE", "np_enemy_damage"), ("HOS_OPT_NP_ENEMY_SPEED", "np_enemy_speed"),
