@@ -25,6 +25,7 @@
 #include "../gpu/vk/output_sizes.h"   /* ((Triforce) the picture for the Output resolution and a shape: output_picture) */
 #include "oot_teleport_check.h"   /* ((Triforce) 11-24: the teleport's follow-up: a dropped request sent again) */
 #include "prepare_args.h"   /* ((Triforce, 11-24) a supervised --prepare-shaders run's arguments (gpu/vk/prepare_journal.h) */
+#include "oot_fairy_move.h"   /* ((Triforce) NetPlay's Rebirth fairy along walls, floors and ceilings */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -2888,14 +2889,174 @@ int hos_play_project(const float p[3], float out[3]) {
     out[0] = 0.5f + 0.5f * x / (-z * t * aspect), out[1] = 0.5f - 0.5f * y / (-z * t), out[2] = -z;
     return 1;
 }
-static int oot_fairy_view(Ctx *c, uint64_t view, uint64_t out) {
+/* ((Triforce) the Rebirth fairy's ray (host/oot_fairy_move.h): Havok's own ray cast in the game's physics world,
+   hknpWorld::castRay (the world's vtable + 0x448: the query, a collector), its query as the game's AI ray nodes make it
+   (f_804e9cc0) but with a filter of ours. The game's (the layer's + 0x138, at the query's + 0x08: asked at the broadphase (its
+   vtable + 0x28) and for each body (+ 0x30, f_80253750)) takes the query's user data for the node that asked, and reads each hit
+   body's owner's + 0x150, which a fallen Link's ragdoll did not have (12-17 lab fairy-c: the game's crash on the first ray down;
+   fairy-d: with no node). Ours says yes to everything (each slot a `mov w0, #1; ret`, f_800219f0); what a hit body is to the
+   fairy is fairy_body_kind's. A body passed through: the ray again from 2 cm beyond it, at most twelve times. The water (a body
+   of no actor's) is met from above, so the fairy skims it and its camera stays out of it; from under it a ray meets it at once
+   (12-17 lab fairy-l), so a fairy under water moves freely until it is out.
+   The query: +0x00 the layer's + 0xf0, +0x08 the filter, +0x10 the material 0xffff, +0x14 the filter info 0, +0x18 the user
+   data 0, +0x20 0x00fb0001, +0x28 the flags (0; 8, the AI nodes' own unless asked otherwise, also hits from inside: from inside
+   Link's fallen body it met each of his parts, 12-17 lab fairy-n), +0x40 the start (doubles), +0x60 the way (doubles; w 1, the
+   most of it), +0x80 its inverse (floats, 3.4e38 for a 0; w its length). The collector is Havok's closest-hit one (its vtable
+   through the GOT at 0x84cbf440, + 0x10; its reset at + 0x28), set up as the nodes' own cast (f_804e9c00) sets it; its hit at
+   + 0x20: the normal at +0x00, the place (doubles) at +0x10, the share (double) at +0x28. The world: [[[0x84c9df00]] + 0xc0]
+   the physics' layers, + 0xc8 + 8 x layer one's, its hknpWorld at + 0xe0. On the game's thread at the gameplay camera's matrix
+   (a ModuleSystem worker), the query, collector and filter below the game's own stack. HOS_FAIRY_WALLS=0: through walls as
+   before; HOS_FAIRY_RAY_LAYER and HOS_FAIRY_RAY_INSIDE=1 (flags 8) for the lab; HOS_FAIRY_PROBE=1: its place, rays and hits
+   each second, the first bodies it meets, and at the start its floor and, over water, a fairy brought up out of it */
+#define FAIRY_CLOSEST_HIT_GOT 0x84cbf440ULL
+#define FAIRY_PHYSICS_GOT 0x84c9df00ULL
+#define FAIRY_OWNER_INFO_GOT 0x84cd79a0ULL   /* (the usual owner's + 0x88: its + 0x150 read in place, as the game's filter does) */
+#define FAIRY_SAY_YES 0x800219f0ULL          /* (mov w0, #1; ret) */
+static int fairy_rays, fairy_hits, fairy_passed;   /* (this flight's: HOS_FAIRY_PROBE's lines) */
+static uint32_t fairy_last_id;   /* (the body of the last ray's hit, and what it is: HOS_FAIRY_PROBE's lines) */
+static int fairy_last_kind, fairy_in_water;
+static int fairy_probe(void) {
+    static int on = -1;
+    if (on < 0) on = getenv("HOS_FAIRY_PROBE") != NULL;
+    return on;
+}
+static int fairy_heap(uint64_t a, uint64_t n) {
+    return a >= HOS_HEAP_BASE && a - HOS_HEAP_BASE < hos_heap_size && n <= hos_heap_size - (a - HOS_HEAP_BASE);
+}
+static uint64_t fairy_call(Ctx *c, uint64_t fn, uint64_t sp, uint64_t a0, uint64_t a1, uint64_t a2) {
+    const A64Fn f = fn ? a64_lookup(fn) : NULL;
+    if (!f) return ~0ULL;
+    const Ctx saved = *c;
+    c->x[31] = sp, c->x[0] = a0, c->x[1] = a1, c->x[2] = a2;
+    f(c);
+    const uint64_t r = c->x[0];
+    *c = saved;
+    return r;
+}
+/* (what a hit body is to the fairy, the first ones named: 0 solid, 1 passed through, 2 of no actor's (the water's). The hit names
+   its body (+0x58, the whole id: its serial in the top byte) and the body's user data (+0x78), the owner Phive gave it (a
+   record's + 0xb8, host/vr_physics.c). Passed through: an owner whose info, as the game's filter takes it (in place at + 0x150
+   for the usual kind, its + 0x88 otherwise), is none (a ragdoll's, 12-17 lab fairy-c), or has + 0xb bit 3 (not for queries), or
+   the layer (the word at + 8, bits 0-5) of Link's own body, 3 (12-17 lab fairy-h: his fallen body under the fairy and behind its
+   camera, layer words 0x1883 and 0x1643; the cavern's walls and floors were layers 6, 7, 8 and 14). No owner: the water's
+   (12-17 lab fairy-k, Zora's Domain) */
+static int fairy_body_kind(Ctx *c, uint64_t world, uint64_t hit, uint64_t sp) {
+    const uint32_t id = (uint32_t)recomp_load32(c, hit + 0x58);
+    uint64_t owner = recomp_load64(c, hit + 0x78);
+    if (!fairy_heap(owner, 0x158)) {   /* (else its record's) */
+        const uint64_t vt = recomp_load64(c, world), rec = vt ? fairy_call(c, recomp_load64(c, vt + 0x118), sp, world, id, 0) : 0;
+        owner = rec != ~0ULL && fairy_heap(rec, 0xc0) ? recomp_load64(c, rec + 0xb8) : 0;
+    }
+    const uint64_t owner_vt = fairy_heap(owner, 0x158) ? recomp_load64(c, owner) : 0;
+    uint64_t info = 0;
+    if (owner_vt) {
+        const uint64_t get = recomp_load64(c, owner_vt + 0x88);
+        info = get == recomp_load64(c, FAIRY_OWNER_INFO_GOT) ? recomp_load64(c, owner + 0x150) : fairy_call(c, get, sp, owner, 0, 0);
+        if (info == ~0ULL || !fairy_heap(info, 0x30)) info = 0;
+    }
+    const uint32_t layer = info ? (uint32_t)recomp_load32(c, info + 8) : 0;
+    const int kind = !owner_vt ? 2 : !info || (recomp_load8(c, info + 0xb) & 8) || (layer & 0x3f) == 3 ? 1 : 0;
+    if (fairy_probe()) {
+        static uint32_t named[16];
+        static int n_named;
+        int seen = 0;
+        for (int i = 0; i < n_named; i++) seen |= named[i] == id;
+        if (!seen && n_named < 16)
+            named[n_named++] = id, hos_log("netplay death: the fairy met body %#x: owner %#llx%s, layer word %#x%s", id, (unsigned long long)owner,
+                                           owner_vt ? "" : " (none: water)", layer, kind == 1 ? ": passed through" : "");
+    }
+    return kind;
+}
+static int fairy_ray(void *ctx, const double from[3], const double to[3], double *share, double normal[3]) {
+    static int off = -1, layer, inside;
+    if (off < 0) {
+        const char *e = getenv("HOS_FAIRY_WALLS");
+        off = e && e[0] == '0';
+        e = getenv("HOS_FAIRY_RAY_LAYER"), layer = e ? atoi(e) & 1 : 0;
+        e = getenv("HOS_FAIRY_RAY_INSIDE"), inside = e && e[0] == '1';
+        hos_log("netplay death: the fairy %s (Havok's ray cast, layer %d%s)",
+                off ? "flies through walls (HOS_FAIRY_WALLS=0)" : "keeps off walls", layer, inside ? ", hits from inside (flags 0)" : "");
+    }
+    if (off) return 0;
+    Ctx *c = (Ctx *)ctx;
+    const uint64_t got = recomp_load64(c, FAIRY_PHYSICS_GOT), physics = got ? recomp_load64(c, got) : 0;
+    const uint64_t layers = fairy_heap(physics, 0xc8) ? recomp_load64(c, physics + 0xc0) : 0;
+    const uint64_t obj = fairy_heap(layers, 0xd8) ? recomp_load64(c, layers + 0xc8 + 8 * (uint64_t)layer) : 0;
+    const uint64_t world = fairy_heap(obj, 0x140) ? recomp_load64(c, obj + 0xe0) : 0;
+    const uint64_t world_vt = fairy_heap(world, 8) ? recomp_load64(c, world) : 0;
+    const uint64_t cast_at = world_vt ? recomp_load64(c, world_vt + 0x448) : 0;
+    const uint64_t coll_vt = recomp_load64(c, FAIRY_CLOSEST_HIT_GOT), reset_at = coll_vt ? recomp_load64(c, coll_vt + 0x28) : 0;
+    if (!cast_at || !reset_at) return 0;   /* (no physics now: a map loading) */
+    const uint64_t frame = (c->x[31] - 0x800) & ~0x3fULL, query = frame + 0x200, coll = frame + 0x300, yes = frame + 0x480;
+    {   /* (our filter: its vtable just after it, every slot a yes) */
+        const uint64_t table = yes + 0x10, say_yes = FAIRY_SAY_YES;
+        memcpy(A64_PTR(yes), &table, 8);
+        for (int i = 0; i < 24; i++) memcpy(A64_PTR(table + 8 * (uint64_t)i), &say_yes, 8);
+    }
+    double start[3] = {from[0], from[1], from[2]};
+    const double way[3] = {to[0] - from[0], to[1] - from[1], to[2] - from[2]};
+    const double full = sqrt(way[0] * way[0] + way[1] * way[1] + way[2] * way[2]);
+    double done = 0;   /* (of the whole ray: passed through before this cast) */
+    if (!(full > 1e-6)) return 0;
+    for (int pass = 0; pass < 13; pass++) {   /* (Link's fallen body: a dozen parts about where the fairy starts) */
+        const double k = 1 - done;   /* (what is left of it) */
+        const double w[3] = {way[0] * k, way[1] * k, way[2] * k};
+        memset(A64_PTR(query), 0, 0xa0), memset(A64_PTR(coll), 0, 0x100);
+        const uint64_t first = recomp_load64(c, obj + 0xf0), material = 0xffff, user = 0;
+        const uint32_t kind = 0x00fb0001, flags = inside ? 8 : 0;
+        memcpy(A64_PTR(query), &first, 8), memcpy(A64_PTR(query + 0x08), &yes, 8);
+        memcpy(A64_PTR(query + 0x10), &material, 8), memcpy(A64_PTR(query + 0x18), &user, 8);
+        memcpy(A64_PTR(query + 0x20), &kind, 4), memcpy(A64_PTR(query + 0x28), &flags, 4);
+        const double origin[4] = {start[0], start[1], start[2], 0}, dir[4] = {w[0], w[1], w[2], 1.0};
+        memcpy(A64_PTR(query + 0x40), origin, sizeof origin), memcpy(A64_PTR(query + 0x60), dir, sizeof dir);
+        float inv[4];
+        for (int i = 0; i < 3; i++) {
+            const float d = (float)w[i];
+            inv[i] = (fpclassify(d) == FP_ZERO || fpclassify(d) == FP_SUBNORMAL) ? 3.40282e38f : 1.0f / d;
+        }
+        inv[3] = (float)(full * k);
+        memcpy(A64_PTR(query + 0x80), inv, sizeof inv);
+        const uint64_t table = coll_vt + 0x10, early = 0x43effffe00000000ULL, none = 0xffff;
+        memcpy(A64_PTR(coll), &table, 8), memcpy(A64_PTR(coll + 0x10), &early, 8);
+        memcpy(A64_PTR(coll + 0x68), &none, 8), memcpy(A64_PTR(coll + 0x90), &none, 8);
+        fairy_call(c, reset_at, frame, coll, 0, 0);
+        fairy_call(c, cast_at, frame, world, query, coll);
+        fairy_rays++;
+        if (!recomp_load32(c, coll + 0xc)) return 0;
+        double s;
+        memcpy(&s, A64_PTR(coll + 0x20 + 0x28), sizeof s);
+        if (!isfinite(s)) return 0;
+        s = fmin(1.0, fmax(0.0, s));
+        const double at = done + s * k;   /* (of the whole ray) */
+        fairy_last_id = (uint32_t)recomp_load32(c, coll + 0x20 + 0x58);
+        const int body = fairy_last_kind = fairy_body_kind(c, world, coll + 0x20, frame);
+        if (body == 2 && s * k * full < 1e-3) {   /* (under the water: met at once from under it, so free until out of it) */
+            fairy_in_water++;
+            return 0;
+        }
+        if (pass < 12 && body == 1) {
+            fairy_passed++;
+            done = fmin(1.0, at + 0.02 / full);
+            if (done >= 1.0) return 0;
+            for (int i = 0; i < 3; i++) start[i] = from[i] + way[i] * done;
+            continue;
+        }
+        float n[3];
+        memcpy(n, A64_PTR(coll + 0x20), sizeof n);
+        for (int i = 0; i < 3; i++) normal[i] = isfinite(n[i]) ? n[i] : 0;
+        *share = at;
+        fairy_hits++;
+        return 1;
+    }
+    return 0;
+}static int oot_fairy_view(Ctx *c, uint64_t view, uint64_t out) {
     int hos_oot_fairy_input(double in[4], int *up, int *fast);
     uint64_t oot_link_actor(void);
     int oot_link_pos(float xyz[3]);
     void oot_hide_link(uint64_t actor);
     static int flying;
-    static double pos[3], yaw, pitch;
-    static int64_t last, began;
+    static double pos[3], yaw, pitch, cam_d;
+    static int64_t last, began, probe_at;
     double in[4];
     int up = 0, fast = 0;
     if (!hos_oot_fairy_input(in, &up, &fast)) return fairy_flying = flying = 0;
@@ -2908,7 +3069,27 @@ static int oot_fairy_view(Ctx *c, uint64_t view, uint64_t out) {
         yaw = atan2(eye[0] - target[0], eye[2] - target[2]), pitch = 0.25;
         if (!oot_link_pos(feet)) memcpy(feet, (float[3]){(float)target[0], (float)target[1], (float)target[2]}, sizeof feet);
         pos[0] = feet[0], pos[1] = feet[1] + 1.0, pos[2] = feet[2], flying = 1, last = began = now;
+        cam_d = -1, fairy_rays = fairy_hits = fairy_passed = fairy_in_water = 0, probe_at = now;
         hos_log("netplay death: the fairy from %.2f %.2f %.2f", pos[0], pos[1], pos[2]);
+        if (fairy_probe()) {
+            const double down[3] = {pos[0], pos[1] - 5.0, pos[2]};
+            double share = 1, n[3] = {0, 0, 0};
+            if (fairy_ray(c, pos, down, &share, n)) {
+                hos_log("netplay death: the fairy's ray down: a floor %.2f m below (normal %.2f %.2f %.2f, body %#x)", share * 5.0, n[0], n[1], n[2], fairy_last_id);
+                const double floor_y = pos[1] - share * 5.0, under[3] = {pos[0], floor_y - 1.0, pos[2]}, over[3] = {pos[0], floor_y + 1.0, pos[2]};
+                const int water = fairy_last_kind == 2;
+                double s2 = 1, n2[3] = {0, 0, 0};
+                if (fairy_ray(c, under, over, &s2, n2))
+                    hos_log("netplay death: the fairy's ray up from 1 m under it: a hit %.2f m up (normal %.2f %.2f %.2f, body %#x)", s2 * 2.0, n2[0], n2[1], n2[2], fairy_last_id);
+                else hos_log("netplay death: the fairy's ray up from 1 m under it: nothing");
+                if (water) {   /* (a fairy 1 m under that water, moved 2 m up: out of it) */
+                    double t[3] = {pos[0], floor_y - 1.0, pos[2]};
+                    const double up2[3] = {0, 2.0, 0};
+                    oot_fairy_move(fairy_ray, c, t, up2);
+                    hos_log("netplay death: a fairy 1 m under that water, moved 2 m up, ends %.2f m above it", t[1] - floor_y);
+                }
+            } else hos_log("netplay death: the fairy's ray down: nothing within 5 m");
+        }
     }
     const double dt = now - last > 0 && now - last < 100000000 ? (now - last) * 1e-9 : 0;
     last = now;
@@ -2917,9 +3098,10 @@ static int oot_fairy_view(Ctx *c, uint64_t view, uint64_t out) {
                  ly = fabs(in[1]) > dz ? in[1] : 0;
     yaw -= 2.2 * dt * rx, pitch = fmax(-1.2, fmin(1.3, pitch - 1.5 * dt * ry));
     const double speed = (fast ? 14.0 : 3.0) * dt, sy = sin(yaw), cy = cos(yaw);
-    {   /* (ahead: the way the camera looks, its height too; aside level) */
+    {   /* (ahead: the way the camera looks, its height too; aside level; along what it meets: host/oot_fairy_move.h) */
         const double cp0 = cos(pitch), sp0 = sin(pitch);
-        pos[0] += speed * (lx * cy - ly * cp0 * sy), pos[1] += speed * -ly * sp0, pos[2] += speed * (-lx * sy - ly * cp0 * cy);
+        const double move[3] = {speed * (lx * cy - ly * cp0 * sy), speed * -ly * sp0, speed * (-lx * sy - ly * cp0 * cy)};
+        oot_fairy_move(fairy_ray, c, pos, move);
         (void)up;
     }
     if (actor) oot_hide_link(actor);
@@ -2930,9 +3112,21 @@ static int oot_fairy_view(Ctx *c, uint64_t view, uint64_t out) {
     const double at[3] = {pos[0], pos[1] + bob, pos[2]};
     for (int i = 0; i < 3; i++) fairy_at[i] = (float)at[i];
     fairy_flying = 1;
-    /* (the camera: behind the fairy along the yaw, raised by the pitch) */
+    /* (the camera: behind the fairy along the yaw, raised by the pitch; brought in before a wall comes between them) */
     const double dist = 3.0, cp = cos(pitch), sp = sin(pitch);
-    const double eye[3] = {at[0] + dist * cp * sy, at[1] + dist * sp + 0.4, at[2] + dist * cp * cy};
+    double eye[3] = {at[0] + dist * cp * sy, at[1] + dist * sp + 0.4, at[2] + dist * cp * cy};
+    {   /* (its room measured from where the fairy flies, not its float: the float's 10 cm moved a grazing wall's hit up and down,
+           and the camera with it, 12-17 lab fairy-q) */
+        const double v[3] = {eye[0] - at[0], eye[1] - at[1], eye[2] - at[2]}, full = oot_fairy_len(v);
+        const double eye_still[3] = {pos[0] + v[0], pos[1] + v[1], pos[2] + v[2]};
+        cam_d = oot_fairy_camera_ease(cam_d, oot_fairy_camera_room(fairy_ray, c, pos, eye_still), dt);
+        if (full > 1e-6)
+            for (int i = 0; i < 3; i++) eye[i] = at[i] + v[i] / full * cam_d;
+    }
+    if (fairy_probe() && now - probe_at >= 1000000000LL)
+        probe_at = now, hos_log("netplay death: the fairy at %.2f %.2f %.2f, the camera %.2f m back: %d rays, %d hits, %d passed through, "
+                                "%d in water (sticks %.2f %.2f %.2f %.2f)", pos[0], pos[1], pos[2], cam_d, fairy_rays, fairy_hits, fairy_passed,
+                                fairy_in_water, in[0], in[1], in[2], in[3]);
     const double fx = at[0] - eye[0], fy = at[1] - eye[1], fz = at[2] - eye[2];
     const double vyaw = atan2(-fx, -fz), vpitch = atan2(-fy, hypot(fx, fz));
     const double s1 = sin(vyaw), c1 = cos(vyaw), s2 = sin(vpitch), c2 = cos(vpitch);
