@@ -63,8 +63,11 @@ static uint8_t guest[0x4000];
 #define MOD 0x1000u
 static void hos_log(const char *fmt, ...) { (void)fmt; }
 int rx_option(int id, int otherwise) { (void)id; return otherwise; }
-static int vr_holds_time(void) { return 0; }   /* ((Triforce VR) host/vr_game.c: no headset here) */
+static int holds_now;   /* ((Triforce VR) host/vr_game.c vr_holds_time: Stereo Balanced's hold, the "hold" modes alone) */
+static int vr_holds_time(void) { return holds_now; }
 static void vr_update_step(double s) { (void)s; }
+static int64_t now = 1000000000LL;
+int64_t hos_now_ns(void) { return now; }   /* ((Triforce VR, 12-18) nn_vi.c hos_vi_hold_turn: an update's turn, when */
 int hos_ini_option(const char *key, int otherwise) { (void)key; return otherwise; }
 enum { HOS_OPT_DISPLAY_CAP = 60 };   /* (gpu/vk/vk_api.h: Monitor's rate, tests/test_fps_cap_monitor.py) */
 enum { HOS_OPT_FPS_CAP_ROW = 342 };   /* ((Triforce) gpu/vk/vk_api.h: the cap's row in play, host/nn_vi.c fps_row_asked) */
@@ -99,7 +102,6 @@ static float lifted_step(float base, float nominal) {
     memcpy(&r, &_v, 4);
     return r;
 }
-static int64_t now = 1000000000LL;
 static float frames(int n, double seconds) {   /* (n presents that far apart: the seconds the hook is given, 0 when off) */
     float f;
     uint32_t bits;
@@ -139,6 +141,29 @@ int main(int argc, char **argv) {
         pace_period_ns = 1000000000LL / 60;
         frames(60, 1.0 / 60);
         for (int i = 0; i < 2000; i++) CHECK(frames(1, (1.0 + (i % 3 - 1) * 0.012) / 60) == 0.0f && *rate == 60);
+    } else if (!strncmp(mode, "hold", 4)) {
+        /* ((Triforce VR, 12-18) Stereo Balanced's hold: the updates alternate the shortest step and the two frames' time. An
+           update's camera (hos_vi_hold_turn: the update has read the kind handed over) hands the other kind over at once, and the
+           presents hand the same kind over again while the updates turn it; without a turn for 250 ms, and with
+           HOS_VR_HOLD_BY_UPDATE=0 ("hold by presents"), it is turned at each present as before. Turned at each present, two
+           presents between two updates gave the second the first's kind (with Threaded rendering: the eyes' pictures out of turn) */
+        const int by = !strcmp(mode, "hold");
+        const double s = 1.0 / 120, held = 1.0 / 240, two = 2 * s - held;
+        frames(72, s);
+        holds_now = 1;
+        CHECK(near(frames(1, s), s) && near(frames(1, s), held) && near(frames(1, s), two));   /* (no turn yet: at each present) */
+        hos_vi_hold_turn();   /* an update has read the two frames' time */
+        CHECK(near(frames(0, s), by ? held : two));
+        CHECK(near(frames(1, s), held) && near(frames(1, s), by ? held : two));   /* (two presents before the next update) */
+        hos_vi_hold_turn();   /* it has read the held one */
+        CHECK(by ? near(frames(0, s), two) && near(frames(1, s), two) && near(frames(1, s), two) : 1);
+        frames(40, s);   /* (a third of a second without a turn: at each present again) */
+        const float x = frames(1, s), y = frames(1, s);
+        CHECK((near(x, held) && near(y, two)) || (near(x, two) && near(y, held)));
+        holds_now = 0;
+        CHECK(near(frames(1, s), s));
+        hos_vi_hold_turn();   /* (the hold off: an update hands nothing over) */
+        CHECK(near(frames(0, s), s));
     } else {   /* (HOS_FPS_STEP=0, or a lift without the hook: the rate up to the cap, as before) */
         CHECK(frames(10, 1.0 / 120) == 0.0f && *rate == 120 && *limit == 120);
         CHECK(lifted_step(60.0f, 60.0f) == 1.0f);
@@ -198,8 +223,19 @@ def main():
               "a second run left one divide's hook from the first")
 
     vi = (ROOT / "host" / "nn_vi.c").read_text(encoding="utf-8")
-    host = "\n".join(block(vi, m) for m in ("static float text_scale(", "static int fps_cap_of(", "static int fps_max(void) {", "static int pace_fps(void) {",
-                                                "static int step_most(", "static int realtime_rate(", "static void realtime_step("))
+    # ((Triforce VR, 12-18) Stereo Balanced's hold between realtime_rate and realtime_step: the step's hand-over and the hold
+    # the game's updates turn, host/vr_game.c hos_vr_camera turning it at each update's camera)
+    hold = vi[vi.index("/* (realtime_step's step for the game's threads"):vi.index("static void realtime_step(")]
+    check("void hos_vi_hold_turn(void) {" in hold and 'getenv("HOS_VR_HOLD_BY_UPDATE")' in hold,
+          "nn_vi.c has no hold turned by the game's updates")
+    game = (ROOT / "host" / "vr_game.c").read_text(encoding="utf-8")
+    check("if (took > 0) hos_vi_hold_turn();" in block(game, "void hos_vr_camera(Ctx *c) {"),
+          "host/vr_game.c does not turn the hold at each update's camera")
+    check("| `HOS_VR_HOLD_BY_UPDATE=0`" in (ROOT / "docs" / "development.md").read_text(encoding="utf-8"),
+          "docs/development.md has no row for HOS_VR_HOLD_BY_UPDATE")
+    host = "\n".join([block(vi, m) for m in ("static float text_scale(", "static int fps_cap_of(", "static int fps_max(void) {",
+                                             "static int pace_fps(void) {", "static int step_most(", "static int realtime_rate(")]
+                     + [hold, block(vi, "static void realtime_step(")])
     fixture = FIXTURE.replace("@HOST@", host).replace("@HOOK@", "\n".join(oot_patches.STEP_HOOK.split("\n")[:2]))
     with tempfile.TemporaryDirectory(prefix="cap-step-") as tmp:
         c = Path(tmp) / "fixture.c"
@@ -208,13 +244,16 @@ def main():
         subprocess.run([a.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(ROOT / "host"), str(c), "-o", str(exe), "-lm"],
                        check=True)
         for mode, cap, step in (("cap 120", "120", None), ("cap 60", None, None), ("step off", "120", "0"), ("no hook", "120", None),
-                                ("steady 120", "120", None), ("steady 60", None, None)):
+                                ("steady 120", "120", None), ("steady 60", None, None), ("hold", "120", None),
+                                ("hold by presents", "120", None)):
             env = {k: v for k, v in os.environ.items() if not k.startswith("HOS_")}
             if cap:
                 env["HOS_FPS_MAX"] = cap
             if step:
                 env["HOS_FPS_STEP"] = step
             env["HOS_STEP_STEADY"] = "1" if mode.startswith("steady") else "0"   # (on by default since 11-15: the old modes ask for the old step)
+            if mode == "hold by presents":
+                env["HOS_VR_HOLD_BY_UPDATE"] = "0"
             subprocess.run([str(exe), mode], env=env, check=True)
 
 

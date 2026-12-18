@@ -153,10 +153,9 @@ int vk_xr_active(void);
 // the VR row is on in the options file (read from the file: before the menu has it)
 int vk_xr_row_on(void);
 /* ((Triforce VR) a headset found (the instance and its system made): known from the instance's making on, before the GPU is picked.
-   While one is, Threaded rendering and the parts at the game's render passes are off (vk_main.cpp threaded_choice, vk_replay.cpp
-   pass_end_parts): the eyes' pictures flash now and then with them */
+   While one is, the parts at the game's render passes are off (vk_replay.cpp pass_end_parts) */
 int vk_xr_headset(void);
-int vk_xr_stereo_eyes_apart(void);   /* ((Triforce VR) Stereo Balanced or Accurate: Threaded rendering off with a headset then */
+int vk_xr_stereo_eyes_apart(void);   /* ((Triforce VR) Stereo Balanced or Accurate (vk_draw.cpp xr_hold_on, with RX_VK_XR_HOLD=1) */
 /* ((Triforce VR) the camera update whose place a scene camera has (its count), -1 none */
 int64_t vk_xr_camera_frame(const double at[3]);
 // the Insert menu's VR rows (vk_menu.cpp) by key ("VR_VIEW"): the value as text, "" for none

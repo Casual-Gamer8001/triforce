@@ -48,9 +48,10 @@ def main():
     ap.add_argument('--source', type=Path, default=ROOT)
     args = ap.parse_args()
     text = (args.source / 'gpu/vk/vk_replay.cpp').read_text(encoding='utf-8')
-    start = text.find('if (src && framelog_on() && !log_window) {')
+    anchor = 'if (src && framelog_on() && !log_window && !(framelog_xr_on() && vk_xr_active())) {'   # (the headset's picture apart: RX_VK_FRAMELOG_XR)
+    start = text.find(anchor)
     if start < 0:
-        raise SystemExit('FAIL: FrameLog capture block not found: if (src && framelog_on() && !log_window)')
+        raise SystemExit('FAIL: FrameLog capture block not found: ' + anchor)
     capture = re.sub(r'/\*.*?\*/|//[^\n]*', '', text[start:], flags=re.S)
     pos, depth = capture.index('{') + 1, 1
     while pos < len(capture) and depth:

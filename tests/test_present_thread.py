@@ -178,7 +178,7 @@ def check_source():
           "present_image does not wait for the present before as its first step under its lock")
     # everything the picture is made of recorded and submitted on the presenting thread, before the hand-off
     check(before(image, "vkWaitForFences(dev.device, 1, &f.done", "vkAcquireNextImageKHR(", "blit_crop_to_rect(f.cmd",
-                 "if (src && framelog_on() && !log_window)", "menu_record(f.cmd, index", "dlssg::frame(f.cmd", "vkEndCommandBuffer(f.cmd)",
+                 "if (src && framelog_on() && !log_window && !(framelog_xr_on() && vk_xr_active()))", "menu_record(f.cmd, index", "dlssg::frame(f.cmd", "vkEndCommandBuffer(f.cmd)",
                  "reflex_submit_ends();", "res = vkQueueSubmit2(dev.queue, 1, &si, f.done);", "const PresentOut out{index, smooth_mine, check_ticket, present_check_frame, dev.swap_generation, f.done, antilag_frame()};",
                  "if (present_thread_wanted()) {", "qk.unlock();\n        return present_thread_hand(out);", "present_out(out, qk, false);"),
           "the blit, the overlays, the copies or Reflex's submit marker are not all on the queue before the hand-off")

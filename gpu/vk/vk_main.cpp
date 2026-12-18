@@ -286,12 +286,13 @@ const threaded::Choice& threaded_choice() {
     static const threaded::Choice choice = [] {
         menu_init();
         const int env = threaded::from_env(getenv("RX_VK_THREADED"));
-        // ((Triforce VR) with a headset, Off whatever the row says (vk_xr.h vk_xr_headset): the pictures flash now and then with the
-        // render thread, in every stereo mode (a frame's memory as handed over, before the game wrote all of it: vk_draw.cpp
-        // xr_cam_hold_fix). Without one (flat play, VR's fall back to the window) as the row says
-        const bool vr = env < 0 && vk_xr_headset();
-        if (vr) logf("vk: Threaded rendering off with a VR headset (RX_VK_THREADED overrides)");
-        const int setting = env >= 0 ? env : vr ? threaded::OFF : opts.threaded_rendering;
+        // ((Triforce VR, 12-18) with a VR headset as the row says, in every stereo mode (Off whatever the row said until 12-17: the
+        // pictures flashed and jumped back with the render thread). A present went out before its frame's last work with a headset
+        // (async_rules.h 5b); Accurate's camera and uniforms read live were partly the next frame's (now RX_VK_XR_HOLD=1 alone,
+        // vk_draw.cpp xr_hold_on); and Stereo Balanced's hold of the game's time was turned at each present, which with the render
+        // thread came after the next update had read its step at times, so its eyes went out of turn (host/nn_vi.c
+        // hos_vi_hold_turn: turned at each update now)
+        const int setting = env >= 0 ? env : opts.threaded_rendering;
         const unsigned cores = setting == threaded::AUTO ? process_physical_cores() : 0;
         const char* capture = getenv("RX_VK_CAPTURE");
         const char* unsafe = capture && atoi(capture) == 0                               ? "RX_VK_CAPTURE=0"

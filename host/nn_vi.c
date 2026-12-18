@@ -717,6 +717,65 @@ static int realtime_rate(double ratio, int maximum, double *carry) {
     if (*carry < -4.0) *carry = -4.0;
     return fps;
 }
+/* (realtime_step's step for the game's threads: its seconds bounded as the timed step is, then handed over) */
+static float step_bounded(double given, double shortest, int frozen) {
+    return (float)(given > step_most() / 60.0 ? step_most() / 60.0 : given < shortest && !frozen ? shortest : given);
+}
+static void step_hand_over(float f) {
+    uint32_t bits;
+    memcpy(&bits, &f, 4);
+    __atomic_store_n(&hos_frame_seconds_bits, bits, __ATOMIC_RELAXED);   /* (read by the game's threads) */
+    vr_update_step(f);
+}
+/* ((Triforce VR) Stereo Balanced's hold of the game's time: one update steps the shortest step and the next the two frames' time,
+   so the two eyes in turn are drawn at one moment of the game (gpu/vk/vk_xr.cpp vk_xr_camera: the held update draws the right
+   eye). handed: the kind of step handed over last (1 held); owed: what the last held one was not given, for the one after it;
+   secs, shortest: realtime_step's last frame time and shortest step; on: the hold is on (realtime_step's last).
+   ((Triforce VR, 12-18) Turned by the game's updates (hos_vi_hold_turn, from host/vr_game.c at each update of the camera that
+   shows), and at each present only while no update has turned it for 250 ms (HOS_VR_HOLD_BY_UPDATE=0: at each present always,
+   as before); a present hands the same kind over again, with its frame time. An update reads its step early, before its camera
+   (the game's own step, the float f_83b6ea90 writes at 0x84d61fc8, and the frame's step f_80706be0 adds to the game clock after
+   the camera), so at its camera it has read the kind handed over, and the next update reads what is handed over then. Turned at
+   each present, an update read the kind the one before it had now and then: with Threaded rendering the game's present of a
+   frame comes after the next update has read its step at times (the 12-18 lab's timeline), and two or three updates in a row
+   were held, or not held, their eyes' pictures out of turn (190 of 513 in 10 s at Kokiri Forest, none without the render
+   thread). busy: the lock of the two threads (a spin: held for a few lines at a time, and portable for the checks that cut
+   realtime_step out: tests/test_frame_rate_cap_step.py) */
+static struct {
+    int busy, on, handed;
+    double owed, secs, shortest;
+    int64_t turned_at;   /* (hos_now_ns of an update's last turn, 0 none) */
+} hold = {0, 0, 1, 0, 0, 0, 0};
+static void hold_take(void) {
+    while (__atomic_exchange_n(&hold.busy, 1, __ATOMIC_ACQUIRE)) {
+    }
+}
+static void hold_give(void) { __atomic_store_n(&hold.busy, 0, __ATOMIC_RELEASE); }
+static int hold_by_update(void) {
+    static int on = -1;   /* (read by the game's threads) */
+    int v = __atomic_load_n(&on, __ATOMIC_RELAXED);
+    if (v < 0) {
+        const char *e = getenv("HOS_VR_HOLD_BY_UPDATE");
+        v = !(e && *e && atoi(e) == 0);
+        __atomic_store_n(&on, v, __ATOMIC_RELAXED);
+    }
+    return v;
+}
+/* (hold taken) the step of that kind: its seconds, what a held one owes noted */
+static double hold_hand(int held) {
+    if (held) hold.owed = hold.secs - hold.shortest;
+    hold.handed = held;
+    return held ? hold.shortest : hold.secs + hold.owed;
+}
+/* ((Triforce VR, 12-18) host/vr_game.c hos_vr_camera, once an update while the step is the host's: the update has read the
+   kind handed over, so the other is handed over now for the next one, with the frame time realtime_step had last */
+void hos_vi_hold_turn(void) {
+    if (!hold_by_update()) return;
+    hold_take();
+    hold.turned_at = hos_now_ns();
+    if (hold.on && hold.secs > 0) step_hand_over(step_bounded(hold_hand(!hold.handed), hold.shortest, 0));
+    hold_give();
+}
 static void realtime_step(int64_t now) {
     int rx_option(int id, int otherwise);
     /* ((Triforce, 11-26) the menu's Render resolution Auto as applied: 1 Auto (the game's dynamic path), 0 a fixed scale, -1
@@ -868,7 +927,10 @@ static void realtime_step(int64_t now) {
     if (!rx_option(0, 1) && pace == 60) {
         /* (a movie's 240 pacing left the timed step (1/240 s) there: the game's own step again, or the game ran at a quarter
            of its speed at a full 60 fps after the first movie, 0.7.0 "extreme slowmo") */
+        hold_take();
+        hold.on = 0;   /* ((Triforce VR, 12-18) no update hands a step over in its place: hos_vi_hold_turn */
         __atomic_store_n(&hos_frame_seconds_bits, 0, __ATOMIC_RELAXED);
+        hold_give();
         int *slot = (int *)GP(mod + 0x2c8);
         if (*slot >= 15 && *slot <= 60) *slot = 60;
         return;
@@ -937,28 +999,26 @@ static void realtime_step(int64_t now) {
     if (timed) {
         const double secs = secs_avg;
         double given = secs;
-        {   /* ((Triforce VR) Stereo Balanced: the updates alternate, one stepping the shortest step and the next the two frames'
-               time, so the two eyes in turn are drawn at one moment of the game) */
-            static int held;
-            static double owed;
-            if (frozen) {
-                held = 0, owed = 0, given = 1.0 / 4000.0;
-            } else if (holds) {
-                if (held) owed = secs - shortest, given = shortest;
-                else given = secs + owed, owed = 0;
-                held ^= 1;
-            } else {
-                held = 0, owed = 0;
-            }
+        /* ((Triforce VR) Stereo Balanced: the updates alternate, one stepping the shortest step and the next the two frames'
+           time (hold, above: the same kind handed over again while the game's updates turn it, turned here without them) */
+        hold_take();
+        hold.secs = secs, hold.shortest = shortest, hold.on = holds && !frozen;
+        if (frozen) {
+            hold.handed = 1, hold.owed = 0, given = 1.0 / 4000.0;
+        } else if (holds) {
+            const int turned = hold_by_update() && hold.turned_at && now - hold.turned_at < 250000000LL;
+            given = hold_hand(turned ? hold.handed : !hold.handed);
+        } else {
+            hold.handed = 1, hold.owed = 0;
         }
-        const float f = (float)(given > step_most() / 60.0 ? step_most() / 60.0 : given < shortest && !frozen ? shortest : given);
-        uint32_t bits;
-        memcpy(&bits, &f, 4);
-        __atomic_store_n(&hos_frame_seconds_bits, bits, __ATOMIC_RELAXED);   /* (read by the game's threads) */
-        vr_update_step(f);
+        step_hand_over(step_bounded(given, shortest, frozen));
+        hold_give();
     } else {
+        hold_take();
+        hold.on = 0;
         __atomic_store_n(&hos_frame_seconds_bits, 0, __ATOMIC_RELAXED);
         vr_update_step(-1);
+        hold_give();
     }
     const double ratio = secs_avg * 60.0;
     int *slot = (int *)GP(mod + 0x2c8);

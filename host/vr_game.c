@@ -1237,6 +1237,7 @@ static double update_seconds(void) {
     return ok ? moved / 60.0 : step_seconds;
 }
 void vr_update_step(double seconds) { step_seconds = seconds; }
+void hos_vi_hold_turn(void);   /* ((Triforce VR, 12-18) nn_vi.c: Stereo Balanced's hold turned by the updates */
 /* ((Triforce VR) Stereo Balanced's hold of the game's time (one update a shortest step, the next the two frames' time) let go
    while the game moves Link along a path of its own and for a second after: a block grabbed, pushed or pulled, a door, a
    climb, a ladder, a ledge. Its odd steps through those put him metres away as they ended (behind him or into the block,
@@ -1406,7 +1407,13 @@ void hos_vr_camera(Ctx *c) {
                 for (int i = 0; i < 3; i++) pos[i] = at[i] + v[i] * (want / len);
         }
     }
-    x->update_step(step_seconds < 0 ? -1 : update_seconds());
+    {   /* ((Triforce VR, 12-18) the step the update before took by the game clock (it adds this update's after the camera): for
+           the eyes (vk_xr.cpp vk_xr_camera); and Stereo Balanced's hold turned, the next update given the other kind of step
+           than this one read (nn_vi.c hos_vi_hold_turn) */
+        const double took = step_seconds < 0 ? -1 : update_seconds();
+        x->update_step(took);
+        if (took > 0) hos_vi_hold_turn();
+    }
     if (x->body_tilt) x->body_tilt(fp_eye && g_tilt_on ? g_tilt : NULL);   /* ((Triforce VR) the view tilted with his chest */
     if (!x->camera(pos, at, up, fp_eye)) return;
     for (int i = 0; i < 3; i++) set_d(c, i, pos[i]), set_d(c, 3 + i, at[i]), set_s(c, up_reg[i], up[i]);

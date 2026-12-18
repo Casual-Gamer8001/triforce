@@ -19282,9 +19282,16 @@ bool xr_live_sub_now() { return xr_live_value && xr_live_value == vk_replay_valu
 void xr_live_note() { xr_live_value = vk_replay_value_now(); }
 static float xr_fresh_from[12], xr_fresh_to[12];   // (the last camera put right: its stale view and the fresh one, for the scene's)
 static bool xr_fresh_any = false;
-// ((Triforce VR) Stereo Balanced and Accurate alone, whose eyes' pictures need it (with the render thread, which is off for them now:
-// vk_main.cpp threaded_choice); Performant's one picture runs on the frames as handed over (its HUD in the scene's submission)
-bool xr_hold_on() { return vk_xr_active() && vk_replay_async_on() && vk_xr_stereo_eyes_apart(); }
+// ((Triforce VR) Stereo Balanced and Accurate alone, whose eyes' pictures need it; Performant's one picture runs on the frames as
+// handed over (its HUD in the scene's submission)
+// ((Triforce VR, 12-17) and only with RX_VK_XR_HOLD=1: the camera's update is never found at its place (vk_xr_camera_frame asks for
+// it within 0.1 mm, and a camera block's view floats miss that at the world's sizes: the 12-17 probe found none at any bind), so
+// xr_cam_hold_fix never took the live camera, while the uniforms read live from the scene's camera on are partly the next frame's:
+// Accurate with the render thread flashed 12 times in 150 s with them, once without (3 without the thread)
+bool xr_hold_on() {
+    static const bool on = getenv("RX_VK_XR_HOLD") && atoi(getenv("RX_VK_XR_HOLD")) == 1;
+    return on && vk_xr_active() && vk_replay_async_on() && vk_xr_stereo_eyes_apart();
+}
 int64_t xr_cam_frame_of(const float* v) {
     double at[3];   // (its place: -R^T t, as vk_xr_scene_camera)
     for (int c = 0; c < 3; c++) at[c] = -((double)v[c] * v[3] + (double)v[4 + c] * v[7] + (double)v[8 + c] * v[11]);

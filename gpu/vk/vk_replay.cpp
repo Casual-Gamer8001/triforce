@@ -5833,7 +5833,7 @@ int64_t wait_hold_pause_ns() {
     return v;
 }
 double st_stopped_max_ms;
-extern int64_t st_present_waits, st_present_waits_out;
+extern int64_t st_present_waits, st_present_waits_out, st_present_wait_submits;
 bool event_waits_on() {
     static const bool v = !getenv("RX_VK_EVENT_WAITS") || atoi(getenv("RX_VK_EVENT_WAITS")) != 0;
     return v;
@@ -6013,8 +6013,8 @@ void log_order_stats() {
              "after a wake or from a waiting thread, %lld of them let stopped work on", (long long)st_wake_sets.load(std::memory_order_relaxed),
              (long long)st_wake_looks, (long long)st_wake_resumes);
     if (st_present_waits)
-        logf("vk: presents that waited for their frame's signal: %lld (%lld in vain)", (long long)st_present_waits,
-             (long long)st_present_waits_out);
+        logf("vk: presents that waited for their frame's signal: %lld (%lld in vain; %lld submissions replayed meanwhile)",
+             (long long)st_present_waits, (long long)st_present_waits_out, (long long)st_present_wait_submits);
     if (hold_stats.holds.load(std::memory_order_relaxed)) {   // ((Triforce, THREAD-11) wait_hold.h)
         char line[512];
         wait_hold::describe(hold_stats, wait_hold_pause_ns(), line, sizeof line);
@@ -9630,6 +9630,14 @@ bool framelog_window_ok() {
     }
     return ok;
 }
+/// ((Triforce VR, 12-17) RX_VK_FRAMELOG_XR=1, with the frame log and a headset: the headset's left picture as VR's present makes it
+/// (vk_xr.cpp vk_xr_capture, framelog_xr_box) is logged instead of the game's: what the headset shows, not the window; =2 the right
+/// eye's where a present has one
+bool framelog_xr_on() {
+    static const bool v = getenv("RX_VK_FRAMELOG_XR") && atoi(getenv("RX_VK_FRAMELOG_XR")) != 0;
+    return v;
+}
+int framelog_xr_slot = -1;   // (present_image's log slot while vk_xr_capture records into its command buffer)
 void framelog_collect(int slot) {
     LogSlot& l = log_slots[slot];
     if (!l.used) return;
@@ -9723,6 +9731,22 @@ void framelog_collect(int slot) {
     framelog_enqueue(std::move(rec));
 }
 } // namespace
+/// ((Triforce VR, 12-17) RX_VK_FRAMELOG_XR=1: the headset's left picture (vk_xr.cpp's box for this present, in layout) logged in
+/// this present's slot, in the command buffer present_image records (vk_framelog_xr_box); the box left in its layout
+void framelog_xr_box(VkCommandBuffer cb, VkImage img, VkImageLayout layout, uint32_t w, uint32_t h) {
+    if (framelog_xr_slot < 0 || !cb || !img || !w || !h || !framelog_xr_on() || !framelog_on()) return;
+    static uint32_t xseq;
+    LogSlot& l = log_slots[framelog_xr_slot];
+    image_barrier(cb, img, layout, VK_IMAGE_LAYOUT_GENERAL);   // (blit_crop reads GENERAL)
+    image_barrier(cb, log_image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    blit_crop(cb, img, w, h, nullptr, log_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, kLogW, kLogH);
+    image_barrier(cb, log_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    const VkBufferImageCopy c{0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {kLogW, kLogH, 1}};
+    vkCmdCopyImageToBuffer(cb, log_image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, l.buf, 1, &c);
+    capture_host_read_barrier(cb, l.buf, (VkDeviceSize)kLogW * kLogH * 4);
+    image_barrier(cb, img, VK_IMAGE_LAYOUT_GENERAL, layout);
+    l.used = true, l.at = host->now_ns(), l.seq = xseq++, l.kind = 0;
+}
 std::atomic<uint32_t> present_kind{0};   // (vk_framegen.cpp: 1 while a made frame goes out)
 
 namespace {
@@ -10414,7 +10438,7 @@ void present_image(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkI
     // picture the blit read. Where the swapchain's images cannot be read (no transfer source, no blit from their format): the
     // picture, as without it)
     const bool log_window = src && framelog_on() && framelog_window_ok();
-    if (src && framelog_on() && !log_window) {
+    if (src && framelog_on() && !log_window && !(framelog_xr_on() && vk_xr_active())) {
         static uint32_t seq;
         LogSlot& l = log_slots[log_slot];
         image_barrier(f.cmd, log_image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
@@ -10520,7 +10544,9 @@ void present_image(VkImage src, uint32_t sw, uint32_t sh, const int crop[4], VkI
         dst_layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
         const PresentSourceRect pr = present_source_rect(sw, sh, crop);
         const int pic[4] = {(int)pr.x, (int)pr.y, src ? (int)pr.w : 0, src ? (int)pr.h : 0};
+        framelog_xr_slot = log_slot;   // ((Triforce VR) RX_VK_FRAMELOG_XR: the headset's picture into this present's slot)
         vk_xr_capture(f.cmd, dst, dev.swap_extent, dev.swap_format, src, VK_IMAGE_LAYOUT_GENERAL, pic, &xr_sig);
+        framelog_xr_slot = -1;
     }
     image_barrier(f.cmd, dst, dst_layout, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     dlssg::frame(f.cmd, dev.swap_extent.width, dev.swap_extent.height);   // (Triforce: this frame's camera, depth and motion for Streamline)
@@ -10892,6 +10918,7 @@ bool async_on() {
 }
 
 int64_t st_present_waits, st_present_waits_out;   // (Triforce-dev: presents that waited for their frame's signal; in vain)
+int64_t st_present_wait_submits;   // ((Triforce VR, 12-17) submissions replayed while a present waited)
 /// One job of the replay thread
 void run_job(Job& j) {
     switch (j.kind) {
@@ -10924,10 +10951,13 @@ void run_job(Job& j) {
             // stopped work goes on or RX_VK_PRESENT_WAIT_MS (8) have passed
             static const int wait_ms = getenv("RX_VK_PRESENT_WAIT_MS") ? std::max(0, atoi(getenv("RX_VK_PRESENT_WAIT_MS"))) : 8;
             static int64_t resumed_at_present = -1;
-            // ((Triforce VR) not with a headset: the jobs behind the present are the next frame's, and its scene replayed before
-            // this present overwrote VR's eye pictures and depth (kept one each) before the present took them: Accurate's flashing,
-            // its eyes from two frames, the sideways jumps with Threaded rendering)
-            if (wait_ms && blocked_n.load() && st_resumed == resumed_at_present && !vk_xr_active()) {
+            // ((Triforce VR) with a headset the wait does no submission (async_rules.h 5b): a later frame's scene replayed before this
+            // present replaced VR's eye pictures and depth (kept one each) before the present took them: Accurate's flashing, its eyes
+            // from two frames, the sideways jumps with Threaded rendering. Without any wait, as before 12-17, the window's image three
+            // frames back was shown, and the headset's fallback to it jumped back. RX_VK_PRESENT_WAIT_VR)
+            static const async_rules::PresentWaitVr wait_vr = async_rules::present_wait_vr(getenv("RX_VK_PRESENT_WAIT_VR"));
+            const bool headset = vk_xr_active();
+            if (wait_ms && blocked_n.load() && st_resumed == resumed_at_present && async_rules::present_waits(headset, wait_vr)) {
                 const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(wait_ms);
                 st_present_waits++;
                 while (blocked_n.load() && st_resumed == resumed_at_present) {
@@ -10935,11 +10965,14 @@ void run_job(Job& j) {
                     {
                         std::unique_lock lk(q_mu);
                         if (!q_cv.wait_until(lk, deadline, [] { return !q_jobs.empty(); })) break;
-                        if (q_jobs.front().kind == JOB_PRESENT) break;
+                        if (!async_rules::present_wait_takes(q_jobs.front().kind == JOB_PRESENT, q_jobs.front().kind == JOB_SUBMIT, headset,
+                                                             wait_vr))
+                            break;
                         k = std::move(q_jobs.front()), q_jobs.pop_front();
                         q_popped_max = std::max(q_popped_max, k.seq);
                         q_count.fetch_sub(1, std::memory_order_release);
                     }
+                    if (k.kind == JOB_SUBMIT) st_present_wait_submits++;
                     run_job(k);
                     update_blocked();
                 }
@@ -11961,4 +11994,8 @@ int mkwvk_invalidate_quick(uint64_t gpu, uint64_t size) {
 // seen in the replay is matched to the present it belongs to (vk_xr.cpp vk_xr_scene_camera, vk_xr_capture), with the render thread
 // a frame behind the game too
 extern "C" uint64_t vk_replay_value_now(void) { return mkwvk::rec_value_now; }
+// ((Triforce VR, 12-17) vk_xr.cpp vk_xr_capture: the headset's left picture for the frame log, RX_VK_FRAMELOG_XR)
+extern "C" void vk_framelog_xr_box(VkCommandBuffer cb, VkImage img, VkImageLayout layout, uint32_t w, uint32_t h) {
+    mkwvk::framelog_xr_box(cb, img, layout, w, h);
+}
 extern "C" int vk_replay_async_on(void) { return mkwvk::async_on() ? 1 : 0; }   // ((Triforce VR) the render thread on: vk_draw.cpp xr_hold_on

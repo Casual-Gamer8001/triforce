@@ -113,6 +113,30 @@ inline PresentDrain present_drain(const char* env) {
     return v == 0 ? PresentDrain::Keep : v == 1 ? PresentDrain::Force : PresentDrain::Stale;
 }
 
+// ---- 5b. the stale way with a VR headset ----
+// The present and the CPU's signal that lets its frame's stopped work on come from two of the game's threads, and with the thread
+// nearly every present is handed over first (the lab, 12-17, Kokiri Forest: every present of a run, flat and VR alike; "presents
+// that waited for their frame's signal"). Shown at once, the window's image was still the one three frames back (OoT's window has
+// three textures), and in VR the headset showed it too: with no new scene kept since the last present VR falls back to the
+// window's picture (vk_xr.cpp make_panel), the frame-history jitter of every stereo mode. The stale way waits for that work; it
+// was off with a headset, because a later frame's scene replayed meanwhile replaces the one picture, depth and HUD layer of the
+// scene VR keeps (vk_xr.cpp vk_xr_scene_image, vk_xr_keep_depth) before the present takes them. So with a headset the wait does
+// no submission: it does the jobs up to the next one (the signal is the job right behind the present: 6,725 waits, none came to
+// a submission). RX_VK_PRESENT_WAIT_VR: unset or 2 that way; 1 submissions too, as without a headset; 0 no wait with a headset
+enum class PresentWaitVr { Off = 0, All = 1, NoSubmits = 2 };
+inline PresentWaitVr present_wait_vr(const char* env) {
+    if (!env || !*env) return PresentWaitVr::NoSubmits;
+    const int v = std::atoi(env);
+    return v == 0 ? PresentWaitVr::Off : v == 1 ? PresentWaitVr::All : PresentWaitVr::NoSubmits;
+}
+/// Whether a present waits for its frame's stopped work at all (the stale way's other conditions apart)
+inline bool present_waits(bool headset, PresentWaitVr vr) { return !headset || vr != PresentWaitVr::Off; }
+/// Whether the wait does the job behind the present: never another present; with a headset, no submission but with All
+inline bool present_wait_takes(bool next_present, bool next_submit, bool headset, PresentWaitVr vr) {
+    if (next_present) return false;
+    return !(headset && next_submit && vr != PresentWaitVr::All);
+}
+
 // ---- what is still open (2026-11-19, lab rounds 52 to 60; the thread stays off by default) ----
 // Standing at the Market the thread gave 104.3 fps for 97.5 and a 1% low of 81.7 for 75.2, with no flicker (3 runs each). After
 // a ten-area tour the player's character is drawn black for one frame, 0 to 3 times a minute at the Market (the default: none in

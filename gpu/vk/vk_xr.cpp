@@ -212,6 +212,10 @@ struct Xr {
     double frozen_bx = 0, frozen_bz = 1, cur_bx = 0, cur_bz = 1;
     double aim_o[3]{}, aim_d[3]{};
     std::atomic<uint32_t> camera_given{0}, lens_given{0}, tracked_pictures{0};
+    std::atomic<uint32_t> scene_ahead{0};   // ((Triforce VR, 12-17) presents whose kept scene was already a later one's (a newer sighting))
+    // ((Triforce VR, 12-17) pictures from the window's for want of a new scene kept since the last (make_panel), and Stereo Balanced's
+    // pictures from the same eye as the one before (keep_eye)
+    std::atomic<uint32_t> window_fallback{0}, eye_repeats{0};
     // the gameplay camera's updates since the last picture, and the pictures in a row with none: a paused game (the
     // inventory) draws flat pictures while the camera stands still, and those go on the screen
     std::atomic<uint32_t> updates{0};
@@ -298,6 +302,7 @@ struct Xr {
     Pose acc_pose[3];
     double acc_base[3][3]{}, acc_bx[3]{}, acc_bz[3]{1, 1, 1};
     bool acc_have[3]{};
+    int acc_last_eye = -1;   // ((Triforce VR, 12-17) Stereo Balanced: the eye keep_eye kept last (hud_mu), for eye_repeats
     Pose pair_pose[2];   // the eyes' poses of the pair shown now
     bool pair_ok = false;
     VkImage win_left = VK_NULL_HANDLE;
@@ -1458,6 +1463,8 @@ void keep_eye(VkCommandBuffer cb, Drawn &d) {
     // the left eye's picture waits in [2] while the pair before stays shown, and goes to [0] with its right
     const bool paired = stereo_balanced();
     if (!paired) x.pair_ok = false;
+    if (paired && d.eye == x.acc_last_eye) x.eye_repeats++;
+    x.acc_last_eye = paired ? d.eye : -1;
     const int into = paired && d.eye == 0 ? 2 : d.eye;
     VkImageCopy c{};
     c.srcSubresource = c.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
@@ -1471,10 +1478,16 @@ void keep_eye(VkCommandBuffer cb, Drawn &d) {
             if (x.pair_ok) d.stereo = true, d.eye_pose[0] = x.pair_pose[0], d.eye_pose[1] = x.pair_pose[1];
             return;
         }
-        if (!x.acc_have[2]) return;
-        std::swap(x.acc8[0], x.acc8[2]), std::swap(x.acc8_view[0], x.acc8_view[2]);
-        x.acc_pose[0] = x.acc_pose[2], std::memcpy(x.acc_base[0], x.acc_base[2], sizeof x.acc_base[0]);
-        x.acc_bx[0] = x.acc_bx[2], x.acc_bz[0] = x.acc_bz[2], x.acc_have[0] = true, x.acc_have[2] = false;
+        // ((Triforce VR, 12-17) the right eye again with no left one waiting (with the render thread the game drew two updates'
+        // pictures from one eye now and then, 100 to 190 of about 500 in 10 s at Kokiri Forest, until its hold was turned at each
+        // update on 12-18 (host/nn_vi.c hos_vi_hold_turn); a few still as the hold comes on, with or without the thread): shown
+        // with the left one shown last, as an eye's picture from another moment is, below. Left out, the left eye showed this right
+        // eye's picture alone for a present and went back: a later view between two earlier ones)
+        if (x.acc_have[2]) {
+            std::swap(x.acc8[0], x.acc8[2]), std::swap(x.acc8_view[0], x.acc8_view[2]);
+            x.acc_pose[0] = x.acc_pose[2], std::memcpy(x.acc_base[0], x.acc_base[2], sizeof x.acc_base[0]);
+            x.acc_bx[0] = x.acc_bx[2], x.acc_bz[0] = x.acc_bz[2], x.acc_have[0] = true, x.acc_have[2] = false;
+        }
     }
     if (x.acc_have[0] && x.acc_have[1]) {
         d.stereo = true;
@@ -3707,10 +3720,12 @@ void run(void *) {
         const uint64_t now = plat_now_ns();
         if (now - last_log > 10000000000ull) {
             rt_log("vr: %llu headset frames (%llu with the head's view), %llu pictures copied in the last 10 s (%u drawn "
-                   "from the head, %u HUD panels made, %u in depth stereo, %u without the scene's depth, %u paused); the "
-                   "game's camera %u, lens %u", (unsigned long long)frames, (unsigned long long)tracked_frames,
+                   "from the head, %u HUD panels made, %u in depth stereo, %u without the scene's depth, %u paused, %u with a later "
+                   "scene kept, %u from the window's picture, %u from the eye before's); the game's camera %u, lens %u",
+                   (unsigned long long)frames, (unsigned long long)tracked_frames,
                    (unsigned long long)copies, x.tracked_pictures.exchange(0), x.panels.exchange(0), x.stereo_pictures.exchange(0),
-                   x.stereo_missed.exchange(0), x.menu_pictures.exchange(0), x.camera_given.exchange(0), x.lens_given.exchange(0));
+                   x.stereo_missed.exchange(0), x.menu_pictures.exchange(0), x.scene_ahead.exchange(0), x.window_fallback.exchange(0),
+                   x.eye_repeats.exchange(0), x.camera_given.exchange(0), x.lens_given.exchange(0));
             if (x.shared_queue) {
                 static const char *const names[qh_count] = {"begin", "acquire", "submit", "end", "other"};
                 char b[512];
@@ -3958,6 +3973,7 @@ extern "C" void vk_xr_child(int child) { xr().child.store(child != 0); }
 extern "C" void vk_xr_in_play(int on) { xr().in_play.store(on != 0); }
 
 extern "C" uint64_t vk_replay_value_now(void);
+extern "C" void vk_framelog_xr_box(VkCommandBuffer cb, VkImage img, VkImageLayout layout, uint32_t w, uint32_t h);   // ((Triforce VR) vk_replay.cpp, RX_VK_FRAMELOG_XR)
 // ((Triforce VR) the camera update a scene camera's place is (the given one at it exactly: its count), -1 none (another camera's))
 extern "C" int64_t vk_xr_camera_frame(const double at[3]) {
     Xr &x = xr();
@@ -4634,6 +4650,9 @@ extern "C" void vk_xr_capture(VkCommandBuffer cb, VkImage window, VkExtent2D ext
         if (pv)
             for (const auto &s : x.sight)
                 if (s.used && s.value <= pv && (!own || s.value > own->value)) own = &s;
+        if (pv && own)
+            for (const auto &s : x.sight)
+                if (s.used && s.value > pv) { x.scene_ahead++; break; }
         const double *at = own ? own->at : x.scene_at;
         const bool matched = own ? true : x.scene_new;
         double best = 1e30;
@@ -4711,6 +4730,7 @@ extern "C" void vk_xr_capture(VkCommandBuffer cb, VkImage window, VkExtent2D ext
         // ((Triforce VR) Simplified: the game's reticle left on the panel, make_aim moves it)
         const int cut = game_reticle() ? 0 : aim_cut(d);
         made = make_panel(cb, cut, pair ? x.target_l_view : VK_NULL_HANDLE);
+        if (!made && have_picture) x.window_fallback++;
         hw = x.hud_w, hh = x.hud_h;
         if (made) make_aim(cb, d);
         if (made) make_phys(cb, d);
@@ -4788,6 +4808,11 @@ extern "C" void vk_xr_capture(VkCommandBuffer cb, VkImage window, VkExtent2D ext
             else x.win_left_have = false;   // (Accurate shows both eyes at once: nothing to hold between presents)
         }
     }
+    {   // ((Triforce VR) RX_VK_FRAMELOG_XR: the headset's left picture in the frame log; =2 the right one where there is one
+        static const bool right = getenv("RX_VK_FRAMELOG_XR") && atoi(getenv("RX_VK_FRAMELOG_XR")) == 2;
+        const bool r = right && d.tracked && made && d.stereo && x.boxes_r[slot];
+        vk_framelog_xr_box(cb, r ? x.boxes_r[slot] : box, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, x.width, x.height);
+    }
     x.pending = slot;
     signal->semaphore = x.timeline;
     signal->value = ++x.next_value;
@@ -4850,8 +4875,7 @@ extern "C" int vk_xr_planes(float planes[2]) {
 
 extern "C" int vk_xr_active(void) { return xr().ok && xr().timeline; }
 extern "C" int vk_xr_headset(void) { return xr().ok; }
-// ((Triforce VR) Stereo Balanced or Accurate: two pictures a frame, each eye its own (vk_main.cpp threaded_choice: Threaded rendering off
-// with them)
+// ((Triforce VR) Stereo Balanced or Accurate: two pictures a frame, each eye its own (vk_draw.cpp xr_hold_on)
 extern "C" int vk_xr_stereo_eyes_apart(void) { return stereo_balanced() || stereo_accurate(); }
 extern "C" int vk_xr_grips(void) { return xr().grip_held.load(); }
 extern "C" void vk_xr_grab_hands(int hands) { xr().grab_hands.store(hands & 3); }

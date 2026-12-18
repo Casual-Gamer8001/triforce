@@ -112,6 +112,16 @@ int main() {
     CHECK(present_drain(nullptr) == PresentDrain::Stale && present_drain("") == PresentDrain::Stale);
     CHECK(present_drain("2") == PresentDrain::Stale && present_drain("1") == PresentDrain::Force);
     CHECK(present_drain("0") == PresentDrain::Keep);
+    // (the stale way with a headset: no submission done meanwhile unless set; 0 no wait with one, 1 submissions too)
+    CHECK(present_wait_vr(nullptr) == PresentWaitVr::NoSubmits && present_wait_vr("") == PresentWaitVr::NoSubmits);
+    CHECK(present_wait_vr("2") == PresentWaitVr::NoSubmits && present_wait_vr("1") == PresentWaitVr::All);
+    CHECK(present_wait_vr("0") == PresentWaitVr::Off);
+    CHECK(present_waits(false, PresentWaitVr::Off) && present_waits(true, PresentWaitVr::NoSubmits) && present_waits(true, PresentWaitVr::All));
+    CHECK(!present_waits(true, PresentWaitVr::Off));
+    CHECK(!present_wait_takes(true, false, false, PresentWaitVr::All) && !present_wait_takes(true, false, true, PresentWaitVr::All));
+    CHECK(present_wait_takes(false, true, false, PresentWaitVr::NoSubmits));   // (no headset: submissions too, as before)
+    CHECK(!present_wait_takes(false, true, true, PresentWaitVr::NoSubmits) && present_wait_takes(false, true, true, PresentWaitVr::All));
+    CHECK(present_wait_takes(false, false, true, PresentWaitVr::NoSubmits));   // (a headset: the signal and the other jobs)
     // (the look before the thread sleeps)
     CHECK(spin_ns(nullptr) == 100000 && spin_ns("") == 100000 && spin_ns("0") == 0 && spin_ns("50") == 50000);
     CHECK(spin_ns("5000") == 1000000 && spin_ns("-3") == 0);
@@ -139,6 +149,14 @@ MUTATIONS = [
     ("the stale way unless set", "    if (!env || !*env) return PresentDrain::Stale;", "    if (!env || !*env) return PresentDrain::Force;"),
     ("0 keeps, 1 forces", "    return v == 0 ? PresentDrain::Keep : v == 1 ? PresentDrain::Force : PresentDrain::Stale;",
      "    return v == 0 ? PresentDrain::Keep : PresentDrain::Stale;"),
+    ("a headset's wait does no submission unless set", "    if (!env || !*env) return PresentWaitVr::NoSubmits;",
+     "    if (!env || !*env) return PresentWaitVr::All;"),
+    ("0 no wait with a headset, 1 submissions too", "    return v == 0 ? PresentWaitVr::Off : v == 1 ? PresentWaitVr::All : PresentWaitVr::NoSubmits;",
+     "    return v == 0 ? PresentWaitVr::Off : PresentWaitVr::NoSubmits;"),
+    ("a headset waits unless off", "return !headset || vr != PresentWaitVr::Off;", "return !headset || vr == PresentWaitVr::All;"),
+    ("the wait stops at another present", "    if (next_present) return false;\n", "    if (next_present && headset) return false;\n"),
+    ("only a headset's wait leaves submissions", "    return !(headset && next_submit && vr != PresentWaitVr::All);",
+     "    return !((headset || true) && next_submit && vr != PresentWaitVr::All);"),
     ("the look's bound", "std::clamp(std::atoi(env), 0, 1000)", "std::atoi(env)"),
 ]
 
@@ -186,7 +204,11 @@ def check_source(replay, native, backend, thread, dev):
     # (the present: the rule from its switch; the thread's look)
     run = block(replay, "void run_job(Job& j) {")
     in_order(run, ['async_rules::present_drain(getenv("RX_VK_PRESENT_DRAIN"))', "way == async_rules::PresentDrain::Keep",
-                   "way == async_rules::PresentDrain::Stale", "drain_stale();", "drain(0);", "do_present("], "vk_replay.cpp run_job")
+                   "way == async_rules::PresentDrain::Stale", 'async_rules::present_wait_vr(getenv("RX_VK_PRESENT_WAIT_VR"))',
+                   "const bool headset = vk_xr_active();", "async_rules::present_waits(headset, wait_vr)",
+                   "async_rules::present_wait_takes(q_jobs.front().kind == JOB_PRESENT, q_jobs.front().kind == JOB_SUBMIT, headset,",
+                   "k = std::move(q_jobs.front()), q_jobs.pop_front();", "run_job(k);", "drain_stale();", "drain(0);", "do_present("],
+             "vk_replay.cpp run_job")
     main_ = block(replay, "void replay_thread_main() {")
     in_order(main_, ['async_rules::spin_ns(getenv("RX_VK_ASYNC_SPIN_US"))', "while (!q_count.load(", "std::unique_lock lk(q_mu);",
                      "q_jobs.pop_front(), have = true, q_count.fetch_sub(1"], "vk_replay.cpp replay_thread_main")
@@ -221,7 +243,7 @@ def check_source(replay, native, backend, thread, dev):
                     "if (async && v != 1) {", "rx_nvn_replay_idle_wait((uint64_t)ns);", "hos_nvn_event_value(ev, &v);",
                     "while (v != 1 && hos_now_ns() < end) {"], "hos_thread.c present_poll")
     for name in ("RX_VK_ASYNC_EVENT_NOTES", "RX_VK_ASYNC_CAPTURE_BEHIND", "HOS_ASYNC_KEEP_CORE", "HOS_PRESENT_POLL", "RX_VK_PRESENT_DRAIN",
-                 "RX_VK_ASYNC_SPIN_US", "RX_VK_LOG_READBACK_ZERO", "RX_VK_REGION_TRAP"):
+                 "RX_VK_PRESENT_WAIT_VR", "RX_VK_ASYNC_SPIN_US", "RX_VK_LOG_READBACK_ZERO", "RX_VK_REGION_TRAP"):
         if name not in dev:
             raise SystemExit("docs/development.md: %s is not in the switches table" % name)
 
